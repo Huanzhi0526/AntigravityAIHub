@@ -11,7 +11,11 @@ import {
   resolveAndVerifyHandoffTarget,
   type AiStudioDiagnosticsReport,
   type AiStudioObservationInput,
+  type PlaygroundDomObservation,
   type PureUrlCheckResult,
+  type StepPermitAuditEventView,
+  type StepPermitGateResult,
+  type StepPermitGateStage,
 } from "../adapters/index.js";
 import { DiagnosticsService } from "../diagnostics/index.js";
 import {
@@ -42,6 +46,7 @@ import {
   type AiStudioHandoffStepView,
   type AiStudioLocalModelCounter,
   type AiStudioOverviewDetail,
+  type AiStudioStepPermitView,
   type AiStudioValidatedAnalysisResult,
   type CleanupExecuteResult,
   type CleanupPreviewResult,
@@ -125,7 +130,14 @@ export type AiStudioHandoffAction =
   | "list_handoffs"
   | "get_handoff"
   | "import_result"
-  | "cancel_handoff";
+  | "cancel_handoff"
+  | "issue_step_permit"
+  | "verify_permit_gate"
+  | "mark_permit_submitting"
+  | "report_auto_disconnect"
+  | "complete_auto_readback"
+  | "reconcile_auto_result"
+  | "list_permits";
 
 export interface AiStudioHandoffInput {
   platform?: "aistudio";
@@ -171,6 +183,19 @@ export interface AiStudioHandoffInput {
   continueDownstream?: boolean;
   reason?: string;
   source?: "agent" | "panel";
+  // T14 one-time step permit & verified Playground auto-run protocol fields
+  permitId?: string;
+  permitNonce?: string;
+  antiDuplicateLockKey?: string;
+  gateStage?: StepPermitGateStage;
+  verificationChallengeDetected?: boolean;
+  permitBindingReliable?: boolean;
+  antiDuplicateGuardAvailable?: boolean;
+  boundPermitNonce?: string | null;
+  domControlsPresent?: PlaygroundDomObservation["domControlsPresent"];
+  autoRunEnabled?: boolean;
+  remoteSessionRef?: string;
+  completedAt?: string;
 }
 
 export interface AiStudioHandoffResult {
@@ -188,6 +213,12 @@ export interface AiStudioHandoffResult {
   diagnostics?: AiStudioDiagnosticsReport;
   handoff?: AiStudioHandoffStepView;
   handoffs?: AiStudioHandoffStepView[];
+  permit?: AiStudioStepPermitView;
+  permits?: AiStudioStepPermitView[];
+  permitEvents?: StepPermitAuditEventView[];
+  permitNonce?: string;
+  antiDuplicateLockKey?: string;
+  gateResult?: StepPermitGateResult;
   validatedResult?: AiStudioValidatedAnalysisResult;
   importedArtifact?: JobArtifactView | null;
   localCounter?: AiStudioLocalModelCounter;
@@ -1710,6 +1741,303 @@ export class HubService {
         return { result, isError: false };
       }
 
+      if (input.action === "issue_step_permit") {
+        const project = requireProject();
+        const issued = this.workerEngine.issueAiStudioAutoPermit({
+          projectId: project.projectId,
+          jobId: input.jobId,
+          stepId: input.stepId,
+          handoffRef: input.handoffRef,
+        });
+        const overview = this.aiStudio.getOverviewDetail(project.projectId);
+        const snapshot = await this.buildSnapshot({
+          sessionId,
+          activeProject: project,
+          reusedExistingSession,
+          refresh: false,
+          host,
+          reason: issued.message,
+        });
+
+        const result: AiStudioHandoffResult = {
+          ok: true,
+          action: input.action,
+          platform: "aistudio",
+          projectId: project.projectId,
+          summary: issued.message,
+          aistudio: overview,
+          permit: issued.permit,
+          permitNonce: issued.permitNonce,
+          antiDuplicateLockKey: issued.antiDuplicateLockKey,
+          ...(issued.handoff ? { handoff: issued.handoff } : {}),
+          job: issued.job,
+          counters: overview.counters,
+          snapshot,
+        };
+        assertNoSensitiveLeakage(result);
+        return { result, isError: false };
+      }
+
+      if (input.action === "verify_permit_gate") {
+        const project = requireProject();
+        if (!input.permitId || !input.permitNonce || !input.gateStage) {
+          throw new HubError({
+            code: HUB_ERROR_CODES.INVALID_INPUT,
+            message: "执行双阶段许可复查（verify_permit_gate）必须提供 permitId、permitNonce 与 gateStage（pre_upload 或 pre_submit）。",
+            retryable: false,
+            possibleCharge: false,
+            nextAction: "请传入一次性许可编号、绑定令牌与复查阶段后再试。",
+          });
+        }
+        const checked = this.workerEngine.verifyAiStudioAutoPermitGate({
+          projectId: project.projectId,
+          permitId: input.permitId,
+          permitNonce: input.permitNonce,
+          stage: input.gateStage,
+          autoRunEnabled: input.autoRunEnabled,
+          observation: {
+            expectedAccountAlias: input.expectedAccountAlias,
+            accountAlias: input.accountAlias,
+            accountChanged: input.accountChanged,
+            selectedModel: input.selectedModel,
+            pageMode: input.pageMode,
+            observedPageUrl: input.observedPageUrl,
+            pageStructureVerified: input.pageStructureVerified,
+            loginChallengeDetected: input.loginChallengeDetected,
+            sessionExpired: input.sessionExpired,
+            verificationChallengeDetected: input.verificationChallengeDetected,
+            billingIndicator: input.billingIndicator,
+            hasPaidApiKey: input.hasPaidApiKey,
+            hasLinkedBillingProject: input.hasLinkedBillingProject,
+            billingBadgeText: input.billingBadgeText,
+            webVisibleDailyLimit: input.webVisibleDailyLimit,
+            webVisibleRemaining: input.webVisibleRemaining,
+            webVisibleLimitText: input.webVisibleLimitText,
+            permitBindingReliable: input.permitBindingReliable,
+            antiDuplicateGuardAvailable: input.antiDuplicateGuardAvailable,
+            boundPermitNonce: input.boundPermitNonce,
+            domControlsPresent: input.domControlsPresent,
+            dataSourceLabel: input.dataSourceLabel,
+            sampledAt: input.sampledAt,
+          },
+        });
+        const overview = this.aiStudio.getOverviewDetail(project.projectId);
+        const snapshot = await this.buildSnapshot({
+          sessionId,
+          activeProject: project,
+          reusedExistingSession,
+          refresh: false,
+          host,
+          reason: checked.message,
+        });
+
+        const result: AiStudioHandoffResult = {
+          ok: checked.gate.passed,
+          action: input.action,
+          platform: "aistudio",
+          projectId: project.projectId,
+          summary: checked.message,
+          aistudio: overview,
+          ...(checked.gate.permit ? { permit: checked.gate.permit } : {}),
+          gateResult: checked.gate,
+          ...(checked.handoff ? { handoff: checked.handoff } : {}),
+          ...(checked.job ? { job: checked.job } : {}),
+          ...(checked.gate.passed
+            ? {}
+            : {
+                error: {
+                  code: checked.gate.code,
+                  message: checked.gate.reason,
+                  retryable: false,
+                  possibleCharge: false,
+                  nextAction: checked.gate.nextAction,
+                },
+              }),
+          counters: overview.counters,
+          snapshot,
+        };
+        assertNoSensitiveLeakage(result);
+        return { result, isError: !checked.gate.passed };
+      }
+
+      if (input.action === "mark_permit_submitting") {
+        const project = requireProject();
+        if (!input.permitId || !input.permitNonce) {
+          throw new HubError({
+            code: HUB_ERROR_CODES.INVALID_INPUT,
+            message: "锁定提交（mark_permit_submitting）必须提供 permitId 与 permitNonce。",
+            retryable: false,
+            possibleCharge: false,
+            nextAction: "请传入一次性许可编号与绑定令牌。",
+          });
+        }
+        const locked = this.workerEngine.markAiStudioAutoPermitSubmitting({
+          projectId: project.projectId,
+          permitId: input.permitId,
+          permitNonce: input.permitNonce,
+          antiDuplicateLockKey: input.antiDuplicateLockKey,
+          remoteSessionRef: input.remoteSessionRef,
+        });
+        const overview = this.aiStudio.getOverviewDetail(project.projectId);
+        const snapshot = await this.buildSnapshot({
+          sessionId,
+          activeProject: project,
+          reusedExistingSession,
+          refresh: false,
+          host,
+          reason: locked.message,
+        });
+
+        const result: AiStudioHandoffResult = {
+          ok: true,
+          action: input.action,
+          platform: "aistudio",
+          projectId: project.projectId,
+          summary: locked.message,
+          aistudio: overview,
+          permit: locked.permit,
+          job: locked.job,
+          counters: overview.counters,
+          snapshot,
+        };
+        assertNoSensitiveLeakage(result);
+        return { result, isError: false };
+      }
+
+      if (input.action === "report_auto_disconnect") {
+        const project = requireProject();
+        if (!input.permitId) {
+          throw new HubError({
+            code: HUB_ERROR_CODES.INVALID_INPUT,
+            message: "上报提交后失联（report_auto_disconnect）必须提供 permitId。",
+            retryable: false,
+            possibleCharge: true,
+            nextAction: "请传入已锁定的 permitId 以将步骤安全转入 reconciling。",
+          });
+        }
+        const disconnected = this.workerEngine.reportAiStudioAutoDisconnect({
+          projectId: project.projectId,
+          permitId: input.permitId,
+          reason: input.reason,
+          remoteSessionRef: input.remoteSessionRef,
+        });
+        const overview = this.aiStudio.getOverviewDetail(project.projectId);
+        const snapshot = await this.buildSnapshot({
+          sessionId,
+          activeProject: project,
+          reusedExistingSession,
+          refresh: false,
+          host,
+          reason: disconnected.message,
+        });
+
+        const result: AiStudioHandoffResult = {
+          ok: true,
+          action: input.action,
+          platform: "aistudio",
+          projectId: project.projectId,
+          summary: disconnected.message,
+          aistudio: overview,
+          permit: disconnected.permit,
+          job: disconnected.job,
+          counters: overview.counters,
+          snapshot,
+        };
+        assertNoSensitiveLeakage(result);
+        return { result, isError: false };
+      }
+
+      if (input.action === "complete_auto_readback" || input.action === "reconcile_auto_result") {
+        const project = requireProject();
+        if (!input.permitId) {
+          throw new HubError({
+            code: HUB_ERROR_CODES.INVALID_INPUT,
+            message: `执行 ${input.action} 必须提供 permitId。`,
+            retryable: false,
+            possibleCharge: false,
+            nextAction: "请传入对应的一次性许可 permitId 与回读文本。",
+          });
+        }
+        const outcome = await this.workerEngine.completeAiStudioAutoReadback({
+          projectId: project.projectId,
+          permitId: input.permitId,
+          rawResultText: input.rawResultText,
+          importedResult: input.importedResult,
+          remoteSessionRef: input.remoteSessionRef,
+          completedAt: input.completedAt,
+          mode: input.action,
+          continueDownstream: input.continueDownstream,
+        });
+        const overview = this.aiStudio.getOverviewDetail(project.projectId);
+        const snapshot = await this.buildSnapshot({
+          sessionId,
+          activeProject: project,
+          reusedExistingSession,
+          refresh: false,
+          host,
+          reason: outcome.message,
+        });
+
+        const result: AiStudioHandoffResult = {
+          ok: true,
+          action: input.action,
+          platform: "aistudio",
+          projectId: project.projectId,
+          summary: outcome.message,
+          aistudio: overview,
+          permit: outcome.permit,
+          validatedResult: outcome.validatedResult,
+          importedArtifact: outcome.artifact,
+          localCounter: outcome.localCounter,
+          idempotent: outcome.idempotent,
+          downstreamTriggered: outcome.downstreamTriggered,
+          policyVersionBefore: outcome.policyVersionBefore,
+          policyVersionAfter: outcome.policyVersionAfter,
+          job: outcome.job,
+          counters: overview.counters,
+          snapshot,
+        };
+        assertNoSensitiveLeakage(result);
+        return { result, isError: false };
+      }
+
+      if (input.action === "list_permits") {
+        const project = requireProject();
+        const listed = this.workerEngine.listAiStudioAutoPermits({
+          projectId: project.projectId,
+          jobId: input.jobId,
+          permitId: input.permitId,
+        });
+        const overview = this.aiStudio.getOverviewDetail(project.projectId);
+        const snapshot = await this.buildSnapshot({
+          sessionId,
+          activeProject: project,
+          reusedExistingSession,
+          refresh: false,
+          host,
+          reason: projectReason,
+        });
+
+        const result: AiStudioHandoffResult = {
+          ok: true,
+          action: input.action,
+          platform: "aistudio",
+          projectId: project.projectId,
+          summary:
+            listed.permits.length > 0
+              ? `当前项目「${project.alias}」共有 ${listed.permits.length} 条 AI Studio 一次性步骤许可记录（严格项目隔离，不含敏感令牌或路径）。`
+              : `当前项目「${project.alias}」暂无 AI Studio 一次性步骤许可记录。`,
+          aistudio: overview,
+          ...(listed.permits.length === 1 && input.permitId ? { permit: listed.permits[0] } : {}),
+          permits: listed.permits,
+          ...(listed.events.length > 0 ? { permitEvents: listed.events } : {}),
+          counters: overview.counters,
+          snapshot,
+        };
+        assertNoSensitiveLeakage(result);
+        return { result, isError: false };
+      }
+
       // action === "export_diagnostics"
       const diagnostics = this.aiStudio.exportDiagnostics(resolvedProject?.projectId ?? null);
       const overview = this.aiStudio.getOverviewDetail(resolvedProject?.projectId ?? null);
@@ -2218,6 +2546,11 @@ export function formatSnapshotAsText(snapshot: HubSnapshot): string {
         ai.pendingHandoffs?.length ?? 0
       } 个 · 外发上传=${ai.counters.externalUploadCount} · 网页运行=${ai.counters.webRunCount} · 付费 API 回退=${ai.counters.paidApiFallbackCount}`,
     );
+    if (ai.automationCapability) {
+      lines.push(
+        `  自动网页分析能力等级：${ai.automationCapability.capabilityStatusLabel}（在线实测状态：未实测 · 活跃许可 ${ai.automationCapability.activePermitsCount} · 待对账 ${ai.automationCapability.reconcilingPermitsCount} · 降级转人工 ${ai.automationCapability.fallbackToHandoffCount} · 已自动完成 ${ai.automationCapability.completedAutoCount}）`,
+      );
+    }
     if (ai.pendingHandoffs && ai.pendingHandoffs.length > 0) {
       for (const hoff of ai.pendingHandoffs) {
         lines.push(
@@ -2556,9 +2889,10 @@ export function formatArtifactsResultAsText(outcome: ListArtifactsOperationOutco
           : "";
     const dupSuffix = art.duplicateDetected ? " · 【完全重复告警】" : "";
     const originText = art.executionOriginLabel ? ` · 来源：${art.executionOriginLabel}` : "";
+    const verifySourceText = art.verificationSourceLabel ? ` · 校验方式：${art.verificationSourceLabel}` : "";
     const countText = art.countSourceLabel ? ` · 计数：${art.countSourceLabel}` : "";
     lines.push(
-      `- [${art.platform}${originText}${countText}] ${art.title} · ${art.relativePath}（${art.sizeBytes} B${dimSuffix} · SHA-256 ${art.sha256.slice(0, 12)} · 远端引用：${
+      `- [${art.platform}${originText}${verifySourceText}${countText}] ${art.title} · ${art.relativePath}（${art.sizeBytes} B${dimSuffix} · SHA-256 ${art.sha256.slice(0, 12)} · 远端引用：${
         art.remoteArtifactRef ?? art.remoteRef ?? "无"
       } · 状态：${art.downloadStatus ?? art.verificationStatus}${dupSuffix} · ${art.verificationNote}）`,
     );
@@ -2710,6 +3044,18 @@ export function formatAiStudioHandoffAsText(result: AiStudioHandoffResult): stri
     lines.push(
       `草稿详情：${result.draft.title}（${result.draft.draftId} · 模型：${result.draft.targetModel} · 视图状态：${result.draft.viewState} · 提示词 ${result.draft.promptCharCount} 字 · 预检附件 ${result.draft.attachmentCount} 个）`,
     );
+  }
+
+  if (result.permit) {
+    const p = result.permit;
+    lines.push(
+      `一次性步骤许可 [${p.permitId}]：任务 ${p.jobId} / 步骤 ${p.stepId} · 状态=${p.statusLabel} · 绑定账号=${p.expectedAccountAlias} · 模型=${p.targetModel} · 附件=${p.boundAttachments.length} 项 · 配额=${p.consumedSubmissions}/${p.maxSubmissions} · 来源=${p.executionOriginLabel}${
+        p.verificationSourceLabel ? `（${p.verificationSourceLabel}）` : ""
+      }${p.completedAt ? ` · 完成时间=${p.completedAt}` : ""}`,
+    );
+    if (p.fallbackReason) {
+      lines.push(`  中止/待对账说明 [${p.fallbackReasonCode ?? p.status}]：${p.fallbackReason}`);
+    }
   }
 
   if (result.handoff) {

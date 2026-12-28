@@ -726,6 +726,40 @@ export const EXECUTION_ORIGIN_LABELS: Record<ExecutionOrigin, string> = {
   manual_handoff: "人工网页接手导入",
 };
 
+export type AiStudioVerificationSource =
+  | "playground_auto_verified"
+  | "playground_auto_reconciled"
+  | "manual_handoff";
+
+export const AI_STUDIO_VERIFICATION_SOURCE_LABELS: Record<AiStudioVerificationSource, string> = {
+  playground_auto_verified: "Playground 自动回读校验",
+  playground_auto_reconciled: "Playground 失联对账找回",
+  manual_handoff: "人工网页接手导入",
+};
+
+export type AiStudioStepPermitStatus =
+  | "issued"
+  | "pre_upload_verified"
+  | "pre_submit_verified"
+  | "submitting"
+  | "completed_verified"
+  | "reconciling"
+  | "fallback_handoff"
+  | "revoked"
+  | "expired";
+
+export const AI_STUDIO_PERMIT_STATUS_LABELS: Record<AiStudioStepPermitStatus, string> = {
+  issued: "已签发一次性许可",
+  pre_upload_verified: "上传前复查通过",
+  pre_submit_verified: "提交前复查通过",
+  submitting: "已锁防重并提交中",
+  completed_verified: "自动回读校验完成",
+  reconciling: "已提交失联待对账",
+  fallback_handoff: "提交前中止并转人工交接",
+  revoked: "许可已作废",
+  expired: "许可已过期",
+};
+
 export type SubmissionState = "not_submitted" | "submitted" | "unknown";
 
 export type BudgetLedgerEntryType = "reserve" | "release" | "settle";
@@ -737,6 +771,7 @@ export type BudgetLedgerBasis =
   | "actual_verified"
   | "estimated_conservative_settle"
   | "manual_handoff_local_counter"
+  | "playground_auto_local_counter"
   | "excess_release_on_settle"
   | "conservative_hold";
 
@@ -750,7 +785,7 @@ export type SettlementSource =
 export const SETTLEMENT_SOURCE_LABELS: Record<SettlementSource, string> = {
   platform_verified: "平台实测凭证",
   estimated: "保守估计（无精确账单）",
-  local_counter: "本机计数（人工导入）",
+  local_counter: "本机计数",
   not_settled: "未结算（未提交/已退回）",
   unknown: "待核实（预留冻结）",
 };
@@ -829,8 +864,11 @@ export interface StepAttemptView {
   externalBalanceNote?: string | null;
   executionOrigin?: ExecutionOrigin;
   executionOriginLabel?: string;
+  verificationSource?: AiStudioVerificationSource;
+  verificationSourceLabel?: string;
   countSource?: MetricSource;
   countSourceLabel?: string;
+  completedAt?: string | null;
 }
 
 export interface BudgetLedgerEntryView {
@@ -891,8 +929,11 @@ export interface JobArtifactView {
   resolution?: string | null;
   executionOrigin?: ExecutionOrigin;
   executionOriginLabel?: string;
+  verificationSource?: AiStudioVerificationSource;
+  verificationSourceLabel?: string;
   countSource?: MetricSource;
   countSourceLabel?: string;
+  completedAt?: string | null;
 }
 
 export type FlowImageItemStatus =
@@ -1121,9 +1162,13 @@ export interface JobStepView {
   colabLongJob?: ColabLongJobMonitorView;
   executionOrigin?: ExecutionOrigin;
   executionOriginLabel?: string;
+  verificationSource?: AiStudioVerificationSource;
+  verificationSourceLabel?: string;
   countSource?: MetricSource;
   countSourceLabel?: string;
+  completedAt?: string | null;
   handoff?: AiStudioHandoffStepView | null;
+  autoPermit?: AiStudioStepPermitView | null;
 }
 
 export interface JobSafetyAudit {
@@ -1517,10 +1562,79 @@ export interface AiStudioHandoffStepView {
   localCounterValueAfterImport: number | null;
   executionOrigin: "manual_handoff";
   executionOriginLabel: string;
+  verificationSource?: AiStudioVerificationSource;
+  verificationSourceLabel?: string;
   countSource: "local_counter";
   countSourceLabel: string;
+  fallbackFromAutoPermitId?: string | null;
+  fallbackReasonCode?: HubErrorCode | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface AiStudioBoundAttachmentSpec {
+  attachmentId: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  sha256: string;
+  pathFingerprint: string;
+}
+
+export interface AiStudioStepPermitView {
+  permitId: string;
+  projectId: string;
+  jobId: string;
+  stepId: string;
+  attemptId: string;
+  draftId: string;
+  policyVersion: number;
+  expectedAccountAlias: string;
+  expectedAccountFingerprint: string;
+  targetModel: string;
+  boundAttachments: AiStudioBoundAttachmentSpec[];
+  attachmentsDigestSha256: string;
+  maxSubmissions: number;
+  consumedSubmissions: number;
+  status: AiStudioStepPermitStatus;
+  statusLabel: string;
+  preUploadCheckedAt: string | null;
+  preSubmitCheckedAt: string | null;
+  submittedAt: string | null;
+  completedAt: string | null;
+  remoteSessionRef: string | null;
+  fallbackHandoffRef: string | null;
+  fallbackReasonCode: HubErrorCode | null;
+  fallbackReason: string | null;
+  verificationSource: AiStudioVerificationSource | null;
+  verificationSourceLabel: string | null;
+  executionOrigin: ExecutionOrigin;
+  executionOriginLabel: string;
+  resultArtifactId: string | null;
+  resultSha256: string | null;
+  resultSummary: string | null;
+  localCounterDateKey: string | null;
+  localCounterValueAfter: number | null;
+  expiresAt: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AiStudioAutomationCapabilitySummary {
+  autoRunEnabled: boolean;
+  bridgeConnected: boolean;
+  bridgeKind: "none" | "local_mock_chromium" | "host_browser_adapter" | "test_double";
+  permitBindingReliable: boolean;
+  antiDuplicateGuardAvailable: boolean;
+  /** Strictly false unless explicitly verified against live online aistudio.google.com with user authorization. */
+  liveOnlinePlaygroundVerified: false;
+  capabilityStatusLabel: string;
+  disabledReason: string | null;
+  activePermitsCount: number;
+  reconcilingPermitsCount: number;
+  fallbackToHandoffCount: number;
+  completedAutoCount: number;
+  recentPermits: AiStudioStepPermitView[];
 }
 
 export interface AiStudioOverviewDetail {
@@ -1547,6 +1661,7 @@ export interface AiStudioOverviewDetail {
   drafts: AiStudioDraftSummary[];
   pendingHandoffs?: AiStudioHandoffStepView[];
   completedHandoffCount?: number;
+  automationCapability?: AiStudioAutomationCapabilitySummary;
   counters: AiStudioActionCounters;
 }
 

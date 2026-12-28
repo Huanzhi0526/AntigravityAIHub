@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import type { PlanStepInput } from "../../policy/types.js";
 import {
   AI_STUDIO_BILLING_LABELS,
+  AI_STUDIO_VERIFICATION_SOURCE_LABELS,
   EXECUTION_ORIGIN_LABELS,
   HUB_ERROR_CODES,
   HubError,
@@ -11,7 +12,9 @@ import {
   type AiStudioAttachmentManifestItem,
   type AiStudioHandoffStepView,
   type AiStudioLocalModelCounter,
+  type AiStudioStepPermitView,
   type AiStudioValidatedAnalysisResult,
+  type HubErrorCode,
   type JobArtifactView,
   type JobDetailView,
 } from "../../shared/index.js";
@@ -46,6 +49,7 @@ const DEFAULT_REQUIRED_FIELDS: readonly string[] = [
 export function shouldStepEnterManualHandoff(
   step: PlanStepInput,
   stepOverride?: StepSimulationOverride,
+  options?: { autoPlaygroundCapable?: boolean },
 ): boolean {
   if (step.platform !== "aistudio" || step.action !== "aistudio:analyze") {
     return false;
@@ -53,12 +57,15 @@ export function shouldStepEnterManualHandoff(
   if (stepOverride?.outcome === "waiting_handoff") {
     return true;
   }
-  if (
-    step.handoffMode === "manual_handoff" ||
-    step.handoffMode === "auto_or_handoff" ||
-    Boolean(step.draftId) ||
-    Boolean(step.promptText)
-  ) {
+  if (step.handoffMode === "manual_handoff") {
+    return true;
+  }
+  if (step.executionChannel === "playground_auto" || step.handoffMode === "auto_or_handoff") {
+    // Route into AiStudioAutoPlaygroundDriver when registered (which will still safely downgrade to
+    // waiting_handoff with 0 submits whenever bridge is absent/disabled or any pre-submit guard trips).
+    return !options?.autoPlaygroundCapable;
+  }
+  if (Boolean(step.draftId) || Boolean(step.promptText)) {
     return true;
   }
   return false;
@@ -95,6 +102,12 @@ export interface PrepareWorkflowHandoffParams {
   expectedAccountAlias: string;
   step: PlanStepInput;
   nowIso: string;
+  fallbackOverride?: {
+    permitId?: string | null;
+    code?: HubErrorCode;
+    reason: string;
+    riskBlockSummaries?: string[];
+  };
 }
 
 export function prepareWorkflowStepHandoff(
@@ -209,7 +222,15 @@ export function prepareWorkflowStepHandoff(
   }
 
   let handoffReason: string;
-  if (effectiveBillingState === "paid_key_detected") {
+  if (params.fallbackOverride) {
+    const codeTag = params.fallbackOverride.code ? `[${params.fallbackOverride.code}] ` : "";
+    handoffReason = `自动运行已在提交前安全中止并无损降级为人工网页接手（自动提交 0 次、付费 API 回退 0 次）：${codeTag}${params.fallbackOverride.reason}`;
+    for (const extra of params.fallbackOverride.riskBlockSummaries ?? []) {
+      if (extra && !riskBlockSummaries.includes(extra)) {
+        riskBlockSummaries.push(extra);
+      }
+    }
+  } else if (effectiveBillingState === "paid_key_detected") {
     handoffReason =
       "检测到付费 Key / 付费项目风险且浏览器自动运行未开放：已保留本地草稿并停在「等待网页接手」，严禁自动上传附件、自动提交或回退开发者付费 API。请本人切换到非付费普通 Playground 完成后再导入结果。";
   } else if (effectiveBillingState === "billing_unknown" || !obs || obs.riskBlocks.length > 0) {
@@ -217,7 +238,7 @@ export function prepareWorkflowStepHandoff(
       "当前普通 Playground 账号或非付费计费状态尚未确认（且自动网页提交未开放）：已保留本地草稿并进入「等待网页接手」，外发上传 0 次、自动提交 0 次、付费 API 回退 0 次。请核对账号与非付费状态后在普通 Playground 手动运行并回填结果。";
   } else {
     handoffReason =
-      "当前阶段（T13）浏览器自动提交未开放：已将分析草稿与已预检附件清单转为「等待网页接手」，请复制提示词打开纯净普通 Playground 运行，完成后导入结构化 JSON 以触发后续依赖步骤。";
+      "当前阶段默认保持人工网页接手（自动运行未启用）：已将分析草稿与已预检附件清单转为「等待网页接手」，请复制提示词打开纯净普通 Playground 运行，完成后导入结构化 JSON 以触发后续依赖步骤。";
   }
 
   assertPurePlaygroundUrl(PURE_PLAYGROUND_URL);
@@ -245,8 +266,29 @@ export function prepareWorkflowStepHandoff(
     nowIso,
   });
 
-  assertNoSensitiveLeakage(handoff);
-  return handoff;
+  if (params.fallbackOverride?.permitId) {
+    store.attachFallbackHandoffRef(
+      projectId,
+      params.fallbackOverride.permitId,
+      handoff.handoffRef,
+      nowIso,
+    );
+  }
+
+  const enrichedHandoff: AiStudioHandoffStepView = {
+    ...handoff,
+    verificationSource: "manual_handoff",
+    verificationSourceLabel: AI_STUDIO_VERIFICATION_SOURCE_LABELS.manual_handoff,
+    ...(params.fallbackOverride?.permitId
+      ? {
+          fallbackFromAutoPermitId: params.fallbackOverride.permitId,
+          fallbackReasonCode: params.fallbackOverride.code ?? null,
+        }
+      : {}),
+  };
+
+  assertNoSensitiveLeakage(enrichedHandoff);
+  return enrichedHandoff;
 }
 
 export interface ResolveHandoffTargetParams {
@@ -504,28 +546,62 @@ export function validateAndClaimHandoffImport(
 }
 
 /**
- * Enriches a JobDetailView with AI Studio handoff details, executionOrigin badges
- * (`manual_handoff` vs `automated`), and countSource (`local_counter`).
+ * Enriches a JobDetailView with AI Studio handoff & auto-permit details, executionOrigin badges
+ * (`manual_handoff` vs `automated`), verificationSource (`playground_auto_verified` / `playground_auto_reconciled`
+ * / `manual_handoff`), completedAt timestamps, and countSource (`local_counter`).
  */
 export function enrichJobDetailWithHandoffs(
   detail: JobDetailView,
   store?: AiStudioStore | null,
 ): JobDetailView {
   const handoffs = store ? store.listHandoffsForJob(detail.projectId, detail.jobId) : [];
+  const permits = store ? store.listStepPermitsForJob(detail.projectId, detail.jobId) : [];
+
   const handoffByStep = new Map<string, AiStudioHandoffStepView>();
   for (const h of handoffs) {
     handoffByStep.set(h.stepId, h);
   }
 
+  // Latest permit per stepId (listStepPermitsForJob is ordered updated_at DESC, created_at DESC)
+  const permitByStep = new Map<string, AiStudioStepPermitView>();
+  for (const p of permits) {
+    if (!permitByStep.has(p.stepId)) {
+      permitByStep.set(p.stepId, p);
+    }
+  }
+
   const enrichedSteps = detail.steps.map((step) => {
-    const handoff = handoffByStep.get(step.stepId) ?? null;
-    if (handoff) {
+    const rawHandoff = handoffByStep.get(step.stepId) ?? null;
+    const autoPermit = permitByStep.get(step.stepId) ?? null;
+    const autoPermitOwnsExecution = Boolean(
+      autoPermit &&
+        (autoPermit.status === "completed_verified" ||
+          autoPermit.status === "submitting" ||
+          autoPermit.status === "reconciling") &&
+        rawHandoff?.status !== "imported",
+    );
+
+    if (rawHandoff && !autoPermitOwnsExecution) {
+      const handoff: AiStudioHandoffStepView = {
+        ...rawHandoff,
+        verificationSource: "manual_handoff",
+        verificationSourceLabel: AI_STUDIO_VERIFICATION_SOURCE_LABELS.manual_handoff,
+        ...(autoPermit && autoPermit.status === "fallback_handoff"
+          ? {
+              fallbackFromAutoPermitId: autoPermit.permitId,
+              fallbackReasonCode: autoPermit.fallbackReasonCode,
+            }
+          : {}),
+      };
       const enrichedAttempts = step.attempts.map((att) => ({
         ...att,
         executionOrigin: "manual_handoff" as const,
         executionOriginLabel: EXECUTION_ORIGIN_LABELS.manual_handoff,
+        verificationSource: "manual_handoff" as const,
+        verificationSourceLabel: AI_STUDIO_VERIFICATION_SOURCE_LABELS.manual_handoff,
         countSource: "local_counter" as const,
         countSourceLabel: METRIC_SOURCE_LABELS.local_counter,
+        ...(handoff.importedAt ? { completedAt: handoff.importedAt } : {}),
         ...(handoff.status === "imported"
           ? {
               settlementSource: "local_counter" as const,
@@ -538,8 +614,11 @@ export function enrichJobDetailWithHandoffs(
         attempts: enrichedAttempts,
         executionOrigin: "manual_handoff" as const,
         executionOriginLabel: EXECUTION_ORIGIN_LABELS.manual_handoff,
+        verificationSource: "manual_handoff" as const,
+        verificationSourceLabel: AI_STUDIO_VERIFICATION_SOURCE_LABELS.manual_handoff,
         countSource: "local_counter" as const,
         countSourceLabel: METRIC_SOURCE_LABELS.local_counter,
+        completedAt: handoff.importedAt ?? step.finishedAt,
         ...(handoff.status === "imported"
           ? {
               settlementSource: "local_counter" as const,
@@ -547,6 +626,47 @@ export function enrichJobDetailWithHandoffs(
             }
           : {}),
         handoff,
+        autoPermit,
+      };
+    }
+
+    if (autoPermit) {
+      const vSource =
+        autoPermit.verificationSource ??
+        (autoPermit.status === "completed_verified" ? "playground_auto_verified" : undefined);
+      const vSourceLabel = vSource ? AI_STUDIO_VERIFICATION_SOURCE_LABELS[vSource] : undefined;
+      const enrichedAttempts = step.attempts.map((att) => ({
+        ...att,
+        executionOrigin: "automated" as const,
+        executionOriginLabel: "自动网页分析",
+        ...(vSource ? { verificationSource: vSource, verificationSourceLabel: vSourceLabel } : {}),
+        countSource: "local_counter" as const,
+        countSourceLabel: METRIC_SOURCE_LABELS.local_counter,
+        ...(autoPermit.completedAt ? { completedAt: autoPermit.completedAt } : {}),
+        ...(autoPermit.status === "completed_verified"
+          ? {
+              settlementSource: "local_counter" as const,
+              settlementSourceLabel: SETTLEMENT_SOURCE_LABELS.local_counter,
+            }
+          : {}),
+      }));
+      return {
+        ...step,
+        attempts: enrichedAttempts,
+        executionOrigin: "automated" as const,
+        executionOriginLabel: "自动网页分析",
+        ...(vSource ? { verificationSource: vSource, verificationSourceLabel: vSourceLabel } : {}),
+        countSource: "local_counter" as const,
+        countSourceLabel: METRIC_SOURCE_LABELS.local_counter,
+        completedAt: autoPermit.completedAt ?? step.finishedAt,
+        ...(autoPermit.status === "completed_verified"
+          ? {
+              settlementSource: "local_counter" as const,
+              settlementSourceLabel: SETTLEMENT_SOURCE_LABELS.local_counter,
+            }
+          : {}),
+        handoff: null,
+        autoPermit,
       };
     }
 
@@ -561,18 +681,36 @@ export function enrichJobDetailWithHandoffs(
       executionOrigin: "automated" as const,
       executionOriginLabel: EXECUTION_ORIGIN_LABELS.automated,
       handoff: null,
+      autoPermit: null,
     };
   });
 
   const enrichedArtifacts = detail.artifacts.map((art) => {
     const handoff = handoffByStep.get(art.stepId);
-    if (handoff) {
+    const permit = permitByStep.get(art.stepId);
+    if (permit && permit.status === "completed_verified" && handoff?.status !== "imported") {
+      const vSource = permit.verificationSource ?? "playground_auto_verified";
+      return {
+        ...art,
+        executionOrigin: "automated" as const,
+        executionOriginLabel: "自动网页分析",
+        verificationSource: vSource,
+        verificationSourceLabel: AI_STUDIO_VERIFICATION_SOURCE_LABELS[vSource],
+        countSource: "local_counter" as const,
+        countSourceLabel: METRIC_SOURCE_LABELS.local_counter,
+        completedAt: permit.completedAt ?? art.createdAt,
+      };
+    }
+    if (handoff && handoff.status === "imported") {
       return {
         ...art,
         executionOrigin: "manual_handoff" as const,
         executionOriginLabel: EXECUTION_ORIGIN_LABELS.manual_handoff,
+        verificationSource: "manual_handoff" as const,
+        verificationSourceLabel: AI_STUDIO_VERIFICATION_SOURCE_LABELS.manual_handoff,
         countSource: "local_counter" as const,
         countSourceLabel: METRIC_SOURCE_LABELS.local_counter,
+        completedAt: handoff.importedAt ?? art.createdAt,
       };
     }
     return {
@@ -582,7 +720,9 @@ export function enrichJobDetailWithHandoffs(
     };
   });
 
-  const waitingHandoffSteps = handoffs.filter((h) => h.status === "waiting_handoff");
+  const waitingHandoffSteps = enrichedSteps
+    .map((s) => s.handoff)
+    .filter((h): h is AiStudioHandoffStepView => Boolean(h && h.status === "waiting_handoff"));
 
   return {
     ...detail,
@@ -601,16 +741,43 @@ export function enrichArtifactsWithHandoffs(
     return artifacts;
   }
   const handoffs = store ? store.listHandoffs(projectId) : [];
-  const handoffKeySet = new Set(handoffs.map((h) => `${h.jobId}::${h.stepId}`));
+  const permits = store ? store.listStepPermits(projectId, { limit: 50 }) : [];
+  const handoffMap = new Map(handoffs.map((h) => [`${h.jobId}::${h.stepId}`, h]));
+  const permitMap = new Map<string, AiStudioStepPermitView>();
+  for (const p of permits) {
+    const key = `${p.jobId}::${p.stepId}`;
+    if (!permitMap.has(key)) {
+      permitMap.set(key, p);
+    }
+  }
 
   return artifacts.map((art) => {
-    if (handoffKeySet.has(`${art.jobId}::${art.stepId}`)) {
+    const key = `${art.jobId}::${art.stepId}`;
+    const handoff = handoffMap.get(key);
+    const permit = permitMap.get(key);
+    if (permit && permit.status === "completed_verified" && handoff?.status !== "imported") {
+      const vSource = permit.verificationSource ?? "playground_auto_verified";
+      return {
+        ...art,
+        executionOrigin: "automated" as const,
+        executionOriginLabel: "自动网页分析",
+        verificationSource: vSource,
+        verificationSourceLabel: AI_STUDIO_VERIFICATION_SOURCE_LABELS[vSource],
+        countSource: "local_counter" as const,
+        countSourceLabel: METRIC_SOURCE_LABELS.local_counter,
+        completedAt: permit.completedAt ?? art.createdAt,
+      };
+    }
+    if (handoff && handoff.status === "imported") {
       return {
         ...art,
         executionOrigin: "manual_handoff" as const,
         executionOriginLabel: EXECUTION_ORIGIN_LABELS.manual_handoff,
+        verificationSource: "manual_handoff" as const,
+        verificationSourceLabel: AI_STUDIO_VERIFICATION_SOURCE_LABELS.manual_handoff,
         countSource: "local_counter" as const,
         countSourceLabel: METRIC_SOURCE_LABELS.local_counter,
+        completedAt: handoff.importedAt ?? art.createdAt,
       };
     }
     return {

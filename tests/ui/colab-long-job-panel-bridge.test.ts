@@ -701,7 +701,7 @@ describe("T10 Real Chromium SEP-1865 UI Bridge: Live Long-Job Supervision, Pause
           })
         ).structuredContent as { plan: PlanPreviewResult }
       ).plan;
-      await client.callTool({
+      const smokeSubmitRes = await client.callTool({
         name: "hub_submit",
         arguments: {
           projectId,
@@ -710,13 +710,16 @@ describe("T10 Real Chromium SEP-1865 UI Bridge: Live Long-Job Supervision, Pause
           requestKey: "t10-ui-smoke-nb",
         },
       });
+      assert.equal(smokeSubmitRes.isError, false, "Notebook smoke submit MUST succeed");
 
       await frame.locator("#tab-overview").click();
       await frame.locator("#panel-overview").waitFor({ timeout: 6_000 });
       await frame.locator("#btn-refresh:not([disabled])").waitFor({ timeout: 8_000 });
       await frame.locator("#btn-refresh").press("Enter");
 
-      const smokeBadge = frame.locator('[data-testid="colab-card-long-job-report-kind"]');
+      const smokeBadge = frame.locator(
+        '[data-testid="colab-card-long-job-report-kind"][data-report-kind="smoke_trial_passed"]',
+      );
       await smokeBadge.waitFor({ timeout: 10_000 });
       assert.equal(await smokeBadge.getAttribute("data-report-kind"), "smoke_trial_passed");
       const smokeCardText = await smokeBadge.innerText();

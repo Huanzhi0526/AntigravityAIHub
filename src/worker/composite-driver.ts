@@ -143,6 +143,35 @@ export class CompositeStepDriver implements StepExecutionDriver {
     return Boolean(this.fallback.supportsPerVideoExpansionForStep?.(step));
   }
 
+  shouldHandleAiStudioAutoStep(step: PlanStepInput): boolean {
+    if (step.platform !== "aistudio") {
+      return false;
+    }
+    const aiDriver = this.drivers.aistudio;
+    if (!aiDriver) {
+      return false;
+    }
+    if (
+      this.shouldRoute &&
+      !this.shouldRoute({
+        platform: "aistudio",
+        projectId: "",
+        step,
+      })
+    ) {
+      return false;
+    }
+    if (aiDriver.shouldHandleAiStudioAutoStep) {
+      return aiDriver.shouldHandleAiStudioAutoStep(step);
+    }
+    return (
+      step.action === "aistudio:analyze" &&
+      step.handoffMode !== "manual_handoff" &&
+      step.executionChannel !== "simulated" &&
+      (step.executionChannel === "playground_auto" || step.handoffMode === "auto_or_handoff")
+    );
+  }
+
   async quoteStep(ctx: StepQuoteContext): Promise<StepLiveQuote> {
     const target = this.pickDriver({
       platform: ctx.step.platform,
@@ -235,14 +264,25 @@ export class CompositeStepDriver implements StepExecutionDriver {
             !this.shouldRoute ||
             this.shouldRoute({ platform: "colab", projectId: ctx.projectId, step: ctx.step })),
       );
+    const isAiStudioAutoRef =
+      ctx.platform === "aistudio" &&
+      Boolean(
+        this.drivers.aistudio &&
+          (ctx.step.executionChannel === "playground_auto" ||
+            ctx.step.handoffMode === "auto_or_handoff" ||
+            ctx.remoteRef?.startsWith("pmt_") ||
+            ctx.remoteRef?.startsWith("pg_")),
+      );
     const target = isColabCliRef
       ? this.drivers.colab!
-      : this.pickDriver({
-          platform: ctx.platform,
-          projectId: ctx.projectId,
-          step: ctx.step,
-          attemptId: ctx.attemptId,
-        });
+      : isAiStudioAutoRef
+        ? this.drivers.aistudio!
+        : this.pickDriver({
+            platform: ctx.platform,
+            projectId: ctx.projectId,
+            step: ctx.step,
+            attemptId: ctx.attemptId,
+          });
 
     if (target.lookupRemoteAttempt) {
       return target.lookupRemoteAttempt(ctx);

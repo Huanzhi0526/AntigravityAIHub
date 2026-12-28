@@ -2,7 +2,7 @@
 
 Antigravity AI Hub 为 Windows 桌面版 Antigravity App 提供统一的本地 MCP 服务与 MCP Apps 会话右侧栏，用于在单一面板中核对当前项目并查看 Google Colab、Flow 与 AI Studio 的连接状态、能力级别与后续任务摘要。
 
-## 当前版本范围（0.1.0 · Wave 1–4 全量：T01–T09 / T11 / T13 / T16，共 12/18 工单）
+## 当前版本范围（0.1.0 · Wave 1–5A 全量：T01–T14 / T16，共 15/18 工单）
 
 - 提供 **10 个共享公开接口**（`hub_open`、`hub_status`、`hub_handoff`、`hub_policy`、`hub_plan`、`hub_submit`、`hub_control`、`hub_jobs`、`hub_artifacts`、`hub_diagnostics`）与 **5 个仅面板可见接口**（`hub_app_poll`、`hub_app_select_project`、`hub_app_set_tab`、`hub_app_aistudio_draft`、`hub_app_confirm_policy`）。
 - 支持从对话由 Agent 调用或从侧栏「＋」空参数手动启动；重复打开复用同一会话状态。
@@ -19,7 +19,11 @@ Antigravity AI Hub 为 Windows 桌面版 Antigravity App 提供统一的本地 M
   - **Colab 受控短任务与释放核验（T09 / #10）**：默认保留只读，须本人确认 `windowsExecutionVerified` 门禁与允许硬件/已核准脚本 SHA-256/回收余量检查；严格执行 `new → upload → exec → download → stop → sessions` 五步闭环，创建超时查 `sessions` 防重开、下载失败仅补下载不重跑 `exec`、全路径强制释放且绝不触碰非自建实例；未证实释放持续告警 `RELEASE_PENDING`。
   - **Flow 按张生图与部分成果恢复（T11 / #12）**：白名单模型/比例/像素/参考图实路径校验，强制锁定 `--provider flow`、`--count 1` 与 Hub 计算单次积分硬上限（`--max-credits` / `GFLOW_CLI_MAX_CREDITS`），0 积分同步扣减 `image_count`，落盘四项真实二进制图像核验（可解码、像素、SHA-256、跨张重复），损坏仅单张补下载且硬禁整批重跑。
   - **AI Studio 人工网页接手与结果导入（T13 / #14）**：自动网页提交未开放或计费未知时自动停在 `waiting_handoff` 保留草稿与附件预检（外发上传 0、自动提交 0、付费 API 回退 0）；导入普通 Playground JSON 强制四重校验（任务归属、结构、必填与精确条数、纯数据防越权注入），重复导入幂等保护仅触发一次下游步骤，并显式标注 `manual_handoff` 与 `local_counter`。
-  - **脱敏排错诊断导出与安全历史清理（T16 / #17）**：`hub_diagnostics` 支持项目隔离的结构化脱敏排错导出（0 凭据、0 Cookie、0 `challengeToken`、0 提示词原文、0 绝对路径、0 跨项目数据）及两步式安全历史清理（`preview_cleanup` → `execute_cleanup`），严格保护磁盘用户素材（零删除并保留归档索引）、活动与待接手任务、未结算预留、当期已用预算账目、未释放远端资源（含 Colab `RELEASE_PENDING` 实例）及防重 `requestKey` 墓碑。
+  - **脱敏排错诊断导出与安全历史清理（T16 / #17）**：`hub_diagnostics` 支持项目隔离的结构化脱敏排错导出（0 凭据、0 Cookie、0 `challengeToken`、0 提示词原文、0 绝对路径、0 跨项目数据）及两步式安全历史清理（`preview_cleanup` → `execute_cleanup`），严格保护磁盘用户素材（零删除并保留归档索引）、活动与待接手任务、活跃一次性许可草稿、未结算预留、当期已用预算账目、未释放远端资源（含 Colab 短/长任务 `RELEASE_PENDING` 实例）及防重 `requestKey` 墓碑。
+- **三平台高级执行与监管模块（Wave 5A：T10 / T12 / T14）**：
+  - **Colab 长任务监管与检查点保存（T10 / #11）**：支持 `.py`/`.ipynb` 已核准模板门禁、全周期预算（启动+运行+下载+回收余量）、实时进度/增量日志/检查点/停止时限监控、阈值前主动保存检查点与释放、暂停继续监管已有长任务、断网/休眠时钟跳变/磁盘满/重启四类故障受限窗口回收，以及三态交付报告（`训练试跑通过` / `完整训练完成` / `中断检查点恢复`）。
+  - **Flow 按报价生成与归档视频（T12 / #13）**：按视频模型、时长、分辨率、宽高比四维独立核价（硬禁复用图片报价尤其是 0 积分图片观测），受 `video_count` 与授权 `flow_credits` 双重约束，取消/断线绝不盲目假定已退款（必须先查远端任务），落盘执行 MP4/WebM 容器结构与 SHA-256 校验，并支持通过 `AI_HUB_FLOW_VIDEO_DISABLED=true` 单独禁用视频而不影响图片生成。
+  - **AI Studio 可核实 Playground 一次性许可自动分析（T14 / #15）**：默认 `bridge: null` 诚实保持 `handoff_required`（自动运行安全关闭，绝不谎称真实在线已启用）；接入经核实桥接后通过 `hub_handoff` 一次性四要素许可协议执行上传前与提交前双阶段复查，遇到付费/换号/挑战/DOM 漂移/防重锁缺失时零提交无损降级回 T13 `waiting_handoff`，提交后失联转 `reconciling` 防重复点击，回读沿用同源四重校验并标注 `automated` vs `manual_handoff`。
 
 ## 运行前提
 

@@ -3,6 +3,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
+  AI_STUDIO_PERMIT_STATUS_LABELS,
+  AI_STUDIO_VERIFICATION_SOURCE_LABELS,
   EXECUTION_ORIGIN_LABELS,
   HUB_ERROR_CODES,
   HubError,
@@ -11,13 +13,19 @@ import {
   validateProjectId,
   type AiStudioAttachmentManifestItem,
   type AiStudioBillingState,
+  type AiStudioBoundAttachmentSpec,
   type AiStudioDraftDetail,
   type AiStudioDraftSummary,
   type AiStudioDraftViewState,
   type AiStudioHandoffStepStatus,
   type AiStudioHandoffStepView,
   type AiStudioLocalModelCounter,
+  type AiStudioStepPermitStatus,
+  type AiStudioStepPermitView,
   type AiStudioValidatedAnalysisResult,
+  type AiStudioVerificationSource,
+  type ExecutionOrigin,
+  type HubErrorCode,
 } from "../../shared/index.js";
 import type { EvaluatedAiStudioObservation } from "./risk-evaluator.js";
 import {
@@ -107,6 +115,94 @@ export interface StoredHandoffStepRow {
   local_counter_value_after_import: number | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface IssueStepPermitInput {
+  projectId: string;
+  jobId: string;
+  stepId: string;
+  attemptId: string;
+  draftId: string;
+  policyVersion: number;
+  expectedAccountAlias: string;
+  expectedAccountFingerprint: string;
+  targetModel: string;
+  boundAttachments: AiStudioBoundAttachmentSpec[];
+  attachmentsDigestSha256: string;
+  maxSubmissions?: number;
+  ttlMs?: number;
+  nowIso?: string;
+}
+
+export interface IssuedStepPermitRecord {
+  permit: AiStudioStepPermitView;
+  permitNonce: string;
+  antiDuplicateLockKey: string;
+}
+
+export interface StoredStepPermitRow {
+  permit_id: string;
+  permit_nonce: string;
+  project_id: string;
+  job_id: string;
+  step_id: string;
+  attempt_id: string;
+  draft_id: string;
+  policy_version: number;
+  expected_account_alias: string;
+  expected_account_fingerprint: string;
+  target_model: string;
+  attachments_json: string;
+  attachments_digest_sha256: string;
+  max_submissions: number;
+  consumed_submissions: number;
+  anti_duplicate_lock_key: string;
+  status: AiStudioStepPermitStatus;
+  pre_upload_checked_at: string | null;
+  pre_submit_checked_at: string | null;
+  submitted_at: string | null;
+  completed_at: string | null;
+  remote_session_ref: string | null;
+  fallback_handoff_ref: string | null;
+  fallback_reason_code: HubErrorCode | null;
+  fallback_reason: string | null;
+  verification_source: AiStudioVerificationSource | null;
+  execution_origin: ExecutionOrigin;
+  result_artifact_id: string | null;
+  result_sha256: string | null;
+  result_summary: string | null;
+  local_counter_date_key: string | null;
+  local_counter_value_after: number | null;
+  expires_at: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface StepPermitAuditEventView {
+  eventId: string;
+  permitId: string;
+  projectId: string;
+  jobId: string;
+  stepId: string;
+  stage: string;
+  outcome: string;
+  code: HubErrorCode | null;
+  note: string;
+  createdAt: string;
+}
+
+export function validatePermitId(rawId: string): string {
+  const trimmed = rawId.trim();
+  if (!/^pmt_[a-f0-9]{12}$/.test(trimmed)) {
+    throw new HubError({
+      code: HUB_ERROR_CODES.PERMIT_INVALID,
+      message: "无效的一次性步骤许可编号（permitId）格式。",
+      retryable: false,
+      possibleCharge: false,
+      nextAction: "请传入由 Hub 服务端签发的有效 permitId（格式：pmt_...）。",
+    });
+  }
+  return trimmed;
 }
 
 export function validateHandoffRef(rawRef: string): string {
@@ -277,6 +373,69 @@ export class AiStudioStore {
 
       CREATE INDEX IF NOT EXISTS idx_aistudio_handoff_events_ref
         ON aistudio_handoff_import_events (project_id, handoff_ref, created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS aistudio_step_permits (
+        permit_id TEXT PRIMARY KEY,
+        permit_nonce TEXT NOT NULL UNIQUE,
+        project_id TEXT NOT NULL,
+        job_id TEXT NOT NULL,
+        step_id TEXT NOT NULL,
+        attempt_id TEXT NOT NULL,
+        draft_id TEXT NOT NULL,
+        policy_version INTEGER NOT NULL,
+        expected_account_alias TEXT NOT NULL,
+        expected_account_fingerprint TEXT NOT NULL,
+        target_model TEXT NOT NULL,
+        attachments_json TEXT NOT NULL DEFAULT '[]',
+        attachments_digest_sha256 TEXT NOT NULL,
+        max_submissions INTEGER NOT NULL DEFAULT 1,
+        consumed_submissions INTEGER NOT NULL DEFAULT 0,
+        anti_duplicate_lock_key TEXT NOT NULL UNIQUE,
+        status TEXT NOT NULL DEFAULT 'issued',
+        pre_upload_checked_at TEXT NULL,
+        pre_submit_checked_at TEXT NULL,
+        submitted_at TEXT NULL,
+        completed_at TEXT NULL,
+        remote_session_ref TEXT NULL,
+        fallback_handoff_ref TEXT NULL,
+        fallback_reason_code TEXT NULL,
+        fallback_reason TEXT NULL,
+        verification_source TEXT NULL,
+        execution_origin TEXT NOT NULL DEFAULT 'automated',
+        result_artifact_id TEXT NULL,
+        result_sha256 TEXT NULL,
+        result_summary TEXT NULL,
+        local_counter_date_key TEXT NULL,
+        local_counter_value_after INTEGER NULL,
+        expires_at TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_aistudio_permits_project_status
+        ON aistudio_step_permits (project_id, status, updated_at DESC);
+
+      CREATE INDEX IF NOT EXISTS idx_aistudio_permits_job_step
+        ON aistudio_step_permits (project_id, job_id, step_id, created_at DESC);
+
+      CREATE INDEX IF NOT EXISTS idx_aistudio_permits_attempt
+        ON aistudio_step_permits (attempt_id);
+
+      CREATE TABLE IF NOT EXISTS aistudio_step_permit_events (
+        event_id TEXT PRIMARY KEY,
+        permit_id TEXT NOT NULL,
+        project_id TEXT NOT NULL,
+        job_id TEXT NOT NULL,
+        step_id TEXT NOT NULL,
+        stage TEXT NOT NULL,
+        outcome TEXT NOT NULL,
+        code TEXT NULL,
+        note TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_aistudio_permit_events_permit
+        ON aistudio_step_permit_events (project_id, permit_id, created_at DESC);
     `);
   }
 
@@ -1157,7 +1316,8 @@ export class AiStudioStore {
   }
 
   /**
-   * Lists closed AI Studio drafts for a single project (strictly excludes active, open, or waiting_handoff drafts).
+   * Lists closed AI Studio drafts for a single project (strictly excludes active, open, waiting_handoff,
+   * or active/reconciling auto-permit drafts).
    */
   listClosedDraftIds(rawProjectId: string): string[] {
     const projectId = validateProjectId(rawProjectId);
@@ -1169,7 +1329,16 @@ export class AiStudioStore {
          WHERE project_id = ? AND status = 'waiting_handoff'`,
       )
       .all(projectId) as Array<{ draft_id: string }>;
-    const waitingDraftIds = new Set(waitingRows.map((r) => r.draft_id));
+    const activePermitRows = this.db
+      .prepare(
+        `SELECT draft_id FROM aistudio_step_permits
+         WHERE project_id = ? AND status IN ('issued', 'pre_upload_verified', 'pre_submit_verified', 'submitting', 'reconciling')`,
+      )
+      .all(projectId) as Array<{ draft_id: string }>;
+    const protectedDraftIds = new Set<string>([
+      ...waitingRows.map((r) => r.draft_id),
+      ...activePermitRows.map((r) => r.draft_id),
+    ]);
     const rows = this.db
       .prepare(
         `SELECT draft_id FROM aistudio_drafts
@@ -1180,12 +1349,13 @@ export class AiStudioStore {
 
     return rows
       .map((r) => r.draft_id)
-      .filter((id) => id !== activeDraftId && !waitingDraftIds.has(id));
+      .filter((id) => id !== activeDraftId && !protectedDraftIds.has(id));
   }
 
   /**
    * Safely deletes only explicitly previewed closed drafts for a single project.
-   * NEVER deletes open/active drafts, drafts tied to waiting_handoff steps, local model usage counters, or other projects' data.
+   * NEVER deletes open/active drafts, drafts tied to waiting_handoff or active/reconciling permits,
+   * local model usage counters, or other projects' data.
    */
   deleteClosedDrafts(rawProjectId: string, draftIds: readonly string[]): number {
     const projectId = validateProjectId(rawProjectId);
@@ -1203,14 +1373,23 @@ export class AiStudioStore {
            WHERE project_id = ? AND status = 'waiting_handoff'`,
         )
         .all(projectId) as Array<{ draft_id: string }>;
-      const waitingDraftIds = new Set(waitingRows.map((r) => r.draft_id));
+      const activePermitRows = this.db
+        .prepare(
+          `SELECT draft_id FROM aistudio_step_permits
+           WHERE project_id = ? AND status IN ('issued', 'pre_upload_verified', 'pre_submit_verified', 'submitting', 'reconciling')`,
+        )
+        .all(projectId) as Array<{ draft_id: string }>;
+      const protectedDraftIds = new Set<string>([
+        ...waitingRows.map((r) => r.draft_id),
+        ...activePermitRows.map((r) => r.draft_id),
+      ]);
       const deleteStmt = this.db.prepare(
         `DELETE FROM aistudio_drafts
          WHERE project_id = ? AND draft_id = ? AND view_state = 'closed'`,
       );
       let deletedCount = 0;
       for (const id of validIds) {
-        if (id === activeDraftId || waitingDraftIds.has(id)) {
+        if (id === activeDraftId || protectedDraftIds.has(id)) {
           continue;
         }
         const info = deleteStmt.run(projectId, id);
@@ -1460,6 +1639,960 @@ export class AiStudioStore {
 
       this.db.exec("COMMIT;");
       return rows.length;
+    } catch (error) {
+      this.db.exec("ROLLBACK;");
+      throw error;
+    }
+  }
+
+  private mapStepPermitRow(row: StoredStepPermitRow): AiStudioStepPermitView {
+    const boundAttachments = (() => {
+      try {
+        const parsed = JSON.parse(row.attachments_json);
+        return Array.isArray(parsed) ? (parsed as AiStudioBoundAttachmentSpec[]) : [];
+      } catch {
+        return [];
+      }
+    })();
+
+    return {
+      permitId: row.permit_id,
+      projectId: row.project_id,
+      jobId: row.job_id,
+      stepId: row.step_id,
+      attemptId: row.attempt_id,
+      draftId: row.draft_id,
+      policyVersion: Number(row.policy_version),
+      expectedAccountAlias: row.expected_account_alias,
+      expectedAccountFingerprint: row.expected_account_fingerprint,
+      targetModel: row.target_model,
+      boundAttachments,
+      attachmentsDigestSha256: row.attachments_digest_sha256,
+      maxSubmissions: Number(row.max_submissions),
+      consumedSubmissions: Number(row.consumed_submissions),
+      status: row.status,
+      statusLabel: AI_STUDIO_PERMIT_STATUS_LABELS[row.status] ?? row.status,
+      preUploadCheckedAt: row.pre_upload_checked_at,
+      preSubmitCheckedAt: row.pre_submit_checked_at,
+      submittedAt: row.submitted_at,
+      completedAt: row.completed_at,
+      remoteSessionRef: row.remote_session_ref,
+      fallbackHandoffRef: row.fallback_handoff_ref,
+      fallbackReasonCode: row.fallback_reason_code,
+      fallbackReason: row.fallback_reason,
+      verificationSource: row.verification_source,
+      verificationSourceLabel: row.verification_source
+        ? AI_STUDIO_VERIFICATION_SOURCE_LABELS[row.verification_source]
+        : null,
+      executionOrigin: row.execution_origin,
+      executionOriginLabel:
+        row.execution_origin === "automated"
+          ? "自动网页分析"
+          : EXECUTION_ORIGIN_LABELS.manual_handoff,
+      resultArtifactId: row.result_artifact_id,
+      resultSha256: row.result_sha256,
+      resultSummary: row.result_summary,
+      localCounterDateKey: row.local_counter_date_key,
+      localCounterValueAfter:
+        row.local_counter_value_after !== null ? Number(row.local_counter_value_after) : null,
+      expiresAt: row.expires_at,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  private appendPermitEventInTx(params: {
+    permitId: string;
+    projectId: string;
+    jobId: string;
+    stepId: string;
+    stage: string;
+    outcome: string;
+    code?: HubErrorCode | null;
+    note: string;
+    nowIso: string;
+  }): void {
+    this.db
+      .prepare(
+        `INSERT INTO aistudio_step_permit_events (
+          event_id, permit_id, project_id, job_id, step_id, stage, outcome, code, note, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        `pev_${crypto.randomBytes(6).toString("hex")}`,
+        params.permitId,
+        params.projectId,
+        params.jobId,
+        params.stepId,
+        sanitizeDisplayText(params.stage, 48),
+        sanitizeDisplayText(params.outcome, 48),
+        params.code ?? null,
+        sanitizeDisplayText(params.note, 280),
+        params.nowIso,
+      );
+  }
+
+  issueStepPermitAtomic(input: IssueStepPermitInput): IssuedStepPermitRecord {
+    const projectId = validateProjectId(input.projectId);
+    const nowIso = input.nowIso ?? new Date().toISOString();
+    const nowMs = Date.parse(nowIso) || Date.now();
+    const ttlMs = Math.max(30_000, Math.min(30 * 60_000, Math.floor(input.ttlMs ?? 10 * 60_000)));
+    const expiresAt = new Date(nowMs + ttlMs).toISOString();
+    const maxSubmissions = Math.max(1, Math.min(1, Math.floor(input.maxSubmissions ?? 1)));
+
+    const safeAlias = sanitizeAccountAlias(input.expectedAccountAlias);
+    const safeModel = sanitizeModelName(input.targetModel) ?? "gemini-2.5-pro";
+    const safeAttachments = deepSanitizeForOutput(input.boundAttachments);
+    assertNoSensitiveLeakage({
+      expectedAccountAlias: safeAlias,
+      targetModel: safeModel,
+      boundAttachments: safeAttachments,
+    });
+
+    const permitId = `pmt_${crypto.randomBytes(6).toString("hex")}`;
+    const permitNonce = `nonce_${crypto.randomBytes(12).toString("hex")}`;
+    const antiDuplicateLockKey = `lock:${projectId}:${input.jobId}:${input.stepId}:${input.attemptId}:${permitNonce}`;
+
+    this.db.exec("BEGIN IMMEDIATE;");
+    try {
+      // Prevent issuing a second active permit if an attempt already entered submitting/reconciling/completed_verified!
+      const blockedExisting = this.db
+        .prepare(
+          `SELECT permit_id, status FROM aistudio_step_permits
+           WHERE project_id = ? AND job_id = ? AND step_id = ?
+             AND status IN ('submitting', 'reconciling', 'completed_verified')
+           LIMIT 1`,
+        )
+        .get(projectId, input.jobId, input.stepId) as
+        | { permit_id: string; status: AiStudioStepPermitStatus }
+        | undefined;
+
+      if (blockedExisting) {
+        throw new HubError({
+          code:
+            blockedExisting.status === "completed_verified"
+              ? HUB_ERROR_CODES.POLICY_CONFLICT
+              : HUB_ERROR_CODES.SUBMISSION_UNKNOWN,
+          message:
+            blockedExisting.status === "completed_verified"
+              ? `步骤 ${input.stepId} 已通过许可 ${blockedExisting.permit_id} 自动完成，严禁重复签发提交许可。`
+              : `步骤 ${input.stepId} 已有许可 ${blockedExisting.permit_id} 处于「${
+                  AI_STUDIO_PERMIT_STATUS_LABELS[blockedExisting.status]
+                }」状态，严禁再次签发许可或盲目重复提交！`,
+          retryable: false,
+          possibleCharge: blockedExisting.status !== "completed_verified",
+          nextAction:
+            blockedExisting.status === "completed_verified"
+              ? "请直接读取已归档的分析产物。"
+              : "请先在原 Playground 页面核对生成历史或通过 reconcile_auto_result 核清原结果。",
+        });
+      }
+
+      // Supersede any stale unsubmitted permits for the same step before issuing fresh one-time permit
+      this.db
+        .prepare(
+          `UPDATE aistudio_step_permits
+           SET status = 'revoked', updated_at = ?
+           WHERE project_id = ? AND job_id = ? AND step_id = ?
+             AND status IN ('issued', 'pre_upload_verified', 'pre_submit_verified')`,
+        )
+        .run(nowIso, projectId, input.jobId, input.stepId);
+
+      this.db
+        .prepare(
+          `INSERT INTO aistudio_step_permits (
+            permit_id, permit_nonce, project_id, job_id, step_id, attempt_id, draft_id,
+            policy_version, expected_account_alias, expected_account_fingerprint,
+            target_model, attachments_json, attachments_digest_sha256,
+            max_submissions, consumed_submissions, anti_duplicate_lock_key,
+            status, execution_origin, expires_at, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'issued', 'automated', ?, ?, ?)`,
+        )
+        .run(
+          permitId,
+          permitNonce,
+          projectId,
+          input.jobId,
+          input.stepId,
+          input.attemptId,
+          input.draftId,
+          Math.max(0, Math.floor(input.policyVersion)),
+          safeAlias,
+          input.expectedAccountFingerprint,
+          safeModel,
+          JSON.stringify(safeAttachments),
+          input.attachmentsDigestSha256,
+          maxSubmissions,
+          antiDuplicateLockKey,
+          expiresAt,
+          nowIso,
+          nowIso,
+        );
+
+      this.appendPermitEventInTx({
+        permitId,
+        projectId,
+        jobId: input.jobId,
+        stepId: input.stepId,
+        stage: "issue",
+        outcome: "issued",
+        note: `已签发一次性步骤许可 ${permitId}（绑定账号 ${safeAlias} · 模型 ${safeModel} · 附件 ${safeAttachments.length} 项 · 次数配额 ${maxSubmissions} · 策略 v${input.policyVersion}）。`,
+        nowIso,
+      });
+
+      const created = this.db
+        .prepare("SELECT * FROM aistudio_step_permits WHERE permit_id = ?")
+        .get(permitId) as unknown as StoredStepPermitRow;
+      this.db.exec("COMMIT;");
+
+      return {
+        permit: this.mapStepPermitRow(created),
+        permitNonce,
+        antiDuplicateLockKey,
+      };
+    } catch (error) {
+      this.db.exec("ROLLBACK;");
+      throw error;
+    }
+  }
+
+  checkStepPermitOwnership(rawPermitId: string): {
+    exists: boolean;
+    projectId: string | null;
+    jobId: string | null;
+    stepId: string | null;
+  } {
+    const permitId = validatePermitId(rawPermitId);
+    const row = this.db
+      .prepare("SELECT project_id, job_id, step_id FROM aistudio_step_permits WHERE permit_id = ?")
+      .get(permitId) as { project_id: string; job_id: string; step_id: string } | undefined;
+    if (!row) {
+      return { exists: false, projectId: null, jobId: null, stepId: null };
+    }
+    return {
+      exists: true,
+      projectId: row.project_id,
+      jobId: row.job_id,
+      stepId: row.step_id,
+    };
+  }
+
+  getStoredStepPermitRaw(rawProjectId: string, rawPermitId: string): StoredStepPermitRow | null {
+    const projectId = validateProjectId(rawProjectId);
+    const permitId = validatePermitId(rawPermitId);
+    const row = this.db
+      .prepare("SELECT * FROM aistudio_step_permits WHERE project_id = ? AND permit_id = ?")
+      .get(projectId, permitId) as StoredStepPermitRow | undefined;
+    return row ?? null;
+  }
+
+  getStepPermitById(rawProjectId: string, rawPermitId: string): AiStudioStepPermitView | null {
+    const row = this.getStoredStepPermitRaw(rawProjectId, rawPermitId);
+    return row ? this.mapStepPermitRow(row) : null;
+  }
+
+  getLatestStepPermitForJobStep(
+    rawProjectId: string,
+    jobId: string,
+    stepId: string,
+  ): AiStudioStepPermitView | null {
+    const projectId = validateProjectId(rawProjectId);
+    const row = this.db
+      .prepare(
+        `SELECT * FROM aistudio_step_permits
+         WHERE project_id = ? AND job_id = ? AND step_id = ?
+         ORDER BY created_at DESC, permit_id DESC
+         LIMIT 1`,
+      )
+      .get(projectId, jobId.trim(), stepId.trim()) as StoredStepPermitRow | undefined;
+    return row ? this.mapStepPermitRow(row) : null;
+  }
+
+  getStepPermitByAttempt(attemptId: string): AiStudioStepPermitView | null {
+    const row = this.db
+      .prepare(
+        `SELECT * FROM aistudio_step_permits
+         WHERE attempt_id = ?
+         ORDER BY created_at DESC
+         LIMIT 1`,
+      )
+      .get(attemptId.trim()) as StoredStepPermitRow | undefined;
+    return row ? this.mapStepPermitRow(row) : null;
+  }
+
+  listStepPermits(
+    rawProjectId: string,
+    filter?: { status?: AiStudioStepPermitStatus; jobId?: string; limit?: number },
+  ): AiStudioStepPermitView[] {
+    const projectId = validateProjectId(rawProjectId);
+    const clauses = ["project_id = ?"];
+    const params: Array<string | number> = [projectId];
+    if (filter?.status) {
+      clauses.push("status = ?");
+      params.push(filter.status);
+    }
+    if (filter?.jobId) {
+      clauses.push("job_id = ?");
+      params.push(filter.jobId.trim());
+    }
+    const limit = Math.max(1, Math.min(50, Math.floor(filter?.limit ?? 20)));
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM aistudio_step_permits
+         WHERE ${clauses.join(" AND ")}
+         ORDER BY updated_at DESC, created_at DESC
+         LIMIT ?`,
+      )
+      .all(...params, limit) as unknown as StoredStepPermitRow[];
+    return rows.map((row) => this.mapStepPermitRow(row));
+  }
+
+  listStepPermitsForJob(rawProjectId: string, jobId: string): AiStudioStepPermitView[] {
+    return this.listStepPermits(rawProjectId, { jobId, limit: 50 });
+  }
+
+  listPermitEvents(rawProjectId: string, rawPermitId: string): StepPermitAuditEventView[] {
+    const projectId = validateProjectId(rawProjectId);
+    const permitId = validatePermitId(rawPermitId);
+    const rows = this.db
+      .prepare(
+        `SELECT event_id, permit_id, project_id, job_id, step_id, stage, outcome, code, note, created_at
+         FROM aistudio_step_permit_events
+         WHERE project_id = ? AND permit_id = ?
+         ORDER BY created_at ASC, event_id ASC`,
+      )
+      .all(projectId, permitId) as Array<{
+      event_id: string;
+      permit_id: string;
+      project_id: string;
+      job_id: string;
+      step_id: string;
+      stage: string;
+      outcome: string;
+      code: HubErrorCode | null;
+      note: string;
+      created_at: string;
+    }>;
+
+    return rows.map((r) => ({
+      eventId: r.event_id,
+      permitId: r.permit_id,
+      projectId: r.project_id,
+      jobId: r.job_id,
+      stepId: r.step_id,
+      stage: r.stage,
+      outcome: r.outcome,
+      code: r.code,
+      note: r.note,
+      createdAt: r.created_at,
+    }));
+  }
+
+  markPermitGateVerifiedAtomic(params: {
+    projectId: string;
+    permitId: string;
+    permitNonce: string;
+    stage: "pre_upload" | "pre_submit";
+    note: string;
+    nowIso?: string;
+  }): AiStudioStepPermitView {
+    const projectId = validateProjectId(params.projectId);
+    const permitId = validatePermitId(params.permitId);
+    const nowIso = params.nowIso ?? new Date().toISOString();
+
+    this.db.exec("BEGIN IMMEDIATE;");
+    try {
+      const row = this.db
+        .prepare("SELECT * FROM aistudio_step_permits WHERE project_id = ? AND permit_id = ?")
+        .get(projectId, permitId) as StoredStepPermitRow | undefined;
+
+      if (!row) {
+        throw new HubError({
+          code: HUB_ERROR_CODES.PERMIT_INVALID,
+          message: `当前项目中未找到一次性步骤许可 ${permitId}。`,
+          retryable: false,
+          possibleCharge: false,
+          nextAction: "请确认许可属于当前项目。",
+        });
+      }
+
+      if (row.permit_nonce !== params.permitNonce) {
+        throw new HubError({
+          code: HUB_ERROR_CODES.PERMIT_INVALID,
+          message: `一次性步骤许可 ${permitId} 的防重令牌（permitNonce）校验不匹配，已拒绝推进。`,
+          retryable: false,
+          possibleCharge: false,
+          nextAction: "请中止自动操作并降级为人工网页接手。",
+        });
+      }
+
+      if (Date.parse(nowIso) > Date.parse(row.expires_at)) {
+        this.db
+          .prepare(
+            "UPDATE aistudio_step_permits SET status = 'expired', updated_at = ? WHERE permit_id = ?",
+          )
+          .run(nowIso, permitId);
+        this.db.exec("COMMIT;");
+        throw new HubError({
+          code: HUB_ERROR_CODES.PERMIT_INVALID,
+          message: `一次性步骤许可 ${permitId} 已过期，无法继续自动提交。`,
+          retryable: false,
+          possibleCharge: false,
+          nextAction: "请降级为人工网页接手或重新签发新的步骤许可。",
+        });
+      }
+
+      const expectedStatus: AiStudioStepPermitStatus =
+        params.stage === "pre_upload" ? "issued" : "pre_upload_verified";
+      const nextStatus: AiStudioStepPermitStatus =
+        params.stage === "pre_upload" ? "pre_upload_verified" : "pre_submit_verified";
+
+      if (row.status !== expectedStatus) {
+        throw new HubError({
+          code: HUB_ERROR_CODES.PERMIT_INVALID,
+          message: `许可 ${permitId} 当前状态为「${AI_STUDIO_PERMIT_STATUS_LABELS[row.status]}」，不符合 ${params.stage} 复查前置要求（需为 ${AI_STUDIO_PERMIT_STATUS_LABELS[expectedStatus]}）。`,
+          retryable: false,
+          possibleCharge: row.status === "submitting" || row.status === "reconciling",
+          nextAction:
+            row.status === "submitting" || row.status === "reconciling"
+              ? "请勿重复提交，先在原页面核对历史结果。"
+              : "请降级为人工网页接手。",
+        });
+      }
+
+      if (params.stage === "pre_upload") {
+        this.db
+          .prepare(
+            `UPDATE aistudio_step_permits
+             SET status = ?, pre_upload_checked_at = ?, updated_at = ?
+             WHERE project_id = ? AND permit_id = ? AND status = 'issued'`,
+          )
+          .run(nextStatus, nowIso, nowIso, projectId, permitId);
+      } else {
+        this.db
+          .prepare(
+            `UPDATE aistudio_step_permits
+             SET status = ?, pre_submit_checked_at = ?, updated_at = ?
+             WHERE project_id = ? AND permit_id = ? AND status = 'pre_upload_verified'`,
+          )
+          .run(nextStatus, nowIso, nowIso, projectId, permitId);
+      }
+
+      this.appendPermitEventInTx({
+        permitId,
+        projectId,
+        jobId: row.job_id,
+        stepId: row.step_id,
+        stage: `${params.stage}_check`,
+        outcome: "passed",
+        note: params.note,
+        nowIso,
+      });
+
+      const updated = this.db
+        .prepare("SELECT * FROM aistudio_step_permits WHERE permit_id = ?")
+        .get(permitId) as unknown as StoredStepPermitRow;
+      this.db.exec("COMMIT;");
+      return this.mapStepPermitRow(updated);
+    } catch (error) {
+      this.db.exec("ROLLBACK;");
+      throw error;
+    }
+  }
+
+  /**
+   * IRREVERSIBLE PRE-CLICK ATOMIC CAS LOCK:
+   * Transitions `pre_submit_verified` -> `submitting` and atomically consumes the single-use permit quota (0 -> 1).
+   * Guarantees zero duplicate submit clicks even under concurrent replay or double click!
+   */
+  lockPermitForSubmissionAtomic(params: {
+    projectId: string;
+    permitId: string;
+    permitNonce: string;
+    antiDuplicateLockKey?: string;
+    remoteSessionRef?: string | null;
+    nowIso?: string;
+  }): AiStudioStepPermitView {
+    const projectId = validateProjectId(params.projectId);
+    const permitId = validatePermitId(params.permitId);
+    const nowIso = params.nowIso ?? new Date().toISOString();
+
+    this.db.exec("BEGIN IMMEDIATE;");
+    try {
+      const row = this.db
+        .prepare("SELECT * FROM aistudio_step_permits WHERE project_id = ? AND permit_id = ?")
+        .get(projectId, permitId) as StoredStepPermitRow | undefined;
+
+      if (!row) {
+        throw new HubError({
+          code: HUB_ERROR_CODES.PERMIT_INVALID,
+          message: `未找到一次性步骤许可 ${permitId}，严禁点击提交。`,
+          retryable: false,
+          possibleCharge: false,
+          nextAction: "请中止自动提交并保留本地草稿。",
+        });
+      }
+
+      if (row.permit_nonce !== params.permitNonce) {
+        throw new HubError({
+          code: HUB_ERROR_CODES.PERMIT_INVALID,
+          message: `一次性步骤许可 ${permitId} 的令牌不匹配，已阻断点击提交（防伪造/防重放）。`,
+          retryable: false,
+          possibleCharge: false,
+          nextAction: "已自动保护并拦截提交，请转人工核对。",
+        });
+      }
+
+      if (
+        params.antiDuplicateLockKey &&
+        params.antiDuplicateLockKey !== row.anti_duplicate_lock_key
+      ) {
+        throw new HubError({
+          code: HUB_ERROR_CODES.PERMIT_INVALID,
+          message: `一次性步骤许可 ${permitId} 的防重复提交锁键不匹配，已阻断提交。`,
+          retryable: false,
+          possibleCharge: false,
+          nextAction: "请转人工交接或重新核验页面。",
+        });
+      }
+
+      if (Number(row.consumed_submissions) >= Number(row.max_submissions)) {
+        throw new HubError({
+          code: HUB_ERROR_CODES.SUBMISSION_UNKNOWN,
+          message: `一次性步骤许可 ${permitId} 已消费（consumed=${row.consumed_submissions}/${row.max_submissions}），防重复锁已硬性拦截二次提交！`,
+          retryable: false,
+          possibleCharge: true,
+          nextAction: "请勿再次点击提交，立即在原 Playground 页面核对生成历史或回读原结果。",
+        });
+      }
+
+      if (Date.parse(nowIso) > Date.parse(row.expires_at)) {
+        this.db
+          .prepare("UPDATE aistudio_step_permits SET status = 'expired', updated_at = ? WHERE permit_id = ?")
+          .run(nowIso, permitId);
+        this.db.exec("COMMIT;");
+        throw new HubError({
+          code: HUB_ERROR_CODES.PERMIT_INVALID,
+          message: `一次性步骤许可 ${permitId} 在提交前已过期，已阻止点击提交。`,
+          retryable: false,
+          possibleCharge: false,
+          nextAction: "请转为人工网页接手或重新复查后签发新许可。",
+        });
+      }
+
+      if (row.status !== "pre_submit_verified") {
+        throw new HubError({
+          code: HUB_ERROR_CODES.PERMIT_INVALID,
+          message: `许可 ${permitId} 尚未通过提交前双阶段复查（当前状态：${AI_STUDIO_PERMIT_STATUS_LABELS[row.status]}），严禁跳过复查直接提交！`,
+          retryable: false,
+          possibleCharge: false,
+          nextAction: "必须先完成上传前（pre_upload）和提交前（pre_submit）双阶段复查。",
+        });
+      }
+
+      const info = this.db
+        .prepare(
+          `UPDATE aistudio_step_permits
+           SET status = 'submitting',
+               consumed_submissions = consumed_submissions + 1,
+               submitted_at = ?,
+               remote_session_ref = COALESCE(?, remote_session_ref),
+               updated_at = ?
+           WHERE project_id = ? AND permit_id = ?
+             AND status = 'pre_submit_verified'
+             AND consumed_submissions < max_submissions`,
+        )
+        .run(
+          nowIso,
+          params.remoteSessionRef ? sanitizeDisplayText(params.remoteSessionRef, 120) : null,
+          nowIso,
+          projectId,
+          permitId,
+        );
+
+      if (Number(info.changes ?? 0) !== 1) {
+        throw new HubError({
+          code: HUB_ERROR_CODES.SUBMISSION_UNKNOWN,
+          message: `防重复提交原子锁竞争失败：许可 ${permitId} 已被并发消费，已拦截重复提交！`,
+          retryable: false,
+          possibleCharge: true,
+          nextAction: "请查询当前任务与原 Playground 页面历史。",
+        });
+      }
+
+      this.appendPermitEventInTx({
+        permitId,
+        projectId,
+        jobId: row.job_id,
+        stepId: row.step_id,
+        stage: "submit_locked",
+        outcome: "submitting",
+        note: `一次性步骤许可 ${permitId} 已原子锁定并消费单次配额（1/${row.max_submissions}），进入提交执行；断线后将转入 reconciling 防盲目重交。`,
+        nowIso,
+      });
+
+      const updated = this.db
+        .prepare("SELECT * FROM aistudio_step_permits WHERE permit_id = ?")
+        .get(permitId) as unknown as StoredStepPermitRow;
+      this.db.exec("COMMIT;");
+      return this.mapStepPermitRow(updated);
+    } catch (error) {
+      this.db.exec("ROLLBACK;");
+      throw error;
+    }
+  }
+
+  /**
+   * Pre-submit safe abort & revoke: transitions unsubmitted permit -> `fallback_handoff`
+   * so caller can losslessly downgrade to T13 manual waiting_handoff with submitCount = 0.
+   * Refuses if permit has already entered `submitting` or later!
+   */
+  revokePermitForHandoffFallbackAtomic(params: {
+    projectId: string;
+    permitId: string;
+    code: HubErrorCode;
+    reason: string;
+    fallbackHandoffRef?: string | null;
+    nowIso?: string;
+  }): AiStudioStepPermitView {
+    const projectId = validateProjectId(params.projectId);
+    const permitId = validatePermitId(params.permitId);
+    const nowIso = params.nowIso ?? new Date().toISOString();
+    const safeReason = sanitizeDisplayText(params.reason, 260);
+
+    this.db.exec("BEGIN IMMEDIATE;");
+    try {
+      const row = this.db
+        .prepare("SELECT * FROM aistudio_step_permits WHERE project_id = ? AND permit_id = ?")
+        .get(projectId, permitId) as StoredStepPermitRow | undefined;
+
+      if (!row) {
+        throw new HubError({
+          code: HUB_ERROR_CODES.PERMIT_INVALID,
+          message: `未找到一次性步骤许可 ${permitId}。`,
+          retryable: false,
+          possibleCharge: false,
+          nextAction: "请刷新任务状态。",
+        });
+      }
+
+      if (
+        row.status === "submitting" ||
+        row.status === "reconciling" ||
+        row.status === "completed_verified"
+      ) {
+        throw new HubError({
+          code: HUB_ERROR_CODES.SUBMISSION_UNKNOWN,
+          message: `许可 ${permitId} 已进入提交/对账/完成阶段（${AI_STUDIO_PERMIT_STATUS_LABELS[row.status]}），严禁降级退回人工待接手以免重复提交！`,
+          retryable: false,
+          possibleCharge: true,
+          nextAction: "请保持待对账状态并在原页面核对历史结果，切勿盲目重复提交。",
+        });
+      }
+
+      this.db
+        .prepare(
+          `UPDATE aistudio_step_permits
+           SET status = 'fallback_handoff',
+               fallback_handoff_ref = COALESCE(?, fallback_handoff_ref),
+               fallback_reason_code = ?,
+               fallback_reason = ?,
+               updated_at = ?
+           WHERE project_id = ? AND permit_id = ?`,
+        )
+        .run(
+          params.fallbackHandoffRef ?? null,
+          params.code,
+          safeReason,
+          nowIso,
+          projectId,
+          permitId,
+        );
+
+      this.appendPermitEventInTx({
+        permitId,
+        projectId,
+        jobId: row.job_id,
+        stepId: row.step_id,
+        stage: "fallback_to_handoff",
+        outcome: "fallback_handoff",
+        code: params.code,
+        note: `提交前安全中止自动操作并作废许可（自动提交 0 次、付费 API 回退 0 次）：${safeReason}`,
+        nowIso,
+      });
+
+      const updated = this.db
+        .prepare("SELECT * FROM aistudio_step_permits WHERE permit_id = ?")
+        .get(permitId) as unknown as StoredStepPermitRow;
+      this.db.exec("COMMIT;");
+      return this.mapStepPermitRow(updated);
+    } catch (error) {
+      this.db.exec("ROLLBACK;");
+      throw error;
+    }
+  }
+
+  attachFallbackHandoffRef(
+    rawProjectId: string,
+    rawPermitId: string,
+    handoffRef: string,
+    nowIso = new Date().toISOString(),
+  ): AiStudioStepPermitView | null {
+    const projectId = validateProjectId(rawProjectId);
+    const permitId = validatePermitId(rawPermitId);
+    const validRef = validateHandoffRef(handoffRef);
+
+    this.db.exec("BEGIN IMMEDIATE;");
+    try {
+      this.db
+        .prepare(
+          `UPDATE aistudio_step_permits
+           SET fallback_handoff_ref = ?, updated_at = ?
+           WHERE project_id = ? AND permit_id = ?`,
+        )
+        .run(validRef, nowIso, projectId, permitId);
+      const updated = this.db
+        .prepare("SELECT * FROM aistudio_step_permits WHERE project_id = ? AND permit_id = ?")
+        .get(projectId, permitId) as StoredStepPermitRow | undefined;
+      this.db.exec("COMMIT;");
+      return updated ? this.mapStepPermitRow(updated) : null;
+    } catch (error) {
+      this.db.exec("ROLLBACK;");
+      throw error;
+    }
+  }
+
+  markPermitReconcilingAtomic(params: {
+    projectId: string;
+    permitId: string;
+    code: HubErrorCode;
+    reason: string;
+    remoteSessionRef?: string | null;
+    nowIso?: string;
+  }): AiStudioStepPermitView {
+    const projectId = validateProjectId(params.projectId);
+    const permitId = validatePermitId(params.permitId);
+    const nowIso = params.nowIso ?? new Date().toISOString();
+    const safeReason = sanitizeDisplayText(params.reason, 260);
+
+    this.db.exec("BEGIN IMMEDIATE;");
+    try {
+      const row = this.db
+        .prepare("SELECT * FROM aistudio_step_permits WHERE project_id = ? AND permit_id = ?")
+        .get(projectId, permitId) as StoredStepPermitRow | undefined;
+
+      if (!row) {
+        throw new HubError({
+          code: HUB_ERROR_CODES.PERMIT_INVALID,
+          message: `未找到一次性步骤许可 ${permitId}。`,
+          retryable: false,
+          possibleCharge: false,
+          nextAction: "请核对任务状态。",
+        });
+      }
+
+      if (row.status === "completed_verified") {
+        this.db.exec("COMMIT;");
+        return this.mapStepPermitRow(row);
+      }
+
+      this.db
+        .prepare(
+          `UPDATE aistudio_step_permits
+           SET status = 'reconciling',
+               remote_session_ref = COALESCE(?, remote_session_ref),
+               fallback_reason_code = ?,
+               fallback_reason = ?,
+               updated_at = ?
+           WHERE project_id = ? AND permit_id = ?`,
+        )
+        .run(
+          params.remoteSessionRef ? sanitizeDisplayText(params.remoteSessionRef, 120) : null,
+          params.code,
+          safeReason,
+          nowIso,
+          projectId,
+          permitId,
+        );
+
+      this.appendPermitEventInTx({
+        permitId,
+        projectId,
+        jobId: row.job_id,
+        stepId: row.step_id,
+        stage: "submission_unknown_reconciling",
+        outcome: "reconciling",
+        code: params.code,
+        note: safeReason,
+        nowIso,
+      });
+
+      const updated = this.db
+        .prepare("SELECT * FROM aistudio_step_permits WHERE permit_id = ?")
+        .get(permitId) as unknown as StoredStepPermitRow;
+      this.db.exec("COMMIT;");
+      return this.mapStepPermitRow(updated);
+    } catch (error) {
+      this.db.exec("ROLLBACK;");
+      throw error;
+    }
+  }
+
+  /**
+   * Atomic CAS completion of an automated Playground readback (normal or reconciled):
+   * Transitions `submitting` | `reconciling` -> `completed_verified` AND increments `aistudio_local_counters` ONCE.
+   * Repeated calls are strictly idempotent (zero duplicate counter increment, zero second downstream trigger).
+   */
+  completeAutoPermitAtomic(params: {
+    projectId: string;
+    permitId: string;
+    verificationSource: "playground_auto_verified" | "playground_auto_reconciled";
+    remoteSessionRef: string | null;
+    artifactId: string;
+    resultSha256: string;
+    resultSummary: string;
+    counterDelta?: number;
+    dateKey?: string;
+    completedAt?: string;
+    nowIso?: string;
+  }): {
+    alreadyCompleted: boolean;
+    permit: AiStudioStepPermitView;
+    localCounter: AiStudioLocalModelCounter;
+  } {
+    const projectId = validateProjectId(params.projectId);
+    const permitId = validatePermitId(params.permitId);
+    const nowIso = params.nowIso ?? new Date().toISOString();
+    const completedAt = params.completedAt ?? nowIso;
+    const dateKey = params.dateKey ?? getLocalDateKey(new Date(completedAt));
+    const safeDelta = Math.max(1, Math.floor(params.counterDelta ?? 1));
+
+    this.db.exec("BEGIN IMMEDIATE;");
+    try {
+      const row = this.db
+        .prepare("SELECT * FROM aistudio_step_permits WHERE project_id = ? AND permit_id = ?")
+        .get(projectId, permitId) as StoredStepPermitRow | undefined;
+
+      if (!row) {
+        throw new HubError({
+          code: HUB_ERROR_CODES.PERMIT_INVALID,
+          message: `当前项目中未找到一次性步骤许可 ${permitId}。`,
+          retryable: false,
+          possibleCharge: false,
+          nextAction: "请核对许可编号与当前项目。",
+        });
+      }
+
+      if (row.status === "completed_verified") {
+        const existingDate = row.local_counter_date_key ?? dateKey;
+        const counterRow = this.db
+          .prepare(
+            "SELECT count FROM aistudio_local_counters WHERE project_id = ? AND date_key = ? AND model = ?",
+          )
+          .get(projectId, existingDate, row.target_model) as { count: number } | undefined;
+        this.db.exec("COMMIT;");
+        return {
+          alreadyCompleted: true,
+          permit: this.mapStepPermitRow(row),
+          localCounter: {
+            dateKey: existingDate,
+            model: row.target_model,
+            count: counterRow ? Math.max(0, Number(counterRow.count)) : 0,
+            source: "local_counter",
+            note: "仅反映本机 Hub 今日针对该模型记录的本地次数（含自动网页分析与人工接手导入），不代表 Google AI Studio 平台总剩余额度。",
+          },
+        };
+      }
+
+      if (row.status !== "submitting" && row.status !== "reconciling") {
+        throw new HubError({
+          code: HUB_ERROR_CODES.PERMIT_INVALID,
+          message: `许可 ${permitId} 当前状态为「${AI_STUDIO_PERMIT_STATUS_LABELS[row.status]}」，不能直接标记自动回读完成（必须先经提交前复查并获取提交锁）。`,
+          retryable: false,
+          possibleCharge: false,
+          nextAction: "请先完成双阶段复查并加锁提交，或使用人工接手导入。",
+        });
+      }
+
+      // Increment local model counter atomically inside the SAME transaction!
+      this.db
+        .prepare(
+          `INSERT INTO aistudio_local_counters (project_id, date_key, model, count, updated_at)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(project_id, date_key, model)
+           DO UPDATE SET count = count + excluded.count, updated_at = excluded.updated_at`,
+        )
+        .run(projectId, dateKey, row.target_model, safeDelta, nowIso);
+
+      const updatedCounter = this.db
+        .prepare(
+          "SELECT count FROM aistudio_local_counters WHERE project_id = ? AND date_key = ? AND model = ?",
+        )
+        .get(projectId, dateKey, row.target_model) as { count: number };
+      const newCount = Math.max(0, Number(updatedCounter.count));
+
+      this.db
+        .prepare(
+          `UPDATE aistudio_step_permits
+           SET status = 'completed_verified',
+               completed_at = ?,
+               remote_session_ref = COALESCE(?, remote_session_ref),
+               verification_source = ?,
+               execution_origin = 'automated',
+               result_artifact_id = ?,
+               result_sha256 = ?,
+               result_summary = ?,
+               local_counter_date_key = ?,
+               local_counter_value_after = ?,
+               fallback_reason_code = NULL,
+               fallback_reason = NULL,
+               updated_at = ?
+           WHERE project_id = ? AND permit_id = ? AND status IN ('submitting', 'reconciling')`,
+        )
+        .run(
+          completedAt,
+          params.remoteSessionRef ? sanitizeDisplayText(params.remoteSessionRef, 120) : null,
+          params.verificationSource,
+          params.artifactId,
+          params.resultSha256,
+          sanitizeDisplayText(params.resultSummary, 240),
+          dateKey,
+          newCount,
+          nowIso,
+          projectId,
+          permitId,
+        );
+
+      this.appendPermitEventInTx({
+        permitId,
+        projectId,
+        jobId: row.job_id,
+        stepId: row.step_id,
+        stage:
+          params.verificationSource === "playground_auto_reconciled"
+            ? "reconciled_recovered"
+            : "readback_verified",
+        outcome: "completed_verified",
+        note: `自动网页分析回读校验通过并单次结算（来源：${params.verificationSource} · 本机计数 ${row.target_model} 今日第 ${newCount} 次 · 完成时间 ${completedAt}）。`,
+        nowIso,
+      });
+
+      const updated = this.db
+        .prepare("SELECT * FROM aistudio_step_permits WHERE permit_id = ?")
+        .get(permitId) as unknown as StoredStepPermitRow;
+      this.db.exec("COMMIT;");
+
+      return {
+        alreadyCompleted: false,
+        permit: this.mapStepPermitRow(updated),
+        localCounter: {
+          dateKey,
+          model: row.target_model,
+          count: newCount,
+          source: "local_counter",
+          note: "仅反映本机 Hub 今日针对该模型记录的本地次数（含自动网页分析与人工接手导入），不代表 Google AI Studio 平台总剩余额度。",
+        },
+      };
     } catch (error) {
       this.db.exec("ROLLBACK;");
       throw error;

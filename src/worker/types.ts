@@ -224,7 +224,8 @@ export interface StepActualCostItem {
     | "actual_simulated"
     | "actual_verified"
     | "estimated_conservative_settle"
-    | "manual_handoff_local_counter";
+    | "manual_handoff_local_counter"
+    | "playground_auto_local_counter";
 }
 
 export type StepExecutionOutcome =
@@ -234,9 +235,19 @@ export type StepExecutionOutcome =
       actualCosts: StepActualCostItem[];
       artifacts: SimulatedArtifactDraft[];
       summary: string;
-      settlementSource?: "platform_verified" | "estimated";
+      settlementSource?: "platform_verified" | "estimated" | "local_counter";
       artifactWriteFailure?: ArtifactWriteFailureMode;
       externalBalanceNote?: string | null;
+      externalRealCallsDelta?: number;
+    }
+  | {
+      /** T14: Safe pre-submit abort of automated Playground run -> lossless downgrade to T13 manual waiting_handoff! */
+      outcome: "fallback_to_handoff";
+      code: HubErrorCode;
+      reason: string;
+      nextAction: string;
+      permitId?: string | null;
+      riskBlockSummaries?: string[];
       externalRealCallsDelta?: number;
     }
   | {
@@ -308,7 +319,7 @@ export type RemoteAttemptLookupResult =
   | {
       state: "found_succeeded";
       remoteTaskId: string;
-      settlementSource: "platform_verified" | "estimated";
+      settlementSource: "platform_verified" | "estimated" | "local_counter";
       actualCosts: StepActualCostItem[];
       artifacts: SimulatedArtifactDraft[];
       note: string;
@@ -372,6 +383,7 @@ export interface StepExecutionDriver {
   ): "simulated" | "real";
   supportsPerImageExpansionForStep?(step: PlanStepInput): boolean;
   supportsPerVideoExpansionForStep?(step: PlanStepInput): boolean;
+  shouldHandleAiStudioAutoStep?(step: PlanStepInput): boolean;
   quoteStep(ctx: StepQuoteContext): Promise<StepLiveQuote>;
   executeStep(ctx: StepExecutionContext): Promise<StepExecutionOutcome>;
   cancelStep?(ctx: StepCancelContext): Promise<StepCancelResult>;

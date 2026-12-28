@@ -260,7 +260,7 @@
 - 已正式解锁第 4 波三平台执行模块（#10 Colab、#12 Flow、#14 AI Studio）以及 #17（进行中）与 #19。本次无遗留后台进程。
 
 
-## 2026-12-29 00:25 +08:00 · 当前交接 · Wave 4 全量主干闭环完成（T09/#10 + T11/#12 + T13/#14 + T16/#17）
+## 2026-12-29 00:25 +08:00 · Wave 4 全量主干闭环完成（T09/#10 + T11/#12 + T13/#14 + T16/#17）
 
 在 Wave 3 主干（`ab0278e`）基础上，已按顺序将 Wave 4 全部四张验收通过的并行工单分支干净合入根目录 `main` 分支，实现 **12 / 18 张工单（Wave 1–4 全量：T01–T09、T11、T13、T16）** 主干闭环与联合回归，正式解锁 **第 5 波（#11 Colab 长任务、#13 Flow 视频、#15 完整跨平台多阶段编排、#16 通知与重试策略、#19 桌面真环境发布收口）**：
 
@@ -317,3 +317,59 @@
 
 - 第 5 波已正式解锁：**#11（Colab 长任务检查点与断线续接）**、**#13（Flow 视频生成与多步编排）**、**#15（完整跨平台多阶段工作流编排）**、**#16（通知与分层重试策略）**、**#19（桌面真环境安装、升级、回退与端到端发布收口）**。
 - 在获得用户明确授权并设定独立测试预算前，上述真实平台与桌面主目录实测仍保持 `NOT_RUN`。本次无遗留后台进程。
+
+
+## 2026-12-29 03:18 +08:00 · 当前交接 · Wave 5A 全量主干闭环完成（T10/#11 + T12/#13 + T14/#15）
+
+在 Wave 4 主干（`f302508`）基础上，已按顺序将 Wave 5A 全部三张验收通过的并行工单分支干净合入根目录 `main` 分支，实现 **15 / 18 张工单（Wave 1–5A 全量：T01–T14、T16）** 主干闭环与全量联合回归：
+
+1. **`feat/issue-11-t10`（`2c6c932` FF，T10 / Issue #11）**：Colab 长任务监管、阈值前主动保存检查点、`.py`/`.ipynb` 模板门禁、四类故障受限窗口回收与三态交付报告；
+2. **`feat/issue-13-t12`（`847b6eb` → merge `d816455`，T12 / Issue #13）**：Flow 四维独立报价视频生成、防盲目退款三分支取消、MP4/WebM 容器结构校验与独立禁用隔离；
+3. **`feat/issue-15-t14`（`e36c837` → 本次主干闭环合入，T14 / Issue #15）**：可核实 AI Studio Playground 一次性四要素步骤许可自动分析、双阶段复查、五类风险零提交无损降级与提交后失联对账防重交。
+
+全程严格遵守工作区与安全红线：未触碰 `.worktrees/issue-16-t15` 与 `.worktrees/issue-19-t18`，未执行 `git worktree remove` 或 `git push`，未修改用户日常主配置目录（`%USERPROFILE%\.gemini\config\`），未发起任何真实账号登录、素材外发、云端开机、生成扣费或付费 API 切换；完整保留全部 14 份逐票脱敏验收报告（`docs/tickets/T02-issue-3.md` 至 `T16-issue-17.md`）。
+
+### Wave 5A 融合整合要点
+
+- **零迁移冲突扩展架构**：主 SQLite 迁移版本保持 **`schemaVersion === 4`**，Wave 5A 三分支各自通过 `CREATE TABLE IF NOT EXISTS` 幂等自举扩展表零冲突并存：`colab_long_job_monitors` & `colab_checkpoints`（T10）、`flow_video_items`（T12）、`aistudio_step_permits` & `aistudio_step_permit_events`（T14，落于 `aistudio-state.sqlite`）。
+- **三平台统一全能力组合驱动（`CompositeStepDriver` + `src/server/index.ts`）**：
+  - **Colab 通道**：挂载 `ColabCombinedStepDriver`（在 T09 `ColabShortJobDriver` 与 T10 `ColabLongJobDriver` 间精准路由，支持 `driver.close()` 看门狗清理），并已将 `colab_long_job_monitors`（`preparing`/`running`/`saving_checkpoint`/`stopping`/`release_pending`）纳入 `src/diagnostics/schema.ts` 未释放资源保护；
+  - **Flow 通道**：挂载 `FlowCombinedStepDriver`（解耦路由 T11 `FlowImageStepDriver` 与 T12 `FlowVideoStepDriver`，视频禁用 `AI_HUB_FLOW_VIDEO_DISABLED=true` 绝不影响按张生图与只读查询），在 `CompositeStepDriver` 中完整保留 `supportsPerImageExpansionForStep`、`supportsPerVideoExpansionForStep` 及 image/video 补下载路由；
+  - **AI Studio 通道**：挂载 `AiStudioAutoPlaygroundDriver`（默认 `bridge: null` 诚实保持 `handoff_required` 且 `liveOnlinePlaygroundVerified: false`），在 `CompositeStepDriver` 保留 `shouldHandleAiStudioAutoStep` 与 `pmt_`/`pg_` 失联重连查询路由，且 `AiStudioStore.listClosedDraftIds` / `deleteClosedDrafts` 同步保护活跃/待对账一次性许可绑定的草稿不被历史清理误删。
+- **`WorkerEngine` / `JobControlController` / `src/panel/` 全量整合与测试稳定性加固**：
+  - `WorkerEngine` 与 `control.ts` 完整保留 T10 `colabLongJob` 注入与检查点抢救保留、T12 `expandPerVideo` 与 `StepCancelResult` 的 `requiresReconcile`/`alreadyCompletedRemotely` 防盲目退款路径、T14 `fallback_to_handoff` 原地保留预留转 `waiting_handoff` 与 7 项一次性许可协议方法；
+  - 单文件右侧栏完整融合 Colab 长任务实时监控盒（进度/日志/检查点/停止时限/三态报告）、Flow 视频任务区（四维规格/远端等待阶段/在途不可退风险/MP4-WebM 校验/补下载）、AI Studio 一次性许可与降级/防重交/来源徽章；
+  - 修复 `tests/ui/colab-long-job-panel-bridge.test.ts` 中 `#btn-refresh` 异步刷新与旧 DOM `[data-testid="colab-card-long-job-report-kind"]` 的竞态等待（精确等待 `[data-report-kind="smoke_trial_passed"]`），确保高并发下 100% 确定性通过。
+
+### 构建产物与复现命令
+
+- 构建产物（均已 `.gitignore`，可通过 `npm run build` 确定性复现）：
+  - 独立插件目录：`build/plugin/`（`bin/ai-hub-server.mjs` 2775.8 KiB、单文件 `bin/panel.html` 410.8 KiB，零外部 `node_modules`）
+  - 版本化压缩包：`dist/ai-hub-0.1.0.zip`（669.9 KiB，7 个白名单文件，零源码/测试/敏感信息）
+- 完整复现命令：
+  1. `npm run typecheck`
+  2. `npm run build`
+  3. `npm run validate:plugin`
+  4. `npm test`
+
+### Wave 1–5A 全量联合验收证据（严格分级）
+
+1. **本机只读 / 严格校验实测（PASS）**：
+   - `npm run typecheck`：退出码 `0`（0 错误）。
+   - `agy plugin validate build/plugin --strict --json`：退出码 `0`（`errors=0, warnings=0, notes=0`）。
+   - `agy plugin validate dist/ai-hub-0.1.0.zip --strict --json`：退出码 `0`（`errors=0, warnings=0, notes=0`）。
+   - 脱敏与卫生静态扫描：全仓源码（`src/`）、插件（`plugin/`）、脚本（`scripts/`）、测试（`tests/`）、逐票验收报告（`docs/tickets/`）与根目录说明文档零个人路径、邮箱、凭据、Token 或真实余额泄露（`SENSITIVE_HITS=0`）。
+2. **模拟 / 自动化测试验证（PASS — 133/133 通过，59 套件，0 失败，0 跳过，125.9s）**：
+   - 单元测试（16 个文件）：覆盖 T01–T14 / T16 全量核心逻辑，含新增 `colab-long-job`、`flow-video-generation`、`aistudio-auto-playground` 及 Wave 4 跨票安全清理保护；
+   - 独立打包服务端 stdio MCP 与本地 `127.0.0.1` 离线 DOM 集成测试（14 个文件）：直接启动 `build/plugin/bin/ai-hub-server.mjs`，实测 Colab 长任务 `.ipynb` 门禁/暂停续监/休眠时钟跳变/ENOSPC 受限停机/冷重启、Flow 视频四维核价/跨重启补下载/MP4-WebM 容器校验/视频禁用隔离、以及本地离线无头 Chromium 驱动模拟 Playground DOM 的双阶段复查/付费突变降级/重启防重交；
+   - 本机无头 Chromium + 严格默认 CSP + SEP-1865 桥接 UI 测试（15 个文件）：覆盖 Wave 1–5A 全部右侧栏交互（含 `colab-long-job-panel-bridge`、`flow-video-panel-bridge`、`aistudio-auto-panel-bridge`），全部验证 `320px`/`375px`/`860px` 全标签页零水平溢出、键盘导航与零控制台/CSP 报错；
+   - 插件包安全与白名单校验测试（1 个文件：`validate-package.test.ts`）。
+3. **待授权实测（NOT_RUN）**：
+   - **真实 Antigravity 桌面主环境安装、`aux_pane` 渲染与人工点击交互**：`NOT_RUN`。
+   - **真实 Google Colab Windows 长任务算力开机、检查点拉取与释放扣费实测**：`NOT_RUN`。
+   - **真实隔离安装 `gflow-cli v0.124.0` 与 Google Flow 官网按报价生成图片/视频扣分实测**：`NOT_RUN`。
+   - **真实在线 `aistudio.google.com` 宿主浏览器自动提交与人工运行端到端实测**：`NOT_RUN`（默认 `bridge: null`，诚实保持 `handoff_required`，绝不以 `127.0.0.1` 离线模拟 DOM 或人工导入代替真实在线自动化验收）。
+
+### 未决风险与下一步衔接
+
+- 当前仅余 Wave 5B 收口工单（`#16`、`#18`、`#19` 视依赖推进）；所有真实外部平台消费与桌面主目录安装仍严格保持 `NOT_RUN`，待用户明确授权与独立测试预算审批后执行。本次无遗留后台进程。

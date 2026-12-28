@@ -163,7 +163,8 @@ export interface JobControlEngineCallbacks {
         | "actual_simulated"
         | "actual_verified"
         | "estimated_conservative_settle"
-        | "manual_handoff_local_counter";
+        | "manual_handoff_local_counter"
+        | "playground_auto_local_counter";
     }>;
     remoteRef?: string | null;
     summary?: string;

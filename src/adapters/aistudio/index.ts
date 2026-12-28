@@ -7,6 +7,7 @@ import {
   HubError,
   type AiStudioActionCounters,
   type AiStudioAttachmentManifestItem,
+  type AiStudioAutomationCapabilitySummary,
   type AiStudioDraftDetail,
   type AiStudioDraftSummary,
   type AiStudioOverviewDetail,
@@ -32,10 +33,12 @@ import {
 import { AiStudioStore, getLocalDateKey } from "./store.js";
 
 export * from "./attachments.js";
+export * from "./auto-playground-driver.js";
 export * from "./handoff-step-driver.js";
 export * from "./result-importer.js";
 export * from "./risk-evaluator.js";
 export * from "./sanitizer.js";
+export * from "./step-permit.js";
 export * from "./store.js";
 
 const ZERO_COUNTERS: AiStudioActionCounters = {
@@ -68,9 +71,14 @@ export interface AiStudioDiagnosticsReport {
   pureUrlVerified: boolean;
   draftCount: number;
   activeDraftId: string | null;
+  automationCapability?: AiStudioAutomationCapabilitySummary;
   counters: AiStudioActionCounters;
   sensitiveLeakCheckPassed: boolean;
 }
+
+export type AiStudioAutomationCapabilityProvider = (
+  projectId: string | null,
+) => AiStudioAutomationCapabilitySummary;
 
 export class AiStudioAdapter implements PlatformAdapter {
   readonly id = "aistudio" as const;
@@ -78,6 +86,7 @@ export class AiStudioAdapter implements PlatformAdapter {
   readonly officialUrl = PURE_PLAYGROUND_URL;
   readonly store: AiStudioStore;
   private readonly ownsStore: boolean;
+  private automationCapabilityProvider: AiStudioAutomationCapabilityProvider | null = null;
 
   constructor(store?: AiStudioStore) {
     if (store) {
@@ -87,6 +96,39 @@ export class AiStudioAdapter implements PlatformAdapter {
       this.store = new AiStudioStore(":memory:");
       this.ownsStore = true;
     }
+  }
+
+  setAutomationCapabilityProvider(provider: AiStudioAutomationCapabilityProvider | null): void {
+    this.automationCapabilityProvider = provider;
+  }
+
+  getAutomationCapability(projectId: string | null): AiStudioAutomationCapabilitySummary {
+    if (this.automationCapabilityProvider) {
+      return this.automationCapabilityProvider(projectId);
+    }
+    const recentPermits = projectId ? this.store.listStepPermits(projectId, { limit: 10 }) : [];
+    return {
+      autoRunEnabled: false,
+      bridgeConnected: false,
+      bridgeKind: "none",
+      permitBindingReliable: false,
+      antiDuplicateGuardAvailable: false,
+      liveOnlinePlaygroundVerified: false,
+      capabilityStatusLabel: "需网页接手（自动运行默认安全关闭）",
+      disabledReason:
+        "默认安全关闭：未接入经核实的在线宿主浏览器自动化桥接（真实在线 aistudio.google.com 自动化需用户单独授权实测，未核实前始终保持关闭并回落人工交接）。",
+      activePermitsCount: recentPermits.filter(
+        (p) =>
+          p.status === "issued" ||
+          p.status === "pre_upload_verified" ||
+          p.status === "pre_submit_verified" ||
+          p.status === "submitting",
+      ).length,
+      reconcilingPermitsCount: recentPermits.filter((p) => p.status === "reconciling").length,
+      fallbackToHandoffCount: recentPermits.filter((p) => p.status === "fallback_handoff").length,
+      completedAutoCount: recentPermits.filter((p) => p.status === "completed_verified").length,
+      recentPermits,
+    };
   }
 
   close(): void {
@@ -213,22 +255,31 @@ export class AiStudioAdapter implements PlatformAdapter {
     ];
 
     if (obs.canProceedToWebSubmit) {
+      const autoCap = this.getAutomationCapability(projectId);
+      const isAutoVerified = autoCap.autoRunEnabled;
       return {
         id: this.id,
         displayName: this.displayName,
         connectionStatus: "connected",
         connectionStatusLabel: CONNECTION_STATUS_LABELS.connected,
-        capabilityLevel: "handoff_required",
-        capabilityLevelLabel: CAPABILITY_LEVEL_LABELS.handoff_required,
+        capabilityLevel: isAutoVerified ? "supervised_exec" : "handoff_required",
+        capabilityLevelLabel: isAutoVerified
+          ? "已核实普通会话可自动分析"
+          : CAPABILITY_LEVEL_LABELS.handoff_required,
         accountAlias: obs.accountAlias,
         sampledAt: obs.sampledAt,
         dataSourceLabel: obs.dataSourceLabel,
         metrics,
-        missingPreconditions: [
-          "当前阶段（T04）仅完成计费风险核验与本地草稿准备，不自动上传文件或提交运行（自动提交待 T14 独立验收）",
-        ],
-        nextStep:
-          draftCount > 0
+        missingPreconditions: isAutoVerified
+          ? [
+              "受控桥接已就绪（上传前/提交前双阶段复查 + 一次性步骤许可），真实在线 aistudio.google.com 仍需用户单独授权实测",
+            ]
+          : [
+              "未核实在线宿主浏览器自动化前保持「需网页接手」（自动运行默认安全关闭，遇风险或未核实能力自动无损回落人工交接）",
+            ],
+        nextStep: isAutoVerified
+          ? "会话已核实为普通非付费 Playground 且受控自动桥接已就绪；将在上传前与提交前双阶段复查，异常自动降级转人工接手。"
+          : draftCount > 0
             ? `会话已核实为普通非付费 Playground。当前项目已保存 ${draftCount} 份本地草稿，可随时找回核对附件或打开纯净普通 Playground。`
             : "会话已核实为普通非付费 Playground。可在当前项目新建本地分析草稿并预检附件清单，或打开纯净普通 Playground。",
         officialUrl: PURE_PLAYGROUND_URL,
@@ -298,6 +349,7 @@ export class AiStudioAdapter implements PlatformAdapter {
         drafts: [],
         pendingHandoffs: [],
         completedHandoffCount: 0,
+        automationCapability: this.getAutomationCapability(null),
         counters: { ...ZERO_COUNTERS },
       };
     }
@@ -306,11 +358,13 @@ export class AiStudioAdapter implements PlatformAdapter {
     const drafts = this.store.listDrafts(projectId);
     const pendingHandoffs = this.store.listHandoffs(projectId, { status: "waiting_handoff" });
     const completedHandoffCount = this.store.listHandoffs(projectId, { status: "imported" }).length;
+    const automationCapability = this.getAutomationCapability(projectId);
     const obs = stored?.observation ?? null;
     const localDailyCountsByModel = this.store.listLocalCountersForDate(projectId, today);
     const modelForCounter =
       obs?.selectedModel ??
       pendingHandoffs[0]?.targetModel ??
+      automationCapability.recentPermits[0]?.targetModel ??
       localDailyCountsByModel[0]?.model ??
       "未选定模型";
     const localDailyCountForModel = this.store.getLocalCounter(projectId, modelForCounter, today);
@@ -345,6 +399,7 @@ export class AiStudioAdapter implements PlatformAdapter {
         drafts,
         pendingHandoffs,
         completedHandoffCount,
+        automationCapability,
         counters: { ...ZERO_COUNTERS },
       };
     }
@@ -373,6 +428,7 @@ export class AiStudioAdapter implements PlatformAdapter {
       drafts,
       pendingHandoffs,
       completedHandoffCount,
+      automationCapability,
       counters: { ...ZERO_COUNTERS },
     };
   }
@@ -522,6 +578,7 @@ export class AiStudioAdapter implements PlatformAdapter {
       pureUrlVerified: overview.purePlaygroundUrl === PURE_PLAYGROUND_URL,
       draftCount: overview.draftCount,
       activeDraftId: overview.activeDraftId,
+      automationCapability: overview.automationCapability,
       counters: { ...ZERO_COUNTERS },
       sensitiveLeakCheckPassed: true,
     });

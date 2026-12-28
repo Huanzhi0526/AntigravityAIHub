@@ -47,5 +47,5 @@
 
 | 工具名 | 评估/固定版本 | SPDX 许可证 | 复用范围与边界 |
 |---|---:|---|---|
-| `google-colab-cli`（[上游仓库](https://github.com/googlecolab/google-colab-cli)） | `0.8.1` | Apache-2.0 | T02 只读查询 `version`/`usage`/`sessions`/`status`/`whoami`；T09 在本人确认开启 `windowsExecutionVerified` 后允许受监督短任务白名单闭环（`new`→`upload`→`exec`→`download`→`stop`→`sessions`），全路径强制核实释放且绝不触碰非自建实例；硬禁登录与未核准命令 |
-| `gflow-cli`（[上游仓库](https://github.com/ffroliva/gflow-cli)） | `0.124.0` | MIT | T03 只读查询 `--version`/`auth status --json`/`credits user --json`；T11 受控单张生图白名单（`--provider flow`、`--count 1`、`--max-credits` / `GFLOW_CLI_MAX_CREDITS` 与 `media status`/`media download` 补取原图）；硬禁整批重跑（`cli_run.py`）、自动续期与替代付费渠道 |
+| `google-colab-cli`（[上游仓库](https://github.com/googlecolab/google-colab-cli)） | `0.8.1` | Apache-2.0 | T02 只读查询 `version`/`usage`/`sessions`/`status`/`whoami`；T09/T10 在本人确认开启 `windowsExecutionVerified` 后允许受监督短任务五步闭环与长任务检查点监管（含 `.py`/`.ipynb` 模板门禁、阈值前主动保存检查点与全路径强制释放核验），绝不触碰非自建实例；硬禁登录与未核准命令 |
+| `gflow-cli`（[上游仓库](https://github.com/ffroliva/gflow-cli)） | `0.124.0` | MIT | T03 只读查询 `--version`/`auth status --json`/`credits user --json`；T11/T12 受控按张生图与按四维报价生视频白名单（`--provider flow`、`--count 1`、`--max-credits` / `GFLOW_CLI_MAX_CREDITS` 与 `media status`/`media download` 补取原文件）；硬禁整批重跑（`cli_run.py`）、图片报价复用给视频、自动续期与替代付费渠道 |

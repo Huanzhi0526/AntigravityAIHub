@@ -5,6 +5,7 @@ import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import {
   AdapterRegistry,
   AiStudioAdapter,
+  AiStudioAutoPlaygroundDriver,
   AiStudioStore,
   ColabCombinedStepDriver,
   ColabLongJobDriver,
@@ -218,11 +219,24 @@ async function main(): Promise<void> {
     fallbackDriver: simulatedFallback,
   });
 
+  // T14: Default bridge = null so live online AI Studio auto-submit stays SAFELY DISABLED
+  // and honestly reports `handoff_required` unless an explicit verified automation bridge is attached!
+  const aiStudioAutoDriver = new AiStudioAutoPlaygroundDriver({
+    store: aiStudioStore,
+    policyEngine,
+    bridge: null,
+    clock,
+  });
+  aiStudioAdapter.setAutomationCapabilityProvider((pid) =>
+    aiStudioAutoDriver.getAutomationCapability(pid),
+  );
+
   const stepDriver = new CompositeStepDriver({
     fallback: simulatedFallback,
     drivers: {
       colab: colabCombinedDriver,
       flow: flowStepDriver,
+      aistudio: aiStudioAutoDriver,
     },
     shouldRoute: ({ platform, projectId, step }) => {
       if (step?.executionChannel === "simulated") {
@@ -257,6 +271,12 @@ async function main(): Promise<void> {
           return false;
         }
         return flowImageDriver.isConfigured() || flowImageDriver.isDisabled();
+      }
+      if (platform === "aistudio") {
+        if (!step) {
+          return false;
+        }
+        return aiStudioAutoDriver.shouldHandleStep(step);
       }
       return false;
     },

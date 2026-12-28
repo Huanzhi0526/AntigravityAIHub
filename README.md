@@ -8,9 +8,9 @@
 - [第三方开源组件与许可声明](./THIRD_PARTY_NOTICES.md)
 - [GitHub 总规格 Issue #1](https://github.com/Huanzhi0526/AntigravityAIHub/issues/1)
 
-## 当前进展（Wave 1–4 全量闭环 · 12/18 工单：T01–T09 / T11 / T13 / T16）
+## 当前进展（Wave 1–5A 全量闭环 · 15/18 工单：T01–T14 / T16）
 
-当前主干已全量合入 **Wave 1–4（Issues #2–#10、#12、#14、#17）** 并通过联合回归验证（版本 `0.1.0`）：
+当前主干已全量合入 **Wave 1–5A（Issues #2–#15、#17）** 并通过联合回归验证（版本 `0.1.0`）：
 
 - **T01（Issue #2）原生插件骨架、MCP 服务与单文件右侧栏**：
   - 生成自包含的 `build/plugin/` 与 `dist/ai-hub-0.1.0.zip`，通过 `agy plugin validate --strict --json` 零错误零警告校验。
@@ -51,7 +51,16 @@
 - **T16（Issue #17）脱敏排错诊断导出与安全历史清理（[验收记录](./docs/tickets/T16-issue-17.md)）**：
   - 新增第 10 个公开接口 `hub_diagnostics`（`export_diagnostics`、`preview_cleanup`、`execute_cleanup`）及 `src/diagnostics/` 模块；导出当前项目结构化脱敏诊断至安全相对路径 `AIHub/outputs/diagnostics/`（0 凭据、0 Cookie、0 `challengeToken`、0 提示词原文、0 绝对路径、0 跨项目数据）。
   - 清理历史前必须先预览范围并核对状态指纹，执行后完整保留本地磁盘用户素材（零删除并写入永久归档索引）、活动与待接手任务、未结算预留、当期已用预算账目、未释放远端资源（含 T07 `job_runtimes` 与 T09 `colab_owned_runtimes` `RELEASE_PENDING`）及防重 `requestKey` 墓碑。
-- **后续阶段（已解锁）**：第 5 波（#11 Colab 长任务、#13 Flow 视频、#15 完整多阶段编排、#16 通知与重试策略、#19 桌面真环境发布收口）；当前所有真实平台消费与桌面主目录安装均保持 `NOT_RUN`。
+- **T10（Issue #11）Colab 长任务监管与检查点保存（[验收记录](./docs/tickets/T10-issue-11.md)）**：
+  - 在 `CompositeStepDriver` 的 Colab 通道升级挂载 `ColabCombinedStepDriver`（自动在 T09 `ColabShortJobDriver` 与 T10 `ColabLongJobDriver` 间精准路由），扩展 `colab_long_job_monitors` 与 `colab_checkpoints` 幂等表，并将活跃/保存/待释放长任务监控记录接入 `src/diagnostics/schema.ts` 未释放资源清理保护。
+  - 支持 `.py`/`.ipynb` 已核准模板门禁、全周期预算（启动+运行+下载+回收余量向上取整）、实时进度/增量日志/检查点摘要/停止时限监控、阈值前主动保存检查点与安全释放、暂停不中断已在途长任务监管、四类故障（断网/休眠时钟跳变/磁盘不足与下载失败/重启）受限窗口回收与三态交付报告（`训练试跑通过` / `完整训练完成` / `中断检查点恢复`）。
+- **T12（Issue #13）Flow 按报价生成和归档视频（[验收记录](./docs/tickets/T12-issue-13.md)）**：
+  - 在 `CompositeStepDriver` 的 Flow 通道升级挂载 `FlowCombinedStepDriver`（解耦路由 T11 `FlowImageStepDriver` 与 T12 `FlowVideoStepDriver`）并幂等自举 `flow_video_items` 表；按视频模型、时长、分辨率、宽高比四维独立核价，严禁复用图片报价（尤其是图片的 0 积分观测）。
+  - 双重约束 `video_count` 与授权 `flow_credits` 并强制下发 `--max-credits` / `GFLOW_CLI_MAX_CREDITS`；取消或断线后进入三分支防盲目退款核对（必须先查远端任务，仅证实未扣费时才释放预留）；落盘执行真实 MP4（ISO BMFF `ftyp`/`moov`/非空 `mdat`）与 WebM（EBML）二进制容器校验及 SHA-256 核验，下载中断仅补下载原视频（0 重新生成）；支持 `AI_HUB_FLOW_VIDEO_DISABLED=true` 单独关闭视频而不影响图片生成与只读状态。
+- **T14（Issue #15）可核实 AI Studio Playground 自动分析与无损降级（[验收记录](./docs/tickets/T14-issue-15.md)）**：
+  - 在 `CompositeStepDriver` 的 AI Studio 通道挂载 `AiStudioAutoPlaygroundDriver`（默认 `bridge: null`，诚实保持 `handoff_required` 且 `liveOnlinePlaygroundVerified: false`，绝不谎称真实在线自动运行已启用），幂等自举 `aistudio_step_permits` 与 `aistudio_step_permit_events` 表并将活跃许可绑定的草稿纳入清理保护。
+  - 在 `hub_handoff` 扩展 7 项一次性四要素步骤许可协议动作，强制执行上传前（`pre_upload`）与提交前（`pre_submit`）双阶段复查；遇付费/换号/登录或人机挑战/DOM 结构漂移/防重锁缺失时在点击提交前拦截（提交 0 次、付费 API 回退 0 次）并原地保留预留无损降级回 T13 `waiting_handoff`；提交后失联转 `reconciling` 严禁盲目重交；自动回读与人工导入共用同源四重校验并清晰区分 `automated` 与 `manual_handoff` 来源。
+- **后续阶段**：当前仅余 Wave 5B 收口工单（#16、#18、#19 视依赖核对）；所有真实外部平台消费、真实在线 `aistudio.google.com` 自动提交与桌面主目录安装均保持 `NOT_RUN`。
 
 ## 目录结构
 
@@ -61,17 +70,17 @@ src/
   shared/                公共类型、统一错误码、深度脱敏工具、项目上下文校验
   storage/               node:sqlite 迁移框架（v1 → v2 → v3 → v4）与跨进程原子事务状态库
   adapters/              PlatformAdapter 统一接口与故障隔离注册表
-    colab/               T02 只读适配器 + T09 受控短任务执行驱动与自有运行时账本
-    flow/                T03 只读适配器 + T11 按张生图驱动、二进制图像核验与单张账本
-    aistudio/            T04 计费风险与草稿库 + T13 人工网页接手驱动与四重校验导入器
-  policy/                T05 授权边界、四级分单位预算引擎、安全路径/脚本校验与零消费预检
-  worker/                T06–T13 WorkerEngine、CompositeStepDriver、JobControlController、SupervisionGuard、ReconcileCoordinator 与模拟驱动
+    colab/               T02 只读适配器 + T09 短任务驱动 + T10 长任务监管/检查点校验与组合驱动
+    flow/                T03 只读适配器 + T11 按张生图驱动 + T12 按报价生视频/MP4-WebM 校验与组合驱动
+    aistudio/            T04 计费风险与草稿库 + T13 人工网页接手导入 + T14 一次性步骤许可与自动分析驱动
+  policy/                T05 授权边界、四级分单位预算引擎、安全路径/脚本与模板校验、零消费预检
+  worker/                T06–T14 WorkerEngine、CompositeStepDriver、JobControlController、SupervisionGuard、ReconcileCoordinator 与模拟驱动
   diagnostics/           T16 脱敏诊断导出器、两步式安全历史清理引擎、防重墓碑与保留素材归档索引
   server/                MCP stdio 服务端（启动先对账、退出先回收）、状态快照、同源文字摘要与面板加载器
   panel/                 MCP Apps 右侧栏前端（总览 / 任务 / 预算，打包为单文件 HTML）
-docs/tickets/            逐票脱敏验收记录（T02–T09 / T11 / T13 / T16，共 11 份）
+docs/tickets/            逐票脱敏验收记录（T02–T14 / T16，共 14 份）
 scripts/                 esbuild 打包脚本、agy 严格校验脚本与本机 Colab 只读对照核验脚本
-tests/                   单元测试、stdio MCP 集成测试、无头浏览器桥接测试与打包校验测试
+tests/                   单元测试、stdio MCP/本地离线 Chromium 集成测试、无头浏览器桥接测试与打包校验测试
 build/plugin/            构建产出的独立插件目录（已 gitignore）
 dist/ai-hub-0.1.0.zip    构建产出的版本化插件压缩包（已 gitignore）
 ```

@@ -4,9 +4,11 @@ import {
   METRIC_SOURCE_LABELS,
   SETTLEMENT_SOURCE_LABELS,
   type AiStudioAttachmentManifestItem,
+  type AiStudioAutomationCapabilitySummary,
   type AiStudioDraftDetail,
   type AiStudioHandoffStepView,
   type AiStudioOverviewDetail,
+  type AiStudioStepPermitView,
   type BudgetLedgerBasis,
   type BudgetLedgerEntryType,
   type CleanupExecuteResult,
@@ -145,6 +147,7 @@ const LEDGER_BASIS_LABELS: Record<BudgetLedgerBasis, string> = {
   actual_verified: "平台实测凭证",
   estimated_conservative_settle: "保守估计结算",
   manual_handoff_local_counter: "人工接手本机计数",
+  playground_auto_local_counter: "自动网页分析本机计数",
   excess_release_on_settle: "结算差额退回",
   conservative_hold: "保守冻结",
 };
@@ -1439,6 +1442,124 @@ function renderAttachmentManifestItems(attachments: readonly AiStudioAttachmentM
   `;
 }
 
+function permitStatusBadgeClass(status: AiStudioStepPermitView["status"]): string {
+  if (status === "completed_verified") return "badge-ok";
+  if (status === "reconciling" || status === "revoked" || status === "expired") return "badge-danger";
+  return "badge-warn";
+}
+
+function renderAiStudioAutomationBox(
+  autoCap: AiStudioAutomationCapabilitySummary | undefined,
+): string {
+  if (!autoCap) {
+    return "";
+  }
+
+  const reconcilingPermits = autoCap.recentPermits.filter((p) => p.status === "reconciling");
+  const fallbackPermits = autoCap.recentPermits.filter((p) => p.status === "fallback_handoff");
+  const recentToShow = autoCap.recentPermits.slice(0, 3);
+
+  const reconcilingBannerHtml =
+    reconcilingPermits.length > 0
+      ? `<div class="banner banner-danger" role="alert" data-testid="aistudio-reconciling-warning">
+          <strong>【待对账防重复提交警告】</strong>有 ${reconcilingPermits.length} 项 Playground 自动提交后失联或待核清（${escapeHtml(
+            reconcilingPermits.map((p) => p.permitId).join("、"),
+          )}）：请求可能已在 Playground 提交，请先在原页面核对生成历史或回读原结果，<strong>切勿盲目重复提交</strong>！
+        </div>`
+      : "";
+
+  const fallbackBannerHtml =
+    fallbackPermits.length > 0
+      ? `<div class="banner banner-warn" role="status" data-testid="aistudio-auto-fallback-notice">
+          <strong>自动运行提交前安全降级转人工（${fallbackPermits.length} 项 · 自动提交 0 次 · 付费 API 0 次）：</strong>
+          ${fallbackPermits
+            .slice(0, 2)
+            .map(
+              (p) =>
+                `<div class="sub-text">[${escapeHtml(p.fallbackReasonCode ?? "FALLBACK")}] 许可 ${escapeHtml(
+                  p.permitId,
+                )}：${escapeHtml(p.fallbackReason ?? "已无损转为人工网页接手。")}</div>`,
+            )
+            .join("")}
+        </div>`
+      : "";
+
+  const permitsListHtml =
+    recentToShow.length > 0
+      ? `<ul class="permit-list" data-testid="aistudio-permit-list">
+          ${recentToShow
+            .map(
+              (p) => `
+              <li class="permit-item" data-testid="aistudio-permit-${escapeHtml(p.permitId)}" data-permit-status="${escapeHtml(
+                p.status,
+              )}">
+                <div class="card-head">
+                  <strong>许可 ${escapeHtml(p.permitId)}（${escapeHtml(p.targetModel)}）</strong>
+                  <div class="badge-group">
+                    <span class="badge ${permitStatusBadgeClass(p.status)}">${escapeHtml(
+                      p.statusLabel,
+                    )}</span>
+                    ${
+                      p.verificationSourceLabel
+                        ? `<span class="badge badge-ok">${escapeHtml(p.verificationSourceLabel)}</span>`
+                        : ""
+                    }
+                  </div>
+                </div>
+                <div class="sub-text">
+                  绑定账号 ${escapeHtml(p.expectedAccountAlias)} · 附件 ${
+                    p.boundAttachments.length
+                  } 项 · 配额 ${p.consumedSubmissions}/${p.maxSubmissions} · 上传前复查 ${
+                    p.preUploadCheckedAt ? escapeHtml(formatShortTime(p.preUploadCheckedAt)) : "未执行"
+                  } · 提交前复查 ${
+                    p.preSubmitCheckedAt ? escapeHtml(formatShortTime(p.preSubmitCheckedAt)) : "未执行"
+                  }${p.completedAt ? ` · 完成 ${escapeHtml(formatShortTime(p.completedAt))}` : ""}
+                </div>
+                ${
+                  p.fallbackReason
+                    ? `<div class="sub-text">说明：${escapeHtml(p.fallbackReason)}</div>`
+                    : ""
+                }
+              </li>
+            `,
+            )
+            .join("")}
+        </ul>`
+      : "";
+
+  return `
+    <div class="auto-capability-box" data-testid="aistudio-auto-capability">
+      <div class="card-head">
+        <strong>AI Studio 能力等级与一次性步骤许可</strong>
+        <div class="badge-group">
+          <span class="badge ${autoCap.autoRunEnabled ? "badge-ok" : "badge-warn"}" data-testid="aistudio-auto-level-badge">${escapeHtml(
+            autoCap.autoRunEnabled ? "已核实普通会话可自动分析" : "需网页接手",
+          )}</span>
+          <span class="badge badge-neutral" data-testid="aistudio-live-online-badge">真实在线：未实测</span>
+        </div>
+      </div>
+      <div class="sub-text" data-testid="aistudio-auto-status-text">${escapeHtml(
+        autoCap.capabilityStatusLabel,
+      )} · 许可绑定：${autoCap.permitBindingReliable ? "可靠" : "未核实"} · 防重锁：${
+        autoCap.antiDuplicateGuardAvailable ? "就绪" : "不可用"
+      }</div>
+      ${
+        autoCap.disabledReason
+          ? `<div class="sub-text">${escapeHtml(autoCap.disabledReason)}</div>`
+          : ""
+      }
+      <div class="sub-text">
+        已自动完成 ${autoCap.completedAutoCount} · 降级转人工 ${autoCap.fallbackToHandoffCount} · 提交后待对账 ${
+          autoCap.reconcilingPermitsCount
+        }
+      </div>
+      ${reconcilingBannerHtml}
+      ${fallbackBannerHtml}
+      ${permitsListHtml}
+    </div>
+  `;
+}
+
 function renderAiStudioCard(
   state: PanelViewState,
   snapshot: HubSnapshot,
@@ -1786,11 +1907,14 @@ function renderAiStudioCard(
     `
       : "";
 
+  const autoCapabilityHtml = renderAiStudioAutomationBox(ai.automationCapability);
+
   const expandedClass =
     state.aiStudioEditorOpen ||
     state.aiStudioWorkbenchOpen ||
     ai.riskBlocks.length > 0 ||
-    (ai.pendingHandoffs && ai.pendingHandoffs.length > 0)
+    (ai.pendingHandoffs && ai.pendingHandoffs.length > 0) ||
+    Boolean(ai.automationCapability && ai.automationCapability.recentPermits.length > 0)
       ? " card-span-full"
       : "";
 
@@ -1803,7 +1927,7 @@ function renderAiStudioCard(
           <span class="badge ${billingBadgeClass}" data-testid="aistudio-billing-badge">${escapeHtml(
             ai.billingStateLabel,
           )}</span>
-          <span class="badge badge-neutral">能力：${escapeHtml(platform.capabilityLevelLabel)}</span>
+          <span class="badge badge-neutral" data-testid="aistudio-capability-badge">能力：${escapeHtml(platform.capabilityLevelLabel)}</span>
         </div>
       </div>
       <div class="sub-text">
@@ -1814,6 +1938,7 @@ function renderAiStudioCard(
       </div>
       <div class="metrics-grid">${metricsHtml}</div>
       ${quotaSeparationNote}
+      ${autoCapabilityHtml}
       ${riskBlocksHtml}
       ${pendingHandoffsHtml}
       ${missingHtml}
@@ -2481,8 +2606,21 @@ function renderWaitingHandoffStepPanel(
         stepId,
       )}">纯净入口：${escapeHtml(handoff.purePlaygroundUrl)}</span>`;
 
+  const fallbackBannerHtml = handoff.fallbackFromAutoPermitId
+    ? `<div class="banner banner-warn" role="status" data-testid="handoff-fallback-banner-${escapeHtml(
+        stepId,
+      )}">
+        <strong>自动运行已在提交前安全中止并无损降级为人工交接</strong>（原一次性许可 ${escapeHtml(
+          handoff.fallbackFromAutoPermitId,
+        )} 已作废${
+          handoff.fallbackReasonCode ? ` · 拦截码 ${escapeHtml(handoff.fallbackReasonCode)}` : ""
+        } · 自动提交 0 次 · 付费 API 回退 0 次）：已完整保留草稿、预检附件清单与纯净入口，请手动运行后导入继续原工作流。
+      </div>`
+    : "";
+
   return `
     <div class="handoff-box" data-testid="handoff-panel-${escapeHtml(stepId)}">
+      ${fallbackBannerHtml}
       <div class="card-head">
         <strong>人工网页接手工作台（${escapeHtml(handoff.handoffRef)}）</strong>
         <div class="badge-group">
@@ -2978,10 +3116,19 @@ function renderJobCard(state: PanelViewState, job: JobDetailView): string {
               step.stepId,
             )}">${escapeHtml(step.executionOriginLabel ?? "人工网页接手导入")}</span>`
           : step.executionOrigin === "automated" && step.status !== "queued"
-            ? `<span class="badge badge-neutral" data-testid="step-origin-${escapeHtml(
-                step.stepId,
-              )}">${escapeHtml(step.executionOriginLabel ?? "自动执行")}</span>`
+            ? `<span class="badge ${
+                step.platform === "aistudio" && step.verificationSource ? "badge-ok" : "badge-neutral"
+              }" data-testid="step-origin-${escapeHtml(step.stepId)}">${escapeHtml(
+                step.executionOriginLabel ?? "自动执行",
+              )}</span>`
             : "";
+
+      const verificationSourceBadge =
+        step.verificationSource && step.verificationSource !== "manual_handoff"
+          ? `<span class="badge badge-ok" data-testid="step-verification-source-${escapeHtml(
+              step.stepId,
+            )}">${escapeHtml(step.verificationSourceLabel ?? step.verificationSource)}</span>`
+          : "";
 
       const countSourceBadge =
         step.countSource === "local_counter"
@@ -2993,6 +3140,41 @@ function renderJobCard(state: PanelViewState, job: JobDetailView): string {
       const waitingHandoffPanelHtml =
         step.status === "waiting_handoff" && step.handoff
           ? renderWaitingHandoffStepPanel(state, job, step.stepId, step.handoff)
+          : "";
+
+      const autoPermitCompletedSummaryHtml =
+        step.autoPermit && step.autoPermit.status === "completed_verified" && !step.handoff
+          ? `<div class="handoff-summary-box" data-testid="auto-permit-completed-${escapeHtml(
+              step.stepId,
+            )}">
+              <div class="sub-text"><strong>自动网页分析校验完成</strong>（许可 ${escapeHtml(
+                step.autoPermit.permitId,
+              )} · 来源：${escapeHtml(
+                step.autoPermit.verificationSourceLabel ?? "Playground 自动回读校验",
+              )} · 本机计数：${escapeHtml(step.autoPermit.targetModel)} 今日第 ${
+                step.autoPermit.localCounterValueAfter ?? 1
+              } 次${
+                step.autoPermit.completedAt
+                  ? ` · 完成时间 ${escapeHtml(formatShortTime(step.autoPermit.completedAt))}`
+                  : ""
+              }）</div>
+              ${
+                step.autoPermit.resultSummary
+                  ? `<div class="sub-text">${escapeHtml(step.autoPermit.resultSummary)}</div>`
+                  : ""
+              }
+            </div>`
+          : "";
+
+      const aiStudioReconcilingWarnHtml =
+        step.platform === "aistudio" && step.status === "reconciling"
+          ? `<div class="banner banner-danger" role="alert" data-testid="aistudio-step-reconciling-warn-${escapeHtml(
+              step.stepId,
+            )}">
+              <strong>【防重复提交强警告】</strong>请求可能已在 Playground 提交${
+                step.autoPermit ? `（一次性许可 ${escapeHtml(step.autoPermit.permitId)}）` : ""
+              }，请先在原页面核对生成历史或回读原结果后再核清，<strong>切勿盲目重复提交</strong>！
+            </div>`
           : "";
 
       const importedHandoffSummaryHtml =
@@ -3058,6 +3240,7 @@ function renderJobCard(state: PanelViewState, job: JobDetailView): string {
             <div class="badge-group">
               <span class="badge ${stepBadge}">${escapeHtml(step.statusLabel)}</span>
               ${originBadge}
+              ${verificationSourceBadge}
               ${countSourceBadge}
               ${settlementSourceBadge}
             </div>
@@ -3065,6 +3248,7 @@ function renderJobCard(state: PanelViewState, job: JobDetailView): string {
           <div class="sub-text">${escapeHtml(costText)}${
             step.remoteRef ? ` · 远端编号 ${escapeHtml(step.remoteRef)}` : ""
           }</div>
+          ${aiStudioReconcilingWarnHtml}
           ${
             step.blockedReason && step.status !== "waiting_handoff"
               ? `<div class="sub-text"><strong>[${escapeHtml(
@@ -3073,6 +3257,7 @@ function renderJobCard(state: PanelViewState, job: JobDetailView): string {
               : ""
           }
           ${waitingHandoffPanelHtml}
+          ${autoPermitCompletedSummaryHtml}
           ${importedHandoffSummaryHtml}
           ${
             step.reconcileNote && step.reconcileNote !== step.blockedReason
@@ -3173,11 +3358,22 @@ function renderJobCard(state: PanelViewState, job: JobDetailView): string {
                     ${
                       art.executionOrigin
                         ? `<span class="badge ${
-                            art.executionOrigin === "manual_handoff" ? "badge-warn" : "badge-neutral"
+                            art.executionOrigin === "manual_handoff"
+                              ? "badge-warn"
+                              : art.platform === "aistudio" && art.verificationSource
+                                ? "badge-ok"
+                                : "badge-neutral"
                           }" data-testid="artifact-origin-${escapeHtml(art.artifactId)}">${escapeHtml(
                             art.executionOriginLabel ??
                               (art.executionOrigin === "manual_handoff" ? "人工网页接手导入" : "自动执行"),
                           )}</span>`
+                        : ""
+                    }
+                    ${
+                      art.verificationSource && art.verificationSource !== "manual_handoff"
+                        ? `<span class="badge badge-ok" data-testid="artifact-verification-source-${escapeHtml(
+                            art.artifactId,
+                          )}">${escapeHtml(art.verificationSourceLabel ?? art.verificationSource)}</span>`
                         : ""
                     }
                     ${
