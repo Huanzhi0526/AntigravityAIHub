@@ -3,12 +3,22 @@ import type { DatabaseSync } from "node:sqlite";
 import type { ColabRuntimeLedger } from "../adapters/colab/runtime-ledger.js";
 import {
   AiStudioStore,
+  PURE_PLAYGROUND_URL,
+  buildAutoAnalysisArtifactDraft,
   enrichArtifactsWithHandoffs,
   enrichJobDetailWithHandoffs,
+  getLocalDateKey,
+  issueOneTimeStepPermit,
   prepareWorkflowStepHandoff,
   resolveAndVerifyHandoffTarget,
   shouldStepEnterManualHandoff,
   validateAndClaimHandoffImport,
+  validateAndSanitizeImportedAnalysis,
+  verifyStepPermitGate,
+  type PlaygroundDomObservation,
+  type StepPermitAuditEventView,
+  type StepPermitGateResult,
+  type StepPermitGateStage,
 } from "../adapters/aistudio/index.js";
 import {
   DEFAULT_FLOW_ASPECT_RATIO,
@@ -42,7 +52,9 @@ import {
   validateProjectId,
   type AiStudioHandoffStepView,
   type AiStudioLocalModelCounter,
+  type AiStudioStepPermitView,
   type AiStudioValidatedAnalysisResult,
+  type AiStudioVerificationSource,
   type BudgetLedgerBasis,
   type BudgetLedgerEntryType,
   type BudgetLedgerEntryView,
@@ -1360,7 +1372,10 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
       const simOptions = liveControl.simulationOptions;
       const stepOverride: StepSimulationOverride | undefined =
         simOptions?.stepOverrides?.[storedStep.step_id];
-      const willEnterManualHandoff = shouldStepEnterManualHandoff(spec, stepOverride);
+      const autoPlaygroundCapable = Boolean(this.driver.shouldHandleAiStudioAutoStep?.(spec));
+      const willEnterManualHandoff = shouldStepEnterManualHandoff(spec, stepOverride, {
+        autoPlaygroundCapable,
+      });
 
       // 2a. Pre-dispatch live quote lookup (read-only, zero side effects)
       const currentPolicyForQuote = this.policyEngine.getStoredPolicyState(projectId, this.clock());
@@ -1376,7 +1391,7 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
       });
 
       const quoteEval = this.evaluateStepNeeds(spec, liveQuote, currentPolicyForQuote, {
-        manualHandoff: willEnterManualHandoff,
+        manualHandoff: willEnterManualHandoff || autoPlaygroundCapable,
       });
 
       // 2b. Atomic pre-dispatch recheck (incl. pause/cancel/host-exit TOCTOU guard!) + atomic budget reservation
@@ -1474,9 +1489,9 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
         accountAlias,
         step: spec,
       });
-      const hasPreSubmitWindow = Boolean(
-        stepOverride?.beforeSubmitDelayMs && stepOverride.beforeSubmitDelayMs > 0,
-      );
+      const hasPreSubmitWindow =
+        Boolean(stepOverride?.beforeSubmitDelayMs && stepOverride.beforeSubmitDelayMs > 0) ||
+        autoPlaygroundCapable;
       const initialStepStatus: JobStepStatus = hasPreSubmitWindow ? "running" : "submitting";
       const initialAttemptStatus: StepAttemptStatus = hasPreSubmitWindow ? "running" : "submitting";
       const initialSubmissionState: SubmissionState = hasPreSubmitWindow ? "not_submitted" : "unknown";
@@ -1771,6 +1786,64 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
           this.db.bumpStateVersionInTx();
         });
         completedStepIds.add(storedStep.step_id);
+      } else if (execOutcome.outcome === "fallback_to_handoff") {
+        // Pre-submit safe abort (submitClickCount === 0, paidApiFallback === 0):
+        // Keep existing unsubmitted reservation intact and losslessly downgrade to T13 manual waiting_handoff!
+        const fbNowIso = this.clock().toISOString();
+        this.db.runInTransaction((tx) => {
+          tx.prepare(
+            "UPDATE step_attempts SET submission_state = 'not_submitted' WHERE attempt_id = ?",
+          ).run(reserveDecision.attemptId);
+          updateReconcileAttemptStateInTx(tx, {
+            attemptId: reserveDecision.attemptId,
+            settlementSource: "not_settled",
+            reconcileOutcome: "confirmed_not_submitted",
+            reconcileNote: `提交前中止自动分析并无损降级转人工网页接手（自动提交 0 次）：${execOutcome.reason}`,
+            nowIso: fbNowIso,
+          });
+        });
+
+        try {
+          const handoff = this.transitionStepToWaitingHandoff({
+            projectId,
+            jobId,
+            stepId: storedStep.step_id,
+            attemptId: reserveDecision.attemptId,
+            expectedAccountAlias: accountAlias,
+            spec,
+            fallbackOverride: {
+              permitId: execOutcome.permitId,
+              code: execOutcome.code,
+              reason: execOutcome.reason,
+              riskBlockSummaries: execOutcome.riskBlockSummaries,
+            },
+          });
+          halted = true;
+          haltStatus = "waiting_handoff";
+          haltCode = execOutcome.code;
+          haltReason = handoff.handoffReason;
+          haltStepId = storedStep.step_id;
+          haltNextAction = `自动操作已在提交前安全停止（提交 0 次、付费 API 0 次）并转为人工接手（凭据 ${handoff.handoffRef}）。请使用保留草稿打开纯净入口 ${handoff.purePlaygroundUrl} 手动运行并导入结果继续原工作流。`;
+        } catch (error) {
+          const errCode = error instanceof HubError ? error.code : HUB_ERROR_CODES.INTERNAL_ERROR;
+          const errMsg = error instanceof Error ? error.message : String(error);
+          try {
+            this.releaseAttemptReservation({
+              attemptId: reserveDecision.attemptId,
+              reason: `自动降级转人工交接准备失败（未提交，已退回预留）：${errMsg}`,
+              errorCode: errCode,
+              nextAction: execOutcome.nextAction,
+            });
+          } catch {
+            // Idempotent release
+          }
+          halted = true;
+          haltStatus = "blocked";
+          haltCode = errCode;
+          haltReason = errMsg;
+          haltStepId = storedStep.step_id;
+          haltNextAction = execOutcome.nextAction;
+        }
       } else if (execOutcome.outcome === "cancelled") {
         // Ensure idempotent settlement if driver reported actual partial cost and cancel/early_stop hasn't settled yet
         if (execOutcome.actualCosts && execOutcome.actualCosts.length > 0) {
@@ -2262,7 +2335,11 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
 
       const inferredSource: SettlementSource =
         params.settlementSource ??
-        (params.actualCosts.some((c) => c.basis === "manual_handoff_local_counter")
+        (params.actualCosts.some(
+          (c) =>
+            c.basis === "manual_handoff_local_counter" ||
+            c.basis === "playground_auto_local_counter",
+        )
           ? "local_counter"
           : params.actualCosts.some((c) => c.basis === "estimated_conservative_settle")
             ? "estimated"
@@ -2335,20 +2412,24 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
         }
 
         const safeActualMinor = Math.max(0, Math.round(actualMinor));
+        const isAutoLocalCounter = actualItem?.basis === "playground_auto_local_counter";
         const isManualLocalCounter =
-          params.settlementSource === "local_counter" ||
-          actualItem?.basis === "manual_handoff_local_counter";
-        const unitSource: "platform_verified" | "estimated" | "local_counter" =
-          isManualLocalCounter
-            ? "local_counter"
-            : isEstimatedConservative
-              ? "estimated"
-              : "platform_verified";
-        const basis: BudgetLedgerBasis = isManualLocalCounter
-          ? "manual_handoff_local_counter"
+          !isAutoLocalCounter &&
+          (params.settlementSource === "local_counter" ||
+            actualItem?.basis === "manual_handoff_local_counter");
+        const isLocalCounter = isAutoLocalCounter || isManualLocalCounter;
+        const unitSource: "platform_verified" | "estimated" | "local_counter" = isLocalCounter
+          ? "local_counter"
           : isEstimatedConservative
-            ? "estimated_conservative_settle"
-            : actualItem?.basis ?? "actual_verified";
+            ? "estimated"
+            : "platform_verified";
+        const basis: BudgetLedgerBasis = isAutoLocalCounter
+          ? "playground_auto_local_counter"
+          : isManualLocalCounter
+            ? "manual_handoff_local_counter"
+            : isEstimatedConservative
+              ? "estimated_conservative_settle"
+              : actualItem?.basis ?? "actual_verified";
         const reservedConsumed = Math.min(reservedMinor, safeActualMinor);
         const excessMinor = Math.max(0, reservedMinor - safeActualMinor);
         const crossCycleNote =
@@ -4493,6 +4574,12 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
     attemptId: string;
     expectedAccountAlias: string;
     spec: PlanStepInput;
+    fallbackOverride?: {
+      permitId?: string | null;
+      code?: HubErrorCode;
+      reason: string;
+      riskBlockSummaries?: string[];
+    };
   }): AiStudioHandoffStepView {
     if (!this.aiStudioStore) {
       throw new HubError({
@@ -4514,6 +4601,7 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
       expectedAccountAlias: params.expectedAccountAlias,
       step: params.spec,
       nowIso,
+      ...(params.fallbackOverride ? { fallbackOverride: params.fallbackOverride } : {}),
     });
 
     const nextAction = sanitizeDisplayText(
@@ -4940,6 +5028,997 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
     return { handoff: refreshedHandoff, controlResult };
   }
 
+  // ============================================================================
+  // T14: Controlled One-Time Step Permit Protocol for Verified Playground Auto-Analysis
+  // ============================================================================
+
+  issueAiStudioAutoPermit(params: {
+    projectId: string;
+    jobId?: string;
+    stepId?: string;
+    handoffRef?: string;
+  }): {
+    permit: AiStudioStepPermitView;
+    permitNonce: string;
+    antiDuplicateLockKey: string;
+    handoff: AiStudioHandoffStepView | null;
+    job: JobDetailView;
+    message: string;
+  } {
+    if (!this.aiStudioStore) {
+      throw new HubError({
+        code: HUB_ERROR_CODES.ADAPTER_UNAVAILABLE,
+        message: "当前 WorkerEngine 未注入 AiStudioStore，无法签发一次性步骤许可。",
+        retryable: false,
+        possibleCharge: false,
+        nextAction: "请通过标准 HubService 启动。",
+      });
+    }
+
+    const projectId = validateProjectId(params.projectId);
+    const now = this.clock();
+    const nowIso = now.toISOString();
+
+    let jobId = params.jobId?.trim();
+    let stepId = params.stepId?.trim();
+    let handoff: AiStudioHandoffStepView | null = null;
+
+    if (params.handoffRef) {
+      handoff = resolveAndVerifyHandoffTarget({
+        store: this.aiStudioStore,
+        projectId,
+        handoffRef: params.handoffRef,
+        jobId,
+        stepId,
+      });
+      jobId = handoff.jobId;
+      stepId = handoff.stepId;
+    } else if (jobId && stepId) {
+      handoff = this.aiStudioStore.getHandoffByJobStep(projectId, jobId, stepId);
+    }
+
+    if (!jobId || !stepId) {
+      throw new HubError({
+        code: HUB_ERROR_CODES.INVALID_INPUT,
+        message: "签发一次性步骤许可必须提供 handoffRef，或同时提供 jobId 与 stepId。",
+        retryable: false,
+        possibleCharge: false,
+        nextAction: "请先通过 hub_jobs 或 hub_handoff(list_handoffs) 获取目标步骤标识。",
+      });
+    }
+
+    const conn = this.db.getConnection();
+    const jobRow = conn
+      .prepare("SELECT * FROM jobs WHERE job_id = ? AND project_id = ?")
+      .get(jobId, projectId) as StoredJobRow | undefined;
+    const stepRow = conn
+      .prepare("SELECT * FROM job_steps WHERE job_id = ? AND step_id = ?")
+      .get(jobId, stepId) as StoredStepRow | undefined;
+
+    if (!jobRow || !stepRow || stepRow.platform !== "aistudio") {
+      throw new HubError({
+        code: HUB_ERROR_CODES.JOB_NOT_FOUND,
+        message: `当前项目中未找到对应的 AI Studio 分析步骤（${sanitizeDisplayText(jobId, 48)} / ${sanitizeDisplayText(stepId, 48)}）。`,
+        retryable: false,
+        possibleCharge: false,
+        nextAction: "请核对当前项目与任务步骤编号。",
+      });
+    }
+
+    if (
+      jobRow.status === "cancelled" ||
+      stepRow.status === "cancelled" ||
+      stepRow.status === "completed"
+    ) {
+      throw new HubError({
+        code: HUB_ERROR_CODES.POLICY_CONFLICT,
+        message: `步骤 ${stepId} 当前状态为「${JOB_STEP_STATUS_LABELS[stepRow.status]}」，不能签发自动运行许可。`,
+        retryable: false,
+        possibleCharge: false,
+        nextAction: "请核对任务状态后再试。",
+      });
+    }
+
+    const latestAttempt = conn
+      .prepare(
+        `SELECT * FROM step_attempts
+         WHERE job_id = ? AND step_id = ?
+         ORDER BY attempt_no DESC
+         LIMIT 1`,
+      )
+      .get(jobId, stepId) as StoredAttemptRow | undefined;
+
+    if (!latestAttempt) {
+      throw new HubError({
+        code: HUB_ERROR_CODES.POLICY_CONFLICT,
+        message: `步骤 ${stepId} 尚未建立原子预算预留尝试，严禁绕过预算预留直接签发许可。`,
+        retryable: false,
+        possibleCharge: false,
+        nextAction: "请先通过 hub_plan 与 hub_submit 创建已预留步骤。",
+      });
+    }
+
+    const stepSpec = safeJsonParse<PlanStepInput>(stepRow.step_spec_json, {
+      stepId: stepRow.step_id,
+      title: stepRow.title,
+      platform: "aistudio",
+      action: "aistudio:analyze",
+    });
+    const draftId = handoff?.draftId ?? stepSpec.draftId ?? `draft_step_${stepId}`;
+    const targetModel = handoff?.targetModel ?? stepSpec.modelId ?? "gemini-2.5-pro";
+
+    const issued = issueOneTimeStepPermit({
+      store: this.aiStudioStore,
+      policyEngine: this.policyEngine,
+      projectId,
+      jobId,
+      stepId,
+      attemptId: latestAttempt.attempt_id,
+      draftId,
+      targetModel,
+      attachmentPaths: stepSpec.inputs,
+      preInspectedAttachments: handoff?.attachments,
+      maxSubmissions: 1,
+      now,
+    });
+
+    this.db.runInTransaction((tx) => {
+      this.control.appendJobLogInTx(tx, {
+        jobId: jobId!,
+        projectId,
+        stepId: stepId!,
+        level: "info",
+        category: "handoff",
+        message: `已签发一次性步骤许可 ${issued.permit.permitId}（绑定账号 ${issued.permit.expectedAccountAlias} · 模型 ${issued.permit.targetModel} · 附件 ${issued.permit.boundAttachments.length} 项 · 次数配额 ${issued.permit.maxSubmissions} · 策略 v${issued.permit.policyVersion}）。`,
+        createdAt: nowIso,
+      });
+      this.db.bumpStateVersionInTx();
+    });
+
+    const job = this.loadJobDetail(projectId, jobId)!;
+    return {
+      permit: issued.permit,
+      permitNonce: issued.permitNonce,
+      antiDuplicateLockKey: issued.antiDuplicateLockKey,
+      handoff,
+      job,
+      message: `已为任务 ${jobId} / 步骤 ${stepId} 签发绑定四要素的一次性步骤许可 ${issued.permit.permitId}（账号 ${issued.permit.expectedAccountAlias} · 模型 ${issued.permit.targetModel} · 附件 ${issued.permit.boundAttachments.length} 项 · 次数配额 1）。请在上传前（pre_upload）和提交前（pre_submit）完成双阶段实时页面复查。`,
+    };
+  }
+
+  verifyAiStudioAutoPermitGate(params: {
+    projectId: string;
+    permitId: string;
+    permitNonce: string;
+    stage: StepPermitGateStage;
+    observation: PlaygroundDomObservation;
+    autoRunEnabled?: boolean;
+  }): {
+    gate: StepPermitGateResult;
+    handoff: AiStudioHandoffStepView | null;
+    job: JobDetailView | null;
+    message: string;
+  } {
+    if (!this.aiStudioStore) {
+      throw new HubError({
+        code: HUB_ERROR_CODES.ADAPTER_UNAVAILABLE,
+        message: "当前 WorkerEngine 未注入 AiStudioStore。",
+        retryable: false,
+        possibleCharge: false,
+        nextAction: "请通过标准 HubService 启动。",
+      });
+    }
+
+    const projectId = validateProjectId(params.projectId);
+    const now = this.clock();
+    const nowIso = now.toISOString();
+
+    const ownership = this.aiStudioStore.checkStepPermitOwnership(params.permitId);
+    if (!ownership.exists) {
+      throw new HubError({
+        code: HUB_ERROR_CODES.PERMIT_INVALID,
+        message: `未找到一次性步骤许可 ${sanitizeDisplayText(params.permitId, 48)}。`,
+        retryable: false,
+        possibleCharge: false,
+        nextAction: "请核对 permitId。",
+      });
+    }
+    if (ownership.projectId !== projectId) {
+      throw new HubError({
+        code: HUB_ERROR_CODES.HANDOFF_ATTRIBUTION_MISMATCH,
+        message: `一次性步骤许可 ${sanitizeDisplayText(params.permitId, 48)} 不属于当前项目，已拒绝访问。`,
+        retryable: false,
+        possibleCharge: false,
+        nextAction: "请切换到对应项目后再试。",
+      });
+    }
+
+    const conn = this.db.getConnection();
+    const stepRow = conn
+      .prepare("SELECT * FROM job_steps WHERE job_id = ? AND step_id = ?")
+      .get(ownership.jobId!, ownership.stepId!) as StoredStepRow | undefined;
+    const stepSpec = stepRow
+      ? safeJsonParse<PlanStepInput>(stepRow.step_spec_json, {
+          stepId: stepRow.step_id,
+          title: stepRow.title,
+          platform: "aistudio",
+          action: "aistudio:analyze",
+        })
+      : null;
+
+    const gate = verifyStepPermitGate({
+      store: this.aiStudioStore,
+      policyEngine: this.policyEngine,
+      projectId,
+      permitId: params.permitId,
+      permitNonce: params.permitNonce,
+      stage: params.stage,
+      observation: params.observation,
+      attachmentPaths: stepSpec?.inputs,
+      autoRunEnabled: params.autoRunEnabled ?? true,
+      requestedSubmissions: stepSpec?.submissionCount ?? 1,
+      now,
+    });
+
+    let handoff = this.aiStudioStore.getHandoffByJobStep(
+      projectId,
+      ownership.jobId!,
+      ownership.stepId!,
+    );
+
+    if (!gate.passed) {
+      // Lossless downgrade to T13 manual waiting_handoff (0 submits, 0 paid API fallbacks!)
+      const rawPermit = this.aiStudioStore.getStoredStepPermitRaw(projectId, params.permitId);
+      if (stepRow && stepSpec && rawPermit) {
+        handoff = this.transitionStepToWaitingHandoff({
+          projectId,
+          jobId: ownership.jobId!,
+          stepId: ownership.stepId!,
+          attemptId: rawPermit.attempt_id,
+          expectedAccountAlias: rawPermit.expected_account_alias,
+          spec: stepSpec,
+          fallbackOverride: {
+            permitId: params.permitId,
+            code: gate.code,
+            reason: gate.reason,
+            riskBlockSummaries: gate.riskBlockSummaries,
+          },
+        });
+        this.db.runInTransaction((tx) => {
+          this.refreshJobSummaryInTx(tx, ownership.jobId!, nowIso);
+          this.db.bumpStateVersionInTx();
+        });
+      }
+      const job = this.loadJobDetail(projectId, ownership.jobId!);
+      return {
+        gate,
+        handoff,
+        job,
+        message: `双阶段复查（${params.stage}）已拦截 [${gate.code}]：${gate.reason}（自动提交 0 次、付费 API 回退 0 次，已作废一次性许可并无损保持/降级为人工网页接手）。`,
+      };
+    }
+
+    this.db.runInTransaction((tx) => {
+      this.control.appendJobLogInTx(tx, {
+        jobId: ownership.jobId!,
+        projectId,
+        stepId: ownership.stepId!,
+        level: "info",
+        category: "handoff",
+        message: `一次性许可 ${params.permitId} 通过 ${params.stage} 复查（账号 ${gate.observedAccountAlias} · 模型 ${gate.observedModel} · 计费 free_tier_verified）。`,
+        createdAt: nowIso,
+      });
+      this.db.bumpStateVersionInTx();
+    });
+
+    const job = this.loadJobDetail(projectId, ownership.jobId!);
+    return {
+      gate,
+      handoff,
+      job,
+      message: `一次性许可 ${params.permitId} 已通过 ${params.stage} 阶段实时复查（账号 ${gate.observedAccountAlias} · 模型 ${gate.observedModel} · 非付费状态已核实）。`,
+    };
+  }
+
+  markAiStudioAutoPermitSubmitting(params: {
+    projectId: string;
+    permitId: string;
+    permitNonce: string;
+    antiDuplicateLockKey?: string;
+    remoteSessionRef?: string;
+  }): {
+    permit: AiStudioStepPermitView;
+    job: JobDetailView;
+    message: string;
+  } {
+    if (!this.aiStudioStore) {
+      throw new HubError({
+        code: HUB_ERROR_CODES.ADAPTER_UNAVAILABLE,
+        message: "当前 WorkerEngine 未注入 AiStudioStore。",
+        retryable: false,
+        possibleCharge: false,
+        nextAction: "请通过标准 HubService 启动。",
+      });
+    }
+
+    const projectId = validateProjectId(params.projectId);
+    const now = this.clock();
+    const nowIso = now.toISOString();
+
+    const locked = this.aiStudioStore.lockPermitForSubmissionAtomic({
+      projectId,
+      permitId: params.permitId,
+      permitNonce: params.permitNonce,
+      antiDuplicateLockKey: params.antiDuplicateLockKey,
+      remoteSessionRef: params.remoteSessionRef ?? null,
+      nowIso,
+    });
+
+    // Atomically mark attempt & step as `submitting` + `submission_state = 'unknown'` and persist reconcile_attempt_records!
+    // If process crashes or disconnects after this instant, startup reconcile MUST move to `reconciling` and NEVER resubmit!
+    const policyForCycle = this.policyEngine.getStoredPolicyState(projectId, now);
+    const reserveCycleKey = computeBudgetCycleKey(
+      policyForCycle.timeZone,
+      policyForCycle.cycleType,
+      now,
+    );
+    const remoteRef = locked.remoteSessionRef ?? locked.permitId;
+
+    this.db.runInTransaction((tx) => {
+      const attemptRow = tx
+        .prepare("SELECT * FROM step_attempts WHERE attempt_id = ?")
+        .get(locked.attemptId) as StoredAttemptRow | undefined;
+      const stepRow = tx
+        .prepare("SELECT * FROM job_steps WHERE job_id = ? AND step_id = ?")
+        .get(locked.jobId, locked.stepId) as StoredStepRow | undefined;
+
+      tx.prepare(
+        `UPDATE step_attempts
+         SET status = 'submitting',
+             submission_state = 'unknown',
+             remote_ref = COALESCE(?, remote_ref)
+         WHERE attempt_id = ?`,
+      ).run(remoteRef, locked.attemptId);
+
+      tx.prepare(
+        `UPDATE job_steps
+         SET status = 'submitting',
+             remote_ref = COALESCE(?, remote_ref),
+             blocked_code = NULL,
+             blocked_reason = NULL,
+             next_action = NULL,
+             started_at = COALESCE(started_at, ?),
+             updated_at = ?
+         WHERE job_id = ? AND step_id = ?`,
+      ).run(remoteRef, nowIso, nowIso, locked.jobId, locked.stepId);
+
+      tx.prepare(
+        `UPDATE jobs SET status = 'running', finished_at = NULL, updated_at = ? WHERE job_id = ?`,
+      ).run(nowIso, locked.jobId);
+
+      if (attemptRow && stepRow) {
+        const spec = safeJsonParse<PlanStepInput>(stepRow.step_spec_json, {
+          stepId: stepRow.step_id,
+          title: stepRow.title,
+          platform: "aistudio",
+          action: "aistudio:analyze",
+        });
+        recordPreSendAttemptInTx(tx, {
+          attemptId: locked.attemptId,
+          jobId: locked.jobId,
+          stepId: locked.stepId,
+          projectId,
+          accountAlias: locked.expectedAccountAlias,
+          platform: "aistudio",
+          idempotencyToken: attemptRow.idempotency_token,
+          requestFingerprint: computeAttemptRequestFingerprint({
+            projectId,
+            jobId: locked.jobId,
+            stepId: locked.stepId,
+            attemptId: locked.attemptId,
+            idempotencyToken: attemptRow.idempotency_token,
+            accountAlias: locked.expectedAccountAlias,
+            step: spec,
+          }),
+          expectedRemoteRef: remoteRef,
+          submittedAt: nowIso,
+          reserveCycleKey,
+        });
+      }
+
+      this.control.appendJobLogInTx(tx, {
+        jobId: locked.jobId,
+        projectId,
+        stepId: locked.stepId,
+        level: "info",
+        category: "step",
+        message: `一次性许可 ${locked.permitId} 已消费单次配额并锁定提交（防重复锁已生效；若此后失联将立即转入 reconciling，严禁重复提交）。`,
+        createdAt: nowIso,
+      });
+      this.db.bumpStateVersionInTx();
+    });
+
+    const job = this.loadJobDetail(projectId, locked.jobId)!;
+    return {
+      permit: locked,
+      job,
+      message: `一次性步骤许可 ${locked.permitId} 已原子锁定并消费单次配额（1/1），进入提交执行；若提交后失联请切勿重复提交，立即调用 report_auto_disconnect 或核对原页面历史。`,
+    };
+  }
+
+  reportAiStudioAutoDisconnect(params: {
+    projectId: string;
+    permitId: string;
+    reason?: string;
+    remoteSessionRef?: string;
+  }): {
+    permit: AiStudioStepPermitView;
+    job: JobDetailView;
+    message: string;
+  } {
+    if (!this.aiStudioStore) {
+      throw new HubError({
+        code: HUB_ERROR_CODES.ADAPTER_UNAVAILABLE,
+        message: "当前 WorkerEngine 未注入 AiStudioStore。",
+        retryable: false,
+        possibleCharge: false,
+        nextAction: "请通过标准 HubService 启动。",
+      });
+    }
+
+    const projectId = validateProjectId(params.projectId);
+    const nowIso = this.clock().toISOString();
+    const detailReason = sanitizeDisplayText(
+      params.reason ??
+        "点击提交运行后发生网页断线、超时或回读中断。请求可能已在 Playground 提交，严禁盲目重复提交以免重复扣减每日限额！",
+      240,
+    );
+
+    const permit = this.aiStudioStore.markPermitReconcilingAtomic({
+      projectId,
+      permitId: params.permitId,
+      code: HUB_ERROR_CODES.SUBMISSION_UNKNOWN,
+      reason: detailReason,
+      remoteSessionRef: params.remoteSessionRef ?? null,
+      nowIso,
+    });
+
+    // Ensure any stale T13 waiting_handoff row for this step is NOT left active as waiting_handoff (MUST NOT let user blindly re-submit!)
+    this.aiStudioStore.markHandoffCancelled(
+      projectId,
+      permit.jobId,
+      permit.stepId,
+      "步骤已进入自动提交后待对账（reconciling），已关闭待接手草稿防盲目重交。",
+      nowIso,
+    );
+
+    const nextAction = `请求可能已在 Playground 提交，请先在原页面核对生成历史（${PURE_PLAYGROUND_URL}）或回读原结果后调用 hub_handoff(reconcile_auto_result) 完成核清，切勿盲目重复提交！`;
+
+    this.db.runInTransaction((tx) => {
+      tx.prepare(
+        `UPDATE step_attempts
+         SET status = 'unknown_submission',
+             submission_state = 'unknown',
+             remote_ref = COALESCE(?, remote_ref),
+             error_code = ?,
+             error_message = ?,
+             finished_at = ?
+         WHERE attempt_id = ?`,
+      ).run(
+        permit.remoteSessionRef ?? permit.permitId,
+        HUB_ERROR_CODES.SUBMISSION_UNKNOWN,
+        detailReason,
+        nowIso,
+        permit.attemptId,
+      );
+
+      tx.prepare(
+        `UPDATE job_steps
+         SET status = 'reconciling',
+             remote_ref = COALESCE(?, remote_ref),
+             blocked_code = ?,
+             blocked_reason = ?,
+             next_action = ?,
+             updated_at = ?
+         WHERE job_id = ? AND step_id = ?`,
+      ).run(
+        permit.remoteSessionRef ?? permit.permitId,
+        HUB_ERROR_CODES.SUBMISSION_UNKNOWN,
+        detailReason,
+        sanitizeDisplayText(nextAction, 200),
+        nowIso,
+        permit.jobId,
+        permit.stepId,
+      );
+
+      // Keep downstream steps strictly queued!
+      tx.prepare(
+        `UPDATE job_steps
+         SET status = 'queued',
+             blocked_code = ?,
+             blocked_reason = ?,
+             next_action = ?,
+             updated_at = ?
+         WHERE job_id = ? AND step_id != ? AND status = 'queued'`,
+      ).run(
+        HUB_ERROR_CODES.SUBMISSION_UNKNOWN,
+        `前序 AI Studio 步骤 ${permit.stepId} 已提交失联待对账，核清前严禁派发下游步骤。`,
+        "请先从原 Playground 页面核对并回读原结果完成对账。",
+        nowIso,
+        permit.jobId,
+        permit.stepId,
+      );
+
+      updateReconcileAttemptStateInTx(tx, {
+        attemptId: permit.attemptId,
+        settlementSource: "unknown",
+        reconcileOutcome: "still_unknown",
+        reconcileNote: detailReason,
+        expectedRemoteRef: permit.remoteSessionRef ?? permit.permitId,
+        nowIso,
+      });
+
+      this.control.appendJobLogInTx(tx, {
+        jobId: permit.jobId,
+        projectId,
+        stepId: permit.stepId,
+        level: "warn",
+        category: "step",
+        message: `【防重复提交保护】步骤进入待对账（reconciling / SUBMISSION_UNKNOWN）：${detailReason}`,
+        createdAt: nowIso,
+      });
+
+      this.db.appendProjectEventInTx(
+        projectId,
+        "aistudio_auto_reconciling",
+        `任务 ${permit.jobId} AI Studio 步骤 ${permit.stepId} 提交后失联转入待对账（保留预留、阻止下游、禁止盲目重交）。`,
+        nowIso,
+      );
+      this.refreshJobSummaryInTx(tx, permit.jobId, nowIso);
+      this.db.bumpStateVersionInTx();
+    });
+
+    const job = this.loadJobDetail(projectId, permit.jobId)!;
+    return {
+      permit,
+      job,
+      message: `步骤 ${permit.stepId} 已转入「待对账（reconciling / SUBMISSION_UNKNOWN）」：保留本次预留、阻止下游步骤；请求可能已在 Playground 提交，请先在原页面核对生成历史或回读原结果，切勿盲目重复提交！`,
+    };
+  }
+
+  /**
+   * Completes an automated Playground readback (`complete_auto_readback`) OR reconciles a
+   * disconnected submission from the original Playground session (`reconcile_auto_result`).
+   * Runs ironclad 4-layer pure-data validation, atomic artifact write, single settlement,
+   * single local_counter increment, explicit `automated` + `playground_auto_verified`/`reconciled`
+   * tagging, and strictly-once downstream trigger (respecting T07 pause/cancel guards).
+   */
+  async completeAiStudioAutoReadback(params: {
+    projectId: string;
+    permitId: string;
+    rawResultText?: string;
+    importedResult?: Record<string, unknown>;
+    remoteSessionRef?: string;
+    completedAt?: string;
+    mode: "complete_auto_readback" | "reconcile_auto_result";
+    continueDownstream?: boolean;
+  }): Promise<{
+    idempotent: boolean;
+    downstreamTriggered: boolean;
+    permit: AiStudioStepPermitView;
+    validatedResult: AiStudioValidatedAnalysisResult;
+    artifact: JobArtifactView | null;
+    localCounter: AiStudioLocalModelCounter;
+    policyVersionBefore: number;
+    policyVersionAfter: number;
+    job: JobDetailView;
+    message: string;
+  }> {
+    if (!this.aiStudioStore) {
+      throw new HubError({
+        code: HUB_ERROR_CODES.ADAPTER_UNAVAILABLE,
+        message: "当前 WorkerEngine 未注入 AiStudioStore。",
+        retryable: false,
+        possibleCharge: false,
+        nextAction: "请通过标准 HubService 启动。",
+      });
+    }
+
+    const projectId = validateProjectId(params.projectId);
+    const now = this.clock();
+    const nowIso = now.toISOString();
+    const policyVersionBefore = this.policyEngine.getStoredPolicyState(projectId, now).policyVersion;
+
+    const ownership = this.aiStudioStore.checkStepPermitOwnership(params.permitId);
+    if (!ownership.exists) {
+      throw new HubError({
+        code: HUB_ERROR_CODES.PERMIT_INVALID,
+        message: `未找到一次性步骤许可 ${sanitizeDisplayText(params.permitId, 48)}。`,
+        retryable: false,
+        possibleCharge: false,
+        nextAction: "请核对 permitId。",
+      });
+    }
+    if (ownership.projectId !== projectId) {
+      throw new HubError({
+        code: HUB_ERROR_CODES.HANDOFF_ATTRIBUTION_MISMATCH,
+        message: `一次性步骤许可 ${sanitizeDisplayText(params.permitId, 48)} 不属于当前项目（严禁跨项目回读）。`,
+        retryable: false,
+        possibleCharge: false,
+        nextAction: "请切换到对应项目后再试。",
+      });
+    }
+
+    const permitBefore = this.aiStudioStore.getStepPermitById(projectId, params.permitId)!;
+    const conn = this.db.getConnection();
+    const jobRow = conn
+      .prepare("SELECT * FROM jobs WHERE job_id = ? AND project_id = ?")
+      .get(permitBefore.jobId, projectId) as StoredJobRow | undefined;
+    const stepRow = conn
+      .prepare("SELECT * FROM job_steps WHERE job_id = ? AND step_id = ?")
+      .get(permitBefore.jobId, permitBefore.stepId) as StoredStepRow | undefined;
+
+    if (!jobRow || !stepRow) {
+      throw new HubError({
+        code: HUB_ERROR_CODES.JOB_NOT_FOUND,
+        message: `许可 ${permitBefore.permitId} 关联的任务或步骤不存在。`,
+        retryable: false,
+        possibleCharge: false,
+        nextAction: "请刷新任务列表。",
+      });
+    }
+
+    // Strict idempotency guard for already-completed auto permit!
+    if (permitBefore.status === "completed_verified") {
+      const currentJob = this.loadJobDetail(projectId, permitBefore.jobId)!;
+      const existingArt =
+        currentJob.artifacts.find((a) => a.artifactId === permitBefore.resultArtifactId) ??
+        currentJob.artifacts.find((a) => a.stepId === permitBefore.stepId) ??
+        null;
+      const dateKey = permitBefore.localCounterDateKey ?? getLocalDateKey(now);
+      const localCounter = this.aiStudioStore.getLocalCounter(
+        projectId,
+        permitBefore.targetModel,
+        dateKey,
+      );
+      const policyVersionAfter = this.policyEngine.getStoredPolicyState(projectId, this.clock()).policyVersion;
+
+      return {
+        idempotent: true,
+        downstreamTriggered: false,
+        permit: permitBefore,
+        validatedResult: {
+          schemaVersion: 1,
+          pureDataOnly: true,
+          characterFeatures: {
+            summary: permitBefore.resultSummary ?? "已完成自动网页分析",
+            outfit: permitBefore.resultSummary ?? "已完成自动网页分析",
+            palette: [],
+          },
+          basePrompt: "已完成",
+          variations: [],
+          sanitizedWarnings: [],
+          rejectedPrivilegePatterns: [],
+          resultSha256: permitBefore.resultSha256 ?? "",
+        },
+        artifact: existingArt,
+        localCounter,
+        policyVersionBefore,
+        policyVersionAfter,
+        job: currentJob,
+        message: `一次性许可 ${permitBefore.permitId} 已完成自动回读结算，本次重复调用已幂等保护：本机计数保持 ${localCounter.count} 次、下游步骤未重复触发。`,
+      };
+    }
+
+    if (permitBefore.status !== "submitting" && permitBefore.status !== "reconciling") {
+      throw new HubError({
+        code: HUB_ERROR_CODES.PERMIT_INVALID,
+        message: `许可 ${permitBefore.permitId} 当前状态为「${permitBefore.statusLabel}」，无法提交自动回读（必须先通过双阶段复查并锁定提交）。`,
+        retryable: false,
+        possibleCharge: false,
+        nextAction: "请先完成双阶段复查与提交锁，或改用人工接手导入。",
+      });
+    }
+
+    const stepSpec = safeJsonParse<PlanStepInput>(stepRow.step_spec_json, {
+      stepId: stepRow.step_id,
+      title: stepRow.title,
+      platform: "aistudio",
+      action: "aistudio:analyze",
+    });
+    const expectedVariationCount = Math.max(
+      1,
+      Math.min(20, Math.floor(stepSpec.expectedVariationCount ?? 4)),
+    );
+    const requiredFields =
+      stepSpec.requiredResultFields && stepSpec.requiredResultFields.length > 0
+        ? [...stepSpec.requiredResultFields]
+        : ["characterFeatures", "basePrompt", "variations"];
+    const submissionCount = Math.max(1, stepSpec.submissionCount ?? 1);
+
+    // Run ironclad 4-layer pure-data validation (same engine as T13!)
+    let validatedOutcome;
+    try {
+      validatedOutcome = validateAndSanitizeImportedAnalysis({
+        expected: {
+          projectId,
+          jobId: permitBefore.jobId,
+          stepId: permitBefore.stepId,
+          handoffRef: permitBefore.permitId,
+        },
+        expectedVariationCount,
+        requiredFields,
+        rawResultText: params.rawResultText,
+        importedResult: params.importedResult,
+      });
+    } catch (error) {
+      const errMsg = error instanceof Error ? error.message : String(error);
+      const reason = `自动网页回读结果未通过结构校验（已阻断下游派发，切勿盲目再次提交）：${errMsg}`;
+      this.aiStudioStore.markPermitReconcilingAtomic({
+        projectId,
+        permitId: permitBefore.permitId,
+        code: HUB_ERROR_CODES.HANDOFF_VALIDATION_FAILED,
+        reason,
+        remoteSessionRef: params.remoteSessionRef ?? permitBefore.remoteSessionRef,
+        nowIso,
+      });
+      this.db.runInTransaction((tx) => {
+        tx.prepare(
+          `UPDATE job_steps
+           SET status = 'reconciling',
+               blocked_code = ?,
+               blocked_reason = ?,
+               next_action = ?,
+               updated_at = ?
+           WHERE job_id = ? AND step_id = ?`,
+        ).run(
+          HUB_ERROR_CODES.HANDOFF_VALIDATION_FAILED,
+          sanitizeDisplayText(reason, 240),
+          "已阻断下游 Flow/Colab 步骤，请在原 Playground 会话人工核对完整结构化 JSON 后调用 reconcile_auto_result 核清。",
+          nowIso,
+          permitBefore.jobId,
+          permitBefore.stepId,
+        );
+        this.control.appendJobLogInTx(tx, {
+          jobId: permitBefore.jobId,
+          projectId,
+          stepId: permitBefore.stepId,
+          level: "warn",
+          category: "handoff",
+          message: reason,
+          createdAt: nowIso,
+        });
+        this.refreshJobSummaryInTx(tx, permitBefore.jobId, nowIso);
+        this.db.bumpStateVersionInTx();
+      });
+      throw error;
+    }
+
+    const completedAt = params.completedAt?.trim() || nowIso;
+    const verificationSource: Exclude<AiStudioVerificationSource, "manual_handoff"> =
+      params.mode === "reconcile_auto_result" || permitBefore.status === "reconciling"
+        ? "playground_auto_reconciled"
+        : "playground_auto_verified";
+    const remoteSessionRef =
+      params.remoteSessionRef?.trim() || permitBefore.remoteSessionRef || permitBefore.permitId;
+    const artifactId = `art_${crypto.randomBytes(6).toString("hex")}`;
+    const dateKey = getLocalDateKey(new Date(completedAt));
+
+    // Close any prior waiting_handoff row cleanly so enrichJobDetailWithHandoffs clearly tags this step as AUTOMATED!
+    this.aiStudioStore.markHandoffCancelled(
+      projectId,
+      permitBefore.jobId,
+      permitBefore.stepId,
+      "该步骤已通过可核实的 Playground 自动回读完成。",
+      nowIso,
+    );
+    // Remove superseded cancelled waiting_handoff row? No, keep audit intact by deleting ONLY un-imported waiting_handoff for same step?
+    // Better: enrichJobDetailWithHandoffs checks if autoPermit.status === 'completed_verified' FIRST when handoff is 'cancelled'!
+
+    const completed = this.aiStudioStore.completeAutoPermitAtomic({
+      projectId,
+      permitId: permitBefore.permitId,
+      verificationSource,
+      remoteSessionRef,
+      artifactId,
+      resultSha256: validatedOutcome.validated.resultSha256,
+      resultSummary: validatedOutcome.summary,
+      counterDelta: submissionCount,
+      dateKey,
+      completedAt,
+      nowIso,
+    });
+
+    if (completed.alreadyCompleted) {
+      const currentJob = this.loadJobDetail(projectId, permitBefore.jobId)!;
+      const policyVersionAfter = this.policyEngine.getStoredPolicyState(projectId, this.clock()).policyVersion;
+      return {
+        idempotent: true,
+        downstreamTriggered: false,
+        permit: completed.permit,
+        validatedResult: validatedOutcome.validated,
+        artifact: currentJob.artifacts.find((a) => a.stepId === permitBefore.stepId) ?? null,
+        localCounter: completed.localCounter,
+        policyVersionBefore,
+        policyVersionAfter,
+        job: currentJob,
+        message: `许可 ${permitBefore.permitId} 已完成自动结算（幂等保护，未重复累加或推进）。`,
+      };
+    }
+
+    const artDraft = buildAutoAnalysisArtifactDraft({
+      projectId,
+      jobId: permitBefore.jobId,
+      stepId: permitBefore.stepId,
+      outputDir: jobRow.output_dir,
+      permitId: permitBefore.permitId,
+      draftId: permitBefore.draftId,
+      expectedAccountAlias: permitBefore.expectedAccountAlias,
+      targetModel: permitBefore.targetModel,
+      remoteSessionRef,
+      verificationSource,
+      completedAt,
+      localCounterDateKey: completed.localCounter.dateKey,
+      localCounterValueAfter: completed.localCounter.count,
+      validated: validatedOutcome.validated,
+    });
+
+    const mat = materializeArtifactAtomically({
+      db: this.db,
+      projectId,
+      relativePath: artDraft.relativePath,
+      contentBytes: artDraft.contentBytes!,
+      expectedSizeBytes: artDraft.sizeBytes,
+      expectedSha256: artDraft.sha256,
+    });
+
+    if (!mat.ok) {
+      throw new HubError({
+        code: HUB_ERROR_CODES.INTERNAL_ERROR,
+        message: `自动分析产物原子落盘失败：${mat.errorMessage ?? "磁盘写入异常"}`,
+        retryable: true,
+        possibleCharge: false,
+        nextAction: "请检查项目输出目录权限后重试。",
+      });
+    }
+
+    this.db.runInTransaction((tx) => {
+      tx.prepare(
+        `INSERT INTO job_artifacts (
+          artifact_id, job_id, step_id, project_id, platform, kind, title,
+          relative_path, mime_type, size_bytes, sha256, verification_status,
+          verification_note, remote_ref, is_simulated, created_at
+        ) VALUES (?, ?, ?, ?, 'aistudio', 'analysis_report', ?, ?, 'application/json', ?, ?, 'verified', ?, ?, 0, ?)`,
+      ).run(
+        artifactId,
+        permitBefore.jobId,
+        permitBefore.stepId,
+        projectId,
+        artDraft.title,
+        artDraft.relativePath,
+        artDraft.sizeBytes,
+        artDraft.sha256,
+        artDraft.verificationNote,
+        remoteSessionRef,
+        completedAt,
+      );
+      this.db.bumpStateVersionInTx();
+    });
+
+    this.settleAttemptOnce({
+      attemptId: permitBefore.attemptId,
+      actualCosts: [
+        {
+          platform: "aistudio",
+          unitKey: `model:${permitBefore.targetModel}`,
+          actualMinor: submissionCount,
+          basis: "playground_auto_local_counter",
+        },
+      ],
+      remoteRef: remoteSessionRef,
+      settlementSource: "local_counter",
+      markStepStatus: "completed",
+      markAttemptStatus: "succeeded",
+      errorCode: null,
+      errorMessage: null,
+      nextAction: null,
+      skipArtifactInsert: true,
+      summary: `任务 ${permitBefore.jobId} 步骤「${stepRow.title}」已完成 AI Studio 自动网页分析单次结算（executionOrigin=automated · verificationSource=${verificationSource} · 本机计数 ${permitBefore.targetModel} 今日第 ${completed.localCounter.count} 次 · 完成时间 ${completedAt}）。`,
+    });
+
+    this.db.runInTransaction((tx) => {
+      this.control.appendJobLogInTx(tx, {
+        jobId: permitBefore.jobId,
+        projectId,
+        stepId: permitBefore.stepId,
+        level: "info",
+        category: "step",
+        message: `【自动网页分析完成 · ${verificationSource}】${validatedOutcome.summary} · 完成时间 ${completedAt} · 本机计数 ${permitBefore.targetModel} 今日第 ${completed.localCounter.count} 次 · 策略 v${policyVersionBefore} 零变更。`,
+        createdAt: nowIso,
+      });
+      this.refreshJobSummaryInTx(tx, permitBefore.jobId, nowIso);
+      this.db.bumpStateVersionInTx();
+    });
+
+    // Advance downstream waiting steps ONCE (strictly respecting T07 pause/cancel/host-exiting guards!)
+    const liveGuard = this.readJobLiveControlFlags(projectId, permitBefore.jobId);
+    let downstreamTriggered = false;
+    if (
+      params.continueDownstream !== false &&
+      !this.supervision.isHostExiting() &&
+      !liveGuard.projectPaused &&
+      !liveGuard.pauseRequested &&
+      !liveGuard.cancelRequested
+    ) {
+      const queuedDownstream = conn
+        .prepare(
+          `SELECT COUNT(*) AS cnt FROM job_steps
+           WHERE job_id = ? AND status IN ('queued', 'skipped_upstream')`,
+        )
+        .get(permitBefore.jobId) as { cnt: number };
+      if (Number(queuedDownstream.cnt) > 0) {
+        downstreamTriggered = true;
+      }
+      await this.resumeDownstreamSteps(permitBefore.jobId);
+    }
+
+    const policyVersionAfter = this.policyEngine.getStoredPolicyState(projectId, this.clock()).policyVersion;
+    const updatedJob = this.loadJobDetail(projectId, permitBefore.jobId)!;
+    const createdArtifact =
+      updatedJob.artifacts.find((a) => a.artifactId === artifactId) ?? null;
+
+    const message = downstreamTriggered
+      ? `已完成自动网页分析回读四重校验与单次结算（executionOrigin=automated · verificationSource=${verificationSource} · 本机计数 ${permitBefore.targetModel} 今日第 ${completed.localCounter.count} 次 · 完成时间 ${completedAt}），已自动推进下游步骤（最新状态：${updatedJob.statusLabel}，进度 ${updatedJob.completedSteps}/${updatedJob.totalSteps}）。`
+      : `已完成自动网页分析回读四重校验与单次结算（executionOrigin=automated · verificationSource=${verificationSource} · 本机计数 ${permitBefore.targetModel} 今日第 ${completed.localCounter.count} 次 · 完成时间 ${completedAt}，任务最新状态：${updatedJob.statusLabel}）。`;
+
+    return {
+      idempotent: false,
+      downstreamTriggered,
+      permit: completed.permit,
+      validatedResult: validatedOutcome.validated,
+      artifact: createdArtifact,
+      localCounter: completed.localCounter,
+      policyVersionBefore,
+      policyVersionAfter,
+      job: updatedJob,
+      message,
+    };
+  }
+
+  listAiStudioAutoPermits(params: {
+    projectId: string;
+    jobId?: string;
+    permitId?: string;
+  }): {
+    permits: AiStudioStepPermitView[];
+    events: StepPermitAuditEventView[];
+  } {
+    if (!this.aiStudioStore) {
+      return { permits: [], events: [] };
+    }
+    const projectId = validateProjectId(params.projectId);
+    if (params.permitId) {
+      const ownership = this.aiStudioStore.checkStepPermitOwnership(params.permitId);
+      if (ownership.exists && ownership.projectId !== projectId) {
+        throw new HubError({
+          code: HUB_ERROR_CODES.HANDOFF_ATTRIBUTION_MISMATCH,
+          message: `一次性步骤许可 ${sanitizeDisplayText(params.permitId, 48)} 不属于当前项目。`,
+          retryable: false,
+          possibleCharge: false,
+          nextAction: "请切换到对应项目后再查。",
+        });
+      }
+      const permit = this.aiStudioStore.getStepPermitById(projectId, params.permitId);
+      const events = permit ? this.aiStudioStore.listPermitEvents(projectId, permit.permitId) : [];
+      return { permits: permit ? [permit] : [], events };
+    }
+    const permits = this.aiStudioStore.listStepPermits(projectId, {
+      jobId: params.jobId,
+      limit: 20,
+    });
+    return { permits, events: [] };
+  }
+
   /**
    * Executes a single prepared step with pre-send persistence, atomic budget reservation,
    * atomic artifact materialization (`.part -> verify -> rename`), and single settlement.
@@ -4961,7 +6040,10 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
     haltedReason?: string;
     haltedNextAction?: string;
   }> {
-    const willEnterManualHandoff = shouldStepEnterManualHandoff(params.spec, params.stepOverride);
+    const autoPlaygroundCapable = Boolean(this.driver.shouldHandleAiStudioAutoStep?.(params.spec));
+    const willEnterManualHandoff = shouldStepEnterManualHandoff(params.spec, params.stepOverride, {
+      autoPlaygroundCapable,
+    });
 
     // 1. Pre-dispatch live quote lookup (read-only, zero side effects)
     const nowForQuote = this.clock();
@@ -4981,7 +6063,7 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
     });
 
     const quoteEval = this.evaluateStepNeeds(params.spec, liveQuote, currentPolicyForQuote, {
-      manualHandoff: willEnterManualHandoff,
+      manualHandoff: willEnterManualHandoff || autoPlaygroundCapable,
     });
 
     // 2. Atomic pre-dispatch recheck + atomic budget reservation in a SINGLE BEGIN IMMEDIATE transaction
@@ -5213,6 +6295,43 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
         };
       }
       return { stepCompleted: true };
+    }
+
+    if (execOutcome.outcome === "fallback_to_handoff") {
+      const fbNowIso = this.clock().toISOString();
+      this.db.runInTransaction((tx) => {
+        tx.prepare(
+          "UPDATE step_attempts SET submission_state = 'not_submitted' WHERE attempt_id = ?",
+        ).run(reserveDecision.attemptId);
+        updateReconcileAttemptStateInTx(tx, {
+          attemptId: reserveDecision.attemptId,
+          settlementSource: "not_settled",
+          reconcileOutcome: "confirmed_not_submitted",
+          reconcileNote: `提交前中止自动分析并无损降级转人工接手：${execOutcome.reason}`,
+          nowIso: fbNowIso,
+        });
+      });
+      const handoff = this.transitionStepToWaitingHandoff({
+        projectId: params.projectId,
+        jobId: params.jobId,
+        stepId: params.stepId,
+        attemptId: reserveDecision.attemptId,
+        expectedAccountAlias: params.accountAlias,
+        spec: params.spec,
+        fallbackOverride: {
+          permitId: execOutcome.permitId,
+          code: execOutcome.code,
+          reason: execOutcome.reason,
+          riskBlockSummaries: execOutcome.riskBlockSummaries,
+        },
+      });
+      return {
+        stepCompleted: false,
+        haltedStatus: "waiting_handoff",
+        haltedCode: execOutcome.code,
+        haltedReason: handoff.handoffReason,
+        haltedNextAction: `自动运行已在提交前安全停止并转为人工接手（凭据 ${handoff.handoffRef}）。`,
+      };
     }
 
     if (execOutcome.outcome === "failed_before_submit") {

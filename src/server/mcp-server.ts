@@ -168,7 +168,7 @@ const PLAN_STEP_INPUT_SCHEMA = z
     maxDurationMinutes: z.number().positive().max(10080).optional(),
     cuRateUpperBound: z.number().positive().max(10000).optional(),
     concurrency: z.number().int().min(1).max(100).optional(),
-    executionChannel: z.enum(["simulated", "colab_cli"]).optional(),
+    executionChannel: z.enum(["simulated", "colab_cli", "playground_auto"]).optional(),
     reclaimMarginMinutes: z.number().min(0).max(120).optional(),
     scriptTimeoutMinutes: z.number().positive().max(10080).optional(),
     expectedRemoteOutputs: z.array(COLAB_EXPECTED_OUTPUT_SCHEMA).max(10).optional(),
@@ -415,7 +415,24 @@ const AISTUDIO_HANDOFF_ACTION_ENUM = z.enum([
   "get_handoff",
   "import_result",
   "cancel_handoff",
+  "issue_step_permit",
+  "verify_permit_gate",
+  "mark_permit_submitting",
+  "report_auto_disconnect",
+  "complete_auto_readback",
+  "reconcile_auto_result",
+  "list_permits",
 ]);
+
+const AISTUDIO_DOM_CONTROLS_SCHEMA = z
+  .object({
+    promptInput: z.boolean(),
+    modelSelector: z.boolean(),
+    runButton: z.boolean(),
+    billingIndicator: z.boolean(),
+    attachmentInput: z.boolean().optional(),
+  })
+  .strict();
 
 const AISTUDIO_HANDOFF_STATUS_ENUM = z.enum([
   "waiting_handoff",
@@ -464,6 +481,18 @@ const HUB_HANDOFF_INPUT_SCHEMA = z
     continueDownstream: z.boolean().optional(),
     reason: z.string().min(1).max(240).optional(),
     source: z.enum(["agent", "panel"]).optional(),
+    permitId: z.string().min(1).max(64).optional(),
+    permitNonce: z.string().min(1).max(128).optional(),
+    antiDuplicateLockKey: z.string().min(1).max(240).optional(),
+    gateStage: z.enum(["pre_upload", "pre_submit"]).optional(),
+    verificationChallengeDetected: z.boolean().optional(),
+    permitBindingReliable: z.boolean().optional(),
+    antiDuplicateGuardAvailable: z.boolean().optional(),
+    boundPermitNonce: z.string().min(1).max(128).nullable().optional(),
+    domControlsPresent: AISTUDIO_DOM_CONTROLS_SCHEMA.optional(),
+    autoRunEnabled: z.boolean().optional(),
+    remoteSessionRef: z.string().min(1).max(120).optional(),
+    completedAt: z.string().min(1).max(64).optional(),
   })
   .strict();
 
@@ -1109,9 +1138,9 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
   server.registerTool(
     "hub_handoff",
     {
-      title: "AI Studio 计费核验、本地草稿、网页接手与校验导入",
+      title: "AI Studio 计费核验、本地草稿、网页接手、一次性自动许可与校验导入",
       description:
-        "共享公开交接接口：用于同步普通 Google AI Studio Playground 的脱敏页面核验信息、获取纯净普通 Playground 入口 URL、管理项目内本地分析草稿与预检附件清单，以及查询等待网页接手步骤（list_handoffs / get_handoff）、取消待接手任务（cancel_handoff）和校验导入人工在普通 Playground 运行得到的结构化结果（import_result，四重校验归属/格式/必填项/构图条数与纯数据防提权注入，幂等防重仅触发一次下游步骤，明确记录人工步骤与本机计数来源）。全程零自动上传、零自动网页提交、零付费 API 回退。",
+        "共享公开交接与受控自动步骤接口：支持同步普通 Google AI Studio Playground 脱敏核验、获取纯净入口、管理本地草稿与附件预检、查询/取消/导入人工网页接手结果（import_result），以及在已核实普通非付费会话与可靠宿主浏览器能力下执行一次性步骤许可协议（issue_step_permit -> verify_permit_gate[pre_upload/pre_submit] -> mark_permit_submitting -> complete_auto_readback / report_auto_disconnect -> reconcile_auto_result / list_permits）。默认在线自动提交保持安全关闭并回落人工交接；账号变化、付费 Key、计费未知、登录/人机验证、页面 DOM 改版或防重锁不可用时一律在提交前停止并无损降级为 waiting_handoff（提交 0 次、付费 API 回退 0 次）；已提交后失联精确转入 reconciling 严禁盲目重交。",
       inputSchema: HUB_HANDOFF_INPUT_SCHEMA,
       annotations: {
         readOnlyHint: false,

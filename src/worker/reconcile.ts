@@ -168,7 +168,7 @@ export interface WorkerReconcileHost {
     artifacts?: SimulatedArtifactDraft[];
     remoteRef?: string | null;
     summary?: string;
-    settlementSource?: "platform_verified" | "estimated";
+    settlementSource?: "platform_verified" | "estimated" | "local_counter";
     externalBalanceNote?: string | null;
     markStepStatus?: JobStepStatus;
     markAttemptStatus?: StepAttemptStatus;

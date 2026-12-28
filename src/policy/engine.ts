@@ -1498,6 +1498,7 @@ export class PolicyEngine implements PolicyProvider {
         const isWebHandoffStep =
           step.handoffMode === "manual_handoff" ||
           step.handoffMode === "auto_or_handoff" ||
+          step.executionChannel === "playground_auto" ||
           Boolean(step.draftId) ||
           Boolean(step.promptText);
 
@@ -1505,11 +1506,11 @@ export class PolicyEngine implements PolicyProvider {
         if (isWebHandoffStep) {
           if (effectiveBillingStatus === "paid_key") {
             unknownItems.push(
-              `步骤「${step.title}」检测到付费 Key 风险：将停在等待网页接手（waiting_handoff）保留本地草稿，严禁自动上传/提交或回退开发者付费 API。`,
+              `步骤「${step.title}」检测到付费 Key 风险：提交前将严格阻断自动运行并无损降级为等待网页接手（waiting_handoff）保留本地草稿，严禁自动上传/提交或回退开发者付费 API。`,
             );
           } else if (effectiveBillingStatus === "unknown") {
             unknownItems.push(
-              `步骤「${step.title}」AI Studio（${modelId}）计费状态尚未核实：将停在等待网页接手（waiting_handoff）保留本地草稿，严禁自动上传/提交。`,
+              `步骤「${step.title}」AI Studio（${modelId}）计费状态尚未核实：若上传/提交前复查未证实 free_tier_verified，将无损降级为等待网页接手（waiting_handoff）保留本地草稿，严禁自动上传/提交。`,
             );
           }
         } else if (effectiveBillingStatus === "paid_key") {
