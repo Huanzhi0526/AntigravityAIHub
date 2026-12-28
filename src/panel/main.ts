@@ -4,7 +4,16 @@ import {
   applyHostStyleVariables,
   type McpUiHostContext,
 } from "@modelcontextprotocol/ext-apps";
-import type { AiStudioDraftDetail, HubSnapshot, HubTabId, PlanAction, PlatformId } from "../shared/types.js";
+import type {
+  AiStudioDraftDetail,
+  CleanupExecuteResult,
+  CleanupPreviewResult,
+  DiagnosticsExportResult,
+  HubSnapshot,
+  HubTabId,
+  PlanAction,
+  PlatformId,
+} from "../shared/types.js";
 import {
   TAB_LABELS,
   createInitialPolicyFormDraft,
@@ -13,6 +22,7 @@ import {
   isHubSnapshot,
   renderHubMarkup,
   resetAiStudioDraftEditor,
+  resetDiagnosticsUiState,
   type PanelViewState,
   type PolicyFormDraft,
 } from "./state.js";
@@ -304,6 +314,7 @@ function ingestSnapshotFromStructuredContent(
     state.loadedProjectId = nextProjectId;
     state.aiStudioWorkbenchOpen = false;
     resetAiStudioDraftEditor(state, candidate.aistudio?.selectedModel ?? "gemini-2.5-pro");
+    resetDiagnosticsUiState(state);
   }
 
   hasReceivedInitialSnapshot = true;
@@ -335,6 +346,72 @@ function ingestSnapshotFromStructuredContent(
   }
 
   return true;
+}
+
+async function callDiagnosticsTool(
+  args: Record<string, unknown>,
+  options: { liveMessage?: string; focusAfter?: string | null } = {},
+): Promise<void> {
+  if (!state.canCallServerTools) {
+    return;
+  }
+  state.busy = true;
+  state.diagnosticsError = null;
+  render(options.focusAfter);
+
+  let nextFocus = options.focusAfter;
+  try {
+    const result = await app.callServerTool({
+      name: "hub_diagnostics",
+      arguments: args,
+    });
+    const structured = result.structuredContent as
+      | {
+          action?: string;
+          result?: unknown;
+          summary?: string;
+          error?: { code?: string; message?: string; nextAction?: string };
+          snapshot?: unknown;
+        }
+      | undefined;
+
+    if (structured?.snapshot) {
+      ingestSnapshotFromStructuredContent(structured.snapshot);
+    }
+
+    if (result.isError || structured?.error) {
+      const errMsg = structured?.error?.message ?? "诊断或历史清理操作未通过。";
+      const nextAct = structured?.error?.nextAction ? `（${structured.error.nextAction}）` : "";
+      state.diagnosticsError = `${errMsg}${nextAct}`;
+      state.liveMessage = state.diagnosticsError;
+    } else if (structured?.action === "export_diagnostics" && structured.result) {
+      state.diagnosticsExport = structured.result as DiagnosticsExportResult;
+      state.diagnosticsError = null;
+      state.liveMessage = structured.summary ?? options.liveMessage ?? "已导出当前项目脱敏诊断。";
+    } else if (structured?.action === "preview_cleanup" && structured.result) {
+      const preview = structured.result as CleanupPreviewResult;
+      state.cleanupPreview = preview;
+      state.lastCleanupResult = null;
+      state.diagnosticsError = null;
+      state.liveMessage = structured.summary ?? options.liveMessage ?? "已生成安全清理预览。";
+      if (preview.hasCleanableItems) {
+        nextFocus = "#btn-confirm-cleanup";
+      }
+    } else if (structured?.action === "execute_cleanup" && structured.result) {
+      state.lastCleanupResult = structured.result as CleanupExecuteResult;
+      state.cleanupPreview = null;
+      state.diagnosticsError = null;
+      state.liveMessage = structured.summary ?? options.liveMessage ?? "已完成安全历史清理。";
+      nextFocus = state.activeTab === "tasks" ? "#btn-preview-cleanup" : "#btn-budget-preview-cleanup";
+    }
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    state.diagnosticsError = `调用诊断/清理工具失败：${msg}`;
+    state.liveMessage = state.diagnosticsError;
+  } finally {
+    state.busy = false;
+    render(nextFocus);
+  }
 }
 
 async function callAiStudioDraftTool(
@@ -885,6 +962,55 @@ rootEl.addEventListener("click", (event) => {
         { focusAfter: "#aistudio-draft-title" },
       );
     }
+    return;
+  }
+
+  if (action === "export-diagnostics") {
+    void callDiagnosticsTool(
+      { action: "export_diagnostics", writeFile: true },
+      {
+        liveMessage: "正在导出当前项目脱敏排错诊断…",
+        focusAfter: state.activeTab === "budget" ? "#btn-export-diagnostics" : "#btn-tasks-export-diagnostics",
+      },
+    );
+    return;
+  }
+
+  if (action === "preview-cleanup") {
+    void callDiagnosticsTool(
+      { action: "preview_cleanup" },
+      {
+        liveMessage: "正在预览可清理历史范围与受保护清单…",
+        focusAfter: state.activeTab === "tasks" ? "#btn-preview-cleanup" : "#btn-budget-preview-cleanup",
+      },
+    );
+    return;
+  }
+
+  if (action === "execute-cleanup") {
+    const previewToken = target.dataset.previewToken;
+    if (previewToken) {
+      void callDiagnosticsTool(
+        {
+          action: "execute_cleanup",
+          previewToken,
+          confirmCleanup: true,
+          reason: "用户在右侧栏预览范围后确认安全清理已完成历史",
+        },
+        {
+          liveMessage: "正在执行安全历史清理（保护活动任务、待对账预留与磁盘素材）…",
+          focusAfter: state.activeTab === "tasks" ? "#btn-preview-cleanup" : "#btn-budget-preview-cleanup",
+        },
+      );
+    }
+    return;
+  }
+
+  if (action === "cancel-cleanup-preview") {
+    state.cleanupPreview = null;
+    state.diagnosticsError = null;
+    state.liveMessage = "已取消历史清理预览，未删除任何记录。";
+    render(state.activeTab === "tasks" ? "#btn-preview-cleanup" : "#btn-budget-preview-cleanup");
     return;
   }
 
