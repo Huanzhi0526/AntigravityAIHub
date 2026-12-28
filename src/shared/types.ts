@@ -507,8 +507,63 @@ export type BudgetLedgerBasis =
   | "pre_submission_release"
   | "actual_simulated"
   | "actual_verified"
+  | "estimated_conservative_settle"
   | "excess_release_on_settle"
   | "conservative_hold";
+
+export type SettlementSource =
+  | "platform_verified"
+  | "estimated"
+  | "not_settled"
+  | "unknown";
+
+export const SETTLEMENT_SOURCE_LABELS: Record<SettlementSource, string> = {
+  platform_verified: "平台实测凭证",
+  estimated: "保守估计（无精确账单）",
+  not_settled: "未结算（未提交/已退回）",
+  unknown: "待核实（预留冻结）",
+};
+
+export type ReconcileOutcome =
+  | "found_succeeded"
+  | "found_running"
+  | "confirmed_not_submitted"
+  | "still_unknown"
+  | "artifact_recovered";
+
+export type ArtifactDownloadStatus = "pending" | "failed" | "corrupted" | "verified";
+
+export type HubControlAction =
+  | "reconcile"
+  | "retry_unsubmitted"
+  | "redownload_artifact";
+
+export interface ReconcileAuditLogView {
+  logId: string;
+  jobId: string;
+  stepId: string | null;
+  attemptId: string | null;
+  action: "startup_reconcile" | "manual_reconcile" | "retry_unsubmitted" | "redownload_artifact";
+  outcome: string;
+  resubmitCount: number;
+  regenerateCount: number;
+  settlementSource: SettlementSource | null;
+  note: string;
+  createdAt: string;
+}
+
+export interface JobReconcileSummary {
+  hasPendingReconcile: boolean;
+  hasArtifactRecoveryPending: boolean;
+  hasSafeRetryableStep: boolean;
+  reconcileAttempts: number;
+  resubmitCount: number;
+  regenerateCount: number;
+  settlementSources: SettlementSource[];
+  externalBalanceNotes: string[];
+  lastReconciledAt: string | null;
+  recentLogs: ReconcileAuditLogView[];
+}
 
 export interface StepUnitCostView {
   platform: PlatformId;
@@ -518,6 +573,7 @@ export interface StepUnitCostView {
   minorUnits: number | null;
   displayValue: string;
   basis?: string;
+  settlementSource?: SettlementSource;
 }
 
 export interface StepAttemptView {
@@ -532,6 +588,19 @@ export interface StepAttemptView {
   errorMessage: string | null;
   startedAt: string;
   finishedAt: string | null;
+  idempotencyToken?: string;
+  requestFingerprint?: string;
+  expectedRemoteRef?: string | null;
+  submittedAt?: string | null;
+  settlementSource?: SettlementSource;
+  settlementSourceLabel?: string;
+  reconcileOutcome?: ReconcileOutcome | null;
+  reconcileNote?: string | null;
+  lastReconciledAt?: string | null;
+  reconcileCount?: number;
+  officialVerifyUrl?: string;
+  reserveCycleKey?: string;
+  externalBalanceNote?: string | null;
 }
 
 export interface BudgetLedgerEntryView {
@@ -580,6 +649,10 @@ export interface JobArtifactView {
   remoteRef: string | null;
   isSimulated: boolean;
   createdAt: string;
+  remoteArtifactRef?: string | null;
+  downloadStatus?: ArtifactDownloadStatus;
+  redownloadCount?: number;
+  lastDownloadError?: string | null;
 }
 
 export interface JobStepView {
@@ -603,6 +676,13 @@ export interface JobStepView {
   startedAt: string | null;
   finishedAt: string | null;
   attempts: StepAttemptView[];
+  settlementSource?: SettlementSource;
+  settlementSourceLabel?: string;
+  officialVerifyUrl?: string;
+  canSafeRetry?: boolean;
+  needsArtifactRedownload?: boolean;
+  reconcileNote?: string | null;
+  externalBalanceNote?: string | null;
 }
 
 export interface JobSafetyAudit {
@@ -642,6 +722,8 @@ export interface JobDetailView {
   steps: JobStepView[];
   ledgerEntries: BudgetLedgerEntryView[];
   artifacts: JobArtifactView[];
+  officialVerifyUrls?: Array<{ platform: PlatformId; url: string }>;
+  reconcileSummary?: JobReconcileSummary;
 }
 
 export interface TaskOverviewSummary {

@@ -71,6 +71,18 @@ function captureFocusSelector(): string | null {
     return `[data-action="aistudio-reopen-draft"][data-draft-id="${CSS.escape(draftId)}"]`;
   }
   const jobId = active.dataset.jobId;
+  const stepId = active.dataset.stepId;
+  const artifactId = active.dataset.artifactId;
+  if (action && jobId && artifactId) {
+    return `[data-action="${CSS.escape(action)}"][data-job-id="${CSS.escape(
+      jobId,
+    )}"][data-artifact-id="${CSS.escape(artifactId)}"]`;
+  }
+  if (action && jobId && stepId) {
+    return `[data-action="${CSS.escape(action)}"][data-job-id="${CSS.escape(
+      jobId,
+    )}"][data-step-id="${CSS.escape(stepId)}"]`;
+  }
   if (action && jobId) {
     return `[data-action="${CSS.escape(action)}"][data-job-id="${CSS.escape(jobId)}"]`;
   }
@@ -630,6 +642,71 @@ rootEl.addEventListener("click", (event) => {
           ? `已展开任务 ${jobId} 的预算账本流水。`
           : `已收起任务 ${jobId} 的预算账本流水。`;
       render(`[data-action="toggle-job-ledger"][data-job-id="${CSS.escape(jobId)}"]`);
+    }
+    return;
+  }
+
+  if (action === "control-reconcile") {
+    const jobId = target.dataset.jobId;
+    const stepId = target.dataset.stepId;
+    if (jobId) {
+      void callServerToolSafe(
+        "hub_control",
+        {
+          action: "reconcile",
+          jobId,
+          ...(stepId ? { stepId } : {}),
+          reason: "用户在右侧栏触发原远端任务核对与恢复",
+        },
+        {
+          liveMessage: `已核对任务 ${jobId} 的原远端状态。`,
+          focusAfter: "#tab-tasks",
+        },
+      );
+    }
+    return;
+  }
+
+  if (action === "control-retry-unsubmitted") {
+    const jobId = target.dataset.jobId;
+    const stepId = target.dataset.stepId;
+    if (jobId && stepId) {
+      void callServerToolSafe(
+        "hub_control",
+        {
+          action: "retry_unsubmitted",
+          jobId,
+          stepId,
+          reason: "用户在右侧栏安全重试远端证实未受理的步骤",
+        },
+        {
+          liveMessage: `已触发步骤 ${stepId} 的安全重试。`,
+          focusAfter: "#tab-tasks",
+        },
+      );
+    }
+    return;
+  }
+
+  if (action === "control-redownload-artifact") {
+    const jobId = target.dataset.jobId;
+    const stepId = target.dataset.stepId;
+    const artifactId = target.dataset.artifactId;
+    if (jobId) {
+      void callServerToolSafe(
+        "hub_control",
+        {
+          action: "redownload_artifact",
+          jobId,
+          ...(stepId ? { stepId } : {}),
+          ...(artifactId ? { artifactId } : {}),
+          reason: "用户在右侧栏按原远端引用补下载产物（零重新生成）",
+        },
+        {
+          liveMessage: `已触发任务 ${jobId} 的原产物安全补下载。`,
+          focusAfter: "#tab-tasks",
+        },
+      );
     }
     return;
   }

@@ -24,6 +24,7 @@ import {
   HubError,
   METRIC_FRESHNESS_LABELS,
   METRIC_SOURCE_LABELS,
+  SETTLEMENT_SOURCE_LABELS,
   isHubError,
   sanitizeDisplayText,
   type ActiveProjectSummary,
@@ -33,6 +34,7 @@ import {
   type AiStudioDraftSummary,
   type AiStudioOverviewDetail,
   type HostDiagnostics,
+  type HubControlAction,
   type HubErrorPayload,
   type HubSnapshot,
   type HubTabId,
@@ -43,8 +45,11 @@ import { HubDatabase } from "../storage/index.js";
 import {
   WorkerEngine,
   type HubArtifactsQueryResult,
+  type HubControlResult,
   type HubJobsQueryResult,
   type HubSubmitResult,
+  type ReconcileControlSimulation,
+  type StartupReconcileSummary,
   type StepExecutionDriver,
   type SubmitSimulationOptions,
   type WorkerStatusProvider,
@@ -159,12 +164,20 @@ export interface HubServiceDependencies {
   worker?: WorkerStatusProvider;
   workerEngine?: WorkerEngine;
   stepDriver?: StepExecutionDriver;
+  clock?: () => Date;
   trustedWorkspaceEnv?: string;
 }
 
 export interface SubmitJobOperationOutcome {
   isError: boolean;
   result?: HubSubmitResult;
+  error?: HubErrorPayload;
+  snapshot: HubSnapshot;
+}
+
+export interface ControlJobOperationOutcome {
+  isError: boolean;
+  result?: HubControlResult;
   error?: HubErrorPayload;
   snapshot: HubSnapshot;
 }
@@ -246,6 +259,7 @@ export class HubService {
       new PolicyEngine({
         db: deps.db,
         quoteProvider: deps.quoteProvider,
+        clock: deps.clock,
       });
     this.policy = deps.policy ?? this.policyEngine;
     this.workerEngine =
@@ -254,9 +268,19 @@ export class HubService {
         db: deps.db,
         policyEngine: this.policyEngine,
         driver: deps.stepDriver,
+        clock: deps.clock,
       });
     this.worker = deps.worker ?? this.workerEngine;
     this.trustedWorkspaceEnv = deps.trustedWorkspaceEnv;
+  }
+
+  /**
+   * Startup reconciliation hook executed before accepting or scheduling new tasks.
+   */
+  async reconcileOnStartup(
+    options: { continueDownstream?: boolean } = {},
+  ): Promise<StartupReconcileSummary> {
+    return this.workerEngine.reconcileOnStartup(options);
   }
 
   close(): void {
@@ -612,6 +636,76 @@ export class HubService {
         ...(input.simulation ? { simulation: input.simulation } : {}),
       });
       const refreshedProject = this.db.getProjectById(result.job.projectId);
+      const snapshot = await this.buildSnapshot({
+        sessionId,
+        activeProject: refreshedProject,
+        reusedExistingSession: Boolean(this.db.getSession(sessionId)?.openCount),
+        refresh: false,
+        host,
+        reason: result.message,
+      });
+      return { isError: false, result, snapshot };
+    } catch (error) {
+      const payload = this.toErrorPayload(error);
+      const snapshot = await this.buildSnapshot({
+        sessionId,
+        activeProject,
+        reusedExistingSession: Boolean(this.db.getSession(sessionId)?.openCount),
+        refresh: false,
+        host,
+        reason: payload.message,
+        error: payload,
+      });
+      return { isError: true, error: payload, snapshot };
+    }
+  }
+
+  async controlJob(
+    input: {
+      action: HubControlAction;
+      projectId?: string;
+      sessionId?: string;
+      jobId?: string;
+      stepId?: string;
+      artifactId?: string;
+      expectedStateVersion?: number;
+      continueDownstream?: boolean;
+      reason?: string;
+      simulation?: ReconcileControlSimulation;
+    },
+    host: HostDiagnostics,
+  ): Promise<ControlJobOperationOutcome> {
+    const sessionId = normalizeSessionId(input.sessionId);
+    const resolvedProjectId = this.resolveTargetProjectId(input.projectId, sessionId);
+    const activeProject = resolvedProjectId ? this.db.getProjectById(resolvedProjectId) : null;
+
+    try {
+      if (!resolvedProjectId) {
+        throw new HubError({
+          code: HUB_ERROR_CODES.PROJECT_REQUIRED,
+          message: "尚未确认当前项目，无法执行任务对账或恢复控制操作。",
+          retryable: false,
+          possibleCharge: false,
+          nextAction: "请先选择项目或传入有效的 projectId。",
+        });
+      }
+
+      const result = await this.workerEngine.controlJob({
+        action: input.action,
+        projectId: resolvedProjectId,
+        ...(input.jobId ? { jobId: input.jobId } : {}),
+        ...(input.stepId ? { stepId: input.stepId } : {}),
+        ...(input.artifactId ? { artifactId: input.artifactId } : {}),
+        ...(input.expectedStateVersion !== undefined
+          ? { expectedStateVersion: input.expectedStateVersion }
+          : {}),
+        ...(input.continueDownstream !== undefined
+          ? { continueDownstream: input.continueDownstream }
+          : {}),
+        ...(input.reason ? { reason: input.reason } : {}),
+        ...(input.simulation ? { simulation: input.simulation } : {}),
+      });
+      const refreshedProject = this.db.getProjectById(result.projectId);
       const snapshot = await this.buildSnapshot({
         sessionId,
         activeProject: refreshedProject,
@@ -1549,11 +1643,69 @@ export function formatJobsResultAsText(outcome: ListJobsOperationOutcome): strin
       `- ${job.jobId} [${job.statusLabel}] ${job.goal}（进度 ${job.completedSteps}/${job.totalSteps} · 账本流水 ${job.ledgerEntries.length} 条 · 模拟产物 ${job.artifacts.length} 项）`,
     );
     if (job.blockedCode) {
-      lines.push(`  拦截原因 [${job.blockedCode}]：${job.blockedReason ?? ""}`);
+      lines.push(`  拦截/待对账原因 [${job.blockedCode}]：${job.blockedReason ?? ""}`);
+    }
+    if (job.reconcileSummary) {
+      const sources = job.reconcileSummary.settlementSources
+        .map((s) => SETTLEMENT_SOURCE_LABELS[s])
+        .join("、");
+      if (sources || job.reconcileSummary.reconcileAttempts > 0) {
+        lines.push(
+          `  对账与结算：核对 ${job.reconcileSummary.reconcileAttempts} 次 · 重投 ${job.reconcileSummary.resubmitCount} 次 · 重新生成 ${job.reconcileSummary.regenerateCount} 次${
+            sources ? ` · 结算来源：${sources}` : ""
+          }`,
+        );
+      }
+      for (const note of job.reconcileSummary.externalBalanceNotes) {
+        lines.push(`  外部余额隔离提示：${note}`);
+      }
+    }
+    if (job.officialVerifyUrls && job.officialVerifyUrls.length > 0 && job.status === "reconciling") {
+      lines.push(
+        `  官方核对入口：${job.officialVerifyUrls.map((u) => `${u.platform}: ${u.url}`).join(" | ")}`,
+      );
     }
   }
   if (r.nextCursor) {
     lines.push(`下一页游标：${r.nextCursor}`);
+  }
+  return lines.join("\n");
+}
+
+export function formatControlResultAsText(outcome: ControlJobOperationOutcome): string {
+  if (outcome.isError || !outcome.result) {
+    const err = outcome.error;
+    return `任务控制失败 [${err?.code ?? "INTERNAL_ERROR"}]：${err?.message ?? "未知错误"}（可能扣费：${
+      err?.possibleCharge ? "是" : "否"
+    }；下一步：${err?.nextAction ?? "请先核对任务状态后重试。"}）`;
+  }
+
+  const r = outcome.result;
+  const lines: string[] = [];
+  lines.push(
+    `任务控制操作（${r.action} · 项目「${r.projectAlias}」 · 核对项 ${r.reconciledCount} · 重投 ${r.resubmitCount} · 重新生成 ${r.regenerateCount}）`,
+  );
+  lines.push(r.message);
+  if (r.settlementSources.length > 0) {
+    lines.push(
+      `结算来源：${r.settlementSources.map((s) => `${s}（${SETTLEMENT_SOURCE_LABELS[s]}）`).join("、")}`,
+    );
+  }
+  if (r.officialVerifyUrls.length > 0) {
+    lines.push(
+      `官方核对入口：${r.officialVerifyUrls.map((u) => `${u.platform}: ${u.url}`).join(" | ")}`,
+    );
+  }
+  for (const note of r.externalBalanceNotes) {
+    lines.push(`外部设备消费隔离提示：${note}`);
+  }
+  if (r.recoveredArtifacts.length > 0) {
+    lines.push(`已核验产物引用（${r.recoveredArtifacts.length} 项）：`);
+    for (const art of r.recoveredArtifacts) {
+      lines.push(
+        `- ${art.title} · ${art.relativePath}（远端引用：${art.remoteArtifactRef ?? art.remoteRef ?? "无"} · SHA-256 ${art.sha256.slice(0, 12)}）`,
+      );
+    }
   }
   return lines.join("\n");
 }
@@ -1576,7 +1728,9 @@ export function formatArtifactsResultAsText(outcome: ListArtifactsOperationOutco
   }
   for (const art of r.artifacts) {
     lines.push(
-      `- [${art.platform}] ${art.title} · ${art.relativePath}（${art.sizeBytes} B · SHA-256 ${art.sha256.slice(0, 12)} · ${art.verificationNote}）`,
+      `- [${art.platform}] ${art.title} · ${art.relativePath}（${art.sizeBytes} B · SHA-256 ${art.sha256.slice(0, 12)} · 远端引用：${
+        art.remoteArtifactRef ?? art.remoteRef ?? "无"
+      } · 状态：${art.downloadStatus ?? art.verificationStatus} · ${art.verificationNote}）`,
     );
   }
   if (r.nextCursor) {

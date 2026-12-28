@@ -28,6 +28,7 @@ import {
   formatAiStudioHandoffAsText,
   formatArtifactsResultAsText,
   formatConfirmPolicyResultAsText,
+  formatControlResultAsText,
   formatJobsResultAsText,
   formatPlanPreviewAsText,
   formatPolicyResultAsText,
@@ -172,6 +173,23 @@ const HUB_PLAN_INPUT_SCHEMA = z
   })
   .strict();
 
+const EXTERNAL_DEVICE_SPEND_SCHEMA = z
+  .object({
+    unitKey: z.string().min(1).max(64),
+    deltaMinor: z.number().int().min(0).max(1_000_000_000),
+    observedBalanceMinor: z.number().int().min(0).max(1_000_000_000),
+    note: z.string().min(1).max(200).optional(),
+  })
+  .strict();
+
+const ARTIFACT_WRITE_FAILURE_ENUM = z.enum([
+  "none",
+  "disk_full",
+  "corrupt_hash",
+  "corrupt_length",
+  "write_error",
+]);
+
 const STEP_SIMULATION_OVERRIDE_SCHEMA = z
   .object({
     liveFlowCreditsPerItem: z.number().min(0).max(1_000_000).optional(),
@@ -181,8 +199,51 @@ const STEP_SIMULATION_OVERRIDE_SCHEMA = z
     livePlatformVerifiedAvailable: z.number().min(0).max(1_000_000_000).optional(),
     outcome: z.enum(["succeed", "fail_before_submit", "unknown_submission"]).optional(),
     actualCostMultiplier: z.number().min(0).max(1).optional(),
-    delayMs: z.number().int().min(0).max(2000).optional(),
+    delayMs: z.number().int().min(0).max(10_000).optional(),
     failureReason: z.string().min(1).max(200).optional(),
+    remoteStateAfterDisconnect: z
+      .enum([
+        "unknown",
+        "succeeded_verified",
+        "succeeded_estimated",
+        "running_then_succeeded",
+        "not_submitted",
+      ])
+      .optional(),
+    settlementSource: z.enum(["platform_verified", "estimated"]).optional(),
+    artifactWriteFailure: ARTIFACT_WRITE_FAILURE_ENUM.optional(),
+    externalDeviceSpend: EXTERNAL_DEVICE_SPEND_SCHEMA.optional(),
+  })
+  .strict();
+
+const HUB_CONTROL_ACTION_ENUM = z.enum([
+  "reconcile",
+  "retry_unsubmitted",
+  "redownload_artifact",
+]);
+
+const HUB_CONTROL_INPUT_SCHEMA = z
+  .object({
+    action: HUB_CONTROL_ACTION_ENUM,
+    projectId: z.string().min(1).max(64).optional(),
+    sessionId: z.string().min(1).max(64).optional(),
+    jobId: z.string().min(1).max(64).optional(),
+    stepId: z.string().min(1).max(64).optional(),
+    artifactId: z.string().min(1).max(64).optional(),
+    expectedStateVersion: z.number().int().min(1).optional(),
+    continueDownstream: z.boolean().optional(),
+    reason: z.string().min(1).max(200).optional(),
+    simulation: z
+      .object({
+        remoteState: z
+          .enum(["succeeded_verified", "succeeded_estimated", "running", "not_submitted", "unknown"])
+          .optional(),
+        actualCostMultiplier: z.number().min(0).max(1).optional(),
+        artifactWriteFailure: ARTIFACT_WRITE_FAILURE_ENUM.optional(),
+        externalDeviceSpend: EXTERNAL_DEVICE_SPEND_SCHEMA.optional(),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 
@@ -488,7 +549,7 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
         tools: {},
       },
       instructions:
-        "Antigravity AI Hub 共享任务与状态接口。请通过 hub_open 打开或更新右侧栏，通过 hub_status 查询只读状态，通过 hub_handoff 核验 AI Studio 计费风险与管理项目内本地草稿，通过 hub_policy 查询/收紧/撤销授权或提出变更提案，通过 hub_plan 执行零消费任务预检，通过 hub_submit 提交已预检计划并在预算内自主执行模拟任务（须传入 planId 与 requestKey 幂等防重），通过 hub_jobs 与 hub_artifacts 查询任务进度、账本流水与模拟产物清单。提额、换号、放宽权限或新增授权目录/脚本必须由本人在右侧栏确认，模型无权直接生效；严禁绕开 Hub 操作数据库、虚构平台余额或自动回退付费 API。",
+        "Antigravity AI Hub 共享任务与状态接口。请通过 hub_open 打开或更新右侧栏，通过 hub_status 查询只读状态，通过 hub_handoff 核验 AI Studio 计费风险与管理项目内本地草稿，通过 hub_policy 查询/收紧/撤销授权或提出变更提案，通过 hub_plan 执行零消费任务预检，通过 hub_submit 提交已预检计划并在预算内自主执行模拟任务（须传入 planId 与 requestKey 幂等防重），通过 hub_control 对失联/待对账任务核对原远端任务（reconcile）、仅重试已证实未提交项（retry_unsubmitted）及仅补下载原产物（redownload_artifact，零重新生成），通过 hub_jobs 与 hub_artifacts 查询任务进度、账本流水、结算来源与原产物引用。提额、换号、放宽权限或新增授权目录/脚本必须由本人在右侧栏确认，模型无权直接生效；严禁对未知提交盲目重投、绕开 Hub 操作数据库或自动回退付费 API。",
     },
   );
 
@@ -733,6 +794,40 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
         content: [{ type: "text", text: formatSubmitResultAsText(outcome) }],
         structuredContent: {
           ...(outcome.result ? { result: outcome.result, job: outcome.result.job } : {}),
+          ...(outcome.error ? { error: outcome.error } : {}),
+          snapshot: modelSafeSnapshot,
+        },
+      };
+    },
+  );
+
+  server.registerTool(
+    "hub_control",
+    {
+      title: "任务失联对账、安全重试未提交项与原产物补下载",
+      description:
+        "Agent 与右侧栏共享的控制入口：支持 reconcile（先按账号/远端编号/幂等键/时间窗口核对原远端任务，找回后仅拉取原产物并按实测或保守估计单次结算，绝不重投）、retry_unsubmitted（硬性拒绝待对账未知项，仅允许重试远端已证实未受理项）及 redownload_artifact（保留远端引用并通过 .part 临时文件+长度/SHA-256 校验+原子改名仅补取原产物，重新生成次数恒为 0）。",
+      inputSchema: HUB_CONTROL_INPUT_SCHEMA,
+      annotations: {
+        readOnlyHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: {
+          visibility: ["model", "app"],
+        },
+      },
+    },
+    async (args, ctx): Promise<CallToolResult> => {
+      const host = extractHostDiagnostics(server, ctx);
+      const outcome = await service.controlJob(args, host);
+      const modelSafeSnapshot = redactSnapshotForModel(outcome.snapshot);
+      return {
+        isError: outcome.isError,
+        content: [{ type: "text", text: formatControlResultAsText(outcome) }],
+        structuredContent: {
+          ...(outcome.result ? { result: outcome.result, ...(outcome.result.job ? { job: outcome.result.job } : {}) } : {}),
           ...(outcome.error ? { error: outcome.error } : {}),
           snapshot: modelSafeSnapshot,
         },
