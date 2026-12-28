@@ -432,7 +432,7 @@
 - 当前仅余 **#16（T15）** 与 **#18（T17）** 两张工单待推进；所有真实外部平台消费与桌面主目录实测仍严格保持 `NOT_RUN`，待用户明确授权与独立测试预算审批后执行。本次无遗留后台进程。
 
 
-## 2026-12-29 03:40 +08:00 · 当前交接 · T15（#16）主干合入与 17/18 工单联合回归完成（解锁收官工单 T17 / #18）
+## 2026-12-29 03:40 +08:00 · T15（#16）主干合入与 17/18 工单联合回归完成（解锁收官工单 T17 / #18）
 
 在 T18 主干（`2e50020`）基础上，已将 **`feat/issue-16-t15`（commit `e3a9dcc`，T15 / Issue #16：串联分析、四张参考图和 Colab 试跑）** 干净合入根目录 `main` 分支，并与 Wave 5A（T10 / T12 / T14）、T16 历史清理及 T18 能力验证矩阵完成无缝对齐与全量联合回归（累计闭环 **17 / 18 张工单**，正式解锁全项目最后一张收官工单 **T17 / Issue #18**）。
 
@@ -483,3 +483,92 @@
 ### 未决风险与下一步衔接
 
 - 已正式解锁全项目最后一张收官工单 **T17（Issue #18）**；在获得用户明确授权并设定独立测试预算前，所有真实平台消费与桌面主目录安装仍严格保持 `NOT_RUN`。本次无遗留后台进程。
+
+
+
+## 2026-12-29 04:15 +08:00 · 当前交接 · 18/18 全项目收官闭环完成（Wave 5B + Wave 6：T15/#16 + T18/#19 + T17/#18）
+
+全项目最后一张收官工单 **`feat/issue-18-t17`（commit `d14d7fc`，T17 / GitHub Issue #18：验证预算内无需人工接手的三平台工作流）** 已通过 fast-forward 干净合入本地根目录 `main` 分支（基于 T15 主干 `7cc29a5`，此前 Wave 5B 已相继合入 T18 / #19 `2e50020` 与 T15 / #16 `7cc29a5`）。至此，**Antigravity AI Hub 全部 18 / 18 张工单（T01–T18 / Issues #2–#19）已完成本地研发、主干合入、全量文档/档案收官同步、确定性打包及本机只读严格校验与自动化回归闭环**。
+
+全程严格遵守工程与安全红线：未执行 `git push`，未修改或评论远端 GitHub Issue，未修改用户日常主配置目录（`%USERPROFILE%\.gemini\config\plugins` 或 `config.json`），未发起任何真实账号登录、素材外发、云端算力创建、生成扣费或付费 API 切换；已清理空 `.worktrees/` 目录，工作区保持整洁。
+
+### 收官交付要点与架构总览
+
+- **18/18 零冲突架构收敛**：
+  - 正式 SQLite 主迁移版本稳定保持为 **`schemaVersion === 4`**（`src/storage/migrations.ts`），Wave 4–6 扩展表全部采用 `CREATE TABLE IF NOT EXISTS` 幂等自举，零迁移冲突；
+  - 统一通过 **10 个 Agent 与右侧栏共享的公开 MCP 工具**（`hub_open`、`hub_status`、`hub_handoff`、`hub_policy`、`hub_plan`、`hub_submit`、`hub_control`、`hub_jobs`、`hub_artifacts`、`hub_diagnostics`）+ **5 个 app-only UI 桥接工具**（`hub_app_poll`、`hub_app_select_project`、`hub_app_set_tab`、`hub_app_aistudio_draft`、`hub_app_confirm_policy`）提供同源结构化状态、纯文本无界面中文摘要与单文件 SEP-1865 右侧栏三标签页（总览 / 任务 / 预算）；
+  - 零新增第三方运行依赖：全部 18 张工单复用锁定依赖（`@modelcontextprotocol/ext-apps@2.2.0`、`@modelcontextprotocol/{server,client,core}@2.6.0`、`zod@4.6.7`，开发依赖 `esbuild@0.28.2`、`fflate@0.8.4`、`playwright-core@1.66.1`、`typescript@5.9.3`、`tsx@4.23.16`）及 Node.js 24 原生内置模块（`node:sqlite`、`node:http`、`node:crypto`、`node:fs`、`node:child_process`），详见 [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md)。
+- **T17 收官核心能力与不可伪造双层终验裁决（`AutonomyVerificationVerdict`）**：
+  - `src/workflow/autonomy-verdict.ts` 以硬代码门禁严格区分 **受控本地多进程零人工接手闭环（`controlledAutomatedSuitePassed`）** 与 **真实在线三平台自主闭环（`realOnlineAutonomousVerified`）**：在未同时满足 4 项真实硬门槛前，`realOnlineAutonomousVerified` 强制锁定为 `false`（`NOT_RUN`），任何模拟证据冒充或落盘 JSON 篡改均被拒判（`forgedRealClaimRejected: true`）；
+  - 生产默认安全关闭：`AI_HUB_TEST_LOOPBACK_PLAYGROUND_BRIDGE_URL` 默认未配置，`bridge === null`、`autoRunEnabled === false`、`capabilityLevel === "handoff_required"`、`liveOnlinePlaygroundVerified === false`；任一步骤触发人工网页接手即清晰降级至管理版（`handoff_assisted_three_platform`，`downgradedToManagementEdition === true`，`paidApiFallbacks === 0`），管理版全部功能完好可用；
+  - 补齐 `docs/tickets/T01-issue-2.md`，使 `docs/tickets/T01-issue-2.md` 至 `docs/tickets/T18-issue-19.md` **18 份逐票脱敏验收档案 100% 齐全完备**，并同步更新 `AGENTS.md`、`README.md`、`docs/INSTALL_UPGRADE_ROLLBACK.md`、`THIRD_PARTY_NOTICES.md`、`plugin/README.md`、`plugin/plugin.json` 与 `plugin/skills/ai-hub/SKILL.md`。
+
+### 全部 18 张工单验收档案索引
+
+| 阶段 | 工单 / Issue | 主题 | 独立脱敏验收档案 |
+|---|---|---|---|
+| Wave 1 | T01 / `#2` | 安装原生插件并打开 AI Hub 右侧栏 | [`docs/tickets/T01-issue-2.md`](./docs/tickets/T01-issue-2.md) |
+| Wave 2 | T02 / `#3` | 只读查看 Colab 状态和自建实例 | [`docs/tickets/T02-issue-3.md`](./docs/tickets/T02-issue-3.md) |
+| Wave 2 | T03 / `#4` | 只读查看 Flow 权益与核对边界 | [`docs/tickets/T03-issue-4.md`](./docs/tickets/T03-issue-4.md) |
+| Wave 2 | T04 / `#5` | 识别 AI Studio 计费风险并准备本地草稿 | [`docs/tickets/T04-issue-5.md`](./docs/tickets/T04-issue-5.md) |
+| Wave 2 | T05 / `#6` | 制定预算授权并零消费预检计划 | [`docs/tickets/T05-issue-6.md`](./docs/tickets/T05-issue-6.md) |
+| Wave 3 | T06 / `#7` | 在预算内自主执行模拟任务并阻止超额 | [`docs/tickets/T06-issue-7.md`](./docs/tickets/T06-issue-7.md) |
+| Wave 3 | T07 / `#8` | 从对话和右侧栏暂停、恢复及取消任务 | [`docs/tickets/T07-issue-8.md`](./docs/tickets/T07-issue-8.md) |
+| Wave 3 | T08 / `#9` | 提交失联后找回原任务并核对用量 | [`docs/tickets/T08-issue-9.md`](./docs/tickets/T08-issue-9.md) |
+| Wave 4 | T09 / `#10` | 运行一次 Colab 短任务并核验释放 | [`docs/tickets/T09-issue-10.md`](./docs/tickets/T09-issue-10.md) |
+| Wave 4 | T11 / `#12` | 按张生成 Flow 图片并恢复部分成果 | [`docs/tickets/T11-issue-12.md`](./docs/tickets/T11-issue-12.md) |
+| Wave 4 | T13 / `#14` | 从 AI Studio 网页接手并导入分析结果 | [`docs/tickets/T13-issue-14.md`](./docs/tickets/T13-issue-14.md) |
+| Wave 4 | T16 / `#17` | 导出脱敏诊断并安全清理历史 | [`docs/tickets/T16-issue-17.md`](./docs/tickets/T16-issue-17.md) |
+| Wave 5A | T10 / `#11` | 监管 Colab 长任务并保存检查点 | [`docs/tickets/T10-issue-11.md`](./docs/tickets/T10-issue-11.md) |
+| Wave 5A | T12 / `#13` | 按报价生成和归档 Flow 视频 | [`docs/tickets/T12-issue-13.md`](./docs/tickets/T12-issue-13.md) |
+| Wave 5A | T14 / `#15` | 在可核实的 Playground 会话中自动运行分析 | [`docs/tickets/T14-issue-15.md`](./docs/tickets/T14-issue-15.md) |
+| Wave 5B | T15 / `#16` | 串联分析、四张参考图和 Colab 试跑 | [`docs/tickets/T15-issue-16.md`](./docs/tickets/T15-issue-16.md) |
+| Wave 5B | T18 / `#19` | 验证本地安装、升级、回退和卸载 | [`docs/tickets/T18-issue-19.md`](./docs/tickets/T18-issue-19.md) |
+| Wave 6 | T17 / `#18` | 验证预算内无需人工接手的三平台工作流 | [`docs/tickets/T17-issue-18.md`](./docs/tickets/T17-issue-18.md) |
+
+### 最终可安装构建产物与复现命令
+
+- 本地已最新生成的确定性产物（均已 `.gitignore`，可供用户按 [`docs/INSTALL_UPGRADE_ROLLBACK.md`](./docs/INSTALL_UPGRADE_ROLLBACK.md) 在隔离目录或授权主环境随时校验与安装）：
+  - 独立插件目录：`build/plugin/`（`bin/ai-hub-server.mjs` **2946.1 KiB**、单文件 `bin/panel.html` **434.5 KiB**，零外部 `node_modules`）
+  - 确定性版本压缩包：`dist/ai-hub-0.1.0.zip`（**716.2 KiB**，7 个白名单文件，连续构建字节级一致 **`sha256=ab6c206814879fa6b0476f8cdff0c9d1a026f3374ef055c7ca05620108718ee3`**）
+  - 校验清单：`dist/ai-hub-0.1.0.manifest.json`
+- 完整复现命令：
+  1. `npm run typecheck`
+  2. 连续两次 `npm run build`（比对 `dist/ai-hub-0.1.0.zip` SHA-256 字节级一致）
+  3. `npm run validate:plugin`
+  4. `node scripts/lifecycle-cli.mjs verify-package --zip dist/ai-hub-0.1.0.zip`
+  5. `npm test`
+
+### 18/18 全量总验收证据（严格区分三类证据）
+
+1. **本机只读 / 严格校验实测（PASS）**：
+   - `npm run typecheck`：退出码 `0`（0 错误）。
+   - 连续两次 `npm run build`（含随后 `npm test` 触发的第 3 次构建）：`dist/ai-hub-0.1.0.zip` SHA-256 完全一致（`ab6c206814879fa6b0476f8cdff0c9d1a026f3374ef055c7ca05620108718ee3`）。
+   - `agy plugin validate build/plugin --strict --json`：退出码 `0`（`errors=0, warnings=0, notes=0`）。
+   - `agy plugin validate dist/ai-hub-0.1.0.zip --strict --json`：退出码 `0`（`errors=0, warnings=0, notes=0`）。
+   - `node scripts/lifecycle-cli.mjs verify-package --zip dist/ai-hub-0.1.0.zip`：`valid: true`、`fileCount: 7`、`sensitiveHits: 0`、`errors: []`。
+   - 全仓静态脱敏扫描（`src/`、`plugin/`、`scripts/`、`docs/`、`tests/`、`README.md`、`AGENTS.md`、`THIRD_PARTY_NOTICES.md`、`HANDOFF.md` 新增区段）：`SENSITIVE_HITS=0`、`USERNAME_HITS=0`。
+2. **模拟 / 自动化测试验证（PASS — 158/158 通过，68 套件，0 失败，0 跳过，133.2s）**：
+   - 单元测试（19 个文件，覆盖 T01–T18 全模块核心逻辑与 `AutonomyVerificationVerdict` 防伪门禁）；
+   - 独立打包服务端 stdio MCP 与本地离线 `127.0.0.1` 无头 Chromium 集成测试（17 个文件，覆盖三重真实 OS 进程冷重启失联对账、零重复点击/生图/开机、管理版无损降级、安装/升级/回退/卸载隔离全生命周期）；
+   - 本机无头 Chromium + 严格默认 CSP + SEP-1865 桥接 UI 测试（18 个文件，覆盖三标签页同源交互、双层自主徽标、四项真实门槛 `NOT_RUN` 展示、纯键盘操作及 `320px`/`375px`/`860px` 全标签页零水平溢出）；
+   - 插件包白名单与确定性校验测试（1 个文件：`validate-package.test.ts`）。
+3. **待授权实测（`NOT_RUN`）**：
+   - **真实 Antigravity 桌面 App 主配置目录安装、`aux_pane` 真实加载与人工点击交互**：`NOT_RUN`（严守不擅自修改 `%USERPROFILE%\.gemini\config\` 红线）；
+   - **真实在线三平台自主闭环终验（`realOnlineAutonomousVerified === false`）**：全部 4 项硬门槛均保持 **`NOT_RUN`**，详见下方检查表。
+
+### 已验证能力 vs `NOT_RUN` 待授权真实在线小额闭环检查表
+
+- **已通过自动化与严格校验闭环的能力**：插件原生打包与宿主 `--strict` 零警告校验、单文件 CSP 严格右侧栏、三平台只读探测与风险门禁、四级预算与原子预留/单次结算、暂停/恢复/取消/提前停机/宿主退出安全停派、失联重启对账与原产物补下载、Colab 短/长任务监管与检查点/强制释放、Flow 按张生图与按报价生视频及二进制核验、AI Studio 网页接手导入与本地 `127.0.0.1` 模拟 DOM 一次性许可自动分析、三平台串联（4 图互异硬门禁 + 交付清单）、脱敏诊断导出与保留用户产物的安全历史清理、隔离目录安装/备份升级/防重回退/未释放阻塞卸载。
+- **待用户单独授权与设定独立小额测试预算后方可执行的 `NOT_RUN` 实测清单**：
+  - [ ] **桌面主环境加载实测**：经用户授权后按 [`docs/INSTALL_UPGRADE_ROLLBACK.md`](./docs/INSTALL_UPGRADE_ROLLBACK.md) 安装 `dist/ai-hub-0.1.0.zip`，在真实 Antigravity 桌面端核验 `aux_pane` 渲染、高对比主题、人工按钮点击与对话/面板状态双向同步；
+  - [ ] **前置门槛 1（`independent_test_budget`）**：为独立测试项目由用户在右侧栏「预算」页单独核准小额真实测试预算（绝不复用文档示例数字）；
+  - [ ] **前置门槛 2（`aistudio_real_online_loop`）**：在用户已登录的真实非付费 `https://aistudio.google.com/prompts/new_chat` 核实普通会话 DOM 控件、付费徽标识别与单次受控小样本回读；
+  - [ ] **前置门槛 3（`flow_real_online_loop`）**：在独立虚拟环境安装锁定版本 `gflow-cli==0.124.0`，完成小额按张核价生图并与 Flow 官方活动页核对实际分池扣用；
+  - [ ] **前置门槛 4（`colab_real_online_loop`）**：在 Windows 上使用真实 `google-colab-cli` 完成最小 CPU 短脚本受监督校准、检查输出与 `usage` 扣用并经后端 `sessions` 核实彻底释放后，再由本人开启 `windowsExecutionVerified`；
+  - [ ] **最终真实三平台串联小额实测**：待以上四项前置门槛全部通过后，再单次发起小额预算内三平台串联测试并归档脱敏 `delivery-manifest.json`，方可评估将真实在线自主状态由 `NOT_RUN` 升级为已实测。
+
+### 未决风险与收官状态
+
+- **未决风险**：真实外网页面改版（`aistudio.google.com` DOM 变化）、非官方 CLI（`gflow-cli`）接口变动或 Windows `google-colab-cli` 云端网络波动属于客观外部依赖风险；工程层已通过 Fail-Closed 门禁、双阶段核查与无损管理版降级（`paidApiFallbacks === 0`）兜底。
+- **仓库状态**：18/18 本地收官完毕，无任何遗留后台进程；未执行 `git push`，等待主管审阅与后续用户授权决策。

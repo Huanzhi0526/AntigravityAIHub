@@ -2,7 +2,7 @@
   "name": "ai-hub",
   "displayName": "Antigravity AI Hub",
   "version": "0.1.0",
-  "description": "通过统一本地 MCP 服务与会话右侧栏核对当前项目、管理 Colab/Flow/AI Studio 分单位四级预算与本人核准授权，支持零消费预检、Colab 短任务与长任务检查点监管、Flow 按张生图与按报价生视频、AI Studio 人工网页接手与可核实一次性许可自动分析、暂停/恢复/取消/对账控制以及脱敏诊断与安全历史清理。不自动切换付费 API。",
+  "description": "通过统一本地 MCP 服务与会话右侧栏核对当前项目、管理 Colab/Flow/AI Studio 分单位四级预算与本人核准授权，支持零消费预检、三平台受控串联与双层诚实终验裁决（Colab 短/长任务与检查点释放核验、Flow 按张生图与按报价生视频、AI Studio 人工网页接手与可核实一次性许可自动分析）、暂停/恢复/取消/对账控制、脱敏诊断、安全历史清理与隔离升级回退卸载预检。不自动切换付费 API。",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "打开 AI Hub 右侧栏并核对当前项目与三平台状态",

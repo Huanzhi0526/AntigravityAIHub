@@ -5,6 +5,7 @@
 ## 运行时与内置能力说明
 
 - **Node.js `node:sqlite`**（Node.js v24+ 内置模块）：用于本地 SQLite 账本与状态持久化，以及升级前基于 `backup()` 的事务一致性账本备份，避免 Windows 平台引入原生 C++ 编译链依赖。
+- **Node.js `node:http` / `node:crypto` / `node:fs` / `node:child_process`**（Node.js v24+ 内置模块）：用于原子文件落盘（`.part` + SHA-256 + rename）、确定性打包清单校验、受控隔离 CLI 子进程调用以及严格锁定 `127.0.0.1` 的多进程离线测试桥接（生产默认 `bridge: null`）。全部 18/18 工单收官实现零额外第三方运行时 npm 依赖。
 
 ## 打包至插件运行时的直接与传递依赖
 

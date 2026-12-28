@@ -1,6 +1,6 @@
 ---
 name: ai-hub
-description: 当用户需要打开 Antigravity AI Hub 原生右侧栏、核对当前项目上下文、查看 Google Colab / Flow / AI Studio 状态、核验 AI Studio 计费风险与管理草稿/人工网页接手导入/受控一次性许可自动分析、设定授权与四级预算、执行零消费任务预检、在预算内受控运行 Colab 短任务与长任务检查点监管、Flow 按张生图与按报价生视频、执行暂停/恢复/取消/失联对账/补下载，或导出脱敏排错诊断与安全清理已完成历史时使用。
+description: 当用户需要打开 Antigravity AI Hub 原生右侧栏、核对当前项目上下文、查看 Google Colab / Flow / AI Studio 状态、核验 AI Studio 计费风险与管理草稿/人工网页接手导入/受控一次性许可自动分析、设定授权与四级预算、执行零消费任务预检、运行受控三平台串联（AI Studio 分析→Flow 按张生图/按报价生视频→Colab 短任务与长任务检查点监管）并生成带双层终验裁决的交付清单、执行暂停/恢复/取消/失联对账/补下载，或导出脱敏排错诊断、安全清理已完成历史与执行升级/卸载预检时使用。
 ---
 
 # Antigravity AI Hub 协作指引

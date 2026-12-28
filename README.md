@@ -9,11 +9,11 @@
 - [本地安装、升级、回退与卸载手册](./docs/INSTALL_UPGRADE_ROLLBACK.md)
 - [GitHub 总规格 Issue #1](https://github.com/Huanzhi0526/AntigravityAIHub/issues/1)
 
-## 当前进展（17/18 工单闭环：T01–T16 / T18 · 解锁收官票 #18 / T17）
+## 当前进展（全部 18/18 工单本地闭环：T01–T18 / Issues #2–#19）
 
-当前主干已全量合入 **T01–T16 与 T18（Issues #2–#17、#19）** 并通过联合回归验证（版本 `0.1.0`）：
+当前主干已全量合入 **全部 18 / 18 张工单（T01–T18 / Issues #2–#19）** 并通过全量自动化测试与本机只读严格校验闭环（版本 `0.1.0`）：
 
-- **T01（Issue #2）原生插件骨架、MCP 服务与单文件右侧栏**：
+- **T01（Issue #2）原生插件骨架、MCP 服务与单文件右侧栏（[验收记录](./docs/tickets/T01-issue-2.md)）**：
   - 生成自包含的 `build/plugin/` 与 `dist/ai-hub-0.1.0.zip`，通过 `agy plugin validate --strict --json` 零错误零警告校验。
   - 声明 `resources` 与 `tools` 能力，提供 `ui://ai-hub/panel.html`（`text/html;profile=mcp-app`，默认 CSP `default-src 'none'`），支持深浅色主题联动、全键盘导航与 `320px`/`375px`/`860px` 全标签页零水平溢出。
   - 公开工具（10 个）：`hub_open`（含 `aux_pane` 入口且全参数可选）、`hub_status`、`hub_handoff`、`hub_policy`、`hub_plan`、`hub_submit`、`hub_control`、`hub_jobs`、`hub_artifacts`、`hub_diagnostics`；仅面板可见工具（5 个，`_meta.ui.visibility = ["app"]`）：`hub_app_poll`、`hub_app_select_project`、`hub_app_set_tab`、`hub_app_aistudio_draft`、`hub_app_confirm_policy`。
@@ -65,11 +65,15 @@
   - 新增 `src/workflow/`（`plan-detector.ts`、`schema.ts`、`pipeline.ts`、`delivery-manifest.ts`），保持 SQLite `schemaVersion === 4`（幂等自举 `workflow_stage_contexts` 与 `workflow_deliveries`）；`hub_plan` 返回三平台串联摘要 `workflowSummary`。
   - AI Studio 分析完成（同时支持 T13 人工网页接手导入与 T14 经核实自动回读）后自动向 Flow 第 1–4 步注入分张提示词与角色特征；Colab 开机前强制执行 `evaluateAndPrepareColabUpstreamGate` 硬门禁（必须集齐 4 张可解码、无损坏且 SHA-256 互不重复参考图 + 已核准脚本 SHA-256 + 输出目录校验，未齐时 Colab 开机数恒为 `0`），并将通过校验的上游参考图通过受控 `ctx.workflowStageUploads`（严格限定于本项目任务输出目录，同时兼容 T09 短任务与 T10 长任务驱动）安全上传至 Colab。
   - 工作流终态、取消或对账收敛自动生成并原子落盘 `AIHub/outputs/<jobId>/delivery-manifest.json`（同步登记 `job_artifacts` 确保 T16 历史清理零删除且索引永久保留），清晰展示可核验产物、分平台真实单位用量与估算误差、人工 vs 自动步数、诚实的 `"训练试跑通过"` 结论边界、后端释放证据与 `"允许人工接手的三平台集成验收"` 层级标注；右侧栏同步呈现三平台串联进度条、4 图门禁提示与交付清单卡片。
+- **T17（Issue #18）受控零人工接手三平台工作流验证与双层诚实终验裁决（[验收记录](./docs/tickets/T17-issue-18.md)）**：
+  - 新增 `src/workflow/autonomy-verdict.ts`（`AutonomyVerificationVerdict` 不可伪造硬代码门禁）与仅限多进程离线测试使用的 `src/adapters/aistudio/loopback-http-bridge.ts`（硬锁定 `http://127.0.0.1:<port>` 且默认生产环境 `bridge: null` 保持 `autoRunEnabled=false`、`handoff_required`）。
+  - 在受控本地多进程环境（`127.0.0.1` 离线无头 Chromium 模拟 Playground DOM + 假 `gflow` CLI + 假 `colab` CLI）验证单次 `hub_submit` 零人工接手、零逐步审批贯通三平台，以及账号切换（含三平台全链路 `ACCOUNT_MISMATCH`）、超预算、三重真实杀进程冷重启对账零重复开机/生图与宿主退出回收。
+  - 任一步回落人工接手时自动显式降级为管理版（`handoff_assisted_three_platform`，`paidApiFallbacks === 0`）；同时在 `delivery-manifest.json`、同源文字摘要与右侧栏三页严格区分“受控本地零人工接手验证通过”与“真实在线三平台自主终验”，未满足独立真实测试预算与三平台真实在线最小闭环硬门槛前，`realOnlineAutonomousVerified` 恒为 `false`（`NOT_RUN`）并列出 4 项具体阻塞，绝不以模拟/假 CLI 冒充实测。
 - **T18（Issue #19）本地安装、升级、安全回退与卸载验证（[验收记录](./docs/tickets/T18-issue-19.md) · [操作手册](./docs/INSTALL_UPGRADE_ROLLBACK.md)）**：
   - 升级 `scripts/build.mjs` 与 `scripts/validate-plugin.mjs` 支持固定时间戳确定性 `.zip` 打包与 `dist/ai-hub-0.1.0.manifest.json` 逐文件 SHA-256 校验；新增 `src/lifecycle/` 与 `scripts/lifecycle-cli.mjs`（硬拦截任何指向 `%USERPROFILE%\.gemini\config` 或 `config.json` 的路径）。
   - 实现隔离目录安装、升级前全项目自动暂停 + `node:sqlite` 一致性备份（覆盖 `ai-hub.sqlite` 与 `aistudio-state.sqlite` 及 `PRAGMA integrity_check`）+ 兼容包归档、迁移失败 `MIGRATION_LOCKDOWN` 封锁与防盲覆盖安全回退（严禁覆盖未决尝试记录，回退重启先自动对账再解锁）、以及卸载前未释放远端资源（含 T09 `colab_owned_runtimes`、T10 `colab_long_job_monitors`、T07 `job_runtimes` 与 T14 活跃许可）审计与交还守卫，100% 保留用户项目产物与外部工具凭据。
-  - 在 `hub_diagnostics` 扩展 `lifecycle_preflight` 并在右侧栏「预算」页展示版本、已验证 vs `NOT_RUN` 能力验证矩阵与升级/卸载预检状态。
-- **后续阶段**：仅余全项目最后一张收官工单 **T17（Issue #18）**；所有真实外部平台消费、真实在线 `aistudio.google.com` 自动提交与桌面主目录安装均诚实保持 `NOT_RUN`。
+  - 在 `hub_diagnostics` 扩展 `lifecycle_preflight` 并在右侧栏「预算」页展示版本、已验证 vs `NOT_RUN` 能力验证矩阵、真实在线三平台自主四项硬门槛与升级/卸载预检状态。
+- **诚实待授权终验边界（`NOT_RUN`）**：全部 18 张工单的本地研发与自动化/本机只读严格校验均已 100% 闭环；真实桌面主配置目录安装、`aux_pane` 人工交互以及独立小额真实测试预算下的三平台真实在线最小闭环实测均保持 **`NOT_RUN`**，待用户单独授权后按 [操作手册](./docs/INSTALL_UPGRADE_ROLLBACK.md) 与 [T17 检查表](./docs/tickets/T17-issue-18.md) 执行。
 
 ## 目录结构
 
@@ -81,17 +85,17 @@ src/
   adapters/              PlatformAdapter 统一接口与故障隔离注册表
     colab/               T02 只读适配器 + T09 短任务驱动 + T10 长任务监管/检查点校验与组合驱动
     flow/                T03 只读适配器 + T11 按张生图驱动 + T12 按报价生视频/MP4-WebM 校验与组合驱动
-    aistudio/            T04 计费风险与草稿库 + T13 人工网页接手导入 + T14 一次性步骤许可与自动分析驱动
+    aistudio/            T04 计费风险与草稿库 + T13 人工网页接手导入 + T14 一次性步骤许可与自动分析驱动 + T17 127.0.0.1 离线测试桥接
   policy/                T05 授权边界、四级分单位预算引擎、安全路径/脚本与模板校验、零消费预检
-  worker/                T06–T15 WorkerEngine、CompositeStepDriver、JobControlController、SupervisionGuard、ReconcileCoordinator 与模拟驱动
-  workflow/              T15 三平台串联探测、Flow 分张提示词传播、4 图互异 Colab 硬门禁与 delivery-manifest.json 交付清单
+  worker/                T06–T17 WorkerEngine、CompositeStepDriver、JobControlController、SupervisionGuard、ReconcileCoordinator 与模拟驱动
+  workflow/              T15/T17 三平台串联探测、Flow 分张提示词传播、4 图互异 Colab 硬门禁、delivery-manifest.json 与 AutonomyVerificationVerdict 双层终验裁决
   diagnostics/           T16 脱敏诊断导出器、两步式安全历史清理引擎、防重墓碑与保留素材归档索引
   lifecycle/             T18 隔离安装/升级前一致性备份/迁移失败封锁/防重安全回退/卸载前资源交还守卫与能力验证矩阵
   server/                MCP stdio 服务端（同步保护态、启动先对账、退出先回收）、状态快照、同源文字摘要与面板加载器
   panel/                 MCP Apps 右侧栏前端（总览 / 任务 / 预算，打包为单文件 HTML）
-docs/                    INSTALL_UPGRADE_ROLLBACK.md 与 tickets/（逐票脱敏验收记录 T02–T16 / T18，共 16 份）
+docs/                    INSTALL_UPGRADE_ROLLBACK.md 与 tickets/（逐票脱敏验收记录 T01–T18，共 18 份完备档案）
 scripts/                 确定性 esbuild 打包、agy 严格校验、lifecycle-cli.mjs 与本机 Colab 只读核验脚本
-tests/                   单元测试、stdio MCP/本地离线 Chromium 集成测试、无头浏览器桥接测试与打包校验测试
+tests/                   单元测试、stdio MCP/本地离线 Chromium 集成测试、无头浏览器桥接测试与确定性打包校验测试
 build/plugin/            构建产出的独立插件目录（已 gitignore）
 dist/ai-hub-0.1.0.zip    构建产出的确定性版本化插件压缩包（含 .manifest.json，已 gitignore）
 ```
@@ -107,13 +111,16 @@ npm ci
 # 2. 静态类型检查
 npm run typecheck
 
-# 3. 构建独立插件目录（build/plugin/）与版本包（dist/ai-hub-0.1.0.zip）
+# 3. 确定性构建独立插件目录（build/plugin/）、版本包（dist/ai-hub-0.1.0.zip）与 SHA-256 清单
 npm run build
 
-# 4. 使用本机 agy 对插件目录与 ZIP 执行严格校验（要求 0 error、0 warning）
+# 4. 使用本机 agy 对插件目录与 ZIP 执行严格校验（要求 0 error、0 warning）并核对 manifest SHA-256
 npm run validate:plugin
 
-# 5. 运行全量自动化测试（单元测试 + stdio MCP 集成测试 + 无头浏览器 SEP-1865 桥接测试 + 插件包校验）
+# 5. 使用生命周期脚本核验压缩包白名单、脱敏扫描与逐文件 SHA-256
+node scripts/lifecycle-cli.mjs verify-package --zip dist/ai-hub-0.1.0.zip
+
+# 6. 运行全量自动化测试（单元测试 + stdio/离线 Chromium 集成测试 + 无头浏览器 SEP-1865 桥接测试 + 插件包确定性校验）
 npm test
 ```
 
