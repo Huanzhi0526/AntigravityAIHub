@@ -3,6 +3,7 @@ import { DefaultReadOnlyPolicyProvider, type PolicyProvider } from "../policy/in
 import {
   HUB_ERROR_CODES,
   HubError,
+  METRIC_SOURCE_LABELS,
   isHubError,
   sanitizeDisplayText,
   type ActiveProjectSummary,
@@ -448,16 +449,61 @@ export function formatSnapshotAsText(snapshot: HubSnapshot): string {
   lines.push("三平台连接与能力摘要：");
   for (const platform of snapshot.platforms) {
     const metricsSummary = platform.metrics
-      .map((m) => `${m.label}: ${m.displayValue}`)
+      .map((m) => {
+        const parts = [`${m.label}: ${m.displayValue}`];
+        if (m.freshness === "stale") {
+          parts.push("（陈旧）");
+        }
+        parts.push(`[${METRIC_SOURCE_LABELS[m.source]}]`);
+        if (m.resetDisplay) {
+          parts.push(`重置:${m.resetDisplay}`);
+        }
+        if (m.autoFallbackAllowed === false) {
+          parts.push("默认不自动补扣");
+        }
+        return parts.join(" ");
+      })
       .join(" | ");
     lines.push(
-      `- ${platform.displayName} [${platform.connectionStatusLabel} / ${platform.capabilityLevelLabel}]（账号：${platform.accountAlias}；来源：${platform.dataSourceLabel}）`,
+      `- ${platform.displayName} [${platform.connectionStatusLabel} / ${platform.capabilityLevelLabel}]（账号：${platform.accountAlias}；来源：${platform.dataSourceLabel}；采样时间：${platform.sampledAt ?? "尚未采样"}）`,
     );
+    if (platform.dependency) {
+      const detectedText = platform.dependency.detectedVersion
+        ? `v${platform.dependency.detectedVersion}`
+        : platform.dependency.versionStatus === "disabled"
+          ? "已禁用"
+          : "未安装";
+      lines.push(
+        `  依赖与版本：${platform.dependency.toolName}（目标 v${platform.dependency.expectedVersion} / 实测 ${detectedText} · ${platform.dependency.locationLabel}）`,
+      );
+    }
     lines.push(`  指标：${metricsSummary}`);
+    if (platform.verificationBoundary) {
+      const cliList =
+        platform.verificationBoundary.cliVerifiedItems.length > 0
+          ? platform.verificationBoundary.cliVerifiedItems.join("、")
+          : "无";
+      const webList =
+        platform.verificationBoundary.officialWebOnlyItems.length > 0
+          ? platform.verificationBoundary.officialWebOnlyItems.join("、")
+          : "无";
+      lines.push(`  核对边界：CLI实测[${cliList}]；须到官网核对[${webList}]`);
+    }
+    if (platform.error) {
+      lines.push(
+        `  平台异常 [${platform.error.code}]：${platform.error.message}（可能扣费：${
+          platform.error.possibleCharge ? "是" : "否"
+        }）`,
+      );
+    }
+    if (platform.riskNotice) {
+      lines.push(`  风险提示：${platform.riskNotice}`);
+    }
     if (platform.missingPreconditions.length > 0) {
       lines.push(`  缺失条件：${platform.missingPreconditions.join("；")}`);
     }
     lines.push(`  下一步：${platform.nextStep}`);
+    lines.push(`  官方入口：${platform.officialUrl}`);
   }
 
   lines.push("");

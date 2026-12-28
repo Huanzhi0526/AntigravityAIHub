@@ -45,6 +45,12 @@ export const METRIC_SOURCE_LABELS: Record<MetricSource, string> = {
 
 export type MetricFreshness = "verified" | "stale" | "unverified";
 
+export const METRIC_FRESHNESS_LABELS: Record<MetricFreshness, string> = {
+  verified: "实测有效",
+  stale: "陈旧快照",
+  unverified: "未核实",
+};
+
 export interface PlatformMetric {
   key: string;
   label: string;
@@ -53,7 +59,41 @@ export interface PlatformMetric {
   unit: string;
   source: MetricSource;
   freshness: MetricFreshness;
+  resetAt?: string | null;
+  resetDisplay?: string;
+  note?: string;
+  autoFallbackAllowed?: boolean;
 }
+
+export type PlatformDependencyVersionStatus =
+  | "pinned_match"
+  | "version_mismatch"
+  | "version_unknown"
+  | "not_installed"
+  | "disabled";
+
+export interface PlatformDependencyInfo {
+  toolName: string;
+  installed: boolean;
+  expectedVersion: string;
+  detectedVersion: string | null;
+  versionStatus: PlatformDependencyVersionStatus;
+  locationLabel: string;
+  installHint?: string;
+}
+
+export interface PlatformVerificationBoundary {
+  cliVerifiedItems: string[];
+  officialWebOnlyItems: string[];
+  note: string;
+}
+
+export type PlatformGuardState =
+  | "normal"
+  | "stale_snapshot"
+  | "rate_limited"
+  | "verification_halted"
+  | "disabled";
 
 export interface PlatformStatusSummary {
   id: PlatformId;
@@ -70,6 +110,11 @@ export interface PlatformStatusSummary {
   nextStep: string;
   officialUrl: string;
   error?: HubErrorPayload;
+  dependency?: PlatformDependencyInfo;
+  riskNotice?: string;
+  verificationBoundary?: PlatformVerificationBoundary;
+  disabled?: boolean;
+  guardState?: PlatformGuardState;
 }
 
 export type ProjectResolution = "resolved" | "selection_required";

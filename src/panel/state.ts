@@ -2,6 +2,7 @@ import {
   METRIC_SOURCE_LABELS,
   type HubSnapshot,
   type HubTabId,
+  type PlatformGuardState,
 } from "../shared/types.js";
 
 export interface PanelViewState {
@@ -282,6 +283,14 @@ function renderProjectSelector(
   `;
 }
 
+const GUARD_STATE_BADGE: Record<PlatformGuardState, { label: string; cssClass: string } | null> = {
+  normal: null,
+  stale_snapshot: { label: "陈旧快照", cssClass: "badge-warn" },
+  rate_limited: { label: "429 限流退避", cssClass: "badge-warn" },
+  verification_halted: { label: "风控验证停试", cssClass: "badge-danger" },
+  disabled: { label: "已单独禁用", cssClass: "badge-neutral" },
+};
+
 function renderOverviewPanel(state: PanelViewState, snapshot: HubSnapshot): string {
   const hostBanner =
     snapshot.host.uiRenderMode === "text_only"
@@ -297,19 +306,89 @@ function renderOverviewPanel(state: PanelViewState, snapshot: HubSnapshot): stri
             ? "badge-danger"
             : "badge-warn";
 
+      const guardBadgeInfo = platform.guardState ? GUARD_STATE_BADGE[platform.guardState] : null;
+      const guardBadgeHtml = guardBadgeInfo
+        ? `<span class="badge ${guardBadgeInfo.cssClass}" data-testid="guard-badge-${escapeHtml(
+            platform.id,
+          )}">${escapeHtml(guardBadgeInfo.label)}</span>`
+        : "";
+
+      const dependencyHtml = platform.dependency
+        ? `<div class="sub-text platform-dep" data-testid="dep-${escapeHtml(platform.id)}">
+            依赖：${escapeHtml(platform.dependency.toolName)} 目标 v${escapeHtml(
+              platform.dependency.expectedVersion,
+            )} · 实测 ${escapeHtml(
+              platform.dependency.detectedVersion
+                ? `v${platform.dependency.detectedVersion}`
+                : platform.dependency.versionStatus === "disabled"
+                  ? "已禁用"
+                  : "未安装",
+            )}（${escapeHtml(platform.dependency.locationLabel)}）
+          </div>`
+        : "";
+
       const metricsHtml = platform.metrics
-        .map(
-          (metric) => `
+        .map((metric) => {
+          const staleTag =
+            metric.freshness === "stale"
+              ? ` <span class="metric-stale-tag">陈旧</span>`
+              : "";
+          const resetHtml = metric.resetDisplay
+            ? `<div class="metric-meta">重置：${escapeHtml(metric.resetDisplay)}</div>`
+            : "";
+          const noFallbackHtml =
+            metric.autoFallbackAllowed === false
+              ? `<div class="metric-tag" data-testid="no-fallback-${escapeHtml(
+                  platform.id,
+                )}-${escapeHtml(metric.key)}">默认不自动补扣</div>`
+              : "";
+          const noteHtml = metric.note
+            ? `<div class="metric-note">${escapeHtml(metric.note)}</div>`
+            : "";
+
+          return `
           <div class="metric-box">
             <div class="metric-label">${escapeHtml(metric.label)}</div>
             <div class="metric-value" data-testid="metric-${escapeHtml(platform.id)}-${escapeHtml(
               metric.key,
-            )}">${escapeHtml(metric.displayValue)}</div>
+            )}">${escapeHtml(metric.displayValue)}${staleTag}</div>
             <div class="metric-source">来源：${escapeHtml(METRIC_SOURCE_LABELS[metric.source])}</div>
+            ${resetHtml}
+            ${noFallbackHtml}
+            ${noteHtml}
           </div>
-        `,
-        )
+        `;
+        })
         .join("");
+
+      const boundaryHtml = platform.verificationBoundary
+        ? `<div class="platform-boundary" data-testid="boundary-${escapeHtml(platform.id)}">
+            <div><strong>CLI 实测：</strong>${escapeHtml(
+              platform.verificationBoundary.cliVerifiedItems.length > 0
+                ? platform.verificationBoundary.cliVerifiedItems.join("、")
+                : "无",
+            )}</div>
+            <div><strong>须到官网核对：</strong>${escapeHtml(
+              platform.verificationBoundary.officialWebOnlyItems.length > 0
+                ? platform.verificationBoundary.officialWebOnlyItems.join("、")
+                : "无",
+            )}</div>
+          </div>`
+        : "";
+
+      const platformErrorHtml = platform.error
+        ? `<div class="platform-error" role="alert" data-testid="error-${escapeHtml(
+            platform.id,
+          )}"><strong>异常 [${escapeHtml(platform.error.code)}]：</strong>${escapeHtml(
+            platform.error.message,
+          )}（可能扣费：${platform.error.possibleCharge ? "是" : "否"}）</div>`
+        : "";
+
+      const riskNoticeHtml = platform.riskNotice
+        ? `<div class="platform-risk-note" data-testid="risk-${escapeHtml(
+            platform.id,
+          )}">${escapeHtml(platform.riskNotice)}</div>`
+        : "";
 
       const missingHtml =
         platform.missingPreconditions.length > 0
@@ -318,11 +397,16 @@ function renderOverviewPanel(state: PanelViewState, snapshot: HubSnapshot): stri
               .join("")}</ul>`
           : "";
 
-      const openLinkBtn = state.canOpenLinks
-        ? `<div><button type="button" class="btn-subtle" data-action="open-link" data-url="${escapeHtml(
+      const openLinkAction = state.canOpenLinks
+        ? `<button type="button" class="btn-subtle" data-action="open-link" data-url="${escapeHtml(
             platform.officialUrl,
-          )}">打开官网核对</button></div>`
+          )}">打开官网核对</button>`
         : "";
+
+      const officialFooterHtml = `<div class="official-row">
+        ${openLinkAction}
+        <span class="sub-text official-url">官方入口：${escapeHtml(platform.officialUrl)}</span>
+      </div>`;
 
       return `
         <article class="card" data-testid="platform-card-${escapeHtml(platform.id)}">
@@ -331,6 +415,7 @@ function renderOverviewPanel(state: PanelViewState, snapshot: HubSnapshot): stri
             <div class="badge-group">
               <span class="badge ${statusBadgeClass}">${escapeHtml(platform.connectionStatusLabel)}</span>
               <span class="badge badge-neutral">能力：${escapeHtml(platform.capabilityLevelLabel)}</span>
+              ${guardBadgeHtml}
             </div>
           </div>
           <div class="sub-text">
@@ -338,10 +423,14 @@ function renderOverviewPanel(state: PanelViewState, snapshot: HubSnapshot): stri
               platform.dataSourceLabel,
             )} · 采样：${escapeHtml(formatShortTime(platform.sampledAt))}
           </div>
+          ${dependencyHtml}
+          ${platformErrorHtml}
           <div class="metrics-grid">${metricsHtml}</div>
+          ${boundaryHtml}
+          ${riskNoticeHtml}
           ${missingHtml}
           <p class="sub-text"><strong>下一步：</strong>${escapeHtml(platform.nextStep)}</p>
-          ${openLinkBtn}
+          ${officialFooterHtml}
         </article>
       `;
     })
