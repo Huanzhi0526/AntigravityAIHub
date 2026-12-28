@@ -216,6 +216,7 @@ export interface HubServiceDependencies {
   supervisionConfig?: Partial<SupervisionConfig>;
   clock?: () => Date;
   trustedWorkspaceEnv?: string;
+  getFlowVideoDisabledState?: () => { disabled: boolean; reason?: string };
 }
 
 export interface SubmitJobOperationOutcome {
@@ -311,6 +312,7 @@ export class HubService {
   private readonly policy: PolicyProvider;
   private readonly worker: WorkerStatusProvider;
   private readonly trustedWorkspaceEnv?: string;
+  private readonly getFlowVideoDisabledState?: () => { disabled: boolean; reason?: string };
 
   constructor(deps: HubServiceDependencies) {
     this.db = deps.db;
@@ -364,6 +366,7 @@ export class HubService {
       clock: deps.clock,
     });
     this.trustedWorkspaceEnv = deps.trustedWorkspaceEnv;
+    this.getFlowVideoDisabledState = deps.getFlowVideoDisabledState;
   }
 
   /**
@@ -646,6 +649,7 @@ export class HubService {
       steps: PlanStepInput[];
       stopConditions?: string[];
       expandPerImage?: boolean;
+      expandPerVideo?: boolean;
     },
     host: HostDiagnostics,
   ): Promise<PlanOperationOutcome> {
@@ -670,6 +674,7 @@ export class HubService {
         steps: input.steps,
         stopConditions: input.stopConditions,
         expandPerImage: input.expandPerImage,
+        expandPerVideo: input.expandPerVideo,
       });
       const refreshedProject = this.db.getProjectById(plan.projectId);
       const snapshot = await this.buildSnapshot({
@@ -1797,20 +1802,48 @@ export class HubService {
     }
 
     const platforms: PlatformStatusSummary[] = rawPlatforms.map((plat) => {
-      if (plat.id === "flow" && projectId) {
-        const latestFlowJob = tasks.recentJobs.find(
-          (j) => j.flowImageItems && j.flowImageItems.length > 0,
-        );
-        const recentFlowItems =
-          latestFlowJob?.flowImageItems ??
-          this.workerEngine.flowImageLedger.listRecentByProject(projectId, 8);
-        if (recentFlowItems.length > 0) {
-          return {
-            ...plat,
-            flowImageItems: recentFlowItems,
-          };
-        }
-        return plat;
+      if (plat.id === "flow") {
+        const videoDisabledState = this.getFlowVideoDisabledState
+          ? this.getFlowVideoDisabledState()
+          : {
+              disabled:
+                process.env.AI_HUB_FLOW_VIDEO_DISABLED?.trim().toLowerCase() === "true" ||
+                process.env.AI_HUB_FLOW_VIDEO_DISABLED?.trim() === "1" ||
+                process.env.AI_HUB_FLOW_VIDEO_ENABLED?.trim().toLowerCase() === "false" ||
+                process.env.AI_HUB_FLOW_VIDEO_ENABLED?.trim() === "0",
+              reason:
+                "Flow 视频生成功能已单独禁用/降级；Flow 只读查询与按张图片生成（T11）仍可正常工作。",
+            };
+
+        const latestFlowImgJob = projectId
+          ? tasks.recentJobs.find((j) => j.flowImageItems && j.flowImageItems.length > 0)
+          : undefined;
+        const recentFlowImages = projectId
+          ? latestFlowImgJob?.flowImageItems ??
+            this.workerEngine.flowImageLedger.listRecentByProject(projectId, 8)
+          : [];
+
+        const latestFlowVidJob = projectId
+          ? tasks.recentJobs.find((j) => j.flowVideoItems && j.flowVideoItems.length > 0)
+          : undefined;
+        const recentFlowVideos = projectId
+          ? latestFlowVidJob?.flowVideoItems ??
+            this.workerEngine.flowVideoLedger.listRecentByProject(projectId, 8)
+          : [];
+
+        return {
+          ...plat,
+          ...(recentFlowImages.length > 0 ? { flowImageItems: recentFlowImages } : {}),
+          ...(recentFlowVideos.length > 0 ? { flowVideoItems: recentFlowVideos } : {}),
+          ...(videoDisabledState.disabled
+            ? {
+                flowVideoDisabled: true,
+                flowVideoDisabledReason:
+                  videoDisabledState.reason ??
+                  "Flow 视频生成功能已单独降级关闭；Flow 按张生图与只读查询不受影响。",
+              }
+            : {}),
+        };
       }
 
       if (plat.id !== "colab" || !projectId) {
@@ -2112,6 +2145,26 @@ export function formatSnapshotAsText(snapshot: HubSnapshot): string {
         );
       }
     }
+    if (platform.flowVideoDisabled) {
+      lines.push(
+        `  Flow 视频独立降级提示：${
+          platform.flowVideoDisabledReason ??
+          "Flow 视频生成功能已单独关闭，Flow 按张生图与只读查询不受影响。"
+        }`,
+      );
+    }
+    if (platform.flowVideoItems && platform.flowVideoItems.length > 0) {
+      lines.push(`  Flow 视频状态（共 ${platform.flowVideoItems.length} 条）：`);
+      for (const item of platform.flowVideoItems) {
+        lines.push(
+          `    * #${item.itemIndex}/${item.totalItems} [${item.statusLabel}] ${item.modelId} (${item.durationSeconds}s · ${item.resolution} · ${item.aspectRatio})${
+            item.quotedCredits !== null ? ` · 核价 ${item.quotedCredits} 积分` : ""
+          }${item.remoteId ? ` · 远端 ${item.remoteId}` : ""} · 阶段：${item.remoteStageLabel}${
+            item.shortSha256 ? ` · SHA-256 ${item.shortSha256}` : ""
+          } · 扣用：${item.chargeEvidence}`,
+        );
+      }
+    }
     lines.push(`  下一步：${platform.nextStep}`);
     lines.push(`  官方入口：${platform.officialUrl}`);
   }
@@ -2318,6 +2371,20 @@ export function formatSubmitResultAsText(outcome: SubmitJobOperationOutcome): st
       );
     }
   }
+  if (job.flowVideoItems && job.flowVideoItems.length > 0) {
+    lines.push(`Flow 视频成果、等待状态与容器核验（${job.flowVideoItems.length} 条）：`);
+    for (const item of job.flowVideoItems) {
+      lines.push(
+        `- #${item.itemIndex}/${item.totalItems} [${item.statusLabel}] ${item.stepId} · ${item.modelId} (${item.durationSeconds}s · ${item.resolution} · ${item.aspectRatio})${
+          item.quotedCredits !== null ? ` · 核价 ${item.quotedCredits} 积分` : ""
+        }${item.remoteId ? ` · 远端 ${item.remoteId}` : ""} · 阶段 ${item.remoteStageLabel}${
+          item.shortSha256 ? ` · SHA-256 ${item.shortSha256}` : ""
+        } · ${item.chargeEvidence}${
+          item.containerSummary ? ` · 容器：${item.containerSummary}` : ""
+        }`,
+      );
+    }
+  }
   if (job.artifacts.length > 0) {
     lines.push(`已生成模拟产物（${job.artifacts.length} 项）：`);
     for (const art of job.artifacts) {
@@ -2412,7 +2479,13 @@ export function formatArtifactsResultAsText(outcome: ListArtifactsOperationOutco
   }
   for (const art of r.artifacts) {
     const dimSuffix =
-      art.width && art.height ? ` · ${art.width}×${art.height}` : "";
+      art.width && art.height
+        ? ` · ${art.width}×${art.height}`
+        : art.durationSeconds && art.resolution
+          ? ` · ${art.durationSeconds}s ${art.resolution}${
+              art.containerFormat ? ` ${art.containerFormat.toUpperCase()}` : ""
+            }`
+          : "";
     const dupSuffix = art.duplicateDetected ? " · 【完全重复告警】" : "";
     const originText = art.executionOriginLabel ? ` · 来源：${art.executionOriginLabel}` : "";
     const countText = art.countSourceLabel ? ` · 计数：${art.countSourceLabel}` : "";

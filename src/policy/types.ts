@@ -236,6 +236,13 @@ export interface PlanStepInput {
   flowImageIndex?: number;
   flowImageTotal?: number;
   flowBatchGroupId?: string;
+  /** T12: Flow video 4D parameters (independently quoted; never reuse image quotes) */
+  durationSeconds?: number;
+  resolution?: string;
+  expandPerVideo?: boolean;
+  flowVideoIndex?: number;
+  flowVideoTotal?: number;
+  flowVideoBatchGroupId?: string;
   submissionCount?: number;
   billingStatus?: AiStudioBillingStatus;
   /** T13: explicit AI Studio manual web handoff mode & local draft/result contract */
@@ -253,6 +260,7 @@ export interface HubPlanInput {
   steps: PlanStepInput[];
   stopConditions?: string[];
   expandPerImage?: boolean;
+  expandPerVideo?: boolean;
 }
 
 export interface StepQuoteRequest {
@@ -264,6 +272,9 @@ export interface StepQuoteRequest {
   count?: number;
   maxDurationMinutes?: number;
   creditPool?: FlowCreditPool;
+  durationSeconds?: number;
+  resolution?: string;
+  aspectRatio?: string;
 }
 
 export interface StepQuoteResult {
@@ -273,6 +284,8 @@ export interface StepQuoteResult {
   platformVerifiedAvailableMinor?: number | null;
   creditPool?: FlowCreditPool;
   billingStatus?: AiStudioBillingStatus;
+  mediaType?: "image" | "video";
+  videoQuoteVerified?: boolean;
   note: string;
 }
 

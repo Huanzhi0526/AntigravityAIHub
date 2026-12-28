@@ -182,6 +182,9 @@ const PLAN_STEP_INPUT_SCHEMA = z
     prompt: z.string().min(1).max(400).optional(),
     provider: z.string().min(1).max(48).optional(),
     expandPerImage: z.boolean().optional(),
+    durationSeconds: z.number().int().min(1).max(60).optional(),
+    resolution: z.string().min(1).max(16).optional(),
+    expandPerVideo: z.boolean().optional(),
     submissionCount: z.number().int().min(1).max(1000).optional(),
     billingStatus: AISTUDIO_BILLING_ENUM.optional(),
     handoffMode: z.enum(["manual_handoff", "auto_or_handoff"]).optional(),
@@ -201,6 +204,7 @@ const HUB_PLAN_INPUT_SCHEMA = z
     steps: z.array(PLAN_STEP_INPUT_SCHEMA).min(1).max(20),
     stopConditions: z.array(z.string().min(1).max(160)).max(10).optional(),
     expandPerImage: z.boolean().optional(),
+    expandPerVideo: z.boolean().optional(),
   })
   .strict();
 
@@ -638,7 +642,7 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
         tools: {},
       },
       instructions:
-        "Antigravity AI Hub 共享任务与状态接口。请通过 hub_open 打开或更新右侧栏，通过 hub_status 查询只读状态，通过 hub_handoff 核验 AI Studio 计费风险、管理项目内本地草稿以及处理人工网页接手（waiting_handoff）并四重校验导入结构化结果，通过 hub_policy 查询/收紧/撤销授权或提出变更提案，通过 hub_plan 执行零消费任务预检，通过 hub_submit 提交已预检计划并在预算内受控执行工作流（支持 Colab 受控短任务、Flow 按张生图、AI Studio 网页接手、dispatchMode='async'、unattendedLongTask 监管核验及 requestKey 幂等防重），通过 hub_control 统一执行暂停项目/暂停任务/恢复/取消任务/手动提前停止本任务自建实例（须核对 expectedVersion 与未保存数据丢失风险且严禁停止非自建实例）以及失联任务核对原任务（reconcile）、仅重试已证实未提交项（retry_unsubmitted）与零重生成原产物补下载（redownload_artifact），通过 hub_jobs 与 hub_artifacts 查询任务进度、步骤日志、实例状态、账本流水、结算来源与产物清单，通过 hub_diagnostics 导出当前项目的脱敏排错诊断（export_diagnostics）以及先预览后生效的安全历史清理（preview_cleanup -> execute_cleanup，严格保护活动任务、待接手任务、未结算预留、未释放远端资源、防重 requestKey 墓碑与磁盘用户素材）。提额、换号、放宽权限或新增授权目录/脚本必须由本人在右侧栏确认，模型无权直接生效；严禁对未知提交盲目重投、绕开 Hub 操作数据库、虚构平台余额或自动回退付费 API。",
+        "Antigravity AI Hub 共享任务与状态接口。请通过 hub_open 打开或更新右侧栏，通过 hub_status 查询只读状态，通过 hub_handoff 核验 AI Studio 计费风险、管理项目内本地草稿以及处理人工网页接手（waiting_handoff）并四重校验导入结构化结果，通过 hub_policy 查询/收紧/撤销授权或提出变更提案，通过 hub_plan 执行零消费任务预检，通过 hub_submit 提交已预检计划并在预算内受控执行工作流（支持 Colab 受控短任务、Flow 按张生图、Flow 按报价独立核价生成与归档视频、AI Studio 网页接手、dispatchMode='async'、unattendedLongTask 监管核验及 requestKey 幂等防重），通过 hub_control 统一执行暂停项目/暂停任务/恢复/取消任务/手动提前停止本任务自建实例（须核对 expectedVersion 与未保存数据丢失风险且严禁停止非自建实例）以及失联任务核对原任务（reconcile）、仅重试已证实未提交项（retry_unsubmitted）与零重生成原产物补下载（redownload_artifact），通过 hub_jobs 与 hub_artifacts 查询任务进度、步骤日志、实例状态、账本流水、结算来源与产物清单，通过 hub_diagnostics 导出当前项目的脱敏排错诊断（export_diagnostics）以及先预览后生效的安全历史清理（preview_cleanup -> execute_cleanup，严格保护活动任务、待接手任务、未结算预留、未释放远端资源、防重 requestKey 墓碑与磁盘用户素材）。提额、换号、放宽权限或新增授权目录/脚本必须由本人在右侧栏确认，模型无权直接生效；严禁复用图片报价跑视频、严禁取消或断线后盲目假设已退款、严禁对未知提交盲目重投、绕开 Hub 操作数据库、虚构平台余额或自动回退付费 API。",
     },
   );
 

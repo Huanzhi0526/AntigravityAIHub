@@ -7,7 +7,9 @@ import {
   AiStudioStore,
   ColabRuntimeLedger,
   ColabShortJobDriver,
+  FlowCombinedStepDriver,
   FlowImageStepDriver,
+  FlowVideoStepDriver,
   ProcessColabExecRunner,
   createColabAdapter,
   createFlowAdapter,
@@ -163,11 +165,23 @@ async function main(): Promise<void> {
     now: clock,
   });
 
+  const flowVideoDriver = new FlowVideoStepDriver({
+    db,
+    policyEngine,
+    now: clock,
+  });
+
+  const flowStepDriver = new FlowCombinedStepDriver({
+    imageDriver: flowImageDriver,
+    videoDriver: flowVideoDriver,
+    fallbackDriver: simulatedFallback,
+  });
+
   const stepDriver = new CompositeStepDriver({
     fallback: simulatedFallback,
     drivers: {
       colab: colabShortJobDriver,
-      flow: flowImageDriver,
+      flow: flowStepDriver,
     },
     shouldRoute: ({ platform, projectId, step }) => {
       if (step?.executionChannel === "simulated") {
@@ -191,6 +205,9 @@ async function main(): Promise<void> {
         }
       }
       if (platform === "flow") {
+        if (step?.action === "flow:generate_video") {
+          return flowVideoDriver.isConfigured() || flowVideoDriver.isDisabled();
+        }
         if (step?.action !== undefined && step.action !== "flow:generate_image") {
           return false;
         }
@@ -209,6 +226,10 @@ async function main(): Promise<void> {
     colabRuntimeLedger,
     clock,
     trustedWorkspaceEnv: process.env.AI_HUB_TRUSTED_WORKSPACE,
+    getFlowVideoDisabledState: () => ({
+      disabled: flowVideoDriver.isDisabled(),
+      reason: flowVideoDriver.getDisabledReason() ?? undefined,
+    }),
   });
 
   // Startup reconciliation hook MUST execute BEFORE serving/scheduling new tasks!

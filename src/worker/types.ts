@@ -164,6 +164,13 @@ export interface StepCancelResult {
   possibleCharge: boolean;
   message: string;
   actualCosts?: StepActualCostItem[];
+  /** T12: When true, cancel could NOT confirm refund/non-charge -> move step & job to `reconciling` and keep reservation frozen. */
+  requiresReconcile?: boolean;
+  reconcileCode?: HubErrorCode;
+  /** T12: When true, remote task already finished & charged before cancel -> settle once & archive original artifact. */
+  alreadyCompletedRemotely?: boolean;
+  settlementSource?: "platform_verified" | "estimated";
+  artifacts?: SimulatedArtifactDraft[];
 }
 
 export interface RuntimeStopContext {
@@ -204,6 +211,9 @@ export interface SimulatedArtifactDraft {
   width?: number | null;
   height?: number | null;
   duplicateDetected?: boolean;
+  containerFormat?: "mp4" | "webm" | "unknown" | null;
+  durationSeconds?: number | null;
+  resolution?: string | null;
 }
 
 export interface StepActualCostItem {
@@ -359,6 +369,7 @@ export interface StepExecutionDriver {
     simulationOverride?: StepSimulationOverride,
   ): "simulated" | "real";
   supportsPerImageExpansionForStep?(step: PlanStepInput): boolean;
+  supportsPerVideoExpansionForStep?(step: PlanStepInput): boolean;
   quoteStep(ctx: StepQuoteContext): Promise<StepLiveQuote>;
   executeStep(ctx: StepExecutionContext): Promise<StepExecutionOutcome>;
   cancelStep?(ctx: StepCancelContext): Promise<StepCancelResult>;

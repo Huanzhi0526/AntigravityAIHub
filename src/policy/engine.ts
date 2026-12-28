@@ -2,6 +2,10 @@ import crypto from "node:crypto";
 import {
   ALLOWED_FLOW_ASPECT_RATIOS,
   ALLOWED_FLOW_IMAGE_MODELS,
+  ALLOWED_FLOW_VIDEO_ASPECT_RATIOS,
+  ALLOWED_FLOW_VIDEO_DURATIONS_SECONDS,
+  ALLOWED_FLOW_VIDEO_MODELS,
+  ALLOWED_FLOW_VIDEO_RESOLUTIONS,
 } from "../adapters/flow/constants.js";
 import {
   FLOW_CREDIT_POOL_LABELS,
@@ -84,45 +88,74 @@ const PROPOSAL_TTL_MS = 30 * 60 * 1000;
 const PLATFORM_ORDER: readonly PlatformId[] = ["colab", "flow", "aistudio"];
 const ALLOWED_FLOW_MODEL_SET = new Set<string>(ALLOWED_FLOW_IMAGE_MODELS);
 const ALLOWED_FLOW_ASPECT_SET = new Set<string>(ALLOWED_FLOW_ASPECT_RATIOS);
-const PAID_OR_NON_FLOW_MODEL_RE = /(?:gemini|openai|dall[-_]?e|gpt[-_]?image|midjourney|vertex|paid|api[-_]?key|elevenlabs)/i;
+const ALLOWED_FLOW_VIDEO_MODEL_SET = new Set<string>(ALLOWED_FLOW_VIDEO_MODELS);
+const ALLOWED_FLOW_VIDEO_DURATION_SET = new Set<number>(ALLOWED_FLOW_VIDEO_DURATIONS_SECONDS);
+const ALLOWED_FLOW_VIDEO_RESOLUTION_SET = new Set<string>(ALLOWED_FLOW_VIDEO_RESOLUTIONS);
+const ALLOWED_FLOW_VIDEO_ASPECT_SET = new Set<string>(ALLOWED_FLOW_VIDEO_ASPECT_RATIOS);
+const PAID_OR_NON_FLOW_MODEL_RE = /(?:gemini|openai|dall[-_]?e|gpt[-_]?image|midjourney|vertex|paid|api[-_]?key|elevenlabs|sora|runway|kling|luma|pika)/i;
 
-function expandFlowImageStepsIfRequested(
+function expandFlowMediaStepsIfRequested(
   rawSteps: readonly HubPlanInput["steps"][number][],
-  globalExpand: boolean,
+  globalExpandImage: boolean,
+  globalExpandVideo: boolean,
 ): HubPlanInput["steps"] {
   const rewriteMap = new Map<string, string>();
   const expanded: HubPlanInput["steps"] = [];
 
   for (const step of rawSteps) {
     const count = step.count ?? 1;
-    const shouldExpand =
+    const shouldExpandImg =
       step.platform === "flow" &&
       step.action === "flow:generate_image" &&
       Number.isInteger(count) &&
       count > 1 &&
-      (globalExpand || step.expandPerImage === true);
+      (globalExpandImage || step.expandPerImage === true);
+    const shouldExpandVid =
+      step.platform === "flow" &&
+      step.action === "flow:generate_video" &&
+      Number.isInteger(count) &&
+      count > 1 &&
+      (globalExpandVideo || step.expandPerVideo === true);
 
-    if (!shouldExpand) {
+    if (!shouldExpandImg && !shouldExpandVid) {
       expanded.push({ ...step });
       continue;
     }
 
     const baseId = step.stepId.trim();
-    for (let idx = 1; idx <= count; idx += 1) {
-      const childId = `${baseId}__img_${idx}`;
-      expanded.push({
-        ...step,
-        stepId: childId,
-        title: `${step.title}（第 ${idx}/${count} 张）`,
-        count: 1,
-        expandPerImage: false,
-        flowImageIndex: idx,
-        flowImageTotal: count,
-        flowBatchGroupId: baseId,
-        dependsOn: idx === 1 ? [...(step.dependsOn ?? [])] : [`${baseId}__img_${idx - 1}`],
-      });
+    if (shouldExpandImg) {
+      for (let idx = 1; idx <= count; idx += 1) {
+        const childId = `${baseId}__img_${idx}`;
+        expanded.push({
+          ...step,
+          stepId: childId,
+          title: `${step.title}（第 ${idx}/${count} 张）`,
+          count: 1,
+          expandPerImage: false,
+          flowImageIndex: idx,
+          flowImageTotal: count,
+          flowBatchGroupId: baseId,
+          dependsOn: idx === 1 ? [...(step.dependsOn ?? [])] : [`${baseId}__img_${idx - 1}`],
+        });
+      }
+      rewriteMap.set(baseId, `${baseId}__img_${count}`);
+    } else {
+      for (let idx = 1; idx <= count; idx += 1) {
+        const childId = `${baseId}__vid_${idx}`;
+        expanded.push({
+          ...step,
+          stepId: childId,
+          title: `${step.title}（第 ${idx}/${count} 条）`,
+          count: 1,
+          expandPerVideo: false,
+          flowVideoIndex: idx,
+          flowVideoTotal: count,
+          flowVideoBatchGroupId: baseId,
+          dependsOn: idx === 1 ? [...(step.dependsOn ?? [])] : [`${baseId}__vid_${idx - 1}`],
+        });
+      }
+      rewriteMap.set(baseId, `${baseId}__vid_${count}`);
     }
-    rewriteMap.set(baseId, `${baseId}__img_${count}`);
   }
 
   if (rewriteMap.size === 0) {
@@ -847,10 +880,11 @@ export class PolicyEngine implements PolicyProvider {
       });
     }
 
-    // 1. Optionally expand multi-image Flow requests into independent per-image steps, then sort DAG
-    const effectiveSteps = expandFlowImageStepsIfRequested(
+    // 1. Optionally expand multi-image / multi-video Flow requests into independent steps, then sort DAG
+    const effectiveSteps = expandFlowMediaStepsIfRequested(
       input.steps,
       input.expandPerImage === true,
+      input.expandPerVideo === true,
     );
     const { topologicalOrder, edges, stepMap } = this.sortStepDag(effectiveSteps);
 
@@ -1020,6 +1054,9 @@ export class PolicyEngine implements PolicyProvider {
         count: step.count,
         maxDurationMinutes: step.maxDurationMinutes,
         creditPool: step.creditPool,
+        durationSeconds: step.durationSeconds,
+        resolution: step.resolution,
+        aspectRatio: step.aspectRatio,
       });
 
       if (step.platform === "colab") {
@@ -1357,6 +1394,86 @@ export class PolicyEngine implements PolicyProvider {
           }
         }
 
+        if (step.action === "flow:generate_video") {
+          if (step.modelId !== undefined) {
+            const normalizedModel = step.modelId.trim().toLowerCase();
+            if (ALLOWED_FLOW_MODEL_SET.has(normalizedModel)) {
+              stepBlockers.push({
+                code: HUB_ERROR_CODES.POLICY_CONFLICT,
+                stepId,
+                message: `步骤「${step.title}」将图片模型「${sanitizeDisplayText(
+                  step.modelId,
+                  64,
+                )}」用于视频生成：严禁复用图片模型或图片报价来执行 Flow 视频任务。`,
+                nextAction: `请选用允许的 Flow 视频模型（${ALLOWED_FLOW_VIDEO_MODELS.join(" / ")}）并独立核价。`,
+              });
+            } else if (!ALLOWED_FLOW_VIDEO_MODEL_SET.has(normalizedModel)) {
+              const isPaidLike = PAID_OR_NON_FLOW_MODEL_RE.test(normalizedModel);
+              stepBlockers.push({
+                code: isPaidLike ? HUB_ERROR_CODES.BILLING_RISK_BLOCKED : HUB_ERROR_CODES.INVALID_INPUT,
+                stepId,
+                message: isPaidLike
+                  ? `步骤「${step.title}」指定的视频模型「${sanitizeDisplayText(
+                      step.modelId,
+                      64,
+                    )}」属于非 Flow / 疑似付费 API 模型，已硬性拦截（付费 API 回退 = 0）。`
+                  : `步骤「${step.title}」指定的视频模型「${sanitizeDisplayText(
+                      step.modelId,
+                      64,
+                    )}」不在允许的 Flow 视频模型白名单内（允许：${ALLOWED_FLOW_VIDEO_MODELS.join("、")}）。`,
+                nextAction: `请选用允许的 Flow 视频模型（如 ${ALLOWED_FLOW_VIDEO_MODELS.slice(0, 4).join(" / ")}）。`,
+              });
+            }
+          }
+
+          if (
+            step.durationSeconds !== undefined &&
+            (!Number.isInteger(step.durationSeconds) ||
+              !ALLOWED_FLOW_VIDEO_DURATION_SET.has(step.durationSeconds))
+          ) {
+            stepBlockers.push({
+              code: HUB_ERROR_CODES.INVALID_INPUT,
+              stepId,
+              message: `步骤「${step.title}」指定的视频时长（${String(
+                step.durationSeconds,
+              )}s）不在 Flow 白名单内（允许：${ALLOWED_FLOW_VIDEO_DURATIONS_SECONDS.map(
+                (d) => `${d}s`,
+              ).join("、")}）。`,
+              nextAction: "请选择允许的视频时长（5s 或 8s）并重新核价。",
+            });
+          }
+
+          if (step.resolution !== undefined) {
+            const normRes = step.resolution.trim().toLowerCase();
+            if (!ALLOWED_FLOW_VIDEO_RESOLUTION_SET.has(normRes)) {
+              stepBlockers.push({
+                code: HUB_ERROR_CODES.INVALID_INPUT,
+                stepId,
+                message: `步骤「${step.title}」指定的视频分辨率「${sanitizeDisplayText(
+                  step.resolution,
+                  24,
+                )}」不在 Flow 白名单内（允许：${ALLOWED_FLOW_VIDEO_RESOLUTIONS.join("、")}）。`,
+                nextAction: "请选择允许的视频分辨率（720p 或 1080p）并重新核价。",
+              });
+            }
+          }
+
+          if (step.aspectRatio !== undefined) {
+            const normAspect = step.aspectRatio.trim();
+            if (!ALLOWED_FLOW_VIDEO_ASPECT_SET.has(normAspect)) {
+              stepBlockers.push({
+                code: HUB_ERROR_CODES.INVALID_INPUT,
+                stepId,
+                message: `步骤「${step.title}」指定的视频宽高比「${sanitizeDisplayText(
+                  step.aspectRatio,
+                  24,
+                )}」不在 Flow 视频白名单内（允许：${ALLOWED_FLOW_VIDEO_ASPECT_RATIOS.join("、")}）。`,
+                nextAction: "请选择支持的 Flow 视频宽高比（16:9、9:16 或 1:1）。",
+              });
+            }
+          }
+        }
+
         const isVideo = step.action === "flow:generate_video";
         const countUnitKey = isVideo ? "video_count" : "image_count";
         const countUnitLabel = isVideo ? "条" : "张";
@@ -1415,10 +1532,17 @@ export class PolicyEngine implements PolicyProvider {
             ? Math.max(quoteCreditsPerItem, callerCreditsPerItem)
             : (quoteCreditsPerItem ?? callerCreditsPerItem);
 
-        if (effectiveCreditsPerItem === null) {
-          unknownItems.push(
-            `步骤「${step.title}」Flow 单项积分报价上界未知（COST_UNKNOWN），无法核算积分消耗。`,
-          );
+        // HARD GUARD (T12): NEVER allow reusing image 0-credit observation for Flow video without explicit video verification!
+        const invalidZeroForVideo =
+          isVideo &&
+          effectiveCreditsPerItem === 0 &&
+          !(quote.known && quote.mediaType === "video" && quote.videoQuoteVerified === true);
+
+        if (effectiveCreditsPerItem === null || invalidZeroForVideo) {
+          const unknownMsg = invalidZeroForVideo
+            ? `步骤「${step.title}」Flow 视频报价为 0 积分且未通过独立视频核价确认，严禁复用图片的 0 积分观测作为视频报价（COST_UNKNOWN）。`
+            : `步骤「${step.title}」Flow ${isVideo ? "视频" : "单项"}积分报价上界未知（COST_UNKNOWN），无法核算积分消耗。`;
+          unknownItems.push(unknownMsg);
           estimatedCosts.push({
             platform: "flow",
             unitKey: "flow_credits",
@@ -1427,7 +1551,7 @@ export class PolicyEngine implements PolicyProvider {
             minorUnits: null,
             displayValue: "未知（COST_UNKNOWN）",
             source: "unknown",
-            formula: "单项积分报价未知",
+            formula: invalidZeroForVideo ? "禁止复用图片 0 积分观测" : "单项积分报价未知",
           });
           recordUnitEstimate({
             platform: "flow",
@@ -1440,8 +1564,10 @@ export class PolicyEngine implements PolicyProvider {
           stepBlockers.push({
             code: HUB_ERROR_CODES.COST_UNKNOWN,
             stepId,
-            message: `步骤「${step.title}」Flow 积分报价上界未知（COST_UNKNOWN），禁止派发。`,
-            nextAction: "请先完成核价或提供可执行的单次积分硬上界后再预检。",
+            message: unknownMsg,
+            nextAction: invalidZeroForVideo
+              ? "请针对视频的模型、时长、分辨率与数量独立核实真实视频报价上界后再预检。"
+              : "请先完成核价或提供可执行的单次积分硬上界后再预检。",
           });
         } else {
           const totalCreditsMinor = toEstimateMinorCeil(

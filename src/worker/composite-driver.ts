@@ -127,6 +127,22 @@ export class CompositeStepDriver implements StepExecutionDriver {
     return Boolean(this.fallback.supportsPerImageExpansionForStep?.(step));
   }
 
+  supportsPerVideoExpansionForStep(step: PlanStepInput): boolean {
+    const platformDriver = this.drivers[step.platform];
+    if (
+      platformDriver?.supportsPerVideoExpansionForStep &&
+      (!this.shouldRoute ||
+        this.shouldRoute({
+          platform: step.platform,
+          projectId: "",
+          step,
+        }))
+    ) {
+      return platformDriver.supportsPerVideoExpansionForStep(step);
+    }
+    return Boolean(this.fallback.supportsPerVideoExpansionForStep?.(step));
+  }
+
   async quoteStep(ctx: StepQuoteContext): Promise<StepLiveQuote> {
     const target = this.pickDriver({
       platform: ctx.step.platform,
@@ -244,9 +260,9 @@ export class CompositeStepDriver implements StepExecutionDriver {
     const isColabCliArtifact =
       ctx.platform === "colab" &&
       Boolean(this.drivers.colab && ctx.remoteArtifactRef.startsWith("colab://"));
-    const isFlowImageArtifact =
+    const isFlowMediaArtifact =
       ctx.platform === "flow" &&
-      ctx.kind === "image" &&
+      (ctx.kind === "image" || ctx.kind === "video") &&
       Boolean(
         this.drivers.flow &&
           (!this.shouldRoute ||
@@ -256,14 +272,14 @@ export class CompositeStepDriver implements StepExecutionDriver {
               step: {
                 stepId: ctx.stepId,
                 platform: "flow",
-                action: "flow:generate_image",
+                action: ctx.kind === "video" ? "flow:generate_video" : "flow:generate_image",
                 title: ctx.title,
               },
             })),
       );
     const target = isColabCliArtifact
       ? this.drivers.colab!
-      : isFlowImageArtifact
+      : isFlowMediaArtifact
         ? this.drivers.flow!
         : this.pickDriver({
             platform: ctx.platform,
