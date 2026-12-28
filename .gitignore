@@ -1,0 +1,33 @@
+# Dependencies
+node_modules/
+
+# Build & release artifacts
+build/
+dist/
+*.zip
+
+# Local runtime state & databases
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+
+# Test & temporary artifacts
+.worktrees/
+tmp/
+temp/
+coverage/
+.playwright/
+
+# Environment & credentials (never commit)
+.env
+.env.*
+*.pem
+*.key
+
+# OS / Editor noise
+.DS_Store
+Thumbs.db
+*.log
+npm-debug.log*

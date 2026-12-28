@@ -1,0 +1,42 @@
+# 第三方开源组件与许可声明（THIRD_PARTY_NOTICES）
+
+本文件记录 Antigravity AI Hub 当前锁定的第三方开源依赖版本、许可类型及用途。所有版本均与根目录 `package.json` 及 `package-lock.json` 保持一致。
+
+## 运行时与内置能力说明
+
+- **Node.js `node:sqlite`**（Node.js v24+ 内置模块）：用于本地 SQLite 账本与状态持久化，避免 Windows 平台引入原生 C++ 编译链依赖。
+
+## 打包至插件运行时的直接与传递依赖
+
+| 包名 | 锁定版本 | SPDX 许可证 | 用途说明 |
+|---|---:|---|---|
+| `@modelcontextprotocol/ext-apps` | `2.2.0` | MIT | 官方 MCP Apps 扩展协议（SEP-1865）：服务端工具/资源注册与前端 `App` 通信及主题样式应用 |
+| `@modelcontextprotocol/server` | `2.6.0` | Apache-2.0 | 官方 MCP TypeScript SDK v2 服务端实现（`McpServer`、`serveStdio`） |
+| `@modelcontextprotocol/client` | `2.6.0` | Apache-2.0 | 官方 MCP TypeScript SDK v2 客户端协议基础（被 `ext-apps` 与集成测试复用） |
+| `@modelcontextprotocol/core` | `2.6.0` | Apache-2.0 | 官方 MCP TypeScript SDK v2 核心协议与消息模型 |
+| `zod` | `4.6.7` | MIT | 严格入参 Schema 校验（配合 `ext-apps` 默认 `jitless` 模式满足无 `unsafe-eval` 的默认 CSP） |
+| `@opentelemetry/api` | `1.9.1` | Apache-2.0 | MCP SDK v2 传递依赖（可观测性接口） |
+| `@standard-schema/spec` | `1.1.0` | MIT | `ext-apps` 传递依赖（标准 Schema 类型约定） |
+| `cross-spawn` | `7.1.2` | MIT | MCP client 传递依赖（跨平台进程启动） |
+| `eventsource` | `3.0.7` | MIT | MCP client 传递依赖 |
+| `eventsource-parser` | `3.1.2` | MIT | MCP client 传递依赖 |
+| `isexe` | `2.0.0` | ISC | `which` 传递依赖 |
+| `jose` | `6.3.1` | MIT | MCP client 传递依赖 |
+| `path-key` | `3.1.1` | MIT | `cross-spawn` 传递依赖 |
+| `pkce-challenge` | `5.0.2` | MIT | MCP client 传递依赖 |
+| `shebang-command` | `2.0.0` | MIT | `cross-spawn` 传递依赖 |
+| `shebang-regex` | `3.0.0` | MIT | `shebang-command` 传递依赖 |
+| `which` | `2.0.2` | ISC | `cross-spawn` 传递依赖 |
+
+## 仅开发、构建与自动化测试依赖（不打包进插件产物）
+
+| 包名 | 锁定版本 | SPDX 许可证 | 用途说明 |
+|---|---:|---|---|
+| `esbuild` | `0.28.2` | MIT | 打包单文件自包含右侧栏 HTML 与无外部 `node_modules` 的独立服务端 `.mjs` |
+| `fflate` | `0.8.4` | MIT | 生成标准正斜杠路径的可分发 `.zip` 插件包并在测试中校验压缩内容 |
+| `playwright-core` | `1.66.1` | Apache-2.0 | 驱动本机既有 Chrome/Edge 运行无头浏览器 MCP Apps `postMessage` 桥接与响应式测试 |
+| `typescript` | `5.9.3` | Apache-2.0 | TypeScript 静态类型检查（`tsc --noEmit`） |
+| `tsx` | `4.23.16` | MIT | 配合 `node --test` 运行 TypeScript 单元与集成测试 |
+| `@types/node` | `24.19.5` | MIT | Node.js 24 类型定义（含 `node:sqlite`） |
+
+> 说明：上游 `@modelcontextprotocol/sdk` 在 2.x 架构中拆分为 `@modelcontextprotocol/core`、`@modelcontextprotocol/server` 与 `@modelcontextprotocol/client`；本项目选用 `@modelcontextprotocol/ext-apps@2.2.0` 与对应的官方 MCP 2.6.0 包组，以匹配[技术选型与复用依据](./方案附件/技术选型与复用依据.md)中的评估基线并避免 peerDependencies 冲突。

@@ -1,0 +1,117 @@
+import os from "node:os";
+import path from "node:path";
+import { serveStdio } from "@modelcontextprotocol/server/stdio";
+import { HubDatabase } from "../storage/index.js";
+import { createHubMcpServer } from "./mcp-server.js";
+import { HUB_VERSION, HubService } from "./snapshot.js";
+
+export interface CliConfig {
+  dataDir: string;
+  panelHtmlPath?: string;
+  showHelp: boolean;
+  showVersion: boolean;
+}
+
+export function parseCliArgs(argv: readonly string[]): CliConfig {
+  let dataDir = process.env.AI_HUB_DATA_DIR?.trim() || "";
+  let panelHtmlPath = process.env.AI_HUB_PANEL_HTML?.trim() || undefined;
+  let showHelp = false;
+  let showVersion = false;
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i] ?? "";
+    if (arg === "--help" || arg === "-h") {
+      showHelp = true;
+    } else if (arg === "--version" || arg === "-v") {
+      showVersion = true;
+    } else if (arg.startsWith("--data-dir=") || arg.startsWith("--data_dir=")) {
+      dataDir = arg.slice(arg.indexOf("=") + 1).trim();
+    } else if ((arg === "--data-dir" || arg === "--data_dir") && i + 1 < argv.length) {
+      dataDir = (argv[i + 1] ?? "").trim();
+      i += 1;
+    } else if (arg.startsWith("--panel-html=")) {
+      panelHtmlPath = arg.slice("--panel-html=".length).trim();
+    } else if (arg === "--panel-html" && i + 1 < argv.length) {
+      panelHtmlPath = (argv[i + 1] ?? "").trim();
+      i += 1;
+    }
+  }
+
+  if (!dataDir) {
+    dataDir = path.join(os.tmpdir(), "antigravity-ai-hub-data");
+  }
+
+  return {
+    dataDir: path.resolve(dataDir),
+    panelHtmlPath: panelHtmlPath ? path.resolve(panelHtmlPath) : undefined,
+    showHelp,
+    showVersion,
+  };
+}
+
+async function main(): Promise<void> {
+  const config = parseCliArgs(process.argv.slice(2));
+
+  if (config.showVersion) {
+    process.stdout.write(`ai-hub-server ${HUB_VERSION}\n`);
+    return;
+  }
+  if (config.showHelp) {
+    process.stdout.write(
+      [
+        `Antigravity AI Hub MCP Server v${HUB_VERSION}`,
+        "Usage: node ai-hub-server.mjs [--data-dir=<dir>] [--panel-html=<file>]",
+      ].join("\n") + "\n",
+    );
+    return;
+  }
+
+  const db = new HubDatabase(config.dataDir);
+  const service = new HubService({
+    db,
+    trustedWorkspaceEnv: process.env.AI_HUB_TRUSTED_WORKSPACE,
+  });
+
+  const handle = serveStdio(
+    () =>
+      createHubMcpServer({
+        service,
+        panelLoader: { panelHtmlPath: config.panelHtmlPath },
+      }),
+    {
+      legacy: "serve",
+      onerror: (error) => {
+        process.stderr.write(`[ai-hub] transport error: ${error.message}\n`);
+      },
+    },
+  );
+
+  let closing = false;
+  const shutdown = async (): Promise<void> => {
+    if (closing) {
+      return;
+    }
+    closing = true;
+    try {
+      await handle.close();
+    } finally {
+      db.close();
+    }
+  };
+
+  process.once("SIGINT", () => {
+    void shutdown().finally(() => process.exit(0));
+  });
+  process.once("SIGTERM", () => {
+    void shutdown().finally(() => process.exit(0));
+  });
+  process.stdin.once("end", () => {
+    void shutdown();
+  });
+}
+
+void main().catch((error: unknown) => {
+  const msg = error instanceof Error ? error.message : String(error);
+  process.stderr.write(`[ai-hub] fatal startup error: ${msg}\n`);
+  process.exit(1);
+});

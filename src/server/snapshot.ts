@@ -1,0 +1,470 @@
+import { AdapterRegistry } from "../adapters/index.js";
+import { DefaultReadOnlyPolicyProvider, type PolicyProvider } from "../policy/index.js";
+import {
+  HUB_ERROR_CODES,
+  HubError,
+  isHubError,
+  sanitizeDisplayText,
+  type ActiveProjectSummary,
+  type HostDiagnostics,
+  type HubErrorPayload,
+  type HubSnapshot,
+  type HubTabId,
+} from "../shared/index.js";
+import { HubDatabase } from "../storage/index.js";
+import { DefaultReadOnlyWorkerProvider, type WorkerStatusProvider } from "../worker/index.js";
+
+export const HUB_VERSION = "0.1.0";
+export const PANEL_RESOURCE_URI = "ui://ai-hub/panel.html";
+export const ANTIGRAVITY_UI_EXTENSION_ID = "com.google.antigravity/ui";
+export const DEFAULT_SESSION_ID = "session_primary";
+
+export interface OpenOrStatusInput {
+  projectId?: string;
+  projectAlias?: string;
+  workspacePath?: string;
+  sessionId?: string;
+  tab?: HubTabId;
+  refresh?: boolean;
+  sinceVersion?: number;
+}
+
+export interface SelectProjectInput {
+  projectId?: string;
+  workspacePath?: string;
+  projectAlias?: string;
+  sessionId?: string;
+  clearSelection?: boolean;
+}
+
+export interface PollInput {
+  sinceVersion?: number;
+  sessionId?: string;
+  refresh?: boolean;
+}
+
+export interface PollResult {
+  changed: boolean;
+  stateVersion: number;
+  snapshot?: HubSnapshot;
+}
+
+export interface HubServiceDependencies {
+  db: HubDatabase;
+  adapters?: AdapterRegistry;
+  policy?: PolicyProvider;
+  worker?: WorkerStatusProvider;
+  trustedWorkspaceEnv?: string;
+}
+
+function normalizeSessionId(raw?: string): string {
+  const trimmed = raw?.trim();
+  if (!trimmed) {
+    return DEFAULT_SESSION_ID;
+  }
+  const safe = trimmed.replace(/[^a-zA-Z0-9._:-]/g, "").slice(0, 64);
+  return safe.length > 0 ? safe : DEFAULT_SESSION_ID;
+}
+
+export class HubService {
+  readonly db: HubDatabase;
+  private readonly adapters: AdapterRegistry;
+  private readonly policy: PolicyProvider;
+  private readonly worker: WorkerStatusProvider;
+  private readonly trustedWorkspaceEnv?: string;
+
+  constructor(deps: HubServiceDependencies) {
+    this.db = deps.db;
+    this.adapters = deps.adapters ?? new AdapterRegistry();
+    this.policy = deps.policy ?? new DefaultReadOnlyPolicyProvider();
+    this.worker = deps.worker ?? new DefaultReadOnlyWorkerProvider();
+    this.trustedWorkspaceEnv = deps.trustedWorkspaceEnv;
+  }
+
+  async openHub(
+    input: OpenOrStatusInput,
+    host: HostDiagnostics,
+  ): Promise<{ snapshot: HubSnapshot; isError: boolean }> {
+    return this.resolveAndBuildSnapshot(input, host, { incrementOpenCount: true });
+  }
+
+  async getStatus(
+    input: OpenOrStatusInput,
+    host: HostDiagnostics,
+  ): Promise<{ snapshot: HubSnapshot; isError: boolean }> {
+    return this.resolveAndBuildSnapshot(input, host, { incrementOpenCount: false });
+  }
+
+  async selectProject(
+    input: SelectProjectInput,
+    host: HostDiagnostics,
+  ): Promise<{ snapshot: HubSnapshot; isError: boolean }> {
+    const sessionId = normalizeSessionId(input.sessionId);
+
+    if (input.clearSelection) {
+      this.db.clearSessionProject(sessionId);
+      return this.resolveAndBuildSnapshot({ sessionId }, host, { incrementOpenCount: false });
+    }
+
+    if (input.projectId) {
+      try {
+        this.db.selectSessionProject(sessionId, input.projectId);
+        return this.resolveAndBuildSnapshot({ sessionId }, host, { incrementOpenCount: false });
+      } catch (error) {
+        const payload = this.toErrorPayload(error);
+        const fallback = await this.buildSnapshot({
+          sessionId,
+          activeProject: null,
+          reusedExistingSession: Boolean(this.db.getSession(sessionId)?.openCount),
+          refresh: false,
+          host,
+          reason: payload.message,
+          error: payload,
+        });
+        return { snapshot: fallback, isError: true };
+      }
+    }
+
+    if (input.workspacePath) {
+      try {
+        const project = this.db.upsertWorkspaceProject({
+          workspacePath: input.workspacePath,
+          projectAlias: input.projectAlias,
+        });
+        this.db.selectSessionProject(sessionId, project.projectId);
+        return this.resolveAndBuildSnapshot({ sessionId }, host, { incrementOpenCount: false });
+      } catch (error) {
+        const payload = this.toErrorPayload(error);
+        const fallback = await this.buildSnapshot({
+          sessionId,
+          activeProject: null,
+          reusedExistingSession: Boolean(this.db.getSession(sessionId)?.openCount),
+          refresh: false,
+          host,
+          reason: payload.message,
+          error: payload,
+        });
+        return { snapshot: fallback, isError: true };
+      }
+    }
+
+    if (input.projectAlias) {
+      try {
+        const project = this.db.upsertAliasProject({ projectAlias: input.projectAlias });
+        this.db.selectSessionProject(sessionId, project.projectId);
+        return this.resolveAndBuildSnapshot({ sessionId }, host, { incrementOpenCount: false });
+      } catch (error) {
+        const payload = this.toErrorPayload(error);
+        const fallback = await this.buildSnapshot({
+          sessionId,
+          activeProject: null,
+          reusedExistingSession: Boolean(this.db.getSession(sessionId)?.openCount),
+          refresh: false,
+          host,
+          reason: payload.message,
+          error: payload,
+        });
+        return { snapshot: fallback, isError: true };
+      }
+    }
+
+    const errorPayload: HubErrorPayload = {
+      code: HUB_ERROR_CODES.PROJECT_REQUIRED,
+      message: "请提供要选择的 projectId、项目别名或有效的工作区路径。",
+      retryable: false,
+      possibleCharge: false,
+      nextAction: "从已登记项目列表中选择一项，或输入项目别名进行登记。",
+    };
+    const fallback = await this.buildSnapshot({
+      sessionId,
+      activeProject: null,
+      reusedExistingSession: Boolean(this.db.getSession(sessionId)?.openCount),
+      refresh: false,
+      host,
+      reason: errorPayload.message,
+      error: errorPayload,
+    });
+    return { snapshot: fallback, isError: true };
+  }
+
+  async setActiveTab(
+    input: { tab: HubTabId; sessionId?: string },
+    host: HostDiagnostics,
+  ): Promise<HubSnapshot> {
+    const sessionId = normalizeSessionId(input.sessionId);
+    const touched = this.db.touchSessionOpen({
+      sessionId,
+      tab: input.tab,
+      incrementOpenCount: false,
+    });
+    const activeProject = touched.session.activeProjectId
+      ? this.db.getProjectById(touched.session.activeProjectId)
+      : null;
+    return this.buildSnapshot({
+      sessionId,
+      activeProject,
+      reusedExistingSession: touched.reusedExistingSession,
+      refresh: false,
+      host,
+      reason: activeProject
+        ? `已恢复当前会话绑定的项目「${activeProject.alias}」。`
+        : "尚未确认当前项目，请先选择或登记项目。",
+    });
+  }
+
+  async pollState(input: PollInput, host: HostDiagnostics): Promise<PollResult> {
+    const sessionId = normalizeSessionId(input.sessionId);
+    const currentVersion = this.db.getStateVersion();
+    const shouldReturnSnapshot =
+      input.refresh === true ||
+      input.sinceVersion === undefined ||
+      input.sinceVersion !== currentVersion;
+
+    if (!shouldReturnSnapshot) {
+      return {
+        changed: false,
+        stateVersion: currentVersion,
+      };
+    }
+
+    const { snapshot } = await this.getStatus(
+      { sessionId, refresh: input.refresh ?? false },
+      host,
+    );
+    return {
+      changed: true,
+      stateVersion: snapshot.stateVersion,
+      snapshot,
+    };
+  }
+
+  private async resolveAndBuildSnapshot(
+    input: OpenOrStatusInput,
+    host: HostDiagnostics,
+    options: { incrementOpenCount: boolean },
+  ): Promise<{ snapshot: HubSnapshot; isError: boolean }> {
+    const sessionId = normalizeSessionId(input.sessionId);
+
+    try {
+      let resolvedProject: ActiveProjectSummary | null = null;
+      let resolutionReason = "";
+
+      if (input.projectId) {
+        const found = this.db.getProjectById(input.projectId);
+        if (!found) {
+          throw new HubError({
+            code: HUB_ERROR_CODES.PROJECT_NOT_FOUND,
+            message: "未找到指定的项目标识，未切换或展示其他项目数据。",
+            retryable: false,
+            possibleCharge: false,
+            nextAction: "请从可用项目列表中选择已登记项目，或提供工作区路径重新登记。",
+          });
+        }
+        resolvedProject = found;
+        resolutionReason = `已按指定项目标识锁定「${found.alias}」。`;
+      } else if (input.workspacePath) {
+        resolvedProject = this.db.upsertWorkspaceProject({
+          workspacePath: input.workspacePath,
+          projectAlias: input.projectAlias,
+        });
+        resolutionReason = `已根据当前工作区上下文核对并锁定项目「${resolvedProject.alias}」。`;
+      } else if (input.projectAlias) {
+        resolvedProject = this.db.upsertAliasProject({
+          projectAlias: input.projectAlias,
+        });
+        resolutionReason = `已按项目别名锁定项目「${resolvedProject.alias}」。`;
+      } else {
+        const existingSession = this.db.getSession(sessionId);
+        if (existingSession?.activeProjectId) {
+          const bound = this.db.getProjectById(existingSession.activeProjectId);
+          if (bound) {
+            resolvedProject = bound;
+            resolutionReason = `已沿用当前会话已确认的项目「${bound.alias}」。`;
+          }
+        } else if (this.trustedWorkspaceEnv?.trim()) {
+          resolvedProject = this.db.upsertWorkspaceProject({
+            workspacePath: this.trustedWorkspaceEnv.trim(),
+          });
+          resolutionReason = `已根据受信任工作区环境锁定项目「${resolvedProject.alias}」。`;
+        }
+      }
+
+      if (!resolvedProject) {
+        resolutionReason =
+          "当前为空参数启动且会话尚未绑定可信项目。为防止跨项目信息泄露，请先选择已登记项目或登记新项目别名。";
+      }
+
+      const touched = this.db.touchSessionOpen({
+        sessionId,
+        activeProjectId: resolvedProject ? resolvedProject.projectId : undefined,
+        tab: input.tab,
+        incrementOpenCount: options.incrementOpenCount,
+        eventSummary:
+          options.incrementOpenCount && resolvedProject
+            ? `已打开或刷新 AI Hub 视图（第 ${
+                (this.db.getSession(sessionId)?.openCount ?? 0) + 1
+              } 次 · 项目：${resolvedProject.alias}）。`
+            : undefined,
+      });
+
+      const snapshot = await this.buildSnapshot({
+        sessionId,
+        activeProject: resolvedProject,
+        reusedExistingSession: touched.reusedExistingSession,
+        refresh: input.refresh ?? false,
+        host,
+        reason: resolutionReason,
+      });
+
+      return { snapshot, isError: false };
+    } catch (error) {
+      const payload = this.toErrorPayload(error);
+      const existingSession = this.db.getSession(sessionId);
+      const snapshot = await this.buildSnapshot({
+        sessionId,
+        activeProject: null,
+        reusedExistingSession: Boolean(existingSession && existingSession.openCount > 0),
+        refresh: false,
+        host,
+        reason: payload.message,
+        error: payload,
+      });
+      return { snapshot, isError: true };
+    }
+  }
+
+  private async buildSnapshot(params: {
+    sessionId: string;
+    activeProject: ActiveProjectSummary | null;
+    reusedExistingSession: boolean;
+    refresh: boolean;
+    host: HostDiagnostics;
+    reason: string;
+    error?: HubErrorPayload;
+  }): Promise<HubSnapshot> {
+    const session = this.db.getSession(params.sessionId) ?? {
+      sessionId: params.sessionId,
+      activeProjectId: params.activeProject?.projectId ?? null,
+      openCount: 0,
+      activeTab: "overview" as HubTabId,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+
+    const activeProject = params.activeProject;
+    const projectId = activeProject?.projectId ?? null;
+    const availableProjects = this.db.listSelectableProjects();
+    const recentEvents = projectId ? this.db.listProjectEvents(projectId, 10) : [];
+    const platforms = await this.adapters.collectAllStatuses({
+      projectId,
+      refresh: params.refresh,
+    });
+    const policy = this.policy.getOverview(projectId);
+    const tasks = this.worker.getOverview(projectId, recentEvents);
+
+    const warnings: string[] = [];
+    if (!activeProject) {
+      warnings.push("项目尚未确认：未展示任何项目的任务、草稿或路径信息。");
+    }
+    if (params.host.uiRenderMode === "text_only") {
+      warnings.push(params.host.uiRenderNote);
+    }
+
+    return {
+      schemaVersion: 1,
+      hubVersion: HUB_VERSION,
+      generatedAt: new Date().toISOString(),
+      stateVersion: this.db.getStateVersion(),
+      session: {
+        sessionId: session.sessionId,
+        openCount: session.openCount,
+        reusedExistingSession: params.reusedExistingSession,
+        activeTab: session.activeTab,
+      },
+      projectResolution: activeProject ? "resolved" : "selection_required",
+      projectResolutionReason: params.reason,
+      activeProject,
+      availableProjects,
+      platforms,
+      tasks,
+      policy,
+      host: params.host,
+      warnings,
+      ...(params.error ? { error: params.error } : {}),
+    };
+  }
+
+  private toErrorPayload(error: unknown): HubErrorPayload {
+    if (isHubError(error)) {
+      return error.toPayload();
+    }
+    return {
+      code: HUB_ERROR_CODES.INTERNAL_ERROR,
+      message: sanitizeDisplayText(
+        error instanceof Error ? error.message : "Hub 内部状态读取异常。",
+        180,
+      ),
+      retryable: true,
+      possibleCharge: false,
+      nextAction: "请重试或检查本地插件日志。",
+    };
+  }
+}
+
+export function formatSnapshotAsText(snapshot: HubSnapshot): string {
+  const lines: string[] = [];
+  lines.push(
+    `Antigravity AI Hub（v${snapshot.hubVersion} · 状态版本 v${snapshot.stateVersion} · 会话打开 ${snapshot.session.openCount} 次）`,
+  );
+
+  if (snapshot.activeProject) {
+    lines.push(
+      `当前项目：${snapshot.activeProject.alias}（${snapshot.activeProject.projectId} · 输出目录：${snapshot.activeProject.outputDirLabel}）`,
+    );
+  } else {
+    lines.push("当前项目：未确认（需选择项目；为防止跨项目泄露，未展示其他项目记录）");
+    if (snapshot.availableProjects.length > 0) {
+      const listText = snapshot.availableProjects
+        .map((p) => `${p.alias}（${p.projectId}）`)
+        .join("、");
+      lines.push(`可选已登记项目：${listText}`);
+    } else {
+      lines.push("可选已登记项目：暂无（可传入 workspacePath 或项目别名进行登记）");
+    }
+  }
+
+  lines.push(`项目解析说明：${snapshot.projectResolutionReason}`);
+  lines.push(`宿主界面能力：${snapshot.host.uiRenderMode} — ${snapshot.host.uiRenderNote}`);
+
+  if (snapshot.error) {
+    lines.push(
+      `错误 [${snapshot.error.code}]：${snapshot.error.message}（可能扣费：${
+        snapshot.error.possibleCharge ? "是" : "否"
+      }；下一步：${snapshot.error.nextAction}）`,
+    );
+  }
+
+  lines.push("");
+  lines.push("三平台连接与能力摘要：");
+  for (const platform of snapshot.platforms) {
+    const metricsSummary = platform.metrics
+      .map((m) => `${m.label}: ${m.displayValue}`)
+      .join(" | ");
+    lines.push(
+      `- ${platform.displayName} [${platform.connectionStatusLabel} / ${platform.capabilityLevelLabel}]（账号：${platform.accountAlias}；来源：${platform.dataSourceLabel}）`,
+    );
+    lines.push(`  指标：${metricsSummary}`);
+    if (platform.missingPreconditions.length > 0) {
+      lines.push(`  缺失条件：${platform.missingPreconditions.join("；")}`);
+    }
+    lines.push(`  下一步：${platform.nextStep}`);
+  }
+
+  lines.push("");
+  lines.push(
+    `预算与执行边界：${snapshot.policy.autonomousModeLabel} · 额外付费已关闭 · 禁止回退付费 API · 对外提交次数：${snapshot.tasks.externalSubmissionCount}`,
+  );
+  lines.push(`任务状态：${snapshot.tasks.notice}`);
+
+  return lines.join("\n");
+}

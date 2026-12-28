@@ -1,0 +1,13 @@
+{
+  "name": "ai-hub",
+  "displayName": "Antigravity AI Hub",
+  "version": "0.1.0",
+  "description": "通过统一本地 MCP 服务与会话右侧栏核对当前项目并查看 Google Colab、Flow 和 AI Studio 的连接状态与能力级别。仅使用共享 Hub 接口，不自动切换付费 API。",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "打开 AI Hub 右侧栏并核对当前项目状态",
+    "查看 Colab、Flow 和 AI Studio 当前的连接诊断与缺失条件",
+    "切换当前 AI Hub 项目并核对隔离后的项目摘要"
+  ],
+  "repository": "https://github.com/Huanzhi0526/AntigravityAIHub"
+}

@@ -1,0 +1,88 @@
+# Antigravity AI Hub 项目交接
+
+## 2026-12-28 20:46 +08:00 · 开始规划
+
+本次交付是根目录 [反重力三平台插件制造方案](./反重力三平台插件制造方案.md)。验收看是否讲清 Agent 能自行完成的操作、右侧栏怎么用、平台接入依据、失败处理、分期与验证。已建立 AGENTS.md 和方案初稿，自动执行范围待沟通，未进入开发。
+
+当前目录 <WORKSPACE_ROOT> 初查为空，无 Git 仓库。Windows PowerShell 中 Get-Command 找到本机 agy.exe 和用户 .local\bin\colab.exe。引用对话 <HISTORICAL_SESSION_ID> 已读取。旧评估目录为 <USER_HOME>\Documents\Codex\2026-12-28\https-github-com-ffroliva-gflow-cli，核过该处 HANDOFF.md 和 outputs\Antigravity-会员工具集成方案.md。其记录的 agy 1.5.30、Colab CLI 0.8.1、Node 24.16.0 和只读 MCP 测试仅作历史依据。
+
+接手先读主方案，核对实际宿主是否能承载常驻右栏，复查三项服务接口后补齐方案。旧目录 work\probe 和 outputs\membership-check-0.1.0.zip 仅供参考。当前任务安装、登录、运行时申请、生成、插件测试均 NOT_RUN，无本次启动的服务需要停止。
+
+## 2026-12-28 20:51 +08:00 · 调研和权限已明确
+
+用户选择“预算内完全自主”，已更新主方案。独立核对 Windows 本机 Antigravity.exe 文件版本 2.43.1、agy --version 为 1.5.30、Node v24.16.0，PATH 未找到 gflow 和 gemini-api。已查 Google 官方 MCP Apps 右栏协议、上游示例、Colab CLI 和 gflow-cli 版本源码、Playground 计费。下一步补接入细节、预算与故障验收、侧栏设计。真实加载和权益实测保持 NOT_RUN。
+
+## 2026-12-28 20:53 +08:00 · 侧栏设计稿
+
+已保存 `方案附件/右侧栏交互示意.html` 和同目录 `右侧栏预览.png`。在独立离线 Playwright / Chrome 159.0.8154.113 上查看 1250×865 截图，测试暂停、断线、解除手动暂停后仍待对账、找回原任务、报价升高、非法上限、修改上限及重置。320、375、860 px 下三页均无水平溢出。均为模拟数据，未连接宿主。下一步将示意和技术验收条件并入主方案。
+
+## 2026-12-28 20:58 +08:00 · 本地方案完成
+
+规划已交付，待用户审阅。用户仅确认预算内完全自主，未授权实施或任何具体额度。根目录主方案含任务案例、右栏、预算、工具契约、数据与恢复、P0 至 P6、验收场景。新增 [技术选型与复用依据](./方案附件/技术选型与复用依据.md)，图稿可从[离线交互示意](./方案附件/右侧栏交互示意.html)和[静态预览](./方案附件/右侧栏预览.png)查看。AGENTS.md 已同步目录。已回读文档、检查相对链接、代码围栏和七阶段工时合计 19 至 33 人日，工时属于规划估计。
+
+主路径为本机 Antigravity App 2.43.1 的 MCP Apps 会话侧栏，拟以一个本地服务管理三项适配器。尚未实现。实际插件安装、握手及渲染、账号绑定、余额核对、Windows 上 Colab 任务与释放、Flow 登录和核价、AI Studio 网页自动提交、计费及端到端测试均 NOT_RUN。无本次部署、Git 提交或运行中的后台资源。上方阶段记录仅供追溯。
+
+接手先在项目根目录执行 `Get-Content -Encoding UTF8 -LiteralPath .\反重力三平台插件制造方案.md`。可用 `Invoke-Item -LiteralPath .\方案附件\右侧栏交互示意.html` 查看纯离线稿。用户明确要求开发后，先按主方案 P0 复核本机版本、旧样例和官方协议，验证空参数手动启动、重复打开与恢复。再做 P1 只读总览。真实消耗测试使用用户设定的独立测试预算，禁止沿用示例数值。
+
+## 2026-12-28 21:05 +08:00 · GitHub Spec 已发布
+
+用户要求使用 to-spec 发布到公开仓库 Huanzhi0526/AntigravityAIHub。发布前仓库无分支、代码、现有 Issue 或测试套件。已创建 [Spec · Issue #1](https://github.com/Huanzhi0526/AntigravityAIHub/issues/1)，包含七节、40 条用户故事、10 组验收场景和 P0–P6 交付顺序。以 Agent 和侧栏共享的 Hub 公开任务接口为主要测试入口，桌面与平台实测补足外部行为验证。该测试设计为方案建议。
+
+通过 GitHub 重新读取 Issue，标题与全文逐字匹配，状态 open，标签 ready-for-agent 已在 Issue 和仓库标签列表中确认。已同步本地 AGENTS.md 的规格入口。未推送本地文件、未创建分支或提交，未拆分子任务。开发与三平台实测仍为 NOT_RUN。接手先读 #1 最新正文与评论，再核对主方案。后续如需修改规格，沿用 #1，避免重复建单。等待用户另行指示开发或拆票。
+
+## 2026-12-28 21:09 +08:00 · 拆票审批与发布准备
+
+重新读取 #1 全文及评论，正文与原规格相同，暂无评论、分支及已有子任务。用户已明确批准 T01 至 T18 和依赖表，要求发布并提供 Gemini 派工方法。发布开始，先按标题前缀查重，再按顺序补建，勿盲目重跑。需核实每张票的 ready-for-agent 标签、#1 子任务关系与直接阻塞关系。尚未授权实际开发、向 Gemini 发送任务或调用平台。
+
+## 2026-12-28 21:14 +08:00 · 当前交接 · 子任务已发布并核验
+
+[GitHub 总规格 #1](https://github.com/Huanzhi0526/AntigravityAIHub/issues/1) 下已发布 T01–T18，对应 #2–#19。通过 GitHub 原生子任务和阻塞接口建立关联，逐票回读标题、全文、open 状态、ready-for-agent 标签、父任务及 Blocked by 列表，18 张全部匹配，直接阻塞关系共 27 条。#1 标题、正文和 open 状态未变，子任务进度 0/18。不要重新创建。
+
+已新增 [Gemini 派工指南](./Gemini派工指南.md) 并核对工单索引，更新 AGENTS.md。唯一无前置子票为 [#2 右侧栏](https://github.com/Huanzhi0526/AntigravityAIHub/issues/2)。用户可以从反重力桌面版打开当前本地目录，用指南内首单指令派给 Gemini。验收 #2 后 #3、#4、#5、#6 方可开始。不同时间接手需重新检查 GitHub 关系和代码状态。
+
+当前只有规格与工单发布，未向 Gemini 发送任务、未上传本地文件、未创建 Git 分支或提交。用户目录尚无插件源码，开发及真实平台测试 NOT_RUN。后续有开发指令再按工单执行，真实用量另行设预算。本次没有留下后台任务。
+
+
+## 2026-12-28 21:45 +08:00 · T01（Issue #2）实现与自动化验收完成
+
+本次按工单只实现 **T01（[GitHub Issue #2](https://github.com/Huanzhi0526/AntigravityAIHub/issues/2)）：打开原生右侧栏并核对当前项目**，未提前实现 Colab/Flow/AI Studio 外部命令调用、预算扣减调度或任何生成操作；同时为 Wave 2 并行子票（#3、#4、#5、#6）建立了解耦的 TypeScript 模块骨架。
+
+### 关键实现与目录变化
+
+- `plugin/`：新增严格清单 `plugin.json`（零未知顶层字段）、`mcp_config.json`（使用 `${PLUGIN_ROOT}` 与 `${PLUGIN_DATA}`）、高对比度深浅色适配图标 `assets/logo.svg`、`skills/ai-hub/SKILL.md` 及插件 `README.md`。
+- `src/shared/`：公共类型、统一错误码（`AUTH_REQUIRED`、`COST_UNKNOWN`、`BUDGET_BLOCKED`、`SUBMISSION_UNKNOWN`、`RELEASE_PENDING`、`PROJECT_REQUIRED`、`PROJECT_NOT_FOUND`、`INVALID_INPUT` 等）、敏感信息脱敏工具及工作区路径严格校验。
+- `src/storage/`：基于 Node 24 内置 `node:sqlite`（`DatabaseSync`）实现版本化 SQL 迁移、项目注册表（仅存脱敏别名与路径指纹）、会话项目绑定、单调递增 `stateVersion` 与按 `project_id` 严格隔离的审计记录。
+- `src/adapters/`（含 `colab/`、`flow/`、`aistudio/` 独立子目录）、`src/policy/`、`src/worker/`：统一 `PlatformAdapter` 接口、单平台故障隔离注册表、三平台 T01 默认未连接适配器（全部未核实额度标记为「未知」，零虚假数字）以及只读策略/任务占位实现。
+- `src/server/`：基于官方 `@modelcontextprotocol/server@2.6.0` 与 `@modelcontextprotocol/ext-apps@2.2.0` 的 MCP stdio 服务端，声明 `resources` 与 `tools` 能力，握手检测 `io.modelcontextprotocol/ui` 与 `com.google.antigravity/ui`（`aux_pane`），提供 `ui://ai-hub/panel.html`（`text/html;profile=mcp-app`）、全参数可选的 `hub_open` / `hub_status` 与仅面板可见的 `hub_app_poll` / `hub_app_select_project` / `hub_app_set_tab`，保证结构化快照与中文文字摘要同源一致。
+- `src/panel/`：基于 `@modelcontextprotocol/ext-apps` 的 `App` 类构建单文件自包含 HTML 面板（满足默认 CSP `default-src 'none'`），支持 `总览`/`任务`/`预算` 标签页、项目选择/切换/登记视图、深浅色主题变量联动、全键盘导航与窄屏自适应。
+- `scripts/` 与 `tests/`：新增 `esbuild` 打包脚本、插件严格校验脚本及 6 组共 11 项自动化测试；同步建立 `.gitignore`、根目录 `README.md`、`THIRD_PARTY_NOTICES.md` 并更新 `AGENTS.md`，初始化本地 `main` 分支首个提交（未执行 `git push`）。
+
+### 构建产物与复现命令
+
+- 构建产物（均已 `.gitignore`，可通过 `npm run build` 确定性复现）：
+  - 独立插件目录：`build/plugin/`（含 `bin/ai-hub-server.mjs` 914.9 KiB 与单文件 `bin/panel.html` 246.7 KiB，无需外部 `node_modules`）
+  - 版本化压缩包：`dist/ai-hub-0.1.0.zip`（262.3 KiB，7 个白名单文件，已校验不含交接文档、源码、测试及敏感信息）
+- 复现命令：
+  1. `npm run typecheck`
+  2. `npm run build`
+  3. `npm run validate:plugin`
+  4. `npm test`
+
+### T01 验收证据分级记录
+
+1. **本机只读 / 严格校验实测（PASS）**：
+   - `agy plugin validate build/plugin --strict --json`：退出码 0，`mcpServers: 1`、`skills: 1`、`findings: []`（0 error、0 warning）。
+   - `agy plugin validate dist/ai-hub-0.1.0.zip --strict --json`：退出码 0，`mcpServers: 1`、`skills: 1`、`findings: []`（0 error、0 warning）。
+2. **自动化测试验证（PASS — 11/11 通过，0 跳过）**：
+   - 单元测试（`tests/unit/`）：SQLite 迁移幂等、重开保持与 `stateVersion` 单调递增、双项目审计事件严格隔离、非法 URL/越界路径拦截、敏感路径/凭据脱敏、三平台零虚假余额与单平台故障隔离。
+   - 独立打包服务端 stdio MCP 集成测试（`tests/integration/mcp-stdio.test.ts`）：从隔离空目录直接用 `node` 启动 `build/plugin/bin/ai-hub-server.mjs`，实测带 UI 扩展 vs 无 UI 客户端握手诊断、Agent 打开与重复打开复用会话、空参数 `{}` 启动返回 `selection_required` 且零跨项目泄露、项目切换隔离、未知字段/非法路径拒绝、以及子进程重启后从同一 `--data-dir` 恢复状态。
+   - 本机无头 Chromium + SEP-1865 `postMessage` 桥接测试（`tests/ui/panel-bridge.test.ts`）：驱动本机已安装的 Chrome/Edge 在严格默认 CSP 下加载真实打包的 `panel.html` iframe 并桥接至真实运行中的 MCP Server 子进程，实测 `ui/initialize` 握手、空参数项目选择、键盘选择与登记新项目别名、方向键切换三标签页、暗色主题通知、销毁并重建 iframe 恢复服务端项目与标签状态、切换项目零泄露，以及 `320×700`/`375×700`/`860×700` 全视图零水平溢出与零控制台/CSP 报错。
+   - 插件包卫生与严格校验测试（`tests/plugin/validate-package.test.ts`）：核实打包内容白名单与零敏感信息泄露。
+3. **待授权实测（NOT_RUN）**：
+   - **真实 Antigravity 桌面主环境安装与人工点击渲染**：`NOT_RUN`（严格遵守不擅自写入用户日常插件目录的约束；隔离桌面验收步骤已写入根目录 `README.md`，待用户确认授权后核验真实桌面 `aux_pane` 渲染、侧栏「＋」入口与重复打开更新标签行为）。
+   - **三平台账号登录、余额实测、算力开机及生成调用**：`NOT_RUN`（超出 T01 范围且未获消费授权，当前对外提交次数为 0）。
+
+### 未决风险与下一步
+
+- 桌面真实 `aux_pane` 握手与 UI 渲染仍需用户在隔离测试工作区或授权目录完成人工确认，不可仅凭打包校验或模拟宿主桥接宣称桌面主环境已实测通过。
+- 完成 #2 桌面人工核验并在 GitHub 确认状态后，即可并行启动 Wave 2 的 #3（Colab 只读）、#4（Flow 只读）、#5（AI Studio 计费风险与草稿）与 #6（授权与预算预检）。本次无遗留后台进程。

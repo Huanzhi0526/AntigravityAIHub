@@ -1,0 +1,472 @@
+import fs from "node:fs";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import {
+  HUB_ERROR_CODES,
+  HubError,
+  deriveAliasProjectId,
+  normalizeAndValidateWorkspacePath,
+  sanitizeDisplayText,
+  sanitizeProjectAlias,
+  validateProjectId,
+  type ActiveProjectSummary,
+  type HubTabId,
+  type ProjectAuditEvent,
+  type SelectableProject,
+} from "../shared/index.js";
+import { runMigrations } from "./migrations.js";
+
+export interface SessionRecord {
+  sessionId: string;
+  activeProjectId: string | null;
+  openCount: number;
+  activeTab: HubTabId;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface UpsertWorkspaceProjectInput {
+  workspacePath: string;
+  projectAlias?: string;
+}
+
+export interface UpsertAliasProjectInput {
+  projectAlias: string;
+}
+
+export interface TouchSessionOpenResult {
+  session: SessionRecord;
+  reusedExistingSession: boolean;
+  stateVersion: number;
+}
+
+const VALID_TABS = new Set<HubTabId>(["overview", "tasks", "budget"]);
+
+function normalizeTab(tab?: string): HubTabId {
+  if (tab && VALID_TABS.has(tab as HubTabId)) {
+    return tab as HubTabId;
+  }
+  return "overview";
+}
+
+export class HubDatabase {
+  private readonly db: DatabaseSync;
+  readonly dbPath: string;
+  readonly schemaVersion: number;
+
+  constructor(dataDir: string) {
+    if (dataDir === ":memory:") {
+      this.dbPath = ":memory:";
+      this.db = new DatabaseSync(":memory:");
+    } else {
+      fs.mkdirSync(dataDir, { recursive: true });
+      this.dbPath = path.join(dataDir, "ai-hub.sqlite");
+      this.db = new DatabaseSync(this.dbPath);
+    }
+
+    this.db.exec("PRAGMA journal_mode = WAL;");
+    this.db.exec("PRAGMA foreign_keys = ON;");
+    this.db.exec("PRAGMA busy_timeout = 5000;");
+    this.schemaVersion = runMigrations(this.db);
+  }
+
+  close(): void {
+    this.db.close();
+  }
+
+  getStateVersion(): number {
+    const row = this.db
+      .prepare("SELECT value FROM hub_meta WHERE key = 'state_version'")
+      .get() as { value: string } | undefined;
+    const parsed = row ? Number.parseInt(row.value, 10) : 1;
+    return Number.isFinite(parsed) && parsed >= 1 ? parsed : 1;
+  }
+
+  private bumpStateVersionInTx(): number {
+    const next = this.getStateVersion() + 1;
+    this.db
+      .prepare("INSERT INTO hub_meta (key, value) VALUES ('state_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+      .run(String(next));
+    return next;
+  }
+
+  bumpStateVersion(): number {
+    this.db.exec("BEGIN IMMEDIATE;");
+    try {
+      const next = this.bumpStateVersionInTx();
+      this.db.exec("COMMIT;");
+      return next;
+    } catch (error) {
+      this.db.exec("ROLLBACK;");
+      throw error;
+    }
+  }
+
+  upsertWorkspaceProject(input: UpsertWorkspaceProjectInput): ActiveProjectSummary {
+    const parsed = normalizeAndValidateWorkspacePath(input.workspacePath);
+    const alias = input.projectAlias
+      ? sanitizeProjectAlias(input.projectAlias)
+      : parsed.defaultAlias;
+    const now = new Date().toISOString();
+
+    this.db.exec("BEGIN IMMEDIATE;");
+    try {
+      const existing = this.db
+        .prepare("SELECT project_id, alias, output_dir_label, created_at, updated_at FROM projects WHERE project_id = ?")
+        .get(parsed.projectId) as
+        | {
+            project_id: string;
+            alias: string;
+            output_dir_label: string;
+            created_at: string;
+            updated_at: string;
+          }
+        | undefined;
+
+      if (existing) {
+        const nextAlias = input.projectAlias ? alias : existing.alias;
+        this.db
+          .prepare("UPDATE projects SET alias = ?, updated_at = ? WHERE project_id = ?")
+          .run(nextAlias, now, parsed.projectId);
+        this.bumpStateVersionInTx();
+        this.db.exec("COMMIT;");
+        return {
+          projectId: existing.project_id,
+          alias: nextAlias,
+          outputDirLabel: existing.output_dir_label,
+          createdAt: existing.created_at,
+          updatedAt: now,
+        };
+      }
+
+      const outputDirLabel = "AIHub/outputs/";
+      this.db
+        .prepare(
+          "INSERT INTO projects (project_id, alias, workspace_fingerprint, output_dir_label, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .run(parsed.projectId, alias, parsed.workspaceFingerprint, outputDirLabel, now, now);
+
+      this.appendProjectEventInTx(
+        parsed.projectId,
+        "project_registered",
+        `已登记工作区项目「${alias}」（输出目录：${outputDirLabel}）。`,
+        now,
+      );
+      this.bumpStateVersionInTx();
+      this.db.exec("COMMIT;");
+
+      return {
+        projectId: parsed.projectId,
+        alias,
+        outputDirLabel,
+        createdAt: now,
+        updatedAt: now,
+      };
+    } catch (error) {
+      this.db.exec("ROLLBACK;");
+      throw error;
+    }
+  }
+
+  upsertAliasProject(input: UpsertAliasProjectInput): ActiveProjectSummary {
+    const alias = sanitizeProjectAlias(input.projectAlias);
+    const projectId = deriveAliasProjectId(alias);
+    const now = new Date().toISOString();
+
+    this.db.exec("BEGIN IMMEDIATE;");
+    try {
+      const existing = this.db
+        .prepare("SELECT project_id, alias, output_dir_label, created_at, updated_at FROM projects WHERE project_id = ?")
+        .get(projectId) as
+        | {
+            project_id: string;
+            alias: string;
+            output_dir_label: string;
+            created_at: string;
+            updated_at: string;
+          }
+        | undefined;
+
+      if (existing) {
+        this.db
+          .prepare("UPDATE projects SET alias = ?, updated_at = ? WHERE project_id = ?")
+          .run(alias, now, projectId);
+        this.bumpStateVersionInTx();
+        this.db.exec("COMMIT;");
+        return {
+          projectId: existing.project_id,
+          alias,
+          outputDirLabel: existing.output_dir_label,
+          createdAt: existing.created_at,
+          updatedAt: now,
+        };
+      }
+
+      const outputDirLabel = "AIHub/outputs/";
+      this.db
+        .prepare(
+          "INSERT INTO projects (project_id, alias, workspace_fingerprint, output_dir_label, created_at, updated_at) VALUES (?, ?, NULL, ?, ?, ?)",
+        )
+        .run(projectId, alias, outputDirLabel, now, now);
+
+      this.appendProjectEventInTx(
+        projectId,
+        "project_registered",
+        `已通过别名登记项目「${alias}」（输出目录：${outputDirLabel}）。`,
+        now,
+      );
+      this.bumpStateVersionInTx();
+      this.db.exec("COMMIT;");
+
+      return {
+        projectId,
+        alias,
+        outputDirLabel,
+        createdAt: now,
+        updatedAt: now,
+      };
+    } catch (error) {
+      this.db.exec("ROLLBACK;");
+      throw error;
+    }
+  }
+
+  getProjectById(rawProjectId: string): ActiveProjectSummary | null {
+    const projectId = validateProjectId(rawProjectId);
+    const row = this.db
+      .prepare("SELECT project_id, alias, output_dir_label, created_at, updated_at FROM projects WHERE project_id = ?")
+      .get(projectId) as
+      | {
+          project_id: string;
+          alias: string;
+          output_dir_label: string;
+          created_at: string;
+          updated_at: string;
+        }
+      | undefined;
+
+    if (!row) {
+      return null;
+    }
+    return {
+      projectId: row.project_id,
+      alias: row.alias,
+      outputDirLabel: row.output_dir_label,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  listSelectableProjects(): SelectableProject[] {
+    const rows = this.db
+      .prepare("SELECT project_id, alias, updated_at FROM projects ORDER BY updated_at DESC, project_id ASC")
+      .all() as Array<{ project_id: string; alias: string; updated_at: string }>;
+
+    return rows.map((row) => ({
+      projectId: row.project_id,
+      alias: row.alias,
+      updatedAt: row.updated_at,
+    }));
+  }
+
+  getSession(sessionId: string): SessionRecord | null {
+    const row = this.db
+      .prepare(
+        "SELECT session_id, active_project_id, open_count, active_tab, created_at, updated_at FROM sessions WHERE session_id = ?",
+      )
+      .get(sessionId) as
+      | {
+          session_id: string;
+          active_project_id: string | null;
+          open_count: number;
+          active_tab: string;
+          created_at: string;
+          updated_at: string;
+        }
+      | undefined;
+
+    if (!row) {
+      return null;
+    }
+    return {
+      sessionId: row.session_id,
+      activeProjectId: row.active_project_id,
+      openCount: Number(row.open_count),
+      activeTab: normalizeTab(row.active_tab),
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  touchSessionOpen(params: {
+    sessionId: string;
+    activeProjectId?: string | null;
+    tab?: HubTabId;
+    incrementOpenCount: boolean;
+    eventSummary?: string;
+  }): TouchSessionOpenResult {
+    const now = new Date().toISOString();
+
+    this.db.exec("BEGIN IMMEDIATE;");
+    try {
+      const existing = this.getSession(params.sessionId);
+      const reusedExistingSession = existing !== null && existing.openCount > 0;
+      const nextProjectId =
+        params.activeProjectId !== undefined
+          ? params.activeProjectId
+          : existing?.activeProjectId ?? null;
+      const nextTab = params.tab ?? existing?.activeTab ?? "overview";
+      const nextOpenCount = existing
+        ? existing.openCount + (params.incrementOpenCount ? 1 : 0)
+        : params.incrementOpenCount
+          ? 1
+          : 0;
+
+      if (existing) {
+        this.db
+          .prepare(
+            "UPDATE sessions SET active_project_id = ?, open_count = ?, active_tab = ?, updated_at = ? WHERE session_id = ?",
+          )
+          .run(nextProjectId, nextOpenCount, nextTab, now, params.sessionId);
+      } else {
+        this.db
+          .prepare(
+            "INSERT INTO sessions (session_id, active_project_id, open_count, active_tab, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+          )
+          .run(params.sessionId, nextProjectId, nextOpenCount, nextTab, now, now);
+      }
+
+      if (nextProjectId && params.eventSummary) {
+        this.appendProjectEventInTx(
+          nextProjectId,
+          params.incrementOpenCount ? "hub_opened" : "project_selected",
+          params.eventSummary,
+          now,
+        );
+      }
+
+      const shouldBump =
+        params.incrementOpenCount ||
+        existing === null ||
+        existing.activeProjectId !== nextProjectId ||
+        existing.activeTab !== nextTab;
+
+      const stateVersion = shouldBump ? this.bumpStateVersionInTx() : this.getStateVersion();
+      this.db.exec("COMMIT;");
+
+      return {
+        session: {
+          sessionId: params.sessionId,
+          activeProjectId: nextProjectId,
+          openCount: nextOpenCount,
+          activeTab: nextTab,
+          createdAt: existing?.createdAt ?? now,
+          updatedAt: now,
+        },
+        reusedExistingSession,
+        stateVersion,
+      };
+    } catch (error) {
+      this.db.exec("ROLLBACK;");
+      throw error;
+    }
+  }
+
+  selectSessionProject(sessionId: string, rawProjectId: string): {
+    project: ActiveProjectSummary;
+    session: SessionRecord;
+    stateVersion: number;
+  } {
+    const project = this.getProjectById(rawProjectId);
+    if (!project) {
+      throw new HubError({
+        code: HUB_ERROR_CODES.PROJECT_NOT_FOUND,
+        message: "指定的项目不存在或尚未登记。",
+        retryable: false,
+        possibleCharge: false,
+        nextAction: "请从当前可用项目列表中选择，或重新传入项目别名进行登记。",
+      });
+    }
+
+    const result = this.touchSessionOpen({
+      sessionId,
+      activeProjectId: project.projectId,
+      incrementOpenCount: false,
+      eventSummary: `会话已切换至项目「${project.alias}」。`,
+    });
+
+    return {
+      project,
+      session: result.session,
+      stateVersion: result.stateVersion,
+    };
+  }
+
+  clearSessionProject(sessionId: string): {
+    session: SessionRecord;
+    stateVersion: number;
+  } {
+    const result = this.touchSessionOpen({
+      sessionId,
+      activeProjectId: null,
+      incrementOpenCount: false,
+    });
+    return {
+      session: result.session,
+      stateVersion: result.stateVersion,
+    };
+  }
+
+  appendProjectEvent(projectId: string, eventType: string, summary: string): number {
+    const validId = validateProjectId(projectId);
+    const now = new Date().toISOString();
+
+    this.db.exec("BEGIN IMMEDIATE;");
+    try {
+      this.appendProjectEventInTx(validId, eventType, summary, now);
+      const nextVersion = this.bumpStateVersionInTx();
+      this.db.exec("COMMIT;");
+      return nextVersion;
+    } catch (error) {
+      this.db.exec("ROLLBACK;");
+      throw error;
+    }
+  }
+
+  private appendProjectEventInTx(
+    projectId: string,
+    eventType: string,
+    summary: string,
+    createdAt: string,
+  ): void {
+    const safeSummary = sanitizeDisplayText(summary, 200);
+    const safeType = sanitizeDisplayText(eventType, 48);
+    this.db
+      .prepare(
+        "INSERT INTO project_events (project_id, event_type, summary, created_at) VALUES (?, ?, ?, ?)",
+      )
+      .run(projectId, safeType, safeSummary, createdAt);
+  }
+
+  listProjectEvents(rawProjectId: string, limit = 10): ProjectAuditEvent[] {
+    const projectId = validateProjectId(rawProjectId);
+    const boundedLimit = Math.max(1, Math.min(50, Math.floor(limit)));
+    const rows = this.db
+      .prepare(
+        "SELECT id, event_type, summary, created_at FROM project_events WHERE project_id = ? ORDER BY id DESC LIMIT ?",
+      )
+      .all(projectId, boundedLimit) as Array<{
+      id: number;
+      event_type: string;
+      summary: string;
+      created_at: string;
+    }>;
+
+    return rows.map((row) => ({
+      id: Number(row.id),
+      eventType: row.event_type,
+      summary: row.summary,
+      createdAt: row.created_at,
+    }));
+  }
+}

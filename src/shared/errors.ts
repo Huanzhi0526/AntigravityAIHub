@@ -1,0 +1,52 @@
+export const HUB_ERROR_CODES = {
+  AUTH_REQUIRED: "AUTH_REQUIRED",
+  COST_UNKNOWN: "COST_UNKNOWN",
+  BUDGET_BLOCKED: "BUDGET_BLOCKED",
+  SUBMISSION_UNKNOWN: "SUBMISSION_UNKNOWN",
+  RELEASE_PENDING: "RELEASE_PENDING",
+  PROJECT_REQUIRED: "PROJECT_REQUIRED",
+  PROJECT_NOT_FOUND: "PROJECT_NOT_FOUND",
+  INVALID_INPUT: "INVALID_INPUT",
+  ADAPTER_UNAVAILABLE: "ADAPTER_UNAVAILABLE",
+  INTERNAL_ERROR: "INTERNAL_ERROR",
+} as const;
+
+export type HubErrorCode = (typeof HUB_ERROR_CODES)[keyof typeof HUB_ERROR_CODES];
+
+export interface HubErrorPayload {
+  code: HubErrorCode;
+  message: string;
+  retryable: boolean;
+  possibleCharge: boolean;
+  nextAction: string;
+}
+
+export class HubError extends Error {
+  readonly code: HubErrorCode;
+  readonly retryable: boolean;
+  readonly possibleCharge: boolean;
+  readonly nextAction: string;
+
+  constructor(payload: HubErrorPayload) {
+    super(payload.message);
+    this.name = "HubError";
+    this.code = payload.code;
+    this.retryable = payload.retryable;
+    this.possibleCharge = payload.possibleCharge;
+    this.nextAction = payload.nextAction;
+  }
+
+  toPayload(): HubErrorPayload {
+    return {
+      code: this.code,
+      message: this.message,
+      retryable: this.retryable,
+      possibleCharge: this.possibleCharge,
+      nextAction: this.nextAction,
+    };
+  }
+}
+
+export function isHubError(error: unknown): error is HubError {
+  return error instanceof HubError;
+}

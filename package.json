@@ -1,0 +1,35 @@
+{
+  "name": "antigravity-ai-hub",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Antigravity AI Hub — 本地原生插件：通过统一 MCP 服务与 MCP Apps 右侧栏管理 Colab、Flow 与 AI Studio 会员权益与任务。",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "node scripts/build.mjs",
+    "validate:plugin": "node scripts/validate-plugin.mjs",
+    "test:unit": "node --import tsx --test tests/unit/*.test.ts",
+    "test:integration": "node --import tsx --test tests/integration/*.test.ts",
+    "test:ui": "node --import tsx --test tests/ui/*.test.ts",
+    "test:plugin": "node --import tsx --test tests/plugin/*.test.ts",
+    "test": "npm run typecheck && npm run build && node --import tsx --test tests/unit/*.test.ts tests/integration/*.test.ts tests/ui/*.test.ts tests/plugin/*.test.ts"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/client": "2.6.0",
+    "@modelcontextprotocol/core": "2.6.0",
+    "@modelcontextprotocol/ext-apps": "2.2.0",
+    "@modelcontextprotocol/server": "2.6.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "esbuild": "0.28.2",
+    "fflate": "0.8.4",
+    "playwright-core": "1.66.1",
+    "tsx": "4.23.16",
+    "typescript": "5.9.3"
+  }
+}
