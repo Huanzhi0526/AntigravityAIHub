@@ -91,15 +91,34 @@ export class HubDatabase {
   }
 
   runInTransaction<T>(fn: (db: DatabaseSync) => T): T {
-    this.db.exec("BEGIN IMMEDIATE;");
-    try {
-      const result = fn(this.db);
-      this.db.exec("COMMIT;");
-      return result;
-    } catch (error) {
-      this.db.exec("ROLLBACK;");
-      throw error;
+    const maxAttempts = 8;
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      let begun = false;
+      try {
+        this.db.exec("BEGIN IMMEDIATE;");
+        begun = true;
+        const result = fn(this.db);
+        this.db.exec("COMMIT;");
+        return result;
+      } catch (error) {
+        if (begun) {
+          try {
+            this.db.exec("ROLLBACK;");
+          } catch {
+            // Ignore secondary rollback error if SQLite already aborted the transaction.
+          }
+        }
+        const msg = error instanceof Error ? error.message : String(error);
+        if (!begun && /database is locked|SQLITE_BUSY/i.test(msg) && attempt < maxAttempts) {
+          const sab = new SharedArrayBuffer(4);
+          const arr = new Int32Array(sab);
+          Atomics.wait(arr, 0, 0, 15 * attempt + Math.floor(Math.random() * 25));
+          continue;
+        }
+        throw error;
+      }
     }
+    throw new Error("SQLite transaction retry limit exceeded");
   }
 
   getStateVersion(): number {

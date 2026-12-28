@@ -491,7 +491,8 @@ input:focus-visible {
 
 .meta-grid,
 .form-grid,
-.tier-grid {
+.tier-grid,
+.budget-linkage-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
   gap: 6px;
@@ -545,7 +546,9 @@ input:focus-visible {
 
 .diff-list,
 .boundary-list,
-.blocker-list {
+.blocker-list,
+.step-list,
+.artifact-list {
   list-style: none;
   padding: 0;
   display: flex;
@@ -555,7 +558,9 @@ input:focus-visible {
 }
 
 .diff-item,
-.blocker-item {
+.blocker-item,
+.step-item,
+.artifact-item {
   display: flex;
   flex-direction: column;
   gap: 3px;
@@ -564,6 +569,7 @@ input:focus-visible {
   background: var(--hub-surface);
   border: 1px solid var(--hub-border);
   font-size: 12px;
+  min-width: 0;
   overflow-wrap: anywhere;
 }
 
@@ -642,7 +648,8 @@ input:focus-visible {
   .stat-strip,
   .meta-grid,
   .form-grid,
-  .tier-grid {
+  .tier-grid,
+  .budget-linkage-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 }

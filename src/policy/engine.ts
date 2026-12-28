@@ -1451,8 +1451,8 @@ export class PolicyEngine implements PolicyProvider {
         .getConnection()
         .prepare(
           `INSERT INTO task_plans (
-            plan_id, project_id, policy_version, goal, output_dir, can_dispatch, plan_json, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+            plan_id, project_id, policy_version, goal, output_dir, can_dispatch, plan_json, plan_input_json, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           planId,
@@ -1462,6 +1462,13 @@ export class PolicyEngine implements PolicyProvider {
           outputValidation.normalized,
           canDispatch ? 1 : 0,
           JSON.stringify(planResult),
+          JSON.stringify({
+            projectId,
+            goal,
+            outputDir: input.outputDir,
+            steps: input.steps,
+            stopConditions: input.stopConditions,
+          }),
           nowIso,
         );
 
@@ -1477,6 +1484,57 @@ export class PolicyEngine implements PolicyProvider {
     });
 
     return planResult;
+  }
+
+  getClock(): () => Date {
+    return this.clock;
+  }
+
+  getStoredPolicyState(projectId: string, now?: Date): StoredProjectPolicyState {
+    const validProjectId = validateProjectId(projectId);
+    return this.loadProjectPolicyState(validProjectId, now ?? this.clock());
+  }
+
+  resolveUnitTier(
+    policy: StoredProjectPolicyState,
+    platform: PlatformId,
+    unitKey: string,
+  ): TierLimitsMinor {
+    return this.resolveTierForUnit(policy, platform, unitKey);
+  }
+
+  hasConfiguredBudget(policy: StoredProjectPolicyState): boolean {
+    return this.hasAnyConfiguredBudget(policy);
+  }
+
+  getStoredPlan(
+    projectId: string,
+    planId: string,
+  ): { preview: PlanPreviewResult; input: HubPlanInput | null } | null {
+    const validProjectId = validateProjectId(projectId);
+    const trimmedPlanId = planId.trim();
+    if (!trimmedPlanId) {
+      return null;
+    }
+    const row = this.db
+      .getConnection()
+      .prepare(
+        `SELECT plan_json, plan_input_json FROM task_plans WHERE plan_id = ? AND project_id = ?`,
+      )
+      .get(trimmedPlanId, validProjectId) as
+      | { plan_json: string; plan_input_json: string | null }
+      | undefined;
+    if (!row) {
+      return null;
+    }
+    const preview = safeJsonParse<PlanPreviewResult | null>(row.plan_json, null);
+    if (!preview || preview.projectId !== validProjectId) {
+      return null;
+    }
+    const input = row.plan_input_json
+      ? safeJsonParse<HubPlanInput | null>(row.plan_input_json, null)
+      : null;
+    return { preview, input };
   }
 
   /**

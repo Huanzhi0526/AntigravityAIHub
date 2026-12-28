@@ -18,10 +18,19 @@ import {
   type HubErrorPayload,
   type HubSnapshot,
   type HubTabId,
+  type JobStatus,
   type PlanPreviewResult,
 } from "../shared/index.js";
 import { HubDatabase } from "../storage/index.js";
-import { DefaultReadOnlyWorkerProvider, type WorkerStatusProvider } from "../worker/index.js";
+import {
+  WorkerEngine,
+  type HubArtifactsQueryResult,
+  type HubJobsQueryResult,
+  type HubSubmitResult,
+  type StepExecutionDriver,
+  type SubmitSimulationOptions,
+  type WorkerStatusProvider,
+} from "../worker/index.js";
 
 export const HUB_VERSION = "0.1.0";
 export const PANEL_RESOURCE_URI = "ui://ai-hub/panel.html";
@@ -65,7 +74,28 @@ export interface HubServiceDependencies {
   policyEngine?: PolicyEngine;
   quoteProvider?: PlanQuoteProvider;
   worker?: WorkerStatusProvider;
+  workerEngine?: WorkerEngine;
+  stepDriver?: StepExecutionDriver;
   trustedWorkspaceEnv?: string;
+}
+
+export interface SubmitJobOperationOutcome {
+  isError: boolean;
+  result?: HubSubmitResult;
+  error?: HubErrorPayload;
+  snapshot: HubSnapshot;
+}
+
+export interface ListJobsOperationOutcome {
+  isError: boolean;
+  result?: HubJobsQueryResult;
+  error?: HubErrorPayload;
+}
+
+export interface ListArtifactsOperationOutcome {
+  isError: boolean;
+  result?: HubArtifactsQueryResult;
+  error?: HubErrorPayload;
 }
 
 export interface PolicyOperationOutcome {
@@ -101,6 +131,7 @@ function normalizeSessionId(raw?: string): string {
 export class HubService {
   readonly db: HubDatabase;
   readonly policyEngine: PolicyEngine;
+  readonly workerEngine: WorkerEngine;
   private readonly adapters: AdapterRegistry;
   private readonly policy: PolicyProvider;
   private readonly worker: WorkerStatusProvider;
@@ -116,7 +147,14 @@ export class HubService {
         quoteProvider: deps.quoteProvider,
       });
     this.policy = deps.policy ?? this.policyEngine;
-    this.worker = deps.worker ?? new DefaultReadOnlyWorkerProvider();
+    this.workerEngine =
+      deps.workerEngine ??
+      new WorkerEngine({
+        db: deps.db,
+        policyEngine: this.policyEngine,
+        driver: deps.stepDriver,
+      });
+    this.worker = deps.worker ?? this.workerEngine;
     this.trustedWorkspaceEnv = deps.trustedWorkspaceEnv;
   }
 
@@ -433,6 +471,130 @@ export class HubService {
     }
   }
 
+  async submitJob(
+    input: {
+      projectId?: string;
+      sessionId?: string;
+      planId: string;
+      policyVersion?: number;
+      requestKey: string;
+      simulation?: SubmitSimulationOptions;
+    },
+    host: HostDiagnostics,
+  ): Promise<SubmitJobOperationOutcome> {
+    const sessionId = normalizeSessionId(input.sessionId);
+    const resolvedProjectId = this.resolveTargetProjectId(input.projectId, sessionId);
+    const activeProject = resolvedProjectId ? this.db.getProjectById(resolvedProjectId) : null;
+
+    try {
+      if (!resolvedProjectId) {
+        throw new HubError({
+          code: HUB_ERROR_CODES.PROJECT_REQUIRED,
+          message: "尚未确认当前项目，无法提交模拟任务。",
+          retryable: false,
+          possibleCharge: false,
+          nextAction: "请先选择项目或传入有效的 projectId。",
+        });
+      }
+
+      const result = await this.workerEngine.submitPlan({
+        projectId: resolvedProjectId,
+        planId: input.planId,
+        ...(input.policyVersion !== undefined ? { policyVersion: input.policyVersion } : {}),
+        requestKey: input.requestKey,
+        ...(input.simulation ? { simulation: input.simulation } : {}),
+      });
+      const refreshedProject = this.db.getProjectById(result.job.projectId);
+      const snapshot = await this.buildSnapshot({
+        sessionId,
+        activeProject: refreshedProject,
+        reusedExistingSession: Boolean(this.db.getSession(sessionId)?.openCount),
+        refresh: false,
+        host,
+        reason: result.message,
+      });
+      return { isError: false, result, snapshot };
+    } catch (error) {
+      const payload = this.toErrorPayload(error);
+      const snapshot = await this.buildSnapshot({
+        sessionId,
+        activeProject,
+        reusedExistingSession: Boolean(this.db.getSession(sessionId)?.openCount),
+        refresh: false,
+        host,
+        reason: payload.message,
+        error: payload,
+      });
+      return { isError: true, error: payload, snapshot };
+    }
+  }
+
+  async listJobs(input: {
+    projectId?: string;
+    sessionId?: string;
+    jobId?: string;
+    status?: JobStatus;
+    cursor?: string;
+    limit?: number;
+  }): Promise<ListJobsOperationOutcome> {
+    const sessionId = normalizeSessionId(input.sessionId);
+    const resolvedProjectId = this.resolveTargetProjectId(input.projectId, sessionId);
+
+    try {
+      if (!resolvedProjectId) {
+        throw new HubError({
+          code: HUB_ERROR_CODES.PROJECT_REQUIRED,
+          message: "尚未确认当前项目，无法查询任务列表。",
+          retryable: false,
+          possibleCharge: false,
+          nextAction: "请先选择项目或传入有效的 projectId。",
+        });
+      }
+      const result = this.workerEngine.queryJobs({
+        projectId: resolvedProjectId,
+        jobId: input.jobId,
+        status: input.status,
+        cursor: input.cursor,
+        limit: input.limit,
+      });
+      return { isError: false, result };
+    } catch (error) {
+      return { isError: true, error: this.toErrorPayload(error) };
+    }
+  }
+
+  async listArtifacts(input: {
+    projectId?: string;
+    sessionId?: string;
+    jobId?: string;
+    cursor?: string;
+    limit?: number;
+  }): Promise<ListArtifactsOperationOutcome> {
+    const sessionId = normalizeSessionId(input.sessionId);
+    const resolvedProjectId = this.resolveTargetProjectId(input.projectId, sessionId);
+
+    try {
+      if (!resolvedProjectId) {
+        throw new HubError({
+          code: HUB_ERROR_CODES.PROJECT_REQUIRED,
+          message: "尚未确认当前项目，无法查询任务产物清单。",
+          retryable: false,
+          possibleCharge: false,
+          nextAction: "请先选择项目或传入有效的 projectId。",
+        });
+      }
+      const result = this.workerEngine.queryArtifacts({
+        projectId: resolvedProjectId,
+        jobId: input.jobId,
+        cursor: input.cursor,
+        limit: input.limit,
+      });
+      return { isError: false, result };
+    } catch (error) {
+      return { isError: true, error: this.toErrorPayload(error) };
+    }
+  }
+
   private resolveTargetProjectId(explicitProjectId: string | undefined, sessionId: string): string | null {
     if (explicitProjectId?.trim()) {
       return explicitProjectId.trim();
@@ -672,7 +834,117 @@ export function formatSnapshotAsText(snapshot: HubSnapshot): string {
     }`,
   );
   lines.push(`任务状态：${snapshot.tasks.notice}`);
+  if (snapshot.tasks.recentJobs.length > 0) {
+    lines.push("最近任务摘要：");
+    for (const job of snapshot.tasks.recentJobs.slice(0, 3)) {
+      lines.push(
+        `- ${job.jobId} [${job.statusLabel}]（${job.completedSteps}/${job.totalSteps} 步 · 模拟产物 ${job.artifacts.length} 项${
+          job.blockedCode ? ` · 拦截 [${job.blockedCode}]: ${job.blockedReason}` : ""
+        }）`,
+      );
+    }
+  }
 
+  return lines.join("\n");
+}
+
+export function formatSubmitResultAsText(outcome: SubmitJobOperationOutcome): string {
+  if (outcome.isError || !outcome.result) {
+    const err = outcome.error;
+    return `任务提交失败 [${err?.code ?? "INTERNAL_ERROR"}]：${err?.message ?? "未知错误"}（可能扣费：${
+      err?.possibleCharge ? "是" : "否"
+    }；下一步：${err?.nextAction ?? "请检查参数后重试。"}）`;
+  }
+
+  const { job, idempotentReplay, message, budgetSummary } = outcome.result;
+  const lines: string[] = [];
+  lines.push(
+    `模拟任务 ${job.jobId}（项目「${job.projectAlias}」 · 状态：${job.statusLabel}${
+      idempotentReplay ? " · 幂等重放（零重复派发）" : ""
+    } · 策略 v${job.effectivePolicyVersion}）`,
+  );
+  lines.push(message);
+  lines.push(
+    `安全审计：模式=${job.safetyAudit.executionMode} · 真实外部调用=${job.safetyAudit.externalRealCalls} · 付费 API 回退=${job.safetyAudit.paidApiFallbacks} · 自动充值=${job.safetyAudit.autoTopups} · 未授权跨池补扣=${job.safetyAudit.unauthorizedPoolCharges}`,
+  );
+  lines.push("步骤进展：");
+  for (const step of job.steps) {
+    lines.push(
+      `- [${step.statusLabel}] ${step.stepId} · ${step.title}（${step.platform} / ${step.actionLabel}）${
+        step.blockedCode ? ` — [${step.blockedCode}] ${step.blockedReason}` : ""
+      }`,
+    );
+  }
+  if (job.artifacts.length > 0) {
+    lines.push(`已生成模拟产物（${job.artifacts.length} 项）：`);
+    for (const art of job.artifacts) {
+      lines.push(`- ${art.title}：${art.relativePath}（SHA-256 ${art.sha256.slice(0, 12)} · ${art.verificationStatus}）`);
+    }
+  }
+  const configuredBudgets = budgetSummary.filter((b) => b.configured);
+  if (configuredBudgets.length > 0) {
+    lines.push("当前联动预算占用（已用 / 在途预留 / 可再分配）：");
+    for (const b of configuredBudgets) {
+      lines.push(
+        `- ${b.platformLabel} · ${b.unitLabel}：账号已用 ${b.accountUsedDisplay} / 预留 ${b.accountReservedDisplay} / 可再分配 ${b.allocatableDisplay}`,
+      );
+    }
+  }
+  return lines.join("\n");
+}
+
+export function formatJobsResultAsText(outcome: ListJobsOperationOutcome): string {
+  if (outcome.isError || !outcome.result) {
+    const err = outcome.error;
+    return `任务查询失败 [${err?.code ?? "INTERNAL_ERROR"}]：${err?.message ?? "未知错误"}（下一步：${
+      err?.nextAction ?? "请检查项目与 jobId 后重试。"
+    }）`;
+  }
+
+  const r = outcome.result;
+  const lines: string[] = [];
+  lines.push(`项目「${r.projectAlias}」任务清单（共 ${r.totalCount} 项，本次返回 ${r.jobs.length} 项）`);
+  if (r.jobs.length === 0) {
+    lines.push("暂无任务记录。");
+  }
+  for (const job of r.jobs) {
+    lines.push(
+      `- ${job.jobId} [${job.statusLabel}] ${job.goal}（进度 ${job.completedSteps}/${job.totalSteps} · 账本流水 ${job.ledgerEntries.length} 条 · 模拟产物 ${job.artifacts.length} 项）`,
+    );
+    if (job.blockedCode) {
+      lines.push(`  拦截原因 [${job.blockedCode}]：${job.blockedReason ?? ""}`);
+    }
+  }
+  if (r.nextCursor) {
+    lines.push(`下一页游标：${r.nextCursor}`);
+  }
+  return lines.join("\n");
+}
+
+export function formatArtifactsResultAsText(outcome: ListArtifactsOperationOutcome): string {
+  if (outcome.isError || !outcome.result) {
+    const err = outcome.error;
+    return `产物查询失败 [${err?.code ?? "INTERNAL_ERROR"}]：${err?.message ?? "未知错误"}（下一步：${
+      err?.nextAction ?? "请核对项目与任务编号后重试。"
+    }）`;
+  }
+
+  const r = outcome.result;
+  const lines: string[] = [];
+  lines.push(
+    `项目「${r.projectAlias}」${r.jobId ? `任务 ${r.jobId} ` : ""}模拟产物清单（共 ${r.totalCount} 项，本次返回 ${r.artifacts.length} 项）`,
+  );
+  if (r.artifacts.length === 0) {
+    lines.push("暂无产物记录。");
+  }
+  for (const art of r.artifacts) {
+    lines.push(
+      `- [${art.platform}] ${art.title} · ${art.relativePath}（${art.sizeBytes} B · SHA-256 ${art.sha256.slice(0, 12)} · ${art.verificationNote}）`,
+    );
+  }
+  if (r.nextCursor) {
+    lines.push(`下一页游标：${r.nextCursor}`);
+  }
   return lines.join("\n");
 }
 

@@ -1,8 +1,10 @@
 import {
   FLOW_CREDIT_POOL_LABELS,
   METRIC_SOURCE_LABELS,
+  type BudgetLedgerEntryType,
   type HubSnapshot,
   type HubTabId,
+  type JobDetailView,
   type PlanPreviewResult,
   type PlatformId,
   type PolicyChangeHistoryEntry,
@@ -40,6 +42,7 @@ export interface PanelViewState {
   activeTab: HubTabId;
   showProjectSwitcher: boolean;
   showPolicyForm: boolean;
+  expandedJobId: string | null;
   busy: boolean;
   liveMessage: string;
   connectionError: string | null;
@@ -68,6 +71,12 @@ const CHANGE_KIND_LABELS: Record<PolicyChangeHistoryEntry["changeKind"], string>
   proposal_rejected: "本人拒绝提案",
   tightened: "立即收紧",
   revoked: "撤销授权",
+};
+
+const LEDGER_TYPE_LABELS: Record<BudgetLedgerEntryType, string> = {
+  reserve: "预留",
+  release: "退回预留",
+  settle: "结算扣用",
 };
 
 export function createInitialPolicyFormDraft(): PolicyFormDraft {
@@ -104,6 +113,7 @@ export function createInitialViewState(): PanelViewState {
     activeTab: "overview",
     showProjectSwitcher: false,
     showPolicyForm: false,
+    expandedJobId: null,
     busy: false,
     liveMessage: "",
     connectionError: null,
@@ -269,7 +279,9 @@ export function renderHubMarkup(state: PanelViewState): string {
         const badgeSuffix =
           tab === "budget" && snapshot.policy.pendingProposals.length > 0
             ? ` (${snapshot.policy.pendingProposals.length})`
-            : "";
+            : tab === "tasks" && snapshot.tasks.blockedCount > 0
+              ? ` (${snapshot.tasks.blockedCount})`
+              : "";
         return `<button
           type="button"
           role="tab"
@@ -289,7 +301,7 @@ export function renderHubMarkup(state: PanelViewState): string {
     state.activeTab === "overview"
       ? renderOverviewPanel(state, snapshot)
       : state.activeTab === "tasks"
-        ? renderTasksPanel(snapshot)
+        ? renderTasksPanel(state, snapshot)
         : renderBudgetPanel(state, snapshot);
 
   const footerHtml = `
@@ -384,6 +396,47 @@ function renderOverviewPanel(state: PanelViewState, snapshot: HubSnapshot): stri
         </div>`
       : "";
 
+  const blockedJob = snapshot.tasks.recentJobs.find(
+    (j) => j.status === "blocked" || j.status === "reconciling",
+  );
+  const blockedAlert = blockedJob
+    ? `<div class="banner banner-danger" role="status" data-testid="overview-blocked-alert">
+        <strong>任务 ${escapeHtml(blockedJob.jobId)} [${escapeHtml(
+          blockedJob.blockedCode ?? blockedJob.statusLabel,
+        )}]：</strong>${escapeHtml(blockedJob.blockedReason ?? "任务已拦截，请前往「任务」页查看详情。")}
+      </div>`
+    : "";
+
+  const configuredBudgets = snapshot.policy.budgets.filter((b) => b.configured);
+  const overviewLinkageHtml =
+    snapshot.activeProject && (configuredBudgets.length > 0 || snapshot.tasks.recentJobs.length > 0)
+      ? `
+        <section class="card" data-testid="overview-budget-linkage" aria-label="实时任务与预算联动">
+          <div class="card-head">
+            <h2 class="card-title">当前任务与预算联动</h2>
+            <span class="badge badge-neutral">完成 ${snapshot.tasks.completedCount} · 拦截 ${snapshot.tasks.blockedCount} · 真实外部调用 ${snapshot.tasks.externalSubmissionCount}</span>
+          </div>
+          ${
+            configuredBudgets.length > 0
+              ? `<div class="budget-linkage-grid">${configuredBudgets
+                  .map(
+                    (b) => `
+                    <div class="tier-cell">
+                      <span>${escapeHtml(b.platformLabel)} · ${escapeHtml(b.unitLabel)}</span>
+                      <strong>可分配 ${escapeHtml(b.allocatableDisplay)}</strong>
+                      <span>已用 ${escapeHtml(b.accountUsedDisplay)} · 预留 ${escapeHtml(
+                        b.accountReservedDisplay,
+                      )}</span>
+                    </div>
+                  `,
+                  )
+                  .join("")}</div>`
+              : ""
+          }
+        </section>
+      `
+      : "";
+
   const cardsHtml = snapshot.platforms
     .map((platform) => {
       const statusBadgeClass =
@@ -447,12 +500,74 @@ function renderOverviewPanel(state: PanelViewState, snapshot: HubSnapshot): stri
     <section id="panel-overview" role="tabpanel" aria-labelledby="tab-overview" class="panel-stack">
       ${hostBanner}
       ${pendingAlert}
+      ${blockedAlert}
+      ${overviewLinkageHtml}
       <div class="platform-grid">${cardsHtml}</div>
     </section>
   `;
 }
 
-function renderTasksPanel(snapshot: HubSnapshot): string {
+function renderTasksPanel(state: PanelViewState, snapshot: HubSnapshot): string {
+  const configuredBudgets = snapshot.policy.budgets.filter((b) => b.configured);
+
+  const budgetLinkageHtml =
+    snapshot.activeProject && configuredBudgets.length > 0
+      ? `
+        <section class="card" data-testid="tasks-budget-linkage" aria-labelledby="tasks-budget-title">
+          <div class="card-head">
+            <h3 id="tasks-budget-title" class="card-title">预算占用实时联动（已用 / 在途预留 / 可再分配）</h3>
+            <span class="badge badge-neutral">账号：${escapeHtml(
+              snapshot.policy.accountAlias ?? "未绑定",
+            )} · 策略 v${snapshot.policy.policyVersion}</span>
+          </div>
+          <div class="budget-linkage-grid">
+            ${configuredBudgets
+              .map(
+                (b) => `
+                <div class="tier-cell" data-testid="tasks-unit-${escapeHtml(b.platform)}-${escapeHtml(
+                  b.unitKey,
+                )}">
+                  <span>${escapeHtml(b.platformLabel)} · ${escapeHtml(b.unitLabel)}</span>
+                  <strong>可用 ${escapeHtml(b.allocatableDisplay)}</strong>
+                  <span>已用 ${escapeHtml(b.accountUsedDisplay)} · 预留 ${escapeHtml(
+                    b.accountReservedDisplay,
+                  )}</span>
+                </div>
+              `,
+              )
+              .join("")}
+          </div>
+        </section>
+      `
+      : "";
+
+  const jobsHtml =
+    snapshot.activeProject === null
+      ? `<p class="sub-text">尚未确认当前项目，已屏蔽任何项目的任务列表与产物。</p>`
+      : snapshot.tasks.recentJobs.length > 0
+        ? `<div class="panel-stack" data-testid="job-list">${snapshot.tasks.recentJobs
+            .map((job) => renderJobCard(state, job))
+            .join("")}</div>`
+        : `<p class="sub-text" data-testid="job-list-empty">当前项目尚无执行记录。可先通过 hub_plan 预检，再点击下方按钮或调用 hub_submit 在预算内自主执行模拟任务。</p>`;
+
+  const plansPreviewHtml =
+    snapshot.activeProject && snapshot.policy.recentPlans.length > 0
+      ? `
+        <section class="card" data-testid="tasks-recent-plans" aria-labelledby="tasks-plans-title">
+          <div class="card-head">
+            <h3 id="tasks-plans-title" class="card-title">最近预检计划（可模拟执行）</h3>
+            <span class="badge badge-neutral">策略 v${snapshot.policy.policyVersion}</span>
+          </div>
+          <div class="panel-stack">
+            ${snapshot.policy.recentPlans
+              .slice(0, 3)
+              .map((plan) => renderCompactPlanCard(state, plan, snapshot.policy.policyVersion))
+              .join("")}
+          </div>
+        </section>
+      `
+      : "";
+
   const eventsHtml =
     snapshot.activeProject === null
       ? `<p class="sub-text">尚未确认当前项目，已屏蔽任何项目的任务与历史事件。</p>`
@@ -467,48 +582,45 @@ function renderTasksPanel(snapshot: HubSnapshot): string {
             .join("")}</ul>`
         : `<p class="sub-text">当前项目暂无历史记录。</p>`;
 
-  const plansPreviewHtml =
-    snapshot.activeProject && snapshot.policy.recentPlans.length > 0
-      ? `
-        <div class="card">
-          <div class="card-head">
-            <h3 class="card-title">最近零消费预检草稿</h3>
-            <span class="badge badge-neutral">预留 0</span>
-          </div>
-          <div class="panel-stack">
-            ${snapshot.policy.recentPlans.slice(0, 2).map(renderCompactPlanCard).join("")}
-          </div>
-        </div>
-      `
-      : "";
-
   return `
     <section id="panel-tasks" role="tabpanel" aria-labelledby="tab-tasks" class="panel-stack">
       <div class="card">
         <div class="card-head">
-          <h2 class="card-title">项目任务与调度摘要</h2>
-          <span class="badge badge-neutral">只读与预检阶段</span>
+          <h2 class="card-title">项目任务与自主调度摘要</h2>
+          <span class="badge badge-ok">受控模拟模式 · 真实外部提交 ${snapshot.tasks.externalSubmissionCount}</span>
         </div>
         <div class="stat-strip">
           <div class="metric-box">
-            <div class="metric-label">执行中任务</div>
+            <div class="metric-label">执行中</div>
             <div class="metric-value">${snapshot.tasks.activeCount}</div>
           </div>
           <div class="metric-box">
-            <div class="metric-label">等待人工接手</div>
-            <div class="metric-value">${snapshot.tasks.waitingHandoffCount}</div>
+            <div class="metric-label">已完成</div>
+            <div class="metric-value" data-testid="tasks-completed-count">${snapshot.tasks.completedCount}</div>
           </div>
           <div class="metric-box">
-            <div class="metric-label">待对账项</div>
+            <div class="metric-label">已拦截</div>
+            <div class="metric-value" data-testid="tasks-blocked-count">${snapshot.tasks.blockedCount}</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-label">待对账</div>
             <div class="metric-value">${snapshot.tasks.reconcilingCount}</div>
           </div>
           <div class="metric-box">
-            <div class="metric-label">对外提交次数</div>
+            <div class="metric-label">真实外部提交</div>
             <div class="metric-value">${snapshot.tasks.externalSubmissionCount}</div>
           </div>
         </div>
         <p class="sub-text">${escapeHtml(snapshot.tasks.notice)}</p>
       </div>
+      ${budgetLinkageHtml}
+      <section class="card" aria-labelledby="jobs-section-title">
+        <div class="card-head">
+          <h3 id="jobs-section-title" class="card-title">当前项目任务列表</h3>
+          <span class="badge badge-neutral">共 ${snapshot.tasks.recentJobs.length} 项</span>
+        </div>
+        ${jobsHtml}
+      </section>
       ${plansPreviewHtml}
       <div class="card">
         <div class="card-head">
@@ -521,9 +633,165 @@ function renderTasksPanel(snapshot: HubSnapshot): string {
   `;
 }
 
-function renderCompactPlanCard(plan: PlanPreviewResult): string {
+function renderJobCard(state: PanelViewState, job: JobDetailView): string {
+  const statusBadgeClass =
+    job.status === "completed"
+      ? "badge-ok"
+      : job.status === "blocked" || job.status === "failed"
+        ? "badge-danger"
+        : "badge-warn";
+
+  const blockedBanner = job.blockedCode
+    ? `<div class="banner ${job.status === "reconciling" ? "banner-warn" : "banner-danger"}" data-testid="job-blocked-reason">
+        <strong>${job.status === "reconciling" ? "待对账" : "拦截"} [${escapeHtml(job.blockedCode)}]${
+          job.blockedStepId ? ` · 步骤 ${escapeHtml(job.blockedStepId)}` : ""
+        }：</strong>${escapeHtml(job.blockedReason ?? "已停止派发。")}
+        ${job.nextAction ? `<div class="sub-text">建议：${escapeHtml(job.nextAction)}</div>` : ""}
+      </div>`
+    : "";
+
+  const stepsHtml = `<ul class="step-list" data-testid="job-steps-${escapeHtml(job.jobId)}">${job.steps
+    .map((step) => {
+      const stepBadge =
+        step.status === "completed"
+          ? "badge-ok"
+          : step.status === "blocked" || step.status === "failed"
+            ? "badge-danger"
+            : "badge-warn";
+      const costText =
+        step.actualCosts.length > 0
+          ? `实耗：${step.actualCosts.map((c) => c.displayValue).join(" / ")}`
+          : step.latestQuotedCosts.length > 0
+            ? `最新报价：${step.latestQuotedCosts.map((c) => c.displayValue).join(" / ")}`
+            : step.plannedCosts.length > 0
+              ? `预估：${step.plannedCosts.map((c) => c.displayValue).join(" / ")}`
+              : "零消耗";
+      return `
+        <li class="step-item">
+          <div class="card-head">
+            <span><strong>${step.stepOrder + 1}. ${escapeHtml(step.title)}</strong> <span class="sub-text">(${escapeHtml(
+              PLATFORM_LABELS[step.platform],
+            )})</span></span>
+            <span class="badge ${stepBadge}">${escapeHtml(step.statusLabel)}</span>
+          </div>
+          <div class="sub-text">${escapeHtml(costText)}${
+            step.remoteRef ? ` · 引用 ${escapeHtml(step.remoteRef)}` : ""
+          }</div>
+          ${
+            step.blockedReason
+              ? `<div class="sub-text"><strong>[${escapeHtml(
+                  step.blockedCode ?? "BLOCKED",
+                )}]</strong> ${escapeHtml(step.blockedReason)}</div>`
+              : ""
+          }
+        </li>
+      `;
+    })
+    .join("")}</ul>`;
+
+  const artifactsHtml =
+    job.artifacts.length > 0
+      ? `
+        <div class="sub-section-label">模拟产物清单（${job.artifacts.length}）</div>
+        <ul class="artifact-list" data-testid="job-artifacts-${escapeHtml(job.jobId)}">
+          ${job.artifacts
+            .map(
+              (art) => `
+              <li class="artifact-item">
+                <div class="card-head">
+                  <strong>${escapeHtml(art.title)}</strong>
+                  <span class="badge badge-ok">${art.isSimulated ? "模拟校验通过" : "已校验"}</span>
+                </div>
+                <div class="sub-text">${escapeHtml(art.relativePath)} · SHA-256 ${escapeHtml(
+                  art.sha256.slice(0, 12),
+                )}</div>
+              </li>
+            `,
+            )
+            .join("")}
+        </ul>
+      `
+      : "";
+
+  const isExpanded = state.expandedJobId === job.jobId;
+  const ledgerHtml =
+    isExpanded && job.ledgerEntries.length > 0
+      ? `
+        <div class="sub-section-label">预算账本流水（${job.ledgerEntries.length} 条）</div>
+        <ul class="diff-list" data-testid="job-ledger-${escapeHtml(job.jobId)}">
+          ${job.ledgerEntries
+            .map(
+              (entry) => `
+              <li class="diff-item">
+                <span><span class="badge badge-neutral">${escapeHtml(
+                  LEDGER_TYPE_LABELS[entry.entryType],
+                )}</span> <strong>${escapeHtml(entry.amountDisplay)}</strong> · ${escapeHtml(
+                  entry.stepId,
+                )}</span>
+                <span class="sub-text">${escapeHtml(entry.note)}</span>
+              </li>
+            `,
+            )
+            .join("")}
+        </ul>
+      `
+      : isExpanded
+        ? `<div class="sub-text">该任务未产生任何预留或结算流水（预留 0）。</div>`
+        : "";
+
   return `
-    <div class="budget-slot">
+    <article class="budget-slot" data-testid="job-card-${escapeHtml(job.jobId)}">
+      <div class="card-head">
+        <strong>${escapeHtml(job.jobId)}</strong>
+        <div class="badge-group">
+          <span class="badge ${statusBadgeClass}">${escapeHtml(job.statusLabel)}</span>
+          <span class="badge badge-neutral">进度 ${job.completedSteps}/${job.totalSteps}</span>
+          <span class="badge badge-neutral">策略 v${job.effectivePolicyVersion}</span>
+        </div>
+      </div>
+      <div class="sub-text">目标：${escapeHtml(job.goal)}</div>
+      <div class="sub-text">
+        账号 ${escapeHtml(job.accountAlias)} · 请求键 ${escapeHtml(job.requestKey)} · 真实外部调用 ${
+          job.safetyAudit.externalRealCalls
+        } · 付费回退 ${job.safetyAudit.paidApiFallbacks}
+      </div>
+      ${blockedBanner}
+      ${stepsHtml}
+      ${artifactsHtml}
+      ${ledgerHtml}
+      <div class="header-actions">
+        <button
+          type="button"
+          class="btn-subtle"
+          data-action="toggle-job-ledger"
+          data-job-id="${escapeHtml(job.jobId)}"
+        >${isExpanded ? "收起账本流水" : `查看账本流水 (${job.ledgerEntries.length})`}</button>
+      </div>
+    </article>
+  `;
+}
+
+function renderCompactPlanCard(
+  state: PanelViewState,
+  plan: PlanPreviewResult,
+  currentPolicyVersion: number,
+): string {
+  const submitBtn =
+    state.canCallServerTools && plan.canDispatch
+      ? `<div class="header-actions">
+          <button
+            type="button"
+            class="btn-primary"
+            data-action="submit-plan"
+            data-plan-id="${escapeHtml(plan.planId)}"
+            data-policy-version="${currentPolicyVersion}"
+            ${state.busy ? "disabled" : ""}
+          >在预算内模拟执行</button>
+        </div>`
+      : "";
+
+  return `
+    <div class="budget-slot" data-testid="compact-plan-${escapeHtml(plan.planId)}">
       <div class="card-head">
         <strong>${escapeHtml(plan.planId)}</strong>
         <span class="badge ${plan.canDispatch ? "badge-ok" : "badge-warn"}">
@@ -532,6 +800,7 @@ function renderCompactPlanCard(plan: PlanPreviewResult): string {
       </div>
       <div class="sub-text">目标：${escapeHtml(plan.goal)}</div>
       <div class="sub-text">拓扑：${escapeHtml(plan.topologicalOrder.join(" → "))} · 策略 v${plan.policyVersion}</div>
+      ${submitBtn}
     </div>
   `;
 }
@@ -820,7 +1089,9 @@ function renderBudgetPanel(state: PanelViewState, snapshot: HubSnapshot): string
   // 6. Zero-Spend Plan Previews
   const plansHtml =
     policy.recentPlans.length > 0
-      ? policy.recentPlans.map(renderFullPlanPreviewCard).join("")
+      ? policy.recentPlans
+          .map((plan) => renderFullPlanPreviewCard(state, plan, policy.policyVersion))
+          .join("")
       : `<p class="sub-text">当前项目尚无零消费任务预检记录。可在对话中调用 hub_plan 预览步骤依赖、上界估算与停止条件。</p>`;
 
   const plansCardHtml = `
@@ -913,7 +1184,11 @@ function renderUnitBudgetCard(unit: PolicyUnitBudgetView): string {
   `;
 }
 
-function renderFullPlanPreviewCard(plan: PlanPreviewResult): string {
+function renderFullPlanPreviewCard(
+  state: PanelViewState,
+  plan: PlanPreviewResult,
+  currentPolicyVersion: number,
+): string {
   const unitRows = plan.costSummaryByUnit
     .map(
       (u) => `
@@ -947,6 +1222,20 @@ function renderFullPlanPreviewCard(plan: PlanPreviewResult): string {
           .join("")}</ul>`
       : `<div class="sub-text">无阻塞项，已满足当前策略 v${plan.policyVersion} 预检条件（未触发执行）。</div>`;
 
+  const submitBtnHtml =
+    state.canCallServerTools && plan.canDispatch
+      ? `<div class="header-actions">
+          <button
+            type="button"
+            class="btn-primary"
+            data-action="submit-plan"
+            data-plan-id="${escapeHtml(plan.planId)}"
+            data-policy-version="${currentPolicyVersion}"
+            ${state.busy ? "disabled" : ""}
+          >在预算内模拟执行该计划</button>
+        </div>`
+      : "";
+
   return `
     <article class="budget-slot" data-testid="plan-item-${escapeHtml(plan.planId)}">
       <div class="card-head">
@@ -964,6 +1253,7 @@ function renderFullPlanPreviewCard(plan: PlanPreviewResult): string {
       )}</div>
       <div class="sub-text">零消费审计：已建任务 0 · 预算预留 0 · 外部生成/上传/开机 0</div>
       <div class="panel-stack">${unitRows}</div>
+      ${submitBtnHtml}
       <div class="sub-section-label">阻塞原因</div>
       ${blockersHtml}
       <div class="sub-section-label">停止条件（${plan.stopConditions.length}）</div>

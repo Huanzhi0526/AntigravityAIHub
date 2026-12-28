@@ -1,0 +1,2910 @@
+import crypto from "node:crypto";
+import {
+  PLATFORM_LABELS,
+  UNIT_SCALES,
+  computeBudgetCycleKey,
+  computeUnitBudgetAvailability,
+  formatMinorUnits,
+  resolveAndValidateAttachmentFile,
+  toEstimateMinorCeil,
+  validatePlanOutputDir,
+  verifyApprovedScriptIntegrity,
+  type HubPlanInput,
+  type PlanStepInput,
+  type PolicyEngine,
+  type StoredProjectPolicyState,
+} from "../policy/index.js";
+import {
+  FLOW_CREDIT_POOL_LABELS,
+  HUB_ERROR_CODES,
+  HubError,
+  JOB_STATUS_LABELS,
+  JOB_STEP_STATUS_LABELS,
+  PLAN_ACTION_LABELS,
+  sanitizeDisplayText,
+  validateProjectId,
+  type BudgetLedgerBasis,
+  type BudgetLedgerEntryType,
+  type BudgetLedgerEntryView,
+  type HubErrorCode,
+  type JobArtifactKind,
+  type JobArtifactView,
+  type JobDetailView,
+  type JobStatus,
+  type JobStepStatus,
+  type JobStepView,
+  type PlanAction,
+  type PlatformId,
+  type ProjectAuditEvent,
+  type StepAttemptStatus,
+  type StepAttemptView,
+  type StepUnitCostView,
+  type SubmissionState,
+  type TaskOverviewSummary,
+} from "../shared/index.js";
+import type { HubDatabase } from "../storage/index.js";
+import { SimulatedStepDriver } from "./simulated-driver.js";
+import type {
+  HubArtifactsQueryInput,
+  HubArtifactsQueryResult,
+  HubJobsQueryInput,
+  HubJobsQueryResult,
+  HubSubmitInput,
+  HubSubmitResult,
+  ReleaseAttemptResult,
+  SettleAttemptResult,
+  SimulatedArtifactDraft,
+  StepActualCostItem,
+  StepExecutionDriver,
+  StepLiveQuote,
+  StepSimulationOverride,
+  WorkerStatusProvider,
+} from "./types.js";
+
+const CONTROL_CHAR_RE = /[\u0000-\u001F\u007F]/;
+
+interface UnitNeed {
+  platform: PlatformId;
+  unitKey: string;
+  unitLabel: string;
+  scale: number;
+  minorUnits: number | null;
+  displayValue: string;
+  basis: string;
+  platformVerifiedAvailableMinor: number | null;
+}
+
+interface QuotedStepEvaluation {
+  needs: UnitNeed[];
+  quoteFailure?: {
+    code: HubErrorCode;
+    reason: string;
+    nextAction: string;
+  };
+  quoteNote: string;
+}
+
+interface StoredJobRow {
+  job_id: string;
+  project_id: string;
+  plan_id: string;
+  request_key: string;
+  payload_fingerprint: string;
+  account_alias: string;
+  submitted_policy_version: number;
+  effective_policy_version: number;
+  goal: string;
+  output_dir: string;
+  status: JobStatus;
+  execution_mode: "simulated" | "real";
+  blocked_code: HubErrorCode | null;
+  blocked_reason: string | null;
+  blocked_step_id: string | null;
+  next_action: string | null;
+  total_steps: number;
+  completed_steps: number;
+  blocked_steps: number;
+  failed_steps: number;
+  external_real_calls: number;
+  paid_api_fallbacks: number;
+  auto_topups: number;
+  unauthorized_pool_charges: number;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+  updated_at: string;
+}
+
+interface StoredStepRow {
+  job_id: string;
+  step_id: string;
+  step_order: number;
+  title: string;
+  platform: PlatformId;
+  action: PlanAction;
+  depends_on_json: string;
+  step_spec_json: string;
+  planned_costs_json: string;
+  latest_quoted_costs_json: string;
+  actual_costs_json: string;
+  status: JobStepStatus;
+  attempt_count: number;
+  remote_ref: string | null;
+  blocked_code: HubErrorCode | null;
+  blocked_reason: string | null;
+  next_action: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+  updated_at: string;
+}
+
+interface StoredAttemptRow {
+  attempt_id: string;
+  job_id: string;
+  step_id: string;
+  attempt_no: number;
+  idempotency_token: string;
+  status: StepAttemptStatus;
+  submission_state: SubmissionState;
+  remote_ref: string | null;
+  quoted_costs_json: string;
+  actual_costs_json: string;
+  error_code: HubErrorCode | null;
+  error_message: string | null;
+  started_at: string;
+  finished_at: string | null;
+}
+
+interface StoredLedgerRow {
+  entry_id: string;
+  idempotency_key: string;
+  job_id: string;
+  step_id: string;
+  attempt_id: string;
+  project_id: string;
+  account_alias: string;
+  platform: PlatformId;
+  unit_key: string;
+  unit_label: string;
+  scale: number;
+  cycle_key: string;
+  entry_type: BudgetLedgerEntryType;
+  amount_minor: number;
+  reserved_delta_minor: number;
+  used_delta_minor: number;
+  basis: BudgetLedgerBasis;
+  note: string;
+  created_at: string;
+}
+
+interface StoredArtifactRow {
+  artifact_id: string;
+  job_id: string;
+  step_id: string;
+  project_id: string;
+  platform: PlatformId;
+  kind: JobArtifactKind;
+  title: string;
+  relative_path: string;
+  mime_type: string;
+  size_bytes: number;
+  sha256: string;
+  verification_status: "verified" | "simulated_verified" | "failed";
+  verification_note: string;
+  remote_ref: string | null;
+  is_simulated: number;
+  created_at: string;
+}
+
+function safeJsonParse<T>(raw: string, fallback: T): T {
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function canonicalizeValue(value: unknown): unknown {
+  if (value === null || value === undefined) {
+    return null;
+  }
+  if (Array.isArray(value)) {
+    return value.map(canonicalizeValue);
+  }
+  if (typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+      const child = (value as Record<string, unknown>)[key];
+      if (child !== undefined) {
+        out[key] = canonicalizeValue(child);
+      }
+    }
+    return out;
+  }
+  return value;
+}
+
+function computeSubmissionFingerprint(input: HubSubmitInput): string {
+  const normalized = canonicalizeValue({
+    projectId: input.projectId,
+    planId: input.planId.trim(),
+    policyVersion: input.policyVersion ?? null,
+    simulation: input.simulation ?? null,
+  });
+  return crypto.createHash("sha256").update(JSON.stringify(normalized)).digest("hex");
+}
+
+function validateRequestKey(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 128 || CONTROL_CHAR_RE.test(trimmed)) {
+    throw new HubError({
+      code: HUB_ERROR_CODES.INVALID_INPUT,
+      message: "请求唯一键（requestKey）必须为 1 至 128 个不含控制字符的字符串。",
+      retryable: false,
+      possibleCharge: false,
+      nextAction: "请为本次提交提供稳定的幂等请求唯一键 requestKey。",
+    });
+  }
+  return trimmed;
+}
+
+function parseOffsetCursor(cursor: string | undefined): number {
+  if (!cursor) {
+    return 0;
+  }
+  const match = /^offset:(\d+)$/.exec(cursor.trim());
+  if (!match) {
+    throw new HubError({
+      code: HUB_ERROR_CODES.INVALID_INPUT,
+      message: "分页游标格式非法。",
+      retryable: false,
+      possibleCharge: false,
+      nextAction: "请传入上一次查询返回的 nextCursor，或省略 cursor 从第一页开始查询。",
+    });
+  }
+  const parsed = Number.parseInt(match[1]!, 10);
+  if (!Number.isFinite(parsed) || parsed < 0 || parsed > 100_000) {
+    throw new HubError({
+      code: HUB_ERROR_CODES.INVALID_INPUT,
+      message: "分页游标超出允许范围。",
+      retryable: false,
+      possibleCharge: false,
+      nextAction: "请重新从首页查询。",
+    });
+  }
+  return parsed;
+}
+
+function encodeOffsetCursor(offset: number): string {
+  return `offset:${offset}`;
+}
+
+export interface WorkerEngineOptions {
+  db: HubDatabase;
+  policyEngine: PolicyEngine;
+  driver?: StepExecutionDriver;
+  clock?: () => Date;
+}
+
+export class WorkerEngine implements WorkerStatusProvider {
+  private readonly db: HubDatabase;
+  private readonly policyEngine: PolicyEngine;
+  readonly driver: StepExecutionDriver;
+  private readonly clock: () => Date;
+
+  constructor(options: WorkerEngineOptions) {
+    this.db = options.db;
+    this.policyEngine = options.policyEngine;
+    this.driver = options.driver ?? new SimulatedStepDriver();
+    this.clock = options.clock ?? policyEngineClockFallback(options.policyEngine);
+  }
+
+  async submitPlan(rawInput: HubSubmitInput): Promise<HubSubmitResult> {
+    const projectId = validateProjectId(rawInput.projectId);
+    const project = this.db.getProjectById(projectId);
+    if (!project) {
+      throw new HubError({
+        code: HUB_ERROR_CODES.PROJECT_NOT_FOUND,
+        message: "指定的项目不存在或尚未登记。",
+        retryable: false,
+        possibleCharge: false,
+        nextAction: "请先在右侧栏选择或登记有效项目。",
+      });
+    }
+
+    const requestKey = validateRequestKey(rawInput.requestKey);
+    const planId = rawInput.planId.trim();
+    if (!planId || planId.length > 64) {
+      throw new HubError({
+        code: HUB_ERROR_CODES.INVALID_INPUT,
+        message: "无效的计划编号（planId）。",
+        retryable: false,
+        possibleCharge: false,
+        nextAction: "请先通过 hub_plan 生成预检计划，再使用返回的 planId 提交。",
+      });
+    }
+
+    const normalizedInput: HubSubmitInput = {
+      projectId,
+      planId,
+      ...(rawInput.policyVersion !== undefined ? { policyVersion: rawInput.policyVersion } : {}),
+      requestKey,
+      ...(rawInput.simulation ? { simulation: rawInput.simulation } : {}),
+    };
+    const payloadFingerprint = computeSubmissionFingerprint(normalizedInput);
+
+    // Phase 1: Atomic idempotency check + job creation in BEGIN IMMEDIATE transaction
+    const initOutcome = this.db.runInTransaction<{
+      kind: "idempotent_replay" | "created_blocked" | "created_running";
+      jobId: string;
+      accountAlias: string;
+      outputDir: string;
+      stepsToRun: Array<{
+        stepId: string;
+        stepOrder: number;
+        spec: PlanStepInput;
+        plannedCosts: StepUnitCostView[];
+      }>;
+    }>((conn) => {
+      const existing = conn
+        .prepare(
+          `SELECT job_id, payload_fingerprint, account_alias, output_dir
+           FROM jobs
+           WHERE project_id = ? AND request_key = ?`,
+        )
+        .get(projectId, requestKey) as
+        | {
+            job_id: string;
+            payload_fingerprint: string;
+            account_alias: string;
+            output_dir: string;
+          }
+        | undefined;
+
+      if (existing) {
+        if (existing.payload_fingerprint !== payloadFingerprint) {
+          throw new HubError({
+            code: HUB_ERROR_CODES.IDEMPOTENCY_CONFLICT,
+            message: `请求唯一键「${sanitizeDisplayText(requestKey, 48)}」已被既有任务 ${existing.job_id} 使用，但本次提交的载荷（计划、策略版本或参数）与原请求不一致，已拒绝提交。`,
+            retryable: false,
+            possibleCharge: false,
+            nextAction: "如确需发起不同内容的新任务，请更换新的 requestKey；如需查询原任务请调用 hub_jobs。",
+          });
+        }
+        return {
+          kind: "idempotent_replay",
+          jobId: existing.job_id,
+          accountAlias: existing.account_alias,
+          outputDir: existing.output_dir,
+          stepsToRun: [],
+        };
+      }
+
+      const storedPlan = this.policyEngine.getStoredPlan(projectId, planId);
+      if (!storedPlan) {
+        throw new HubError({
+          code: HUB_ERROR_CODES.PLAN_NOT_FOUND,
+          message: `未找到属于当前项目的预检计划 ${sanitizeDisplayText(planId, 48)}（严格项目隔离）。`,
+          retryable: false,
+          possibleCharge: false,
+          nextAction: "请先在当前项目中调用 hub_plan 生成预检计划后再提交。",
+        });
+      }
+
+      const now = this.clock();
+      const nowIso = now.toISOString();
+      const currentPolicy = this.policyEngine.getStoredPolicyState(projectId, now);
+
+      if (
+        normalizedInput.policyVersion !== undefined &&
+        normalizedInput.policyVersion !== currentPolicy.policyVersion
+      ) {
+        throw new HubError({
+          code: HUB_ERROR_CODES.POLICY_CONFLICT,
+          message: `提交的策略版本 v${normalizedInput.policyVersion} 与当前有效策略版本 v${currentPolicy.policyVersion} 不一致${
+            currentPolicy.revokedAt ? "（当前项目授权已被撤销）" : ""
+          }，已拒绝使用过期策略版本派发。`,
+          retryable: false,
+          possibleCharge: false,
+          nextAction: "请先调用 hub_policy 核对最新策略版本，并重新执行 hub_plan 预检后再提交。",
+        });
+      }
+
+      const preview = storedPlan.preview;
+      const planInput = storedPlan.input;
+      if (!planInput) {
+        throw new HubError({
+          code: HUB_ERROR_CODES.INVALID_INPUT,
+          message: `计划 ${planId} 缺少原始步骤规格明细，无法执行派发前复核。`,
+          retryable: false,
+          possibleCharge: false,
+          nextAction: "请重新执行 hub_plan 生成最新预检计划后再提交。",
+        });
+      }
+
+      const stepSpecMap = new Map<string, PlanStepInput>();
+      for (const s of planInput.steps) {
+        stepSpecMap.set(s.stepId.trim(), s);
+      }
+
+      const previewStepMap = new Map(preview.steps.map((s) => [s.stepId, s]));
+      const jobId = `job_${crypto.randomBytes(6).toString("hex")}`;
+      const accountAlias = currentPolicy.accountAlias ?? "未绑定";
+
+      // If the plan itself failed preflight (e.g. unset budget / COST_UNKNOWN / PATH_FORBIDDEN / SCRIPT_CHANGED),
+      // persist a zero-spend blocked job so both Agent and side panel can see the explicit block reason.
+      if (!preview.canDispatch) {
+        const firstBlocker = preview.blockers[0];
+        const blockedCode: HubErrorCode = firstBlocker?.code ?? HUB_ERROR_CODES.BUDGET_BLOCKED;
+        const blockedReason = sanitizeDisplayText(
+          firstBlocker?.message ?? "该预检计划未通过放行校验，已阻断派发。",
+          240,
+        );
+        const blockedStepId = firstBlocker?.stepId ?? preview.topologicalOrder[0] ?? null;
+        const nextAction = sanitizeDisplayText(
+          firstBlocker?.nextAction ?? "请根据阻塞项调整预算或授权后重新预检。",
+          200,
+        );
+
+        conn
+          .prepare(
+            `INSERT INTO jobs (
+              job_id, project_id, plan_id, request_key, payload_fingerprint, account_alias,
+              submitted_policy_version, effective_policy_version, goal, output_dir, status,
+              execution_mode, blocked_code, blocked_reason, blocked_step_id, next_action,
+              total_steps, completed_steps, blocked_steps, failed_steps,
+              external_real_calls, paid_api_fallbacks, auto_topups, unauthorized_pool_charges,
+              created_at, started_at, finished_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'blocked', ?, ?, ?, ?, ?, ?, 0, 1, 0, 0, 0, 0, 0, ?, ?, ?, ?)`,
+          )
+          .run(
+            jobId,
+            projectId,
+            planId,
+            requestKey,
+            payloadFingerprint,
+            accountAlias,
+            currentPolicy.policyVersion,
+            currentPolicy.policyVersion,
+            preview.goal,
+            preview.outputDir,
+            this.driver.mode,
+            blockedCode,
+            blockedReason,
+            blockedStepId,
+            nextAction,
+            preview.topologicalOrder.length,
+            nowIso,
+            nowIso,
+            nowIso,
+            nowIso,
+          );
+
+        const insertStep = conn.prepare(
+          `INSERT INTO job_steps (
+            job_id, step_id, step_order, title, platform, action, depends_on_json,
+            step_spec_json, planned_costs_json, latest_quoted_costs_json, actual_costs_json,
+            status, attempt_count, remote_ref, blocked_code, blocked_reason, next_action,
+            started_at, finished_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', '[]', ?, 0, NULL, ?, ?, ?, ?, ?, ?)`,
+        );
+
+        preview.topologicalOrder.forEach((stepId, idx) => {
+          const spec = stepSpecMap.get(stepId)!;
+          const prevStep = previewStepMap.get(stepId);
+          const plannedCosts: StepUnitCostView[] = (prevStep?.estimatedCosts ?? []).map((c) => ({
+            platform: c.platform,
+            unitKey: c.unitKey,
+            unitLabel: c.unitLabel,
+            scale: c.scale,
+            minorUnits: c.minorUnits,
+            displayValue: c.displayValue,
+            basis: c.formula,
+          }));
+          const isTargetBlocked = stepId === blockedStepId || idx === 0;
+          insertStep.run(
+            jobId,
+            stepId,
+            idx,
+            sanitizeDisplayText(spec.title, 120),
+            spec.platform,
+            spec.action,
+            JSON.stringify(spec.dependsOn ?? []),
+            JSON.stringify(spec),
+            JSON.stringify(plannedCosts),
+            isTargetBlocked ? "blocked" : "skipped_upstream",
+            isTargetBlocked ? blockedCode : null,
+            isTargetBlocked ? blockedReason : "前置预检未通过，已跳过派发。",
+            isTargetBlocked ? nextAction : null,
+            nowIso,
+            nowIso,
+            nowIso,
+          );
+        });
+
+        this.db.appendProjectEventInTx(
+          projectId,
+          "job_blocked",
+          `任务 ${jobId} 在提交核验阶段被拦截 [${blockedCode}]：${blockedReason}（预留 0，外部调用 0）。`,
+          nowIso,
+        );
+        this.db.bumpStateVersionInTx();
+
+        return {
+          kind: "created_blocked",
+          jobId,
+          accountAlias,
+          outputDir: preview.outputDir,
+          stepsToRun: [],
+        };
+      }
+
+      // Create active running job & queued steps
+      conn
+        .prepare(
+          `INSERT INTO jobs (
+            job_id, project_id, plan_id, request_key, payload_fingerprint, account_alias,
+            submitted_policy_version, effective_policy_version, goal, output_dir, status,
+            execution_mode, blocked_code, blocked_reason, blocked_step_id, next_action,
+            total_steps, completed_steps, blocked_steps, failed_steps,
+            external_real_calls, paid_api_fallbacks, auto_topups, unauthorized_pool_charges,
+            created_at, started_at, finished_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, NULL, NULL, NULL, NULL, ?, 0, 0, 0, 0, 0, 0, 0, ?, ?, NULL, ?)`,
+        )
+        .run(
+          jobId,
+          projectId,
+          planId,
+          requestKey,
+          payloadFingerprint,
+          accountAlias,
+          currentPolicy.policyVersion,
+          currentPolicy.policyVersion,
+          preview.goal,
+          preview.outputDir,
+          this.driver.mode,
+          preview.topologicalOrder.length,
+          nowIso,
+          nowIso,
+          nowIso,
+        );
+
+      const insertStep = conn.prepare(
+        `INSERT INTO job_steps (
+          job_id, step_id, step_order, title, platform, action, depends_on_json,
+          step_spec_json, planned_costs_json, latest_quoted_costs_json, actual_costs_json,
+          status, attempt_count, remote_ref, blocked_code, blocked_reason, next_action,
+          started_at, finished_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', '[]', 'queued', 0, NULL, NULL, NULL, NULL, NULL, NULL, ?)`,
+      );
+
+      const stepsToRun: Array<{
+        stepId: string;
+        stepOrder: number;
+        spec: PlanStepInput;
+        plannedCosts: StepUnitCostView[];
+      }> = [];
+
+      preview.topologicalOrder.forEach((stepId, idx) => {
+        const spec = stepSpecMap.get(stepId)!;
+        const prevStep = previewStepMap.get(stepId);
+        const plannedCosts: StepUnitCostView[] = (prevStep?.estimatedCosts ?? []).map((c) => ({
+          platform: c.platform,
+          unitKey: c.unitKey,
+          unitLabel: c.unitLabel,
+          scale: c.scale,
+          minorUnits: c.minorUnits,
+          displayValue: c.displayValue,
+          basis: c.formula,
+        }));
+
+        insertStep.run(
+          jobId,
+          stepId,
+          idx,
+          sanitizeDisplayText(spec.title, 120),
+          spec.platform,
+          spec.action,
+          JSON.stringify(spec.dependsOn ?? []),
+          JSON.stringify(spec),
+          JSON.stringify(plannedCosts),
+          nowIso,
+        );
+
+        stepsToRun.push({
+          stepId,
+          stepOrder: idx,
+          spec,
+          plannedCosts,
+        });
+      });
+
+      this.db.appendProjectEventInTx(
+        projectId,
+        "job_submitted",
+        `已提交模拟任务 ${jobId}（共 ${stepsToRun.length} 步 · 策略 v${currentPolicy.policyVersion} · 账号 ${accountAlias}）。`,
+        nowIso,
+      );
+      this.db.bumpStateVersionInTx();
+
+      return {
+        kind: "created_running",
+        jobId,
+        accountAlias,
+        outputDir: preview.outputDir,
+        stepsToRun,
+      };
+    });
+
+    if (initOutcome.kind === "idempotent_replay") {
+      const existingJob = this.loadJobDetail(projectId, initOutcome.jobId)!;
+      const budgetSummary = this.policyEngine.getOverview(projectId).budgets;
+      return {
+        job: existingJob,
+        idempotentReplay: true,
+        blocked: existingJob.status === "blocked",
+        message: `检测到相同请求唯一键（${requestKey}）与相同提交载荷，已幂等返回既有任务 ${existingJob.jobId}（状态：${existingJob.statusLabel}，零重复预留与派发）。`,
+        budgetSummary,
+      };
+    }
+
+    if (initOutcome.kind === "created_blocked") {
+      const blockedJob = this.loadJobDetail(projectId, initOutcome.jobId)!;
+      const budgetSummary = this.policyEngine.getOverview(projectId).budgets;
+      return {
+        job: blockedJob,
+        idempotentReplay: false,
+        blocked: true,
+        message: `任务 ${blockedJob.jobId} 已被拦截 [${blockedJob.blockedCode}]：${blockedJob.blockedReason}`,
+        budgetSummary,
+      };
+    }
+
+    // Phase 2: Autonomous step-by-step execution loop (no per-step confirmation prompts!)
+    const completedStepIds = new Set<string>();
+    let halted = false;
+    let haltStatus: JobStatus = "completed";
+    let haltCode: HubErrorCode | null = null;
+    let haltReason: string | null = null;
+    let haltStepId: string | null = null;
+    let haltNextAction: string | null = null;
+
+    for (const stepEntry of initOutcome.stepsToRun) {
+      const deps = stepEntry.spec.dependsOn ?? [];
+      const depsReady = deps.every((dep) => completedStepIds.has(dep));
+
+      if (halted || !depsReady) {
+        const nowIso = this.clock().toISOString();
+        this.db.runInTransaction((conn) => {
+          conn
+            .prepare(
+              `UPDATE job_steps
+               SET status = 'skipped_upstream',
+                   blocked_reason = ?,
+                   finished_at = ?,
+                   updated_at = ?
+               WHERE job_id = ? AND step_id = ?`,
+            )
+            .run(
+              halted
+                ? `前置步骤 ${haltStepId ?? ""} 未完成（${haltCode ?? "BLOCKED"}），已停止后续派发。`
+                : "上游依赖步骤未完成，已跳过派发。",
+              nowIso,
+              nowIso,
+              initOutcome.jobId,
+              stepEntry.stepId,
+            );
+          this.db.bumpStateVersionInTx();
+        });
+        continue;
+      }
+
+      const stepOverride: StepSimulationOverride | undefined =
+        normalizedInput.simulation?.stepOverrides?.[stepEntry.stepId];
+
+      // 2a. Pre-dispatch live quote lookup (read-only, zero side effects)
+      const currentPolicyForQuote = this.policyEngine.getStoredPolicyState(projectId, this.clock());
+      const liveQuote = await this.driver.quoteStep({
+        jobId: initOutcome.jobId,
+        projectId,
+        stepId: stepEntry.stepId,
+        stepOrder: stepEntry.stepOrder,
+        step: stepEntry.spec,
+        policyVersion: currentPolicyForQuote.policyVersion,
+        accountAlias: initOutcome.accountAlias,
+        simulationOverride: stepOverride,
+      });
+
+      const quoteEval = this.evaluateStepNeeds(
+        stepEntry.spec,
+        liveQuote,
+        currentPolicyForQuote,
+      );
+
+      // 2b. Atomic pre-dispatch recheck + atomic budget reservation in a SINGLE BEGIN IMMEDIATE transaction!
+      const reserveDecision = this.recheckAndReserveStepAtomic({
+        jobId: initOutcome.jobId,
+        projectId,
+        expectedAccountAlias: initOutcome.accountAlias,
+        outputDir: initOutcome.outputDir,
+        step: stepEntry.spec,
+        plannedCosts: stepEntry.plannedCosts,
+        quoteEval,
+      });
+
+      if (!reserveDecision.allowed) {
+        halted = true;
+        haltStatus = "blocked";
+        haltCode = reserveDecision.code;
+        haltReason = reserveDecision.reason;
+        haltStepId = stepEntry.stepId;
+        haltNextAction = reserveDecision.nextAction;
+        continue;
+      }
+
+      // 2c. Mark step & attempt running before invoking driver (submission_state stays 'not_submitted' until driver confirms)
+      const runStartIso = this.clock().toISOString();
+      this.db.runInTransaction((conn) => {
+        conn
+          .prepare(
+            `UPDATE job_steps SET status = 'running', started_at = COALESCE(started_at, ?), updated_at = ? WHERE job_id = ? AND step_id = ?`,
+          )
+          .run(runStartIso, runStartIso, initOutcome.jobId, stepEntry.stepId);
+        conn
+          .prepare(`UPDATE step_attempts SET status = 'running' WHERE attempt_id = ?`)
+          .run(reserveDecision.attemptId);
+        this.db.bumpStateVersionInTx();
+      });
+
+      // 2d. Execute simulated step
+      const execOutcome = await this.driver.executeStep({
+        jobId: initOutcome.jobId,
+        projectId,
+        stepId: stepEntry.stepId,
+        attemptId: reserveDecision.attemptId,
+        attemptNo: reserveDecision.attemptNo,
+        idempotencyToken: reserveDecision.idempotencyToken,
+        step: stepEntry.spec,
+        accountAlias: initOutcome.accountAlias,
+        outputDir: initOutcome.outputDir,
+        reservedCosts: reserveDecision.reservedCosts,
+        simulationOverride: stepOverride,
+      });
+
+      if (execOutcome.outcome === "succeeded") {
+        this.settleAttemptOnce({
+          attemptId: reserveDecision.attemptId,
+          actualCosts: execOutcome.actualCosts,
+          artifacts: execOutcome.artifacts,
+          remoteRef: execOutcome.remoteRef,
+          summary: execOutcome.summary,
+        });
+        completedStepIds.add(stepEntry.stepId);
+      } else if (execOutcome.outcome === "failed_before_submit") {
+        // Confirmed NOT submitted -> safely release reservation!
+        this.releaseAttemptReservation({
+          attemptId: reserveDecision.attemptId,
+          reason: execOutcome.reason,
+          errorCode: execOutcome.code,
+          nextAction: execOutcome.nextAction,
+        });
+        halted = true;
+        haltStatus = "blocked";
+        haltCode = execOutcome.code;
+        haltReason = execOutcome.reason;
+        haltStepId = stepEntry.stepId;
+        haltNextAction = execOutcome.nextAction;
+      } else if (execOutcome.outcome === "unknown_submission") {
+        // Submission state UNKNOWN -> KEEP reservation frozen, move to reconciling!
+        const nowIso = this.clock().toISOString();
+        this.db.runInTransaction((conn) => {
+          conn
+            .prepare(
+              `UPDATE step_attempts
+               SET status = 'unknown_submission',
+                   submission_state = 'unknown',
+                   remote_ref = COALESCE(?, remote_ref),
+                   error_code = ?,
+                   error_message = ?,
+                   finished_at = ?
+               WHERE attempt_id = ?`,
+            )
+            .run(
+              execOutcome.remoteRef ?? null,
+              execOutcome.code,
+              sanitizeDisplayText(execOutcome.reason, 220),
+              nowIso,
+              reserveDecision.attemptId,
+            );
+          conn
+            .prepare(
+              `UPDATE job_steps
+               SET status = 'reconciling',
+                   remote_ref = COALESCE(?, remote_ref),
+                   blocked_code = ?,
+                   blocked_reason = ?,
+                   next_action = ?,
+                   finished_at = ?,
+                   updated_at = ?
+               WHERE job_id = ? AND step_id = ?`,
+            )
+            .run(
+              execOutcome.remoteRef ?? null,
+              execOutcome.code,
+              sanitizeDisplayText(execOutcome.reason, 220),
+              sanitizeDisplayText(execOutcome.nextAction, 200),
+              nowIso,
+              nowIso,
+              initOutcome.jobId,
+              stepEntry.stepId,
+            );
+          this.db.appendProjectEventInTx(
+            projectId,
+            "step_reconciling",
+            `任务 ${initOutcome.jobId} 步骤「${stepEntry.spec.title}」进入待对账 [${execOutcome.code}]，保留在途预留等待核清。`,
+            nowIso,
+          );
+          this.db.bumpStateVersionInTx();
+        });
+        halted = true;
+        haltStatus = "reconciling";
+        haltCode = execOutcome.code;
+        haltReason = execOutcome.reason;
+        haltStepId = stepEntry.stepId;
+        haltNextAction = execOutcome.nextAction;
+      } else {
+        // failed_after_submit -> NEVER auto-release; settle if actual known, else hold conservative reserve
+        const nowIso = this.clock().toISOString();
+        if (execOutcome.actualCosts && execOutcome.actualCosts.length > 0) {
+          this.settleAttemptOnce({
+            attemptId: reserveDecision.attemptId,
+            actualCosts: execOutcome.actualCosts,
+            artifacts: [],
+            remoteRef: execOutcome.remoteRef ?? null,
+            summary: execOutcome.reason,
+            markStepStatus: "failed",
+            markAttemptStatus: "failed_after_submit",
+            errorCode: execOutcome.code,
+            errorMessage: execOutcome.reason,
+            nextAction: execOutcome.nextAction,
+          });
+        } else {
+          this.db.runInTransaction((conn) => {
+            conn
+              .prepare(
+                `UPDATE step_attempts
+                 SET status = 'failed_after_submit',
+                     submission_state = 'submitted',
+                     remote_ref = COALESCE(?, remote_ref),
+                     error_code = ?,
+                     error_message = ?,
+                     finished_at = ?
+                 WHERE attempt_id = ?`,
+              )
+              .run(
+                execOutcome.remoteRef ?? null,
+                execOutcome.code,
+                sanitizeDisplayText(execOutcome.reason, 220),
+                nowIso,
+                reserveDecision.attemptId,
+              );
+            conn
+              .prepare(
+                `UPDATE job_steps
+                 SET status = 'failed',
+                     remote_ref = COALESCE(?, remote_ref),
+                     blocked_code = ?,
+                     blocked_reason = ?,
+                     next_action = ?,
+                     finished_at = ?,
+                     updated_at = ?
+                 WHERE job_id = ? AND step_id = ?`,
+              )
+              .run(
+                execOutcome.remoteRef ?? null,
+                execOutcome.code,
+                sanitizeDisplayText(execOutcome.reason, 220),
+                sanitizeDisplayText(execOutcome.nextAction, 200),
+                nowIso,
+                nowIso,
+                initOutcome.jobId,
+                stepEntry.stepId,
+              );
+            this.db.bumpStateVersionInTx();
+          });
+        }
+        halted = true;
+        haltStatus = "failed";
+        haltCode = execOutcome.code;
+        haltReason = execOutcome.reason;
+        haltStepId = stepEntry.stepId;
+        haltNextAction = execOutcome.nextAction;
+      }
+    }
+
+    // Phase 3: Finalize job summary atomically
+    const finalNowIso = this.clock().toISOString();
+    this.db.runInTransaction((conn) => {
+      const stepRows = conn
+        .prepare("SELECT status FROM job_steps WHERE job_id = ?")
+        .all(initOutcome.jobId) as Array<{ status: JobStepStatus }>;
+
+      const completedCount = stepRows.filter((r) => r.status === "completed").length;
+      const blockedCount = stepRows.filter((r) => r.status === "blocked").length;
+      const failedCount = stepRows.filter((r) => r.status === "failed").length;
+      const finalStatus: JobStatus = halted ? haltStatus : "completed";
+
+      conn
+        .prepare(
+          `UPDATE jobs
+           SET status = ?,
+               blocked_code = ?,
+               blocked_reason = ?,
+               blocked_step_id = ?,
+               next_action = ?,
+               completed_steps = ?,
+               blocked_steps = ?,
+               failed_steps = ?,
+               finished_at = ?,
+               updated_at = ?
+           WHERE job_id = ?`,
+        )
+        .run(
+          finalStatus,
+          haltCode,
+          haltReason ? sanitizeDisplayText(haltReason, 240) : null,
+          haltStepId,
+          haltNextAction ? sanitizeDisplayText(haltNextAction, 200) : null,
+          completedCount,
+          blockedCount,
+          failedCount,
+          finalStatus === "reconciling" ? null : finalNowIso,
+          finalNowIso,
+          initOutcome.jobId,
+        );
+
+      const eventSummary =
+        finalStatus === "completed"
+          ? `模拟任务 ${initOutcome.jobId} 已在预算内自主完成全部 ${completedCount} 个步骤（真实外部调用 0）。`
+          : `模拟任务 ${initOutcome.jobId} 在步骤 ${haltStepId ?? ""} 停止（状态：${JOB_STATUS_LABELS[finalStatus]}${
+              haltCode ? ` · ${haltCode}` : ""
+            }），已保留前序完成的 ${completedCount} 个步骤成果。`;
+      this.db.appendProjectEventInTx(
+        projectId,
+        finalStatus === "completed" ? "job_completed" : "job_stopped",
+        eventSummary,
+        finalNowIso,
+      );
+      this.db.bumpStateVersionInTx();
+    });
+
+    const finalJob = this.loadJobDetail(projectId, initOutcome.jobId)!;
+    const budgetSummary = this.policyEngine.getOverview(projectId).budgets;
+    const message =
+      finalJob.status === "completed"
+        ? `模拟任务 ${finalJob.jobId} 已在授权预算内自动完成全部 ${finalJob.completedSteps}/${finalJob.totalSteps} 个步骤（产出 ${finalJob.artifacts.length} 项模拟产物；真实外部调用 0、付费 API 回退 0）。`
+        : `模拟任务 ${finalJob.jobId} 在步骤 ${finalJob.blockedStepId ?? ""} 处停止（${finalJob.statusLabel}${
+            finalJob.blockedCode ? ` · ${finalJob.blockedCode}` : ""
+          }）：${finalJob.blockedReason ?? ""}。已保留前序完成的 ${finalJob.completedSteps} 个步骤成果。`;
+
+    return {
+      job: finalJob,
+      idempotentReplay: false,
+      blocked: finalJob.status === "blocked",
+      message,
+      budgetSummary,
+    };
+  }
+
+  /**
+   * Idempotent single-settlement ledger transition (settle once!).
+   * Calling this repeatedly for the same attemptId is guaranteed to be a no-op with zero double-charging.
+   */
+  settleAttemptOnce(params: {
+    attemptId: string;
+    actualCosts: StepActualCostItem[];
+    artifacts?: SimulatedArtifactDraft[];
+    remoteRef?: string | null;
+    summary?: string;
+    markStepStatus?: JobStepStatus;
+    markAttemptStatus?: StepAttemptStatus;
+    errorCode?: HubErrorCode | null;
+    errorMessage?: string | null;
+    nextAction?: string | null;
+  }): SettleAttemptResult {
+    const now = this.clock();
+    const nowIso = now.toISOString();
+
+    return this.db.runInTransaction((conn) => {
+      const attempt = conn
+        .prepare("SELECT * FROM step_attempts WHERE attempt_id = ?")
+        .get(params.attemptId) as StoredAttemptRow | undefined;
+
+      if (!attempt) {
+        throw new HubError({
+          code: HUB_ERROR_CODES.JOB_NOT_FOUND,
+          message: `未找到指定的步骤尝试记录 ${sanitizeDisplayText(params.attemptId, 48)}。`,
+          retryable: false,
+          possibleCharge: false,
+          nextAction: "请通过 hub_jobs 核对任务与步骤状态。",
+        });
+      }
+
+      const job = conn
+        .prepare("SELECT * FROM jobs WHERE job_id = ?")
+        .get(attempt.job_id) as StoredJobRow | undefined;
+      if (!job) {
+        throw new HubError({
+          code: HUB_ERROR_CODES.JOB_NOT_FOUND,
+          message: `尝试记录 ${attempt.attempt_id} 对应的任务不存在。`,
+          retryable: false,
+          possibleCharge: false,
+          nextAction: "请刷新任务列表。",
+        });
+      }
+
+      const reserveRows = conn
+        .prepare(
+          `SELECT * FROM budget_ledger_entries
+           WHERE attempt_id = ? AND entry_type = 'reserve'
+           ORDER BY created_at ASC, entry_id ASC`,
+        )
+        .all(attempt.attempt_id) as unknown as StoredLedgerRow[];
+
+      // If pre-submission release already happened for this attempt, refuse settlement
+      const priorFullRelease = conn
+        .prepare(
+          `SELECT 1 AS hit FROM budget_ledger_entries
+           WHERE attempt_id = ? AND entry_type = 'release' AND basis = 'pre_submission_release'
+           LIMIT 1`,
+        )
+        .get(attempt.attempt_id) as { hit: number } | undefined;
+
+      if (priorFullRelease) {
+        throw new HubError({
+          code: HUB_ERROR_CODES.POLICY_CONFLICT,
+          message: "该尝试已确认未提交并完成预留退回，无法再对其执行扣费结算。",
+          retryable: false,
+          possibleCharge: false,
+          nextAction: "如需重新运行，请发起新的尝试。",
+        });
+      }
+
+      // Check idempotency: if all reserved units are already settled (or step had 0 reserve units and already succeeded)
+      const existingSettleRows = conn
+        .prepare(
+          `SELECT idempotency_key FROM budget_ledger_entries
+           WHERE attempt_id = ? AND entry_type = 'settle'`,
+        )
+        .all(attempt.attempt_id) as Array<{ idempotency_key: string }>;
+      const existingSettleKeys = new Set(existingSettleRows.map((r) => r.idempotency_key));
+
+      if (
+        (reserveRows.length > 0 && existingSettleKeys.size >= reserveRows.length) ||
+        (reserveRows.length === 0 && attempt.status === "succeeded")
+      ) {
+        return {
+          attemptId: attempt.attempt_id,
+          alreadySettled: true,
+          conservativeHold: false,
+          settledEntries: [],
+        };
+      }
+
+      const actualMap = new Map<string, StepActualCostItem>();
+      for (const item of params.actualCosts) {
+        actualMap.set(`${item.platform}:${item.unitKey}`, item);
+      }
+
+      const policy = this.policyEngine.getStoredPolicyState(job.project_id, now);
+      const currentCycleKey = computeBudgetCycleKey(policy.timeZone, policy.cycleType, now);
+
+      const settledEntries: BudgetLedgerEntryView[] = [];
+      const actualCostViews: StepUnitCostView[] = [];
+      let conservativeHold = false;
+
+      for (const resRow of reserveRows) {
+        const unitMapKey = `${resRow.platform}:${resRow.unit_key}`;
+        const settleIdemKey = `settle:${attempt.attempt_id}:${resRow.platform}:${resRow.unit_key}`;
+        if (existingSettleKeys.has(settleIdemKey)) {
+          continue;
+        }
+
+        const reservedMinor = Number(resRow.amount_minor);
+        const actualItem = actualMap.get(unitMapKey);
+        const actualMinor = actualItem ? actualItem.actualMinor : reservedMinor;
+
+        if (actualMinor === null) {
+          // Unknown actual cost -> MUST keep conservative reservation frozen!
+          conservativeHold = true;
+          actualCostViews.push({
+            platform: resRow.platform,
+            unitKey: resRow.unit_key,
+            unitLabel: resRow.unit_label,
+            scale: Number(resRow.scale),
+            minorUnits: null,
+            displayValue: `未知（保留保守预留 ${formatMinorUnits(
+              reservedMinor,
+              Number(resRow.scale),
+              resRow.unit_label,
+            )}）`,
+            basis: "conservative_hold",
+          });
+          continue;
+        }
+
+        const safeActualMinor = Math.max(0, Math.round(actualMinor));
+        const basis: BudgetLedgerBasis = actualItem?.basis ?? "actual_simulated";
+        const reservedConsumed = Math.min(reservedMinor, safeActualMinor);
+        const excessMinor = Math.max(0, reservedMinor - safeActualMinor);
+
+        const settleEntryId = `led_${crypto.randomBytes(6).toString("hex")}`;
+        const settleNote =
+          excessMinor > 0
+            ? `步骤完成单次结算（实耗 ${formatMinorUnits(
+                safeActualMinor,
+                Number(resRow.scale),
+                resRow.unit_label,
+              )}，低于保守预留 ${formatMinorUnits(
+                reservedMinor,
+                Number(resRow.scale),
+                resRow.unit_label,
+              )}，差额将安全退回）。`
+            : `步骤完成单次结算（${formatMinorUnits(
+                safeActualMinor,
+                Number(resRow.scale),
+                resRow.unit_label,
+              )}）。`;
+
+        conn
+          .prepare(
+            `INSERT INTO budget_ledger_entries (
+              entry_id, idempotency_key, job_id, step_id, attempt_id, project_id, account_alias,
+              platform, unit_key, unit_label, scale, cycle_key, entry_type, amount_minor,
+              reserved_delta_minor, used_delta_minor, basis, note, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'settle', ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(
+            settleEntryId,
+            settleIdemKey,
+            job.job_id,
+            attempt.step_id,
+            attempt.attempt_id,
+            job.project_id,
+            resRow.account_alias,
+            resRow.platform,
+            resRow.unit_key,
+            resRow.unit_label,
+            Number(resRow.scale),
+            currentCycleKey,
+            safeActualMinor,
+            -reservedConsumed,
+            safeActualMinor,
+            basis,
+            settleNote,
+            nowIso,
+          );
+
+        settledEntries.push({
+          entryId: settleEntryId,
+          jobId: job.job_id,
+          stepId: attempt.step_id,
+          attemptId: attempt.attempt_id,
+          accountAlias: resRow.account_alias,
+          platform: resRow.platform,
+          unitKey: resRow.unit_key,
+          unitLabel: resRow.unit_label,
+          scale: Number(resRow.scale),
+          cycleKey: currentCycleKey,
+          entryType: "settle",
+          amountMinor: safeActualMinor,
+          amountDisplay: formatMinorUnits(safeActualMinor, Number(resRow.scale), resRow.unit_label),
+          reservedDeltaMinor: -reservedConsumed,
+          usedDeltaMinor: safeActualMinor,
+          basis,
+          note: settleNote,
+          createdAt: nowIso,
+        });
+
+        if (excessMinor > 0) {
+          const excessIdemKey = `excess_release:${attempt.attempt_id}:${resRow.platform}:${resRow.unit_key}`;
+          const excessEntryId = `led_${crypto.randomBytes(6).toString("hex")}`;
+          const excessNote = `结算差额退回：退回多余保守预留 ${formatMinorUnits(
+            excessMinor,
+            Number(resRow.scale),
+            resRow.unit_label,
+          )}。`;
+
+          conn
+            .prepare(
+              `INSERT INTO budget_ledger_entries (
+                entry_id, idempotency_key, job_id, step_id, attempt_id, project_id, account_alias,
+                platform, unit_key, unit_label, scale, cycle_key, entry_type, amount_minor,
+                reserved_delta_minor, used_delta_minor, basis, note, created_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'release', ?, ?, 0, 'excess_release_on_settle', ?, ?)`,
+            )
+            .run(
+              excessEntryId,
+              excessIdemKey,
+              job.job_id,
+              attempt.step_id,
+              attempt.attempt_id,
+              job.project_id,
+              resRow.account_alias,
+              resRow.platform,
+              resRow.unit_key,
+              resRow.unit_label,
+              Number(resRow.scale),
+              currentCycleKey,
+              excessMinor,
+              -excessMinor,
+              excessNote,
+              nowIso,
+            );
+
+          settledEntries.push({
+            entryId: excessEntryId,
+            jobId: job.job_id,
+            stepId: attempt.step_id,
+            attemptId: attempt.attempt_id,
+            accountAlias: resRow.account_alias,
+            platform: resRow.platform,
+            unitKey: resRow.unit_key,
+            unitLabel: resRow.unit_label,
+            scale: Number(resRow.scale),
+            cycleKey: currentCycleKey,
+            entryType: "release",
+            amountMinor: excessMinor,
+            amountDisplay: formatMinorUnits(excessMinor, Number(resRow.scale), resRow.unit_label),
+            reservedDeltaMinor: -excessMinor,
+            usedDeltaMinor: 0,
+            basis: "excess_release_on_settle",
+            note: excessNote,
+            createdAt: nowIso,
+          });
+        }
+
+        // Sync account_cycle_budgets & project_budget_usage atomically (net reserved delta = -reservedMinor, used delta = +safeActualMinor)
+        this.applyBudgetCounterDeltasInTx(conn, {
+          accountAlias: resRow.account_alias,
+          projectId: job.project_id,
+          platform: resRow.platform,
+          unitKey: resRow.unit_key,
+          scale: Number(resRow.scale),
+          cycleType: policy.cycleType,
+          currentCycleKey,
+          reservedDeltaMinor: -reservedMinor,
+          usedDeltaMinor: safeActualMinor,
+          nowIso,
+        });
+
+        actualCostViews.push({
+          platform: resRow.platform,
+          unitKey: resRow.unit_key,
+          unitLabel: resRow.unit_label,
+          scale: Number(resRow.scale),
+          minorUnits: safeActualMinor,
+          displayValue: formatMinorUnits(safeActualMinor, Number(resRow.scale), resRow.unit_label),
+          basis,
+        });
+      }
+
+      // Persist simulated artifacts (idempotent per attempt by checking existing count for job+step)
+      if (params.artifacts && params.artifacts.length > 0) {
+        const existingArtCount = conn
+          .prepare("SELECT COUNT(*) AS cnt FROM job_artifacts WHERE job_id = ? AND step_id = ?")
+          .get(job.job_id, attempt.step_id) as { cnt: number };
+        if (Number(existingArtCount.cnt) === 0) {
+          const insertArt = conn.prepare(
+            `INSERT INTO job_artifacts (
+              artifact_id, job_id, step_id, project_id, platform, kind, title,
+              relative_path, mime_type, size_bytes, sha256, verification_status,
+              verification_note, remote_ref, is_simulated, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          );
+          const stepRow = conn
+            .prepare("SELECT platform FROM job_steps WHERE job_id = ? AND step_id = ?")
+            .get(job.job_id, attempt.step_id) as { platform: PlatformId };
+          for (const art of params.artifacts) {
+            insertArt.run(
+              `art_${crypto.randomBytes(6).toString("hex")}`,
+              job.job_id,
+              attempt.step_id,
+              job.project_id,
+              stepRow.platform,
+              art.kind,
+              sanitizeDisplayText(art.title, 120),
+              sanitizeDisplayText(art.relativePath, 240),
+              sanitizeDisplayText(art.mimeType, 80),
+              Math.max(0, Math.floor(art.sizeBytes)),
+              art.sha256,
+              art.verificationStatus,
+              sanitizeDisplayText(art.verificationNote, 200),
+              art.remoteRef ?? params.remoteRef ?? null,
+              art.isSimulated ? 1 : 0,
+              nowIso,
+            );
+          }
+        }
+      }
+
+      const nextAttemptStatus: StepAttemptStatus = params.markAttemptStatus ?? "succeeded";
+      const nextStepStatus: JobStepStatus = params.markStepStatus ?? "completed";
+
+      conn
+        .prepare(
+          `UPDATE step_attempts
+           SET status = ?,
+               submission_state = 'submitted',
+               remote_ref = COALESCE(?, remote_ref),
+               actual_costs_json = ?,
+               error_code = ?,
+               error_message = ?,
+               finished_at = ?
+           WHERE attempt_id = ?`,
+        )
+        .run(
+          nextAttemptStatus,
+          params.remoteRef ?? null,
+          JSON.stringify(actualCostViews),
+          params.errorCode ?? null,
+          params.errorMessage ? sanitizeDisplayText(params.errorMessage, 220) : null,
+          nowIso,
+          attempt.attempt_id,
+        );
+
+      conn
+        .prepare(
+          `UPDATE job_steps
+           SET status = ?,
+               remote_ref = COALESCE(?, remote_ref),
+               actual_costs_json = ?,
+               blocked_code = ?,
+               blocked_reason = ?,
+               next_action = ?,
+               finished_at = ?,
+               updated_at = ?
+           WHERE job_id = ? AND step_id = ?`,
+        )
+        .run(
+          nextStepStatus,
+          params.remoteRef ?? null,
+          JSON.stringify(actualCostViews),
+          params.errorCode ?? null,
+          params.errorMessage ? sanitizeDisplayText(params.errorMessage, 220) : null,
+          params.nextAction ? sanitizeDisplayText(params.nextAction, 200) : null,
+          nowIso,
+          nowIso,
+          job.job_id,
+          attempt.step_id,
+        );
+
+      if (params.summary) {
+        this.db.appendProjectEventInTx(
+          job.project_id,
+          nextStepStatus === "completed" ? "step_settled" : "step_failed",
+          params.summary,
+          nowIso,
+        );
+      }
+      this.db.bumpStateVersionInTx();
+
+      return {
+        attemptId: attempt.attempt_id,
+        alreadySettled: false,
+        conservativeHold,
+        settledEntries,
+      };
+    });
+  }
+
+  /**
+   * Release reserved budget ONLY for attempts confirmed NOT submitted (submission_state === 'not_submitted').
+   * Refuses releasing submitted or unknown-submission attempts to prevent over-allocation!
+   */
+  releaseAttemptReservation(params: {
+    attemptId: string;
+    reason: string;
+    errorCode?: HubErrorCode;
+    nextAction?: string;
+  }): ReleaseAttemptResult {
+    const now = this.clock();
+    const nowIso = now.toISOString();
+
+    return this.db.runInTransaction((conn) => {
+      const attempt = conn
+        .prepare("SELECT * FROM step_attempts WHERE attempt_id = ?")
+        .get(params.attemptId) as StoredAttemptRow | undefined;
+
+      if (!attempt) {
+        throw new HubError({
+          code: HUB_ERROR_CODES.JOB_NOT_FOUND,
+          message: `未找到指定的步骤尝试记录 ${sanitizeDisplayText(params.attemptId, 48)}。`,
+          retryable: false,
+          possibleCharge: false,
+          nextAction: "请通过 hub_jobs 核对任务记录。",
+        });
+      }
+
+      if (attempt.submission_state !== "not_submitted") {
+        throw new HubError({
+          code: HUB_ERROR_CODES.POLICY_CONFLICT,
+          message: `尝试 ${attempt.attempt_id} 的提交状态为「${attempt.submission_state}」（非已确认未提交），严禁退回在途预留。`,
+          retryable: false,
+          possibleCharge: true,
+          nextAction: "请保留预留并通过对账核实远端状态，禁止盲目释放或重投。",
+        });
+      }
+
+      const job = conn
+        .prepare("SELECT * FROM jobs WHERE job_id = ?")
+        .get(attempt.job_id) as StoredJobRow | undefined;
+      if (!job) {
+        throw new HubError({
+          code: HUB_ERROR_CODES.JOB_NOT_FOUND,
+          message: `尝试记录 ${attempt.attempt_id} 对应的任务不存在。`,
+          retryable: false,
+          possibleCharge: false,
+          nextAction: "请刷新任务列表。",
+        });
+      }
+
+      const reserveRows = conn
+        .prepare(
+          `SELECT * FROM budget_ledger_entries
+           WHERE attempt_id = ? AND entry_type = 'reserve'
+           ORDER BY created_at ASC, entry_id ASC`,
+        )
+        .all(attempt.attempt_id) as unknown as StoredLedgerRow[];
+
+      const existingReleaseRows = conn
+        .prepare(
+          `SELECT idempotency_key FROM budget_ledger_entries
+           WHERE attempt_id = ? AND entry_type = 'release'`,
+        )
+        .all(attempt.attempt_id) as Array<{ idempotency_key: string }>;
+      const existingReleaseKeys = new Set(existingReleaseRows.map((r) => r.idempotency_key));
+
+      if (reserveRows.length > 0 && existingReleaseKeys.size >= reserveRows.length) {
+        return {
+          attemptId: attempt.attempt_id,
+          alreadyReleased: true,
+          releasedEntries: [],
+        };
+      }
+
+      const policy = this.policyEngine.getStoredPolicyState(job.project_id, now);
+      const currentCycleKey = computeBudgetCycleKey(policy.timeZone, policy.cycleType, now);
+      const safeReason = sanitizeDisplayText(params.reason, 220);
+      const releasedEntries: BudgetLedgerEntryView[] = [];
+
+      for (const resRow of reserveRows) {
+        const releaseIdemKey = `release:${attempt.attempt_id}:${resRow.platform}:${resRow.unit_key}`;
+        if (existingReleaseKeys.has(releaseIdemKey)) {
+          continue;
+        }
+        const reservedMinor = Number(resRow.amount_minor);
+        const entryId = `led_${crypto.randomBytes(6).toString("hex")}`;
+        const note = `已确认未提交，全额退回预留 ${formatMinorUnits(
+          reservedMinor,
+          Number(resRow.scale),
+          resRow.unit_label,
+        )}（原因：${safeReason}）。`;
+
+        conn
+          .prepare(
+            `INSERT INTO budget_ledger_entries (
+              entry_id, idempotency_key, job_id, step_id, attempt_id, project_id, account_alias,
+              platform, unit_key, unit_label, scale, cycle_key, entry_type, amount_minor,
+              reserved_delta_minor, used_delta_minor, basis, note, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'release', ?, ?, 0, 'pre_submission_release', ?, ?)`,
+          )
+          .run(
+            entryId,
+            releaseIdemKey,
+            job.job_id,
+            attempt.step_id,
+            attempt.attempt_id,
+            job.project_id,
+            resRow.account_alias,
+            resRow.platform,
+            resRow.unit_key,
+            resRow.unit_label,
+            Number(resRow.scale),
+            currentCycleKey,
+            reservedMinor,
+            -reservedMinor,
+            note,
+            nowIso,
+          );
+
+        this.applyBudgetCounterDeltasInTx(conn, {
+          accountAlias: resRow.account_alias,
+          projectId: job.project_id,
+          platform: resRow.platform,
+          unitKey: resRow.unit_key,
+          scale: Number(resRow.scale),
+          cycleType: policy.cycleType,
+          currentCycleKey,
+          reservedDeltaMinor: -reservedMinor,
+          usedDeltaMinor: 0,
+          nowIso,
+        });
+
+        releasedEntries.push({
+          entryId,
+          jobId: job.job_id,
+          stepId: attempt.step_id,
+          attemptId: attempt.attempt_id,
+          accountAlias: resRow.account_alias,
+          platform: resRow.platform,
+          unitKey: resRow.unit_key,
+          unitLabel: resRow.unit_label,
+          scale: Number(resRow.scale),
+          cycleKey: currentCycleKey,
+          entryType: "release",
+          amountMinor: reservedMinor,
+          amountDisplay: formatMinorUnits(reservedMinor, Number(resRow.scale), resRow.unit_label),
+          reservedDeltaMinor: -reservedMinor,
+          usedDeltaMinor: 0,
+          basis: "pre_submission_release",
+          note,
+          createdAt: nowIso,
+        });
+      }
+
+      const errorCode = params.errorCode ?? HUB_ERROR_CODES.ADAPTER_UNAVAILABLE;
+      const nextAction = sanitizeDisplayText(
+        params.nextAction ?? "预留已安全退回，核查原因后可重新预检并提交。",
+        200,
+      );
+
+      conn
+        .prepare(
+          `UPDATE step_attempts
+           SET status = 'failed_before_submit',
+               error_code = ?,
+               error_message = ?,
+               finished_at = ?
+           WHERE attempt_id = ?`,
+        )
+        .run(errorCode, safeReason, nowIso, attempt.attempt_id);
+
+      conn
+        .prepare(
+          `UPDATE job_steps
+           SET status = 'blocked',
+               blocked_code = ?,
+               blocked_reason = ?,
+               next_action = ?,
+               finished_at = ?,
+               updated_at = ?
+           WHERE job_id = ? AND step_id = ?`,
+        )
+        .run(errorCode, safeReason, nextAction, nowIso, nowIso, job.job_id, attempt.step_id);
+
+      this.db.appendProjectEventInTx(
+        job.project_id,
+        "reservation_released",
+        `任务 ${job.job_id} 步骤 ${attempt.step_id} 确认未发出，已全额退回预留。`,
+        nowIso,
+      );
+      this.db.bumpStateVersionInTx();
+
+      return {
+        attemptId: attempt.attempt_id,
+        alreadyReleased: false,
+        releasedEntries,
+      };
+    });
+  }
+
+  queryJobs(input: HubJobsQueryInput): HubJobsQueryResult {
+    const projectId = validateProjectId(input.projectId);
+    const project = this.db.getProjectById(projectId);
+    if (!project) {
+      throw new HubError({
+        code: HUB_ERROR_CODES.PROJECT_NOT_FOUND,
+        message: "指定的项目不存在或尚未登记。",
+        retryable: false,
+        possibleCharge: false,
+        nextAction: "请先选择有效项目后再查询任务。",
+      });
+    }
+
+    const budgetSummary = this.policyEngine.getOverview(projectId).budgets;
+
+    if (input.jobId) {
+      const detail = this.loadJobDetail(projectId, input.jobId.trim());
+      if (!detail) {
+        throw new HubError({
+          code: HUB_ERROR_CODES.JOB_NOT_FOUND,
+          message: `未在当前项目中找到任务 ${sanitizeDisplayText(input.jobId, 48)}（严格项目隔离）。`,
+          retryable: false,
+          possibleCharge: false,
+          nextAction: "请核对 jobId 是否属于当前项目，或省略 jobId 查看当前项目全部任务。",
+        });
+      }
+      return {
+        projectId,
+        projectAlias: project.alias,
+        job: detail,
+        jobs: [detail],
+        nextCursor: null,
+        totalCount: 1,
+        budgetSummary,
+      };
+    }
+
+    const offset = parseOffsetCursor(input.cursor);
+    const limit = Math.max(1, Math.min(50, Math.floor(input.limit ?? 10)));
+    const conn = this.db.getConnection();
+
+    const whereClause = input.status ? "WHERE project_id = ? AND status = ?" : "WHERE project_id = ?";
+    const baseParams = input.status ? [projectId, input.status] : [projectId];
+
+    const totalRow = conn
+      .prepare(`SELECT COUNT(*) AS cnt FROM jobs ${whereClause}`)
+      .get(...baseParams) as { cnt: number };
+    const totalCount = Number(totalRow.cnt);
+
+    const rows = conn
+      .prepare(
+        `SELECT job_id FROM jobs ${whereClause} ORDER BY created_at DESC, job_id DESC LIMIT ? OFFSET ?`,
+      )
+      .all(...baseParams, limit, offset) as Array<{ job_id: string }>;
+
+    const jobs: JobDetailView[] = [];
+    for (const row of rows) {
+      const detail = this.loadJobDetail(projectId, row.job_id);
+      if (detail) {
+        jobs.push(detail);
+      }
+    }
+
+    const nextCursor = offset + jobs.length < totalCount ? encodeOffsetCursor(offset + jobs.length) : null;
+
+    return {
+      projectId,
+      projectAlias: project.alias,
+      jobs,
+      nextCursor,
+      totalCount,
+      budgetSummary,
+    };
+  }
+
+  queryArtifacts(input: HubArtifactsQueryInput): HubArtifactsQueryResult {
+    const projectId = validateProjectId(input.projectId);
+    const project = this.db.getProjectById(projectId);
+    if (!project) {
+      throw new HubError({
+        code: HUB_ERROR_CODES.PROJECT_NOT_FOUND,
+        message: "指定的项目不存在或尚未登记。",
+        retryable: false,
+        possibleCharge: false,
+        nextAction: "请先选择有效项目后再查询产物清单。",
+      });
+    }
+
+    const conn = this.db.getConnection();
+    const jobId = input.jobId?.trim();
+    if (jobId) {
+      const owned = conn
+        .prepare("SELECT 1 AS ok FROM jobs WHERE job_id = ? AND project_id = ?")
+        .get(jobId, projectId) as { ok: number } | undefined;
+      if (!owned) {
+        throw new HubError({
+          code: HUB_ERROR_CODES.JOB_NOT_FOUND,
+          message: `未在当前项目中找到任务 ${sanitizeDisplayText(jobId, 48)}（严格项目隔离）。`,
+          retryable: false,
+          possibleCharge: false,
+          nextAction: "请核对 jobId 是否属于当前项目。",
+        });
+      }
+    }
+
+    const offset = parseOffsetCursor(input.cursor);
+    const limit = Math.max(1, Math.min(50, Math.floor(input.limit ?? 20)));
+
+    const whereClause = jobId
+      ? "WHERE project_id = ? AND job_id = ?"
+      : "WHERE project_id = ?";
+    const baseParams = jobId ? [projectId, jobId] : [projectId];
+
+    const totalRow = conn
+      .prepare(`SELECT COUNT(*) AS cnt FROM job_artifacts ${whereClause}`)
+      .get(...baseParams) as { cnt: number };
+    const totalCount = Number(totalRow.cnt);
+
+    const rows = conn
+      .prepare(
+        `SELECT * FROM job_artifacts ${whereClause}
+         ORDER BY created_at ASC, artifact_id ASC
+         LIMIT ? OFFSET ?`,
+      )
+      .all(...baseParams, limit, offset) as unknown as StoredArtifactRow[];
+
+    const artifacts = rows.map(mapArtifactRow);
+    const nextCursor =
+      offset + artifacts.length < totalCount ? encodeOffsetCursor(offset + artifacts.length) : null;
+
+    return {
+      projectId,
+      projectAlias: project.alias,
+      ...(jobId ? { jobId } : {}),
+      artifacts,
+      nextCursor,
+      totalCount,
+    };
+  }
+
+  getOverview(projectId: string | null, recentEvents: ProjectAuditEvent[]): TaskOverviewSummary {
+    if (!projectId) {
+      return {
+        activeCount: 0,
+        completedCount: 0,
+        blockedCount: 0,
+        waitingHandoffCount: 0,
+        reconcilingCount: 0,
+        externalSubmissionCount: 0,
+        simulatedStepExecutionCount: 0,
+        notice:
+          "尚未确认当前项目。为防止跨项目数据泄露，选择具体项目前不会加载或展示任何项目的任务、账本流水或产物。",
+        recentJobs: [],
+        recentEvents: [],
+      };
+    }
+
+    const validProjectId = validateProjectId(projectId);
+    const conn = this.db.getConnection();
+
+    const statusRows = conn
+      .prepare(
+        `SELECT status, COUNT(*) AS cnt, COALESCE(SUM(external_real_calls), 0) AS real_calls
+         FROM jobs
+         WHERE project_id = ?
+         GROUP BY status`,
+      )
+      .all(validProjectId) as Array<{ status: JobStatus; cnt: number; real_calls: number }>;
+
+    let activeCount = 0;
+    let completedCount = 0;
+    let blockedCount = 0;
+    let reconcilingCount = 0;
+    let externalSubmissionCount = 0;
+
+    for (const r of statusRows) {
+      const cnt = Number(r.cnt);
+      externalSubmissionCount += Number(r.real_calls);
+      if (r.status === "running" || r.status === "queued") {
+        activeCount += cnt;
+      } else if (r.status === "completed") {
+        completedCount += cnt;
+      } else if (r.status === "blocked") {
+        blockedCount += cnt;
+      } else if (r.status === "reconciling") {
+        reconcilingCount += cnt;
+      }
+    }
+
+    const simStepRow = conn
+      .prepare(
+        `SELECT COUNT(*) AS cnt
+         FROM step_attempts sa
+         JOIN jobs j ON j.job_id = sa.job_id
+         WHERE j.project_id = ? AND j.execution_mode = 'simulated'
+           AND sa.status IN ('succeeded', 'failed_after_submit', 'unknown_submission')`,
+      )
+      .get(validProjectId) as { cnt: number };
+
+    const recentJobIds = conn
+      .prepare(
+        `SELECT job_id FROM jobs WHERE project_id = ? ORDER BY created_at DESC, job_id DESC LIMIT 8`,
+      )
+      .all(validProjectId) as Array<{ job_id: string }>;
+
+    const recentJobs: JobDetailView[] = [];
+    for (const row of recentJobIds) {
+      const detail = this.loadJobDetail(validProjectId, row.job_id);
+      if (detail) {
+        recentJobs.push(detail);
+      }
+    }
+
+    const notice =
+      recentJobs.length === 0
+        ? "已就绪（受控模拟执行模式）：可通过 hub_plan 零消费预检后调用 hub_submit 在预算内自主执行模拟任务；真实外部提交次数为 0。"
+        : blockedCount > 0
+          ? `当前项目有 ${blockedCount} 项任务被预算/报价/撤权拦截，${completedCount} 项模拟任务已完成（真实外部提交次数：${externalSubmissionCount}）。`
+          : `当前项目已完成 ${completedCount} 项模拟任务、执行中 ${activeCount} 项、待对账 ${reconcilingCount} 项（真实外部提交次数：${externalSubmissionCount}）。`;
+
+    return {
+      activeCount,
+      completedCount,
+      blockedCount,
+      waitingHandoffCount: 0,
+      reconcilingCount,
+      externalSubmissionCount,
+      simulatedStepExecutionCount: Number(simStepRow.cnt),
+      notice,
+      recentJobs,
+      recentEvents,
+    };
+  }
+
+  private evaluateStepNeeds(
+    step: PlanStepInput,
+    liveQuote: StepLiveQuote,
+    policy: StoredProjectPolicyState,
+  ): QuotedStepEvaluation {
+    const needs: UnitNeed[] = [];
+
+    if (step.platform === "colab") {
+      if (step.action === "colab:inspect") {
+        return { needs: [], quoteNote: liveQuote.note };
+      }
+
+      if (step.maxDurationMinutes === undefined || step.maxDurationMinutes <= 0) {
+        return {
+          needs: [
+            {
+              platform: "colab",
+              unitKey: "duration_minutes",
+              unitLabel: "分钟",
+              scale: UNIT_SCALES.colabDurationMinutes,
+              minorUnits: null,
+              displayValue: "未知（COST_UNKNOWN）",
+              basis: "缺少 maxDurationMinutes",
+              platformVerifiedAvailableMinor: null,
+            },
+          ],
+          quoteFailure: {
+            code: HUB_ERROR_CODES.COST_UNKNOWN,
+            reason: `步骤「${step.title}」缺少最长运行分钟数，无法核实 Colab 时长与 CU 上界。`,
+            nextAction: "请补充包含回收余量的最长运行分钟数后重新预检。",
+          },
+          quoteNote: liveQuote.note,
+        };
+      }
+
+      const durationMinor = toEstimateMinorCeil(
+        step.maxDurationMinutes,
+        UNIT_SCALES.colabDurationMinutes,
+      );
+      needs.push({
+        platform: "colab",
+        unitKey: "duration_minutes",
+        unitLabel: "分钟",
+        scale: UNIT_SCALES.colabDurationMinutes,
+        minorUnits: durationMinor,
+        displayValue: formatMinorUnits(durationMinor, UNIT_SCALES.colabDurationMinutes, "分钟"),
+        basis: `ceil(${step.maxDurationMinutes} 分钟)`,
+        platformVerifiedAvailableMinor: null,
+      });
+
+      const liveRateMinor =
+        liveQuote.known &&
+        liveQuote.colabCuPerHourMinor !== undefined &&
+        liveQuote.colabCuPerHourMinor !== null &&
+        liveQuote.colabCuPerHourMinor > 0
+          ? Math.ceil(liveQuote.colabCuPerHourMinor)
+          : null;
+      const callerRateMinor =
+        step.cuRateUpperBound !== undefined && step.cuRateUpperBound > 0
+          ? toEstimateMinorCeil(step.cuRateUpperBound, UNIT_SCALES.colabCu)
+          : null;
+      const effectiveRateMinor = liveRateMinor ?? callerRateMinor;
+
+      if (!liveQuote.known && liveRateMinor === null && callerRateMinor === null) {
+        needs.push({
+          platform: "colab",
+          unitKey: "cu",
+          unitLabel: "CU",
+          scale: UNIT_SCALES.colabCu,
+          minorUnits: null,
+          displayValue: "未知（COST_UNKNOWN）",
+          basis: "费率上界未知",
+          platformVerifiedAvailableMinor: liveQuote.platformVerifiedAvailableMinor ?? null,
+        });
+        return {
+          needs,
+          quoteFailure: {
+            code: HUB_ERROR_CODES.COST_UNKNOWN,
+            reason: `步骤「${step.title}」派发前核价返回 Colab 费率未知（COST_UNKNOWN），已拦截。`,
+            nextAction: "请先核实目标硬件的保守费率上界再提交。",
+          },
+          quoteNote: liveQuote.note,
+        };
+      }
+
+      if (effectiveRateMinor === null) {
+        needs.push({
+          platform: "colab",
+          unitKey: "cu",
+          unitLabel: "CU",
+          scale: UNIT_SCALES.colabCu,
+          minorUnits: null,
+          displayValue: "未知（COST_UNKNOWN）",
+          basis: "费率上界未知",
+          platformVerifiedAvailableMinor: liveQuote.platformVerifiedAvailableMinor ?? null,
+        });
+        return {
+          needs,
+          quoteFailure: {
+            code: HUB_ERROR_CODES.COST_UNKNOWN,
+            reason: `步骤「${step.title}」Colab 算力费率未知（COST_UNKNOWN），禁止派发。`,
+            nextAction: "请核实硬件费率上界后重新预检。",
+          },
+          quoteNote: liveQuote.note,
+        };
+      }
+
+      const cuMinor = Math.ceil((effectiveRateMinor * durationMinor) / 60);
+      needs.push({
+        platform: "colab",
+        unitKey: "cu",
+        unitLabel: "CU",
+        scale: UNIT_SCALES.colabCu,
+        minorUnits: cuMinor,
+        displayValue: formatMinorUnits(cuMinor, UNIT_SCALES.colabCu, "CU"),
+        basis: `ceil(${formatMinorUnits(effectiveRateMinor, UNIT_SCALES.colabCu, "CU/h")} × ${durationMinor}/60 h)`,
+        platformVerifiedAvailableMinor: liveQuote.platformVerifiedAvailableMinor ?? null,
+      });
+
+      return { needs, quoteNote: liveQuote.note };
+    }
+
+    if (step.platform === "flow") {
+      const count = step.count ?? 1;
+      const isVideo = step.action === "flow:generate_video";
+      const countUnitKey = isVideo ? "video_count" : "image_count";
+      const countUnitLabel = isVideo ? "条" : "张";
+
+      needs.push({
+        platform: "flow",
+        unitKey: countUnitKey,
+        unitLabel: countUnitLabel,
+        scale: 1,
+        minorUnits: count,
+        displayValue: `${count} ${countUnitLabel}`,
+        basis: `${count} ${countUnitLabel}`,
+        platformVerifiedAvailableMinor: null,
+      });
+
+      const effectivePool = liveQuote.creditPool ?? step.creditPool ?? policy.flow.allowedCreditPools[0];
+      if (effectivePool === "ai_credits") {
+        return {
+          needs,
+          quoteFailure: {
+            code: HUB_ERROR_CODES.BUDGET_BLOCKED,
+            reason: `步骤「${step.title}」派发前核查发现拟使用未授权的 AI credits 积分池，已严词拦截（禁止跨池补扣）。`,
+            nextAction: "仅允许使用已授权的每日或月度 Flow 积分池。",
+          },
+          quoteNote: liveQuote.note,
+        };
+      }
+
+      const liveCreditsPerItem =
+        liveQuote.known &&
+        liveQuote.flowCreditsPerItem !== undefined &&
+        liveQuote.flowCreditsPerItem !== null &&
+        liveQuote.flowCreditsPerItem >= 0
+          ? liveQuote.flowCreditsPerItem
+          : null;
+      const callerCreditsPerItem =
+        step.creditsPerItemUpperBound !== undefined && step.creditsPerItemUpperBound >= 0
+          ? step.creditsPerItemUpperBound
+          : null;
+
+      // Always prefer liveQuote when known so price spikes (e.g. 2 -> 5) are captured immediately!
+      const effectiveCreditsPerItem =
+        liveCreditsPerItem !== null ? liveCreditsPerItem : liveQuote.known ? callerCreditsPerItem : null;
+
+      if (effectiveCreditsPerItem === null) {
+        needs.push({
+          platform: "flow",
+          unitKey: "flow_credits",
+          unitLabel: "积分",
+          scale: UNIT_SCALES.flowCredits,
+          minorUnits: null,
+          displayValue: "未知（COST_UNKNOWN）",
+          basis: "派发前核价未知",
+          platformVerifiedAvailableMinor: liveQuote.platformVerifiedAvailableMinor ?? null,
+        });
+        return {
+          needs,
+          quoteFailure: {
+            code: HUB_ERROR_CODES.COST_UNKNOWN,
+            reason: `步骤「${step.title}」派发前实时报价未知（COST_UNKNOWN），禁止派发。`,
+            nextAction: "请核实最新单次积分报价后重试。",
+          },
+          quoteNote: liveQuote.note,
+        };
+      }
+
+      const totalCreditsMinor = toEstimateMinorCeil(
+        effectiveCreditsPerItem * count,
+        UNIT_SCALES.flowCredits,
+      );
+      needs.push({
+        platform: "flow",
+        unitKey: "flow_credits",
+        unitLabel: "积分",
+        scale: UNIT_SCALES.flowCredits,
+        minorUnits: totalCreditsMinor,
+        displayValue: formatMinorUnits(totalCreditsMinor, UNIT_SCALES.flowCredits, "积分"),
+        basis: `ceil(${effectiveCreditsPerItem} 积分/项 × ${count} ${countUnitLabel})`,
+        platformVerifiedAvailableMinor: liveQuote.platformVerifiedAvailableMinor ?? null,
+      });
+
+      return { needs, quoteNote: liveQuote.note };
+    }
+
+    // AI Studio
+    const modelId = step.modelId ?? "default";
+    const submissions = step.submissionCount ?? 1;
+    needs.push({
+      platform: "aistudio",
+      unitKey: `model:${modelId}`,
+      unitLabel: `次（${modelId}）`,
+      scale: UNIT_SCALES.aistudioSubmissions,
+      minorUnits: submissions,
+      displayValue: `${submissions} 次（${modelId}）`,
+      basis: `模型 ${modelId} 提交 ${submissions} 次`,
+      platformVerifiedAvailableMinor: liveQuote.platformVerifiedAvailableMinor ?? null,
+    });
+
+    const billingStatus = liveQuote.billingStatus ?? step.billingStatus ?? "unknown";
+    if (billingStatus === "paid_key") {
+      return {
+        needs,
+        quoteFailure: {
+          code: HUB_ERROR_CODES.BUDGET_BLOCKED,
+          reason: `步骤「${step.title}」派发前检测到付费 API Key 计费风险，已就地拦截（付费 API 回退次数 = 0）。`,
+          nextAction: "请切回普通 Playground 非付费会话或改为人工网页接手。",
+        },
+        quoteNote: liveQuote.note,
+      };
+    }
+    if (billingStatus === "unknown") {
+      return {
+        needs,
+        quoteFailure: {
+          code: HUB_ERROR_CODES.COST_UNKNOWN,
+          reason: `步骤「${step.title}」派发前无法确认普通 Playground 非付费状态（COST_UNKNOWN），已拦截。`,
+          nextAction: "请核实网页账号与非付费状态后重试。",
+        },
+        quoteNote: liveQuote.note,
+      };
+    }
+
+    return { needs, quoteNote: liveQuote.note };
+  }
+
+  private recheckAndReserveStepAtomic(params: {
+    jobId: string;
+    projectId: string;
+    expectedAccountAlias: string;
+    outputDir: string;
+    step: PlanStepInput;
+    plannedCosts: StepUnitCostView[];
+    quoteEval: QuotedStepEvaluation;
+  }):
+    | {
+        allowed: true;
+        attemptId: string;
+        attemptNo: number;
+        idempotencyToken: string;
+        reservedCosts: StepUnitCostView[];
+      }
+    | {
+        allowed: false;
+        code: HubErrorCode;
+        reason: string;
+        nextAction: string;
+      } {
+    const now = this.clock();
+    const nowIso = now.toISOString();
+
+    const latestQuotedViews: StepUnitCostView[] = params.quoteEval.needs.map((n) => ({
+      platform: n.platform,
+      unitKey: n.unitKey,
+      unitLabel: n.unitLabel,
+      scale: n.scale,
+      minorUnits: n.minorUnits,
+      displayValue: n.displayValue,
+      basis: n.basis,
+    }));
+
+    return this.db.runInTransaction((conn) => {
+      const latestPolicy = this.policyEngine.getStoredPolicyState(params.projectId, now);
+      const workspaceRealPath = this.db.getProjectWorkspaceRealPath(params.projectId);
+
+      const recordBlockAndReturn = (
+        code: HubErrorCode,
+        reason: string,
+        nextAction: string,
+      ): { allowed: false; code: HubErrorCode; reason: string; nextAction: string } => {
+        const safeReason = sanitizeDisplayText(reason, 260);
+        const safeNext = sanitizeDisplayText(nextAction, 200);
+        conn
+          .prepare(
+            `UPDATE job_steps
+             SET status = 'blocked',
+                 latest_quoted_costs_json = ?,
+                 blocked_code = ?,
+                 blocked_reason = ?,
+                 next_action = ?,
+                 finished_at = ?,
+                 updated_at = ?
+             WHERE job_id = ? AND step_id = ?`,
+          )
+          .run(
+            JSON.stringify(latestQuotedViews),
+            code,
+            safeReason,
+            safeNext,
+            nowIso,
+            nowIso,
+            params.jobId,
+            params.step.stepId,
+          );
+
+        conn
+          .prepare(
+            `UPDATE jobs SET effective_policy_version = ?, updated_at = ? WHERE job_id = ?`,
+          )
+          .run(latestPolicy.policyVersion, nowIso, params.jobId);
+
+        this.db.appendProjectEventInTx(
+          params.projectId,
+          "step_blocked",
+          `任务 ${params.jobId} 步骤「${params.step.title}」派发前复核拦截 [${code}]：${safeReason}`,
+          nowIso,
+        );
+        this.db.bumpStateVersionInTx();
+
+        return { allowed: false, code, reason: safeReason, nextAction: safeNext };
+      };
+
+      // 1. Policy revocation & account change checks
+      if (latestPolicy.revokedAt !== null) {
+        return recordBlockAndReturn(
+          HUB_ERROR_CODES.AUTH_REQUIRED,
+          `步骤「${params.step.title}」派发前复核发现当前项目授权已被撤销（策略 v${latestPolicy.policyVersion}），已就地拦截。`,
+          "已保留已完成的前序步骤成果；如需恢复执行，请重新发起提案并由本人确认。",
+        );
+      }
+
+      if (!latestPolicy.accountAlias || latestPolicy.accountAlias !== params.expectedAccountAlias) {
+        return recordBlockAndReturn(
+          HUB_ERROR_CODES.AUTH_REQUIRED,
+          `步骤「${params.step.title}」派发前复核发现绑定账号已变化（原账号「${params.expectedAccountAlias}」，当前「${latestPolicy.accountAlias ?? "未绑定"}」），已拦截。`,
+          "请核对项目绑定账号并重新预检后再提交。",
+        );
+      }
+
+      if (!latestPolicy.allowedPlatforms.includes(params.step.platform)) {
+        return recordBlockAndReturn(
+          HUB_ERROR_CODES.AUTH_REQUIRED,
+          `步骤「${params.step.title}」所需平台 ${PLATFORM_LABELS[params.step.platform]} 已被撤销授权（策略 v${latestPolicy.policyVersion}），已拦截。`,
+          "请由本人在右侧栏「预算」页确认重新启用该平台。",
+        );
+      }
+
+      if (!latestPolicy.allowedActions.includes(params.step.action)) {
+        return recordBlockAndReturn(
+          HUB_ERROR_CODES.AUTH_REQUIRED,
+          `步骤「${params.step.title}」动作「${PLAN_ACTION_LABELS[params.step.action]}」已被撤销授权（策略 v${latestPolicy.policyVersion}），已拦截。`,
+          "请由本人在右侧栏「预算」页确认恢复该动作授权。",
+        );
+      }
+
+      // 2. Output scope & attachment whitelist & script SHA-256 recheck
+      const outputCheck = validatePlanOutputDir(
+        params.outputDir,
+        latestPolicy.outputDirScope,
+        workspaceRealPath,
+      );
+      if (!outputCheck.valid) {
+        return recordBlockAndReturn(
+          HUB_ERROR_CODES.PATH_FORBIDDEN,
+          `步骤「${params.step.title}」派发前复核发现输出目录越界：${outputCheck.reason ?? "超出允许范围"}`,
+          `请将输出目录保持在「${latestPolicy.outputDirScope}」范围内。`,
+        );
+      }
+
+      for (const rawInputPath of params.step.inputs ?? []) {
+        const attCheck = resolveAndValidateAttachmentFile(rawInputPath, latestPolicy.allowedInputDirs);
+        if (!attCheck.allowed) {
+          return recordBlockAndReturn(
+            HUB_ERROR_CODES.PATH_FORBIDDEN,
+            `步骤「${params.step.title}」派发前附件复核未通过（${attCheck.label}）：${attCheck.reason}`,
+            "请确认允许外发目录未被撤销，且素材为非敏感真实文件。",
+          );
+        }
+      }
+
+      if (params.step.platform === "colab" && params.step.action === "colab:run_script") {
+        const scriptId = params.step.scriptId?.trim() ?? "";
+        const approved = latestPolicy.approvedScripts.find((s) => s.scriptId === scriptId);
+        if (!approved) {
+          return recordBlockAndReturn(
+            HUB_ERROR_CODES.AUTH_REQUIRED,
+            `步骤「${params.step.title}」绑定的脚本模板已被撤销授权，派发前已拦截。`,
+            "请由本人在右侧栏重新核准脚本模板。",
+          );
+        }
+        const integrity = verifyApprovedScriptIntegrity(approved);
+        if (integrity.status !== "verified") {
+          return recordBlockAndReturn(
+            HUB_ERROR_CODES.SCRIPT_CHANGED,
+            `步骤「${params.step.title}」脚本「${approved.label}」派发前完整性校验失败：${integrity.statusNote}`,
+            "请本人复查脚本并重新核准后再执行。",
+          );
+        }
+
+        const requestedConcurrency = params.step.concurrency ?? 1;
+        const activeColabRows = conn
+          .prepare(
+            `SELECT js.step_spec_json
+             FROM job_steps js
+             JOIN jobs j ON j.job_id = js.job_id
+             WHERE j.account_alias = ?
+               AND js.platform = 'colab'
+               AND js.action = 'colab:run_script'
+               AND js.status IN ('reserved', 'submitting', 'running')`,
+          )
+          .all(latestPolicy.accountAlias) as Array<{ step_spec_json: string }>;
+
+        const activeRuntimes = activeColabRows.reduce((sum, r) => {
+          const parsed = safeJsonParse<Partial<PlanStepInput>>(r.step_spec_json, {});
+          return sum + Math.max(1, parsed.concurrency ?? 1);
+        }, 0);
+
+        if (
+          latestPolicy.colab.maxConcurrentRuntimes === null ||
+          activeRuntimes + requestedConcurrency > latestPolicy.colab.maxConcurrentRuntimes
+        ) {
+          return recordBlockAndReturn(
+            HUB_ERROR_CODES.BUDGET_BLOCKED,
+            `步骤「${params.step.title}」需要 ${requestedConcurrency} 个 Colab 并发实例，当前同账号活动占用 ${activeRuntimes} 个，超出并发上限（${
+              latestPolicy.colab.maxConcurrentRuntimes ?? "未设定"
+            }）。`,
+            "请等待在途 Colab 实例释放，或由本人在右侧栏核准并发上限。",
+          );
+        }
+      }
+
+      if (params.step.platform === "flow") {
+        const reqPool = params.step.creditPool ?? latestPolicy.flow.allowedCreditPools[0];
+        if (!reqPool || reqPool === "ai_credits" || !latestPolicy.flow.allowedCreditPools.includes(reqPool)) {
+          return recordBlockAndReturn(
+            HUB_ERROR_CODES.BUDGET_BLOCKED,
+            `步骤「${params.step.title}」所选 Flow 积分池（${
+              reqPool ? FLOW_CREDIT_POOL_LABELS[reqPool] : "未授权"
+            }）未在当前项目授权范围内，严禁跨未授权 AI credits 池补扣。`,
+            "请在右侧栏「预算」页确认允许支用的 Flow 积分池。",
+          );
+        }
+      }
+
+      // 3. Check quote-level blockers (COST_UNKNOWN, paid_key, unauthorized ai_credits)
+      if (params.quoteEval.quoteFailure) {
+        return recordBlockAndReturn(
+          params.quoteEval.quoteFailure.code,
+          params.quoteEval.quoteFailure.reason,
+          params.quoteEval.quoteFailure.nextAction,
+        );
+      }
+
+      // 4. Atomic per-unit budget availability + price spike check (all-or-nothing across all units!)
+      const currentCycleKey = computeBudgetCycleKey(
+        latestPolicy.timeZone,
+        latestPolicy.cycleType,
+        now,
+      );
+      const plannedByUnit = new Map<string, number | null>(
+        params.plannedCosts.map((c) => [`${c.platform}:${c.unitKey}`, c.minorUnits]),
+      );
+
+      for (const need of params.quoteEval.needs) {
+        if (need.minorUnits === null) {
+          return recordBlockAndReturn(
+            HUB_ERROR_CODES.COST_UNKNOWN,
+            `步骤「${params.step.title}」在单位 ${PLATFORM_LABELS[need.platform]} · ${need.unitLabel} 上的实时报价未知（COST_UNKNOWN），已拦截。`,
+            "请核实价格上界后再重新提交。",
+          );
+        }
+
+        const requiredMinor = need.minorUnits;
+        const tier = this.policyEngine.resolveUnitTier(latestPolicy, need.platform, need.unitKey);
+        const counters = this.readCountersInTx(conn, {
+          accountAlias: latestPolicy.accountAlias,
+          projectId: params.projectId,
+          jobId: params.jobId,
+          platform: need.platform,
+          unitKey: need.unitKey,
+          currentCycleKey,
+        });
+
+        const adjustedTier = {
+          ...tier,
+          taskLimitMinor:
+            tier.taskLimitMinor !== null
+              ? Math.max(0, tier.taskLimitMinor - counters.jobUsedMinor - counters.jobReservedMinor)
+              : null,
+        };
+
+        const avail = computeUnitBudgetAvailability({
+          tier: adjustedTier,
+          accountUsedMinor: counters.accountUsedMinor,
+          accountReservedMinor: counters.accountReservedMinor,
+          projectUsedMinor: counters.projectUsedMinor,
+          projectReservedMinor: counters.projectReservedMinor,
+          platformVerifiedAvailableMinor: need.platformVerifiedAvailableMinor,
+        });
+
+        const plannedMinor = plannedByUnit.get(`${need.platform}:${need.unitKey}`) ?? null;
+        const priceSpiked = plannedMinor !== null && requiredMinor > plannedMinor;
+
+        if (!avail.configured) {
+          return recordBlockAndReturn(
+            HUB_ERROR_CODES.BUDGET_BLOCKED,
+            `步骤「${params.step.title}」所需单位 ${PLATFORM_LABELS[need.platform]} · ${need.unitLabel} 尚未设定有效上限，已阻止派发。`,
+            "请由本人在右侧栏「预算」页确认设定该单位预算上限。",
+          );
+        }
+
+        if (priceSpiked && requiredMinor > avail.effectiveAllocatableMinor) {
+          const shortfall = requiredMinor - avail.effectiveAllocatableMinor;
+          return recordBlockAndReturn(
+            HUB_ERROR_CODES.BUDGET_BLOCKED,
+            `步骤「${params.step.title}」最新实时报价从 ${formatMinorUnits(
+              plannedMinor,
+              need.scale,
+              need.unitLabel,
+            )} 上涨至 ${formatMinorUnits(
+              requiredMinor,
+              need.scale,
+              need.unitLabel,
+            )}，超出原授权上界及当前可再分配余额 ${formatMinorUnits(
+              avail.effectiveAllocatableMinor,
+              need.scale,
+              need.unitLabel,
+            )}（账号已用 ${formatMinorUnits(
+              counters.accountUsedMinor,
+              need.scale,
+              need.unitLabel,
+            )}、在途预留 ${formatMinorUnits(
+              counters.accountReservedMinor,
+              need.scale,
+              need.unitLabel,
+            )}，缺口 ${formatMinorUnits(shortfall, need.scale, need.unitLabel)}），已就地拦截。`,
+            "请缩小任务规模，或由本人在右侧栏「预算」页核对新报价并确认调整上限后重新预检。",
+          );
+        }
+
+        if (priceSpiked) {
+          return recordBlockAndReturn(
+            HUB_ERROR_CODES.BUDGET_BLOCKED,
+            `步骤「${params.step.title}」最新实时报价从 ${formatMinorUnits(
+              plannedMinor,
+              need.scale,
+              need.unitLabel,
+            )} 上涨至 ${formatMinorUnits(
+              requiredMinor,
+              need.scale,
+              need.unitLabel,
+            )}，超出原预检授权估算上界，派发前已就地拦截。`,
+            "请确认最新报价后重新执行 hub_plan 预检，绝不按未核准的高价自动扣用。",
+          );
+        }
+
+        if (requiredMinor > avail.effectiveAllocatableMinor) {
+          const shortfall = requiredMinor - avail.effectiveAllocatableMinor;
+          return recordBlockAndReturn(
+            HUB_ERROR_CODES.BUDGET_BLOCKED,
+            `步骤「${params.step.title}」申请 ${PLATFORM_LABELS[need.platform]} · ${formatMinorUnits(
+              requiredMinor,
+              need.scale,
+              need.unitLabel,
+            )}，但当前可再分配余额仅为 ${formatMinorUnits(
+              avail.effectiveAllocatableMinor,
+              need.scale,
+              need.unitLabel,
+            )}（账号周期上限 ${formatMinorUnits(
+              tier.accountCycleLimitMinor,
+              need.scale,
+              need.unitLabel,
+            )}、已用 ${formatMinorUnits(
+              counters.accountUsedMinor,
+              need.scale,
+              need.unitLabel,
+            )}、在途预留 ${formatMinorUnits(
+              counters.accountReservedMinor,
+              need.scale,
+              need.unitLabel,
+            )}、缺口 ${formatMinorUnits(shortfall, need.scale, need.unitLabel)}），已阻止派发（严禁自动充值或回退付费 API）。`,
+            "请等待在途预留核清/周期重置、缩小任务规模，或由本人在右侧栏「预算」页核准提额。",
+          );
+        }
+      }
+
+      // 5. All checks passed -> Atomically create attempt & reserve ALL units in the SAME transaction!
+      const stepRow = conn
+        .prepare("SELECT attempt_count FROM job_steps WHERE job_id = ? AND step_id = ?")
+        .get(params.jobId, params.step.stepId) as { attempt_count: number };
+      const attemptNo = Number(stepRow.attempt_count) + 1;
+      const attemptId = `att_${crypto.randomBytes(6).toString("hex")}`;
+      const idempotencyToken = `idem_${params.jobId}_${params.step.stepId}_${attemptNo}_${crypto
+        .randomBytes(4)
+        .toString("hex")}`;
+
+      conn
+        .prepare(
+          `INSERT INTO step_attempts (
+            attempt_id, job_id, step_id, attempt_no, idempotency_token, status,
+            submission_state, remote_ref, quoted_costs_json, actual_costs_json,
+            error_code, error_message, started_at, finished_at
+          ) VALUES (?, ?, ?, ?, ?, 'reserved', 'not_submitted', NULL, ?, '[]', NULL, NULL, ?, NULL)`,
+        )
+        .run(
+          attemptId,
+          params.jobId,
+          params.step.stepId,
+          attemptNo,
+          idempotencyToken,
+          JSON.stringify(latestQuotedViews),
+          nowIso,
+        );
+
+      for (const need of params.quoteEval.needs) {
+        const requiredMinor = need.minorUnits!;
+        const entryId = `led_${crypto.randomBytes(6).toString("hex")}`;
+        const reserveIdemKey = `reserve:${attemptId}:${need.platform}:${need.unitKey}`;
+        const note = `派发前原子预留 ${formatMinorUnits(
+          requiredMinor,
+          need.scale,
+          need.unitLabel,
+        )}（${need.basis}）。`;
+
+        conn
+          .prepare(
+            `INSERT INTO budget_ledger_entries (
+              entry_id, idempotency_key, job_id, step_id, attempt_id, project_id, account_alias,
+              platform, unit_key, unit_label, scale, cycle_key, entry_type, amount_minor,
+              reserved_delta_minor, used_delta_minor, basis, note, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'reserve', ?, ?, 0, 'upper_bound_reserve', ?, ?)`,
+          )
+          .run(
+            entryId,
+            reserveIdemKey,
+            params.jobId,
+            params.step.stepId,
+            attemptId,
+            params.projectId,
+            latestPolicy.accountAlias,
+            need.platform,
+            need.unitKey,
+            need.unitLabel,
+            need.scale,
+            currentCycleKey,
+            requiredMinor,
+            requiredMinor,
+            note,
+            nowIso,
+          );
+
+        this.applyBudgetCounterDeltasInTx(conn, {
+          accountAlias: latestPolicy.accountAlias,
+          projectId: params.projectId,
+          platform: need.platform,
+          unitKey: need.unitKey,
+          scale: need.scale,
+          cycleType: latestPolicy.cycleType,
+          currentCycleKey,
+          reservedDeltaMinor: requiredMinor,
+          usedDeltaMinor: 0,
+          nowIso,
+        });
+      }
+
+      conn
+        .prepare(
+          `UPDATE job_steps
+           SET status = 'reserved',
+               attempt_count = ?,
+               latest_quoted_costs_json = ?,
+               started_at = COALESCE(started_at, ?),
+               updated_at = ?
+           WHERE job_id = ? AND step_id = ?`,
+        )
+        .run(
+          attemptNo,
+          JSON.stringify(latestQuotedViews),
+          nowIso,
+          nowIso,
+          params.jobId,
+          params.step.stepId,
+        );
+
+      conn
+        .prepare(`UPDATE jobs SET effective_policy_version = ?, updated_at = ? WHERE job_id = ?`)
+        .run(latestPolicy.policyVersion, nowIso, params.jobId);
+
+      this.db.bumpStateVersionInTx();
+
+      return {
+        allowed: true,
+        attemptId,
+        attemptNo,
+        idempotencyToken,
+        reservedCosts: latestQuotedViews,
+      };
+    });
+  }
+
+  private readCountersInTx(
+    conn: ReturnType<HubDatabase["getConnection"]>,
+    params: {
+      accountAlias: string;
+      projectId: string;
+      jobId: string;
+      platform: PlatformId;
+      unitKey: string;
+      currentCycleKey: string;
+    },
+  ): {
+    accountUsedMinor: number;
+    accountReservedMinor: number;
+    projectUsedMinor: number;
+    projectReservedMinor: number;
+    jobUsedMinor: number;
+    jobReservedMinor: number;
+  } {
+    const acctRow = conn
+      .prepare(
+        `SELECT cycle_key, used_minor, reserved_minor
+         FROM account_cycle_budgets
+         WHERE account_alias = ? AND platform = ? AND unit_key = ?`,
+      )
+      .get(params.accountAlias, params.platform, params.unitKey) as
+      | { cycle_key: string; used_minor: number; reserved_minor: number }
+      | undefined;
+
+    const accountUsedMinor = acctRow
+      ? acctRow.cycle_key === params.currentCycleKey
+        ? Number(acctRow.used_minor)
+        : 0
+      : 0;
+    const accountReservedMinor = acctRow ? Number(acctRow.reserved_minor) : 0;
+
+    const projRow = conn
+      .prepare(
+        `SELECT used_minor, reserved_minor
+         FROM project_budget_usage
+         WHERE project_id = ? AND platform = ? AND unit_key = ?`,
+      )
+      .get(params.projectId, params.platform, params.unitKey) as
+      | { used_minor: number; reserved_minor: number }
+      | undefined;
+
+    const jobLedgerRow = conn
+      .prepare(
+        `SELECT COALESCE(SUM(used_delta_minor), 0) AS job_used,
+                COALESCE(SUM(reserved_delta_minor), 0) AS job_reserved
+         FROM budget_ledger_entries
+         WHERE job_id = ? AND platform = ? AND unit_key = ?`,
+      )
+      .get(params.jobId, params.platform, params.unitKey) as {
+      job_used: number;
+      job_reserved: number;
+    };
+
+    return {
+      accountUsedMinor,
+      accountReservedMinor,
+      projectUsedMinor: projRow ? Number(projRow.used_minor) : 0,
+      projectReservedMinor: projRow ? Number(projRow.reserved_minor) : 0,
+      jobUsedMinor: Math.max(0, Number(jobLedgerRow.job_used)),
+      jobReservedMinor: Math.max(0, Number(jobLedgerRow.job_reserved)),
+    };
+  }
+
+  private applyBudgetCounterDeltasInTx(
+    conn: ReturnType<HubDatabase["getConnection"]>,
+    params: {
+      accountAlias: string;
+      projectId: string;
+      platform: PlatformId;
+      unitKey: string;
+      scale: number;
+      cycleType: "daily" | "monthly";
+      currentCycleKey: string;
+      reservedDeltaMinor: number;
+      usedDeltaMinor: number;
+      nowIso: string;
+    },
+  ): void {
+    // 1. Account-level shared cycle ledger (NEVER overwrites limit_minor!)
+    const existingAcct = conn
+      .prepare(
+        `SELECT cycle_key, limit_minor, used_minor, reserved_minor
+         FROM account_cycle_budgets
+         WHERE account_alias = ? AND platform = ? AND unit_key = ?`,
+      )
+      .get(params.accountAlias, params.platform, params.unitKey) as
+      | {
+          cycle_key: string;
+          limit_minor: number | null;
+          used_minor: number;
+          reserved_minor: number;
+        }
+      | undefined;
+
+    const baseAcctUsed = existingAcct
+      ? existingAcct.cycle_key === params.currentCycleKey
+        ? Number(existingAcct.used_minor)
+        : 0
+      : 0;
+    const baseAcctReserved = existingAcct ? Number(existingAcct.reserved_minor) : 0;
+
+    const nextAcctUsed = Math.max(0, baseAcctUsed + params.usedDeltaMinor);
+    const nextAcctReserved = Math.max(0, baseAcctReserved + params.reservedDeltaMinor);
+
+    if (existingAcct) {
+      conn
+        .prepare(
+          `UPDATE account_cycle_budgets
+           SET cycle_key = ?, used_minor = ?, reserved_minor = ?, updated_at = ?
+           WHERE account_alias = ? AND platform = ? AND unit_key = ?`,
+        )
+        .run(
+          params.currentCycleKey,
+          nextAcctUsed,
+          nextAcctReserved,
+          params.nowIso,
+          params.accountAlias,
+          params.platform,
+          params.unitKey,
+        );
+    } else {
+      conn
+        .prepare(
+          `INSERT INTO account_cycle_budgets (
+            account_alias, platform, unit_key, scale, cycle_type, cycle_key, limit_minor,
+            used_minor, reserved_minor, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)`,
+        )
+        .run(
+          params.accountAlias,
+          params.platform,
+          params.unitKey,
+          params.scale,
+          params.cycleType,
+          params.currentCycleKey,
+          nextAcctUsed,
+          nextAcctReserved,
+          params.nowIso,
+        );
+    }
+
+    // 2. Project-level usage ledger
+    const existingProj = conn
+      .prepare(
+        `SELECT used_minor, reserved_minor
+         FROM project_budget_usage
+         WHERE project_id = ? AND platform = ? AND unit_key = ?`,
+      )
+      .get(params.projectId, params.platform, params.unitKey) as
+      | { used_minor: number; reserved_minor: number }
+      | undefined;
+
+    const nextProjUsed = Math.max(
+      0,
+      (existingProj ? Number(existingProj.used_minor) : 0) + params.usedDeltaMinor,
+    );
+    const nextProjReserved = Math.max(
+      0,
+      (existingProj ? Number(existingProj.reserved_minor) : 0) + params.reservedDeltaMinor,
+    );
+
+    if (existingProj) {
+      conn
+        .prepare(
+          `UPDATE project_budget_usage
+           SET cycle_key = ?, used_minor = ?, reserved_minor = ?, updated_at = ?
+           WHERE project_id = ? AND platform = ? AND unit_key = ?`,
+        )
+        .run(
+          params.currentCycleKey,
+          nextProjUsed,
+          nextProjReserved,
+          params.nowIso,
+          params.projectId,
+          params.platform,
+          params.unitKey,
+        );
+    } else {
+      conn
+        .prepare(
+          `INSERT INTO project_budget_usage (
+            project_id, platform, unit_key, scale, cycle_key, used_minor, reserved_minor, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          params.projectId,
+          params.platform,
+          params.unitKey,
+          params.scale,
+          params.currentCycleKey,
+          nextProjUsed,
+          nextProjReserved,
+          params.nowIso,
+        );
+    }
+  }
+
+  private loadJobDetail(projectId: string, jobId: string): JobDetailView | null {
+    const conn = this.db.getConnection();
+    const jobRow = conn
+      .prepare("SELECT * FROM jobs WHERE job_id = ? AND project_id = ?")
+      .get(jobId, projectId) as StoredJobRow | undefined;
+
+    if (!jobRow) {
+      return null;
+    }
+
+    const project = this.db.getProjectById(projectId);
+    const stepRows = conn
+      .prepare("SELECT * FROM job_steps WHERE job_id = ? ORDER BY step_order ASC")
+      .all(jobId) as unknown as StoredStepRow[];
+
+    const attemptRows = conn
+      .prepare("SELECT * FROM step_attempts WHERE job_id = ? ORDER BY step_id ASC, attempt_no ASC")
+      .all(jobId) as unknown as StoredAttemptRow[];
+
+    const attemptsByStep = new Map<string, StepAttemptView[]>();
+    for (const att of attemptRows) {
+      const list = attemptsByStep.get(att.step_id) ?? [];
+      list.push({
+        attemptId: att.attempt_id,
+        attemptNo: Number(att.attempt_no),
+        status: att.status,
+        submissionState: att.submission_state,
+        remoteRef: att.remote_ref,
+        quotedCosts: safeJsonParse<StepUnitCostView[]>(att.quoted_costs_json, []),
+        actualCosts: safeJsonParse<StepUnitCostView[]>(att.actual_costs_json, []),
+        errorCode: att.error_code,
+        errorMessage: att.error_message,
+        startedAt: att.started_at,
+        finishedAt: att.finished_at,
+      });
+      attemptsByStep.set(att.step_id, list);
+    }
+
+    const steps: JobStepView[] = stepRows.map((s) => ({
+      stepId: s.step_id,
+      stepOrder: Number(s.step_order),
+      title: s.title,
+      platform: s.platform,
+      action: s.action,
+      actionLabel: PLAN_ACTION_LABELS[s.action],
+      dependsOn: safeJsonParse<string[]>(s.depends_on_json, []),
+      status: s.status,
+      statusLabel: JOB_STEP_STATUS_LABELS[s.status],
+      attemptCount: Number(s.attempt_count),
+      plannedCosts: safeJsonParse<StepUnitCostView[]>(s.planned_costs_json, []),
+      latestQuotedCosts: safeJsonParse<StepUnitCostView[]>(s.latest_quoted_costs_json, []),
+      actualCosts: safeJsonParse<StepUnitCostView[]>(s.actual_costs_json, []),
+      remoteRef: s.remote_ref,
+      blockedCode: s.blocked_code,
+      blockedReason: s.blocked_reason,
+      nextAction: s.next_action,
+      startedAt: s.started_at,
+      finishedAt: s.finished_at,
+      attempts: attemptsByStep.get(s.step_id) ?? [],
+    }));
+
+    const ledgerRows = conn
+      .prepare(
+        `SELECT * FROM budget_ledger_entries
+         WHERE job_id = ?
+         ORDER BY created_at ASC, entry_id ASC`,
+      )
+      .all(jobId) as unknown as StoredLedgerRow[];
+
+    const ledgerEntries: BudgetLedgerEntryView[] = ledgerRows.map((l) => ({
+      entryId: l.entry_id,
+      jobId: l.job_id,
+      stepId: l.step_id,
+      attemptId: l.attempt_id,
+      accountAlias: l.account_alias,
+      platform: l.platform,
+      unitKey: l.unit_key,
+      unitLabel: l.unit_label,
+      scale: Number(l.scale),
+      cycleKey: l.cycle_key,
+      entryType: l.entry_type,
+      amountMinor: Number(l.amount_minor),
+      amountDisplay: formatMinorUnits(Number(l.amount_minor), Number(l.scale), l.unit_label),
+      reservedDeltaMinor: Number(l.reserved_delta_minor),
+      usedDeltaMinor: Number(l.used_delta_minor),
+      basis: l.basis,
+      note: l.note,
+      createdAt: l.created_at,
+    }));
+
+    const artifactRows = conn
+      .prepare(
+        `SELECT * FROM job_artifacts
+         WHERE job_id = ?
+         ORDER BY created_at ASC, artifact_id ASC`,
+      )
+      .all(jobId) as unknown as StoredArtifactRow[];
+
+    return {
+      jobId: jobRow.job_id,
+      projectId: jobRow.project_id,
+      projectAlias: project?.alias ?? "未知项目",
+      planId: jobRow.plan_id,
+      requestKey: jobRow.request_key,
+      accountAlias: jobRow.account_alias,
+      submittedPolicyVersion: Number(jobRow.submitted_policy_version),
+      effectivePolicyVersion: Number(jobRow.effective_policy_version),
+      goal: jobRow.goal,
+      outputDir: jobRow.output_dir,
+      status: jobRow.status,
+      statusLabel: JOB_STATUS_LABELS[jobRow.status],
+      blockedCode: jobRow.blocked_code,
+      blockedReason: jobRow.blocked_reason,
+      blockedStepId: jobRow.blocked_step_id,
+      nextAction: jobRow.next_action,
+      totalSteps: Number(jobRow.total_steps),
+      completedSteps: Number(jobRow.completed_steps),
+      blockedSteps: Number(jobRow.blocked_steps),
+      failedSteps: Number(jobRow.failed_steps),
+      safetyAudit: {
+        executionMode: jobRow.execution_mode,
+        externalRealCalls: Number(jobRow.external_real_calls),
+        paidApiFallbacks: Number(jobRow.paid_api_fallbacks),
+        autoTopups: Number(jobRow.auto_topups),
+        unauthorizedPoolCharges: Number(jobRow.unauthorized_pool_charges),
+      },
+      createdAt: jobRow.created_at,
+      startedAt: jobRow.started_at,
+      finishedAt: jobRow.finished_at,
+      updatedAt: jobRow.updated_at,
+      steps,
+      ledgerEntries,
+      artifacts: artifactRows.map(mapArtifactRow),
+    };
+  }
+}
+
+function policyEngineClockFallback(policyEngine: PolicyEngine): () => Date {
+  return policyEngine.getClock();
+}
+
+function mapArtifactRow(row: StoredArtifactRow): JobArtifactView {
+  return {
+    artifactId: row.artifact_id,
+    jobId: row.job_id,
+    stepId: row.step_id,
+    projectId: row.project_id,
+    platform: row.platform,
+    kind: row.kind,
+    title: row.title,
+    relativePath: row.relative_path,
+    mimeType: row.mime_type,
+    sizeBytes: Number(row.size_bytes),
+    sha256: row.sha256,
+    verificationStatus: row.verification_status,
+    verificationNote: row.verification_note,
+    remoteRef: row.remote_ref,
+    isSimulated: Boolean(row.is_simulated),
+    createdAt: row.created_at,
+  };
+}

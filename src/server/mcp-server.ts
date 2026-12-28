@@ -25,10 +25,13 @@ import {
   HUB_VERSION,
   HubService,
   PANEL_RESOURCE_URI,
+  formatArtifactsResultAsText,
   formatConfirmPolicyResultAsText,
+  formatJobsResultAsText,
   formatPlanPreviewAsText,
   formatPolicyResultAsText,
   formatSnapshotAsText,
+  formatSubmitResultAsText,
 } from "./snapshot.js";
 
 const TAB_ENUM = z.enum(["overview", "tasks", "budget"]);
@@ -165,6 +168,68 @@ const HUB_PLAN_INPUT_SCHEMA = z
     outputDir: z.string().min(1).max(256).optional(),
     steps: z.array(PLAN_STEP_INPUT_SCHEMA).min(1).max(20),
     stopConditions: z.array(z.string().min(1).max(160)).max(10).optional(),
+  })
+  .strict();
+
+const STEP_SIMULATION_OVERRIDE_SCHEMA = z
+  .object({
+    liveFlowCreditsPerItem: z.number().min(0).max(1_000_000).optional(),
+    liveColabCuPerHour: z.number().positive().max(10_000).optional(),
+    liveBillingStatus: AISTUDIO_BILLING_ENUM.optional(),
+    liveCreditPool: FLOW_REQUEST_POOL_ENUM.optional(),
+    livePlatformVerifiedAvailable: z.number().min(0).max(1_000_000_000).optional(),
+    outcome: z.enum(["succeed", "fail_before_submit", "unknown_submission"]).optional(),
+    actualCostMultiplier: z.number().min(0).max(1).optional(),
+    delayMs: z.number().int().min(0).max(2000).optional(),
+    failureReason: z.string().min(1).max(200).optional(),
+  })
+  .strict();
+
+const HUB_SUBMIT_INPUT_SCHEMA = z
+  .object({
+    projectId: z.string().min(1).max(64).optional(),
+    sessionId: z.string().min(1).max(64).optional(),
+    planId: z.string().min(1).max(64),
+    policyVersion: z.number().int().min(0).optional(),
+    requestKey: z.string().min(1).max(128),
+    simulation: z
+      .object({
+        stepOverrides: z.record(z.string().min(1).max(64), STEP_SIMULATION_OVERRIDE_SCHEMA).optional(),
+      })
+      .strict()
+      .optional(),
+  })
+  .strict();
+
+const JOB_STATUS_ENUM = z.enum([
+  "queued",
+  "running",
+  "completed",
+  "blocked",
+  "failed",
+  "paused",
+  "cancelled",
+  "reconciling",
+]);
+
+const HUB_JOBS_INPUT_SCHEMA = z
+  .object({
+    projectId: z.string().min(1).max(64).optional(),
+    sessionId: z.string().min(1).max(64).optional(),
+    jobId: z.string().min(1).max(64).optional(),
+    status: JOB_STATUS_ENUM.optional(),
+    cursor: z.string().min(1).max(64).optional(),
+    limit: z.number().int().min(1).max(50).optional(),
+  })
+  .strict();
+
+const HUB_ARTIFACTS_INPUT_SCHEMA = z
+  .object({
+    projectId: z.string().min(1).max(64).optional(),
+    sessionId: z.string().min(1).max(64).optional(),
+    jobId: z.string().min(1).max(64).optional(),
+    cursor: z.string().min(1).max(64).optional(),
+    limit: z.number().int().min(1).max(50).optional(),
   })
   .strict();
 
@@ -339,7 +404,7 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
         tools: {},
       },
       instructions:
-        "Antigravity AI Hub 共享任务与状态接口。请通过 hub_open 打开或更新右侧栏，通过 hub_status 查询状态，通过 hub_policy 查询/收紧/撤销授权或提出变更提案，通过 hub_plan 执行零消费任务预检。提额、换号、放宽权限或新增授权目录/脚本必须由本人在右侧栏确认，模型无权直接生效；严禁绕开 Hub 操作数据库、虚构平台余额或切换至付费 API。",
+        "Antigravity AI Hub 共享任务与状态接口。请通过 hub_open 打开或更新右侧栏，通过 hub_status 查询状态，通过 hub_policy 查询/收紧/撤销授权或提出变更提案，通过 hub_plan 执行零消费任务预检，通过 hub_submit 提交已预检计划并在预算内自主执行模拟任务（须传入 planId 与 requestKey 幂等防重），通过 hub_jobs 与 hub_artifacts 查询任务进度、账本流水与模拟产物清单。提额、换号、放宽权限或新增授权目录/脚本必须由本人在右侧栏确认，模型无权直接生效；严禁绕开 Hub 操作数据库、虚构平台余额或切换至付费 API。",
     },
   );
 
@@ -552,6 +617,102 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
           ...(outcome.plan ? { plan: outcome.plan } : {}),
           ...(outcome.error ? { error: outcome.error } : {}),
           snapshot: modelSafeSnapshot,
+        },
+      };
+    },
+  );
+
+  server.registerTool(
+    "hub_submit",
+    {
+      title: "在预算内自主提交并执行模拟任务",
+      description:
+        "提交已预检计划（planId）并按步骤依赖在预算内连续执行受控模拟工作流（无需逐步人工批准）。要求传入幂等请求唯一键 requestKey 与可选策略版本 policyVersion：相同键+相同载荷幂等返回既有 jobId；相同键+不同载荷拒绝。每步派发前在原子事务中重核实时报价、账号、授权、脚本摘要与同账号并发剩余额度，超额/涨价/撤权立即拦截，不发生任何真实外部调用、付费 API 回退或自动充值。",
+      inputSchema: HUB_SUBMIT_INPUT_SCHEMA,
+      annotations: {
+        readOnlyHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: {
+          visibility: ["model", "app"],
+        },
+      },
+    },
+    async (args, ctx): Promise<CallToolResult> => {
+      const host = extractHostDiagnostics(server, ctx);
+      const outcome = await service.submitJob(args, host);
+      const modelSafeSnapshot = redactSnapshotForModel(outcome.snapshot);
+      return {
+        isError: outcome.isError,
+        content: [{ type: "text", text: formatSubmitResultAsText(outcome) }],
+        structuredContent: {
+          ...(outcome.result ? { result: outcome.result, job: outcome.result.job } : {}),
+          ...(outcome.error ? { error: outcome.error } : {}),
+          snapshot: modelSafeSnapshot,
+        },
+      };
+    },
+  );
+
+  server.registerTool(
+    "hub_jobs",
+    {
+      title: "查询当前项目任务、步骤进展与预算账本流水",
+      description:
+        "按 jobId 或分页游标查询当前项目的模拟任务列表、步骤状态流转、尝试记录、预留/退回/结算流水及拦截原因（严格项目隔离）。",
+      inputSchema: HUB_JOBS_INPUT_SCHEMA,
+      annotations: {
+        readOnlyHint: true,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: {
+          visibility: ["model", "app"],
+        },
+      },
+    },
+    async (args): Promise<CallToolResult> => {
+      const outcome = await service.listJobs(args);
+      return {
+        isError: outcome.isError,
+        content: [{ type: "text", text: formatJobsResultAsText(outcome) }],
+        structuredContent: {
+          ...(outcome.result ? outcome.result : {}),
+          ...(outcome.error ? { error: outcome.error } : {}),
+        },
+      };
+    },
+  );
+
+  server.registerTool(
+    "hub_artifacts",
+    {
+      title: "查询任务模拟产物清单与校验摘要",
+      description:
+        "按 jobId 与分页游标查询当前项目已生成的模拟产物清单、相对归档路径与 SHA-256 校验摘要（严格项目隔离，绝不含大文件字节流或本机绝对路径）。",
+      inputSchema: HUB_ARTIFACTS_INPUT_SCHEMA,
+      annotations: {
+        readOnlyHint: true,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: {
+          visibility: ["model", "app"],
+        },
+      },
+    },
+    async (args): Promise<CallToolResult> => {
+      const outcome = await service.listArtifacts(args);
+      return {
+        isError: outcome.isError,
+        content: [{ type: "text", text: formatArtifactsResultAsText(outcome) }],
+        structuredContent: {
+          ...(outcome.result ? outcome.result : {}),
+          ...(outcome.error ? { error: outcome.error } : {}),
         },
       };
     },
