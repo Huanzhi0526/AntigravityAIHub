@@ -1480,8 +1480,39 @@ export class PolicyEngine implements PolicyProvider {
           });
         }
 
+        if (
+          step.expectedVariationCount !== undefined &&
+          (!Number.isInteger(step.expectedVariationCount) ||
+            step.expectedVariationCount < 1 ||
+            step.expectedVariationCount > 20)
+        ) {
+          throw new HubError({
+            code: HUB_ERROR_CODES.INVALID_INPUT,
+            message: `步骤「${step.title}」的期望构图条目数（expectedVariationCount）必须为 1 至 20 的整数。`,
+            retryable: false,
+            possibleCharge: false,
+            nextAction: "请将 expectedVariationCount 设为 1 至 20 之间的整数（默认 4）。",
+          });
+        }
+
+        const isWebHandoffStep =
+          step.handoffMode === "manual_handoff" ||
+          step.handoffMode === "auto_or_handoff" ||
+          Boolean(step.draftId) ||
+          Boolean(step.promptText);
+
         const effectiveBillingStatus = step.billingStatus ?? quote.billingStatus ?? "unknown";
-        if (effectiveBillingStatus === "paid_key") {
+        if (isWebHandoffStep) {
+          if (effectiveBillingStatus === "paid_key") {
+            unknownItems.push(
+              `步骤「${step.title}」检测到付费 Key 风险：将停在等待网页接手（waiting_handoff）保留本地草稿，严禁自动上传/提交或回退开发者付费 API。`,
+            );
+          } else if (effectiveBillingStatus === "unknown") {
+            unknownItems.push(
+              `步骤「${step.title}」AI Studio（${modelId}）计费状态尚未核实：将停在等待网页接手（waiting_handoff）保留本地草稿，严禁自动上传/提交。`,
+            );
+          }
+        } else if (effectiveBillingStatus === "paid_key") {
           stepBlockers.push({
             code: HUB_ERROR_CODES.BUDGET_BLOCKED,
             stepId,
@@ -1509,7 +1540,9 @@ export class PolicyEngine implements PolicyProvider {
           minorUnits: submissions,
           displayValue: `${submissions} 次（${modelId}）`,
           source: "caller_upper_bound",
-          formula: `模型 ${modelId} 提交 ${submissions} 次`,
+          formula: isWebHandoffStep
+            ? `模型 ${modelId} 人工网页接手导入计次 ${submissions} 次（本机计数）`
+            : `模型 ${modelId} 提交 ${submissions} 次`,
         });
         recordUnitEstimate({
           platform: "aistudio",

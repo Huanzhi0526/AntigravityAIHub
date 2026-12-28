@@ -32,6 +32,8 @@ import {
 import { AiStudioStore, getLocalDateKey } from "./store.js";
 
 export * from "./attachments.js";
+export * from "./handoff-step-driver.js";
+export * from "./result-importer.js";
 export * from "./risk-evaluator.js";
 export * from "./sanitizer.js";
 export * from "./store.js";
@@ -294,16 +296,24 @@ export class AiStudioAdapter implements PlatformAdapter {
         draftCount: 0,
         activeDraftId: null,
         drafts: [],
+        pendingHandoffs: [],
+        completedHandoffCount: 0,
         counters: { ...ZERO_COUNTERS },
       };
     }
 
     const stored = this.store.getProjectState(projectId);
     const drafts = this.store.listDrafts(projectId);
+    const pendingHandoffs = this.store.listHandoffs(projectId, { status: "waiting_handoff" });
+    const completedHandoffCount = this.store.listHandoffs(projectId, { status: "imported" }).length;
     const obs = stored?.observation ?? null;
-    const modelForCounter = obs?.selectedModel ?? "未选定模型";
-    const localDailyCountForModel = this.store.getLocalCounter(projectId, modelForCounter, today);
     const localDailyCountsByModel = this.store.listLocalCountersForDate(projectId, today);
+    const modelForCounter =
+      obs?.selectedModel ??
+      pendingHandoffs[0]?.targetModel ??
+      localDailyCountsByModel[0]?.model ??
+      "未选定模型";
+    const localDailyCountForModel = this.store.getLocalCounter(projectId, modelForCounter, today);
 
     const activeDraftId =
       stored?.activeDraftId && drafts.some((d) => d.draftId === stored.activeDraftId)
@@ -333,6 +343,8 @@ export class AiStudioAdapter implements PlatformAdapter {
         draftCount: drafts.length,
         activeDraftId,
         drafts,
+        pendingHandoffs,
+        completedHandoffCount,
         counters: { ...ZERO_COUNTERS },
       };
     }
@@ -359,6 +371,8 @@ export class AiStudioAdapter implements PlatformAdapter {
       draftCount: drafts.length,
       activeDraftId,
       drafts,
+      pendingHandoffs,
+      completedHandoffCount,
       counters: { ...ZERO_COUNTERS },
     };
   }

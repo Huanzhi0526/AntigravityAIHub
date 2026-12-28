@@ -70,6 +70,14 @@ function captureFocusSelector(): string | null {
   if (action === "aistudio-reopen-draft" && draftId) {
     return `[data-action="aistudio-reopen-draft"][data-draft-id="${CSS.escape(draftId)}"]`;
   }
+  const handoffImportRef = active.dataset.handoffImportRef;
+  if (handoffImportRef) {
+    return `[data-handoff-import-ref="${CSS.escape(handoffImportRef)}"]`;
+  }
+  const handoffRef = active.dataset.handoffRef;
+  if (action && handoffRef) {
+    return `[data-action="${CSS.escape(action)}"][data-handoff-ref="${CSS.escape(handoffRef)}"]`;
+  }
   const jobId = active.dataset.jobId;
   const runtimeId = active.dataset.runtimeId;
   if (action && runtimeId) {
@@ -324,6 +332,9 @@ function ingestSnapshotFromStructuredContent(
     state.earlyStopTargetRuntimeId = null;
     state.earlyStopAckChecked = false;
     state.aiStudioWorkbenchOpen = false;
+    state.handoffImportDrafts = {};
+    state.handoffImportErrors = {};
+    state.copiedHandoffRef = null;
     resetAiStudioDraftEditor(state, candidate.aistudio?.selectedModel ?? "gemini-2.5-pro");
   }
 
@@ -432,6 +443,107 @@ async function callAiStudioDraftTool(
     } else if (state.snapshot) {
       render();
     }
+  }
+}
+
+function findHandoffPromptText(handoffRef: string): string | null {
+  const snap = state.snapshot;
+  if (!snap) return null;
+  const fromOverview = snap.aistudio?.pendingHandoffs?.find((h) => h.handoffRef === handoffRef);
+  if (fromOverview) return fromOverview.promptText;
+  for (const job of snap.tasks.recentJobs) {
+    for (const step of job.steps) {
+      if (step.handoff?.handoffRef === handoffRef) {
+        return step.handoff.promptText;
+      }
+    }
+  }
+  return null;
+}
+
+async function copyPromptToClipboardSafe(handoffRef: string): Promise<boolean> {
+  const text = findHandoffPromptText(handoffRef);
+  if (!text) return false;
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fallback to readonly textarea selection below
+  }
+  const textarea = document.getElementById(
+    `handoff-prompt-text-${handoffRef}`,
+  ) as HTMLTextAreaElement | null;
+  if (textarea) {
+    try {
+      textarea.focus();
+      textarea.select();
+      document.execCommand("copy");
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+async function callPublicHandoffTool(
+  args: Record<string, unknown>,
+  options: { handoffRef: string; focusAfter?: string | null },
+): Promise<void> {
+  if (!state.canCallServerTools) {
+    return;
+  }
+  state.busy = true;
+  delete state.handoffImportErrors[options.handoffRef];
+  render(options.focusAfter);
+  try {
+    const result = await app.callServerTool({
+      name: "hub_handoff",
+      arguments: args,
+    });
+    const structured = result.structuredContent as
+      | {
+          ok?: boolean;
+          action?: string;
+          summary?: string;
+          idempotent?: boolean;
+          snapshot?: unknown;
+          error?: { code?: string; message?: string; nextAction?: string };
+        }
+      | undefined;
+
+    if (structured?.snapshot) {
+      ingestSnapshotFromStructuredContent(
+        structured.snapshot,
+        structured.summary,
+        false,
+      );
+    }
+
+    if (result.isError || structured?.ok === false) {
+      const errMsg =
+        structured?.error?.message ?? structured?.summary ?? "网页结果校验未通过，请修正后重新导入。";
+      state.handoffImportErrors[options.handoffRef] = errMsg;
+      state.liveMessage = errMsg;
+    } else if (structured?.action === "import_result") {
+      delete state.handoffImportDrafts[options.handoffRef];
+      delete state.handoffImportErrors[options.handoffRef];
+      state.liveMessage =
+        structured.summary ?? "人工网页接手结果已通过校验并导入，已推进下游步骤。";
+    } else if (structured?.action === "cancel_handoff") {
+      delete state.handoffImportDrafts[options.handoffRef];
+      delete state.handoffImportErrors[options.handoffRef];
+      state.liveMessage = structured.summary ?? "已取消待接手任务并释放未提交预留。";
+    }
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    state.handoffImportErrors[options.handoffRef] = `网页接手操作失败：${msg}`;
+    state.liveMessage = state.handoffImportErrors[options.handoffRef]!;
+  } finally {
+    state.busy = false;
+    render(options.focusAfter);
   }
 }
 
@@ -1088,6 +1200,83 @@ rootEl.addEventListener("click", (event) => {
     return;
   }
 
+  if (action === "goto-handoff-task") {
+    const handoffRef = target.dataset.handoffRef;
+    void selectTab("tasks", false).then(() => {
+      if (handoffRef) {
+        const focusTarget = `#handoff-import-input-${CSS.escape(handoffRef)}`;
+        render(focusTarget);
+      }
+    });
+    return;
+  }
+
+  if (action === "copy-handoff-prompt") {
+    const handoffRef = target.dataset.handoffRef;
+    if (handoffRef) {
+      const focusSelector = `[data-action="copy-handoff-prompt"][data-handoff-ref="${CSS.escape(
+        handoffRef,
+      )}"]`;
+      void copyPromptToClipboardSafe(handoffRef).then((copied) => {
+        state.copiedHandoffRef = handoffRef;
+        state.liveMessage = copied
+          ? `已复制待接手提示词（凭据 ${handoffRef}），请打开普通 Playground 粘贴运行。`
+          : `已选中待接手提示词（凭据 ${handoffRef}），请按 Ctrl+C 复制后打开普通 Playground。`;
+        render(focusSelector);
+      });
+    }
+    return;
+  }
+
+  if (action === "submit-handoff-import") {
+    const handoffRef = target.dataset.handoffRef;
+    const jobId = target.dataset.jobId;
+    const stepId = target.dataset.stepId;
+    if (handoffRef && jobId && stepId) {
+      const rawResultText = state.handoffImportDrafts[handoffRef] ?? "";
+      void callPublicHandoffTool(
+        {
+          platform: "aistudio",
+          action: "import_result",
+          source: "panel",
+          handoffRef,
+          jobId,
+          stepId,
+          rawResultText,
+        },
+        {
+          handoffRef,
+          focusAfter: `[data-testid="btn-import-handoff-${CSS.escape(stepId)}"]`,
+        },
+      );
+    }
+    return;
+  }
+
+  if (action === "cancel-handoff") {
+    const handoffRef = target.dataset.handoffRef;
+    const jobId = target.dataset.jobId;
+    const stepId = target.dataset.stepId;
+    if (handoffRef && jobId && stepId) {
+      void callPublicHandoffTool(
+        {
+          platform: "aistudio",
+          action: "cancel_handoff",
+          source: "panel",
+          handoffRef,
+          jobId,
+          stepId,
+          reason: "用户在右侧栏取消待接手任务并释放未提交预留",
+        },
+        {
+          handoffRef,
+          focusAfter: "#tab-tasks",
+        },
+      );
+    }
+    return;
+  }
+
   if (action === "open-link") {
     const url = target.dataset.url;
     if (url && state.canOpenLinks) {
@@ -1131,6 +1320,11 @@ rootEl.addEventListener("input", (event) => {
   }
   if (target.id === "aistudio-draft-attachments") {
     state.draftAttachmentsInput = target.value;
+    return;
+  }
+  const handoffImportRef = target.dataset.handoffImportRef;
+  if (handoffImportRef) {
+    state.handoffImportDrafts[handoffImportRef] = target.value;
     return;
   }
   const field = target.dataset.policyField as keyof PolicyFormDraft | undefined;

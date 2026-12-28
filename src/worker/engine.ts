@@ -2,6 +2,15 @@ import crypto from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { ColabRuntimeLedger } from "../adapters/colab/runtime-ledger.js";
 import {
+  AiStudioStore,
+  enrichArtifactsWithHandoffs,
+  enrichJobDetailWithHandoffs,
+  prepareWorkflowStepHandoff,
+  resolveAndVerifyHandoffTarget,
+  shouldStepEnterManualHandoff,
+  validateAndClaimHandoffImport,
+} from "../adapters/aistudio/index.js";
+import {
   DEFAULT_FLOW_ASPECT_RATIO,
   DEFAULT_FLOW_IMAGE_MODEL,
 } from "../adapters/flow/constants.js";
@@ -31,6 +40,9 @@ import {
   SETTLEMENT_SOURCE_LABELS,
   sanitizeDisplayText,
   validateProjectId,
+  type AiStudioHandoffStepView,
+  type AiStudioLocalModelCounter,
+  type AiStudioValidatedAnalysisResult,
   type BudgetLedgerBasis,
   type BudgetLedgerEntryType,
   type BudgetLedgerEntryView,
@@ -68,6 +80,7 @@ import {
   computeAttemptRequestFingerprint,
   deriveExpectedRemoteRef,
   ensureReconcileSchema,
+  materializeArtifactAtomically,
   recordPreSendAttemptInTx,
   updateReconcileAttemptStateInTx,
   type WorkerReconcileHost,
@@ -333,8 +346,32 @@ export interface WorkerEngineOptions {
   policyEngine: PolicyEngine;
   driver?: StepExecutionDriver;
   colabRuntimeLedger?: ColabRuntimeLedger;
+  aiStudioStore?: AiStudioStore;
   clock?: () => Date;
   supervisionConfig?: Partial<SupervisionConfig>;
+}
+
+export interface ImportAiStudioHandoffInput {
+  projectId: string;
+  handoffRef?: string;
+  jobId?: string;
+  stepId?: string;
+  rawResultText?: string;
+  importedResult?: Record<string, unknown>;
+  continueDownstream?: boolean;
+}
+
+export interface ImportAiStudioHandoffOutcome {
+  idempotent: boolean;
+  downstreamTriggered: boolean;
+  handoff: AiStudioHandoffStepView;
+  validatedResult: AiStudioValidatedAnalysisResult;
+  artifact: JobArtifactView | null;
+  localCounter: AiStudioLocalModelCounter;
+  policyVersionBefore: number;
+  policyVersionAfter: number;
+  job: JobDetailView;
+  message: string;
 }
 
 export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
@@ -342,6 +379,7 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
   readonly policyEngine: PolicyEngine;
   readonly driver: StepExecutionDriver;
   readonly colabRuntimeLedger?: ColabRuntimeLedger;
+  readonly aiStudioStore: AiStudioStore | null;
   readonly clock: () => Date;
   readonly supervision: SupervisionGuard;
   readonly control: JobControlController;
@@ -355,6 +393,7 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
     this.policyEngine = options.policyEngine;
     this.driver = options.driver ?? new SimulatedStepDriver();
     this.colabRuntimeLedger = options.colabRuntimeLedger;
+    this.aiStudioStore = options.aiStudioStore ?? null;
     this.clock = options.clock ?? policyEngineClockFallback(options.policyEngine);
     this.supervision = new SupervisionGuard(options.supervisionConfig);
     this.control = new JobControlController({
@@ -369,6 +408,15 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
         },
         settleAttemptOnce: (params) => {
           this.settleAttemptOnce(params);
+        },
+        onHandoffStepCancelled: (projectId, jobId, stepId, reason) => {
+          this.aiStudioStore?.markHandoffCancelled(
+            projectId,
+            jobId,
+            stepId,
+            reason,
+            this.clock().toISOString(),
+          );
         },
         startOrResumeJobLoop: (jobId, mode) => this.startOrResumeJobLoop(jobId, mode),
         hasActiveJobLoop: (jobId) => this.activeJobLoops.has(jobId),
@@ -985,15 +1033,17 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
     const message =
       dispatchMode === "async" && finalJob.status === "running"
         ? `已启动受监管异步模拟任务 ${finalJob.jobId}（共 ${finalJob.totalSteps} 步 · 控制版本 v${finalJob.controlVersion}），可通过对话 hub_control 或右侧栏随时暂停、恢复或取消；关闭侧栏不会取消任务。`
-        : finalJob.status === "completed"
-          ? `模拟任务 ${finalJob.jobId} 已在授权预算内自动完成全部 ${finalJob.completedSteps}/${finalJob.totalSteps} 个步骤（产出 ${finalJob.artifacts.length} 项模拟产物；真实外部调用 0、付费 API 回退 0）。`
-          : finalJob.status === "paused"
-            ? `模拟任务 ${finalJob.jobId} 已进入暂停状态（控制 v${finalJob.controlVersion}），已完成 ${finalJob.completedSteps}/${finalJob.totalSteps} 步，未派发后续步骤。`
-            : finalJob.status === "cancelled"
-              ? `模拟任务 ${finalJob.jobId} 已取消（控制 v${finalJob.controlVersion}），已阻止后续步骤并保留此前完成的 ${finalJob.completedSteps} 步成果。`
-              : `模拟任务 ${finalJob.jobId} 在步骤 ${finalJob.blockedStepId ?? ""} 处停止（${finalJob.statusLabel}${
-                  finalJob.blockedCode ? ` · ${finalJob.blockedCode}` : ""
-                }）：${finalJob.blockedReason ?? ""}。已保留前序完成的 ${finalJob.completedSteps} 个步骤成果。`;
+        : finalJob.status === "waiting_handoff"
+          ? `任务 ${finalJob.jobId} 已停在「等待网页接手（waiting_handoff）」：已保留本地分析草稿与附件清单（外发上传 0、自动提交 0、付费 API 回退 0），下游依赖步骤保持排队等待；请在普通 Playground 完成后通过 hub_handoff(import_result) 导入结构化结果，或随时取消任务。`
+          : finalJob.status === "completed"
+            ? `模拟任务 ${finalJob.jobId} 已在授权预算内自动完成全部 ${finalJob.completedSteps}/${finalJob.totalSteps} 个步骤（产出 ${finalJob.artifacts.length} 项模拟产物；真实外部调用 0、付费 API 回退 0）。`
+            : finalJob.status === "paused"
+              ? `模拟任务 ${finalJob.jobId} 已进入暂停状态（控制 v${finalJob.controlVersion}），已完成 ${finalJob.completedSteps}/${finalJob.totalSteps} 步，未派发后续步骤。`
+              : finalJob.status === "cancelled"
+                ? `模拟任务 ${finalJob.jobId} 已取消（控制 v${finalJob.controlVersion}），已阻止后续步骤并保留此前完成的 ${finalJob.completedSteps} 步成果。`
+                : `模拟任务 ${finalJob.jobId} 在步骤 ${finalJob.blockedStepId ?? ""} 处停止（${finalJob.statusLabel}${
+                    finalJob.blockedCode ? ` · ${finalJob.blockedCode}` : ""
+                  }）：${finalJob.blockedReason ?? ""}。已保留前序完成的 ${finalJob.completedSteps} 个步骤成果。`;
 
     return {
       job: finalJob,
@@ -1147,6 +1197,7 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
       if (halted || !depsReady) {
         const nowIso = this.clock().toISOString();
         const holdForReconcile = halted && haltStatus === "reconciling";
+        const holdForHandoff = halted && haltStatus === "waiting_handoff";
         this.db.runInTransaction((tx) => {
           if (holdForReconcile) {
             // Keep downstream steps strictly queued (blocked from dispatch until reconciliation clears!)
@@ -1162,6 +1213,23 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
               haltCode ?? HUB_ERROR_CODES.SUBMISSION_UNKNOWN,
               `前序步骤 ${haltStepId ?? ""} 处于待对账/待补取状态，核清前严禁派发下游步骤或申请算力。`,
               "请先完成前序步骤对账核实或原产物补下载后再继续推进。",
+              nowIso,
+              jobId,
+              storedStep.step_id,
+            );
+          } else if (holdForHandoff) {
+            // Keep downstream steps strictly queued until manual Playground handoff result passes validation!
+            tx.prepare(
+              `UPDATE job_steps
+               SET status = 'queued',
+                   blocked_code = NULL,
+                   blocked_reason = ?,
+                   next_action = ?,
+                   updated_at = ?
+               WHERE job_id = ? AND step_id = ?`,
+            ).run(
+              `前序步骤 ${haltStepId ?? ""} 正在等待人工网页接手导入，结果校验通过前严禁提前派发下游步骤。`,
+              "请在普通 Playground 完成分析并导入校验合格的结果后自动触发本步骤。",
               nowIso,
               jobId,
               storedStep.step_id,
@@ -1192,6 +1260,7 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
       const simOptions = liveControl.simulationOptions;
       const stepOverride: StepSimulationOverride | undefined =
         simOptions?.stepOverrides?.[storedStep.step_id];
+      const willEnterManualHandoff = shouldStepEnterManualHandoff(spec, stepOverride);
 
       // 2a. Pre-dispatch live quote lookup (read-only, zero side effects)
       const currentPolicyForQuote = this.policyEngine.getStoredPolicyState(projectId, this.clock());
@@ -1206,7 +1275,9 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
         simulationOverride: stepOverride,
       });
 
-      const quoteEval = this.evaluateStepNeeds(spec, liveQuote, currentPolicyForQuote);
+      const quoteEval = this.evaluateStepNeeds(spec, liveQuote, currentPolicyForQuote, {
+        manualHandoff: willEnterManualHandoff,
+      });
 
       // 2b. Atomic pre-dispatch recheck (incl. pause/cancel/host-exit TOCTOU guard!) + atomic budget reservation
       const reserveDecision = this.recheckAndReserveStepAtomic({
@@ -1237,6 +1308,48 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
         haltReason = reserveDecision.reason;
         haltStepId = storedStep.step_id;
         haltNextAction = reserveDecision.nextAction;
+        continue;
+      }
+
+      // 2b-handoff. Safe AI Studio Manual Web Handoff transition (ZERO external upload, ZERO auto web submit, ZERO paid API fallback!)
+      if (willEnterManualHandoff) {
+        try {
+          const handoff = this.transitionStepToWaitingHandoff({
+            projectId,
+            jobId,
+            stepId: storedStep.step_id,
+            attemptId: reserveDecision.attemptId,
+            expectedAccountAlias: accountAlias,
+            spec,
+          });
+          halted = true;
+          haltStatus = "waiting_handoff";
+          haltCode = null;
+          haltReason = handoff.handoffReason;
+          haltStepId = storedStep.step_id;
+          haltNextAction = `请核对期望账号「${handoff.expectedAccountAlias}」与模型「${handoff.targetModel}」，复制提示词打开纯净入口 ${handoff.purePlaygroundUrl} 运行后导入结构化结果（接手凭据：${handoff.handoffRef}）；也可随时取消任务。`;
+        } catch (error) {
+          const errCode = error instanceof HubError ? error.code : HUB_ERROR_CODES.INTERNAL_ERROR;
+          const errMsg = error instanceof Error ? error.message : String(error);
+          const errNext =
+            error instanceof HubError ? error.nextAction : "请检查草稿与附件状态后重试。";
+          try {
+            this.releaseAttemptReservation({
+              attemptId: reserveDecision.attemptId,
+              reason: `进入等待网页接手准备失败（未提交，已退回预留）：${errMsg}`,
+              errorCode: errCode,
+              nextAction: errNext,
+            });
+          } catch {
+            // Already released idempotently
+          }
+          halted = true;
+          haltStatus = "blocked";
+          haltCode = errCode;
+          haltReason = errMsg;
+          haltStepId = storedStep.step_id;
+          haltNextAction = errNext;
+        }
         continue;
       }
 
@@ -1875,7 +1988,7 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
         completedCount,
         blockedCount,
         failedCount,
-        finalStatus === "reconciling" ? null : finalNowIso,
+        finalStatus === "reconciling" || finalStatus === "waiting_handoff" ? null : finalNowIso,
         finalNowIso,
         jobId,
       );
@@ -1894,12 +2007,18 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
       const eventSummary =
         finalStatus === "completed"
           ? `模拟任务 ${jobId} 已在预算内自主完成全部 ${completedCount} 个步骤（真实外部调用 0）。`
-          : `模拟任务 ${jobId} 在步骤 ${haltStepId ?? ""} 停止（状态：${JOB_STATUS_LABELS[finalStatus]}${
-              haltCode ? ` · ${haltCode}` : ""
-            }），已保留前序完成的 ${completedCount} 个步骤成果。`;
+          : finalStatus === "waiting_handoff"
+            ? `任务 ${jobId} 步骤 ${haltStepId ?? ""} 已进入「等待网页接手」，保留本地分析草稿并暂缓下游派发（外发上传 0、自动提交 0、付费 API 回退 0）。`
+            : `模拟任务 ${jobId} 在步骤 ${haltStepId ?? ""} 停止（状态：${JOB_STATUS_LABELS[finalStatus]}${
+                haltCode ? ` · ${haltCode}` : ""
+              }），已保留前序完成的 ${completedCount} 个步骤成果。`;
       this.db.appendProjectEventInTx(
         projectId,
-        finalStatus === "completed" ? "job_completed" : "job_stopped",
+        finalStatus === "completed"
+          ? "job_completed"
+          : finalStatus === "waiting_handoff"
+            ? "job_waiting_handoff"
+            : "job_stopped",
         eventSummary,
         finalNowIso,
       );
@@ -1965,7 +2084,7 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
     artifacts?: SimulatedArtifactDraft[];
     remoteRef?: string | null;
     summary?: string;
-    settlementSource?: "platform_verified" | "estimated";
+    settlementSource?: "platform_verified" | "estimated" | "local_counter";
     externalBalanceNote?: string | null;
     markStepStatus?: JobStepStatus;
     markAttemptStatus?: StepAttemptStatus;
@@ -2043,9 +2162,11 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
 
       const inferredSource: SettlementSource =
         params.settlementSource ??
-        (params.actualCosts.some((c) => c.basis === "estimated_conservative_settle")
-          ? "estimated"
-          : "platform_verified");
+        (params.actualCosts.some((c) => c.basis === "manual_handoff_local_counter")
+          ? "local_counter"
+          : params.actualCosts.some((c) => c.basis === "estimated_conservative_settle")
+            ? "estimated"
+            : "platform_verified");
 
       if (
         (reserveRows.length > 0 && existingSettleKeys.size >= reserveRows.length) ||
@@ -2114,12 +2235,20 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
         }
 
         const safeActualMinor = Math.max(0, Math.round(actualMinor));
-        const unitSource: "platform_verified" | "estimated" = isEstimatedConservative
-          ? "estimated"
-          : "platform_verified";
-        const basis: BudgetLedgerBasis = isEstimatedConservative
-          ? "estimated_conservative_settle"
-          : actualItem?.basis ?? "actual_verified";
+        const isManualLocalCounter =
+          params.settlementSource === "local_counter" ||
+          actualItem?.basis === "manual_handoff_local_counter";
+        const unitSource: "platform_verified" | "estimated" | "local_counter" =
+          isManualLocalCounter
+            ? "local_counter"
+            : isEstimatedConservative
+              ? "estimated"
+              : "platform_verified";
+        const basis: BudgetLedgerBasis = isManualLocalCounter
+          ? "manual_handoff_local_counter"
+          : isEstimatedConservative
+            ? "estimated_conservative_settle"
+            : actualItem?.basis ?? "actual_verified";
         const reservedConsumed = Math.min(reservedMinor, safeActualMinor);
         const excessMinor = Math.max(0, reservedMinor - safeActualMinor);
         const crossCycleNote =
@@ -2728,8 +2857,12 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
       )
       .all(...baseParams, limit, offset) as unknown as StoredArtifactRow[];
 
-    const rawArtifacts = this.reconciler.enrichArtifactViews(rows.map(mapArtifactRow));
-    const artifacts = rawArtifacts.map((art) => {
+    const handoffEnriched = enrichArtifactsWithHandoffs(
+      this.reconciler.enrichArtifactViews(rows.map(mapArtifactRow)),
+      projectId,
+      this.aiStudioStore,
+    );
+    const artifacts = handoffEnriched.map((art) => {
       if (art.platform !== "flow" || art.kind !== "image") {
         return art;
       }
@@ -2798,6 +2931,7 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
     let cancelledCount = 0;
     let completedCount = 0;
     let blockedCount = 0;
+    let waitingHandoffCount = 0;
     let reconcilingCount = 0;
     let externalSubmissionCount = 0;
 
@@ -2814,6 +2948,8 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
         completedCount += cnt;
       } else if (r.status === "blocked") {
         blockedCount += cnt;
+      } else if (r.status === "waiting_handoff") {
+        waitingHandoffCount += cnt;
       } else if (r.status === "reconciling") {
         reconcilingCount += cnt;
       }
@@ -2860,9 +2996,11 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
     const notice =
       recentJobs.length === 0
         ? `${pausePrefix}已就绪（受控模拟执行模式）：可通过 hub_plan 零消费预检后调用 hub_submit 在预算内自主执行模拟任务，并通过 hub_control 暂停、恢复或取消；真实外部提交次数为 0。`
-        : blockedCount > 0
-          ? `${pausePrefix}当前项目有 ${blockedCount} 项任务被预算/报价/撤权拦截，${pausedCount} 项已暂停，${completedCount} 项模拟任务已完成（真实外部提交次数：${externalSubmissionCount}）。`
-          : `${pausePrefix}当前项目执行中 ${activeCount} 项（在途步骤 ${inFlightStepCount}）、已暂停 ${pausedCount} 项、已取消 ${cancelledCount} 项、已完成 ${completedCount} 项、待对账 ${reconcilingCount} 项（真实外部提交次数：${externalSubmissionCount}）。`;
+        : waitingHandoffCount > 0
+          ? `${pausePrefix}当前项目有 ${waitingHandoffCount} 项任务正在等待 AI Studio 网页人工接手并导入结果（外发上传 0、自动提交 0），另有执行中 ${activeCount} 项、已完成 ${completedCount} 项（真实外部提交次数：${externalSubmissionCount}）。`
+          : blockedCount > 0
+            ? `${pausePrefix}当前项目有 ${blockedCount} 项任务被预算/报价/撤权拦截，${pausedCount} 项已暂停，${completedCount} 项模拟任务已完成（真实外部提交次数：${externalSubmissionCount}）。`
+            : `${pausePrefix}当前项目执行中 ${activeCount} 项（在途步骤 ${inFlightStepCount}）、已暂停 ${pausedCount} 项、已取消 ${cancelledCount} 项、已完成 ${completedCount} 项、待对账 ${reconcilingCount} 项（真实外部提交次数：${externalSubmissionCount}）。`;
 
     return {
       activeCount,
@@ -2870,7 +3008,7 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
       cancelledCount,
       completedCount,
       blockedCount,
-      waitingHandoffCount: 0,
+      waitingHandoffCount,
       reconcilingCount,
       inFlightStepCount,
       externalSubmissionCount,
@@ -2887,6 +3025,7 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
     step: PlanStepInput,
     liveQuote: StepLiveQuote,
     policy: StoredProjectPolicyState,
+    options?: { manualHandoff?: boolean },
   ): QuotedStepEvaluation {
     const needs: UnitNeed[] = [];
 
@@ -3133,6 +3272,17 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
     });
 
     const billingStatus = liveQuote.billingStatus ?? step.billingStatus ?? "unknown";
+    if (options?.manualHandoff) {
+      // Handoff mode: NEVER auto-upload/auto-submit; preserve draft & transition to waiting_handoff after reserving model slot.
+      return {
+        needs,
+        quoteNote:
+          billingStatus === "free_playground_verified"
+            ? "将进入人工网页接手（waiting_handoff）保留草稿与附件清单，外发上传 0、自动提交 0。"
+            : "网页账号/计费尚未确认或存在计费风险：将安全停在人工网页接手（waiting_handoff）保留草稿，严禁自动上传或回退付费 API。",
+      };
+    }
+
     if (billingStatus === "paid_key") {
       return {
         needs,
@@ -3485,6 +3635,32 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
             HUB_ERROR_CODES.BUDGET_BLOCKED,
             `步骤「${params.step.title}」回收余量（${params.step.reclaimMarginMinutes} 分钟）低于最低安全要求（${minMargin} 分钟），派发前已拦截。`,
             `请确保最长占用时长包含不少于 ${minMargin} 分钟的启动、下载与释放余量。`,
+          );
+        }
+      }
+
+      if (params.step.platform === "aistudio" && params.step.draftId && this.aiStudioStore) {
+        let foundDraft = null;
+        try {
+          foundDraft = this.aiStudioStore.getDraft(params.projectId, params.step.draftId, {
+            reopenView: false,
+          });
+        } catch (error) {
+          const msg = error instanceof Error ? error.message : "草稿标识格式无效";
+          return recordBlockAndReturn(
+            HUB_ERROR_CODES.DRAFT_NOT_FOUND,
+            `步骤「${params.step.title}」绑定的草稿校验失败：${msg}`,
+            "请确认 draftId 格式正确且属于当前项目。",
+          );
+        }
+        if (!foundDraft) {
+          return recordBlockAndReturn(
+            HUB_ERROR_CODES.DRAFT_NOT_FOUND,
+            `步骤「${params.step.title}」引用的本地草稿 ${sanitizeDisplayText(
+              params.step.draftId,
+              48,
+            )} 不存在或属于其他项目（严格项目隔离，预留 0）。`,
+            "请从当前项目草稿列表中选择有效的 draftId 后重新预检并提交。",
           );
         }
       }
@@ -4102,53 +4278,56 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
       runtimes,
     });
 
-    const enriched = this.reconciler.enrichJobDetailView({
-      jobId: jobRow.job_id,
-      projectId: jobRow.project_id,
-      projectAlias: project?.alias ?? "未知项目",
-      planId: jobRow.plan_id,
-      requestKey: jobRow.request_key,
-      accountAlias: jobRow.account_alias,
-      submittedPolicyVersion: Number(jobRow.submitted_policy_version),
-      effectivePolicyVersion: Number(jobRow.effective_policy_version),
-      controlVersion: Number(jobRow.control_version ?? 1),
-      goal: jobRow.goal,
-      outputDir: jobRow.output_dir,
-      status: jobRow.status,
-      statusLabel: JOB_STATUS_LABELS[jobRow.status],
-      pauseRequested,
-      pauseSource: jobRow.pause_source ?? null,
-      pauseReason: jobRow.pause_reason ?? null,
-      cancelRequested,
-      cancelReason: jobRow.cancel_reason ?? null,
-      unattendedLongTask: Boolean(jobRow.unattended_long_task),
-      inFlightStepCount: inFlightStepIds.length,
-      inFlightWarning,
-      blockedCode: jobRow.blocked_code,
-      blockedReason: jobRow.blocked_reason,
-      blockedStepId: jobRow.blocked_step_id,
-      nextAction: jobRow.next_action,
-      totalSteps: Number(jobRow.total_steps),
-      completedSteps: Number(jobRow.completed_steps),
-      blockedSteps: Number(jobRow.blocked_steps),
-      failedSteps: Number(jobRow.failed_steps),
-      safetyAudit: {
-        executionMode: jobRow.execution_mode,
-        externalRealCalls: Number(jobRow.external_real_calls),
-        paidApiFallbacks: Number(jobRow.paid_api_fallbacks),
-        autoTopups: Number(jobRow.auto_topups),
-        unauthorizedPoolCharges: Number(jobRow.unauthorized_pool_charges),
-      },
-      createdAt: jobRow.created_at,
-      startedAt: jobRow.started_at,
-      finishedAt: jobRow.finished_at,
-      updatedAt: jobRow.updated_at,
-      steps,
-      logs,
-      runtimes,
-      ledgerEntries,
-      artifacts: artifactRows.map(mapArtifactRow),
-    });
+    const enriched = enrichJobDetailWithHandoffs(
+      this.reconciler.enrichJobDetailView({
+        jobId: jobRow.job_id,
+        projectId: jobRow.project_id,
+        projectAlias: project?.alias ?? "未知项目",
+        planId: jobRow.plan_id,
+        requestKey: jobRow.request_key,
+        accountAlias: jobRow.account_alias,
+        submittedPolicyVersion: Number(jobRow.submitted_policy_version),
+        effectivePolicyVersion: Number(jobRow.effective_policy_version),
+        controlVersion: Number(jobRow.control_version ?? 1),
+        goal: jobRow.goal,
+        outputDir: jobRow.output_dir,
+        status: jobRow.status,
+        statusLabel: JOB_STATUS_LABELS[jobRow.status],
+        pauseRequested,
+        pauseSource: jobRow.pause_source ?? null,
+        pauseReason: jobRow.pause_reason ?? null,
+        cancelRequested,
+        cancelReason: jobRow.cancel_reason ?? null,
+        unattendedLongTask: Boolean(jobRow.unattended_long_task),
+        inFlightStepCount: inFlightStepIds.length,
+        inFlightWarning,
+        blockedCode: jobRow.blocked_code,
+        blockedReason: jobRow.blocked_reason,
+        blockedStepId: jobRow.blocked_step_id,
+        nextAction: jobRow.next_action,
+        totalSteps: Number(jobRow.total_steps),
+        completedSteps: Number(jobRow.completed_steps),
+        blockedSteps: Number(jobRow.blocked_steps),
+        failedSteps: Number(jobRow.failed_steps),
+        safetyAudit: {
+          executionMode: jobRow.execution_mode,
+          externalRealCalls: Number(jobRow.external_real_calls),
+          paidApiFallbacks: Number(jobRow.paid_api_fallbacks),
+          autoTopups: Number(jobRow.auto_topups),
+          unauthorizedPoolCharges: Number(jobRow.unauthorized_pool_charges),
+        },
+        createdAt: jobRow.created_at,
+        startedAt: jobRow.started_at,
+        finishedAt: jobRow.finished_at,
+        updatedAt: jobRow.updated_at,
+        steps,
+        logs,
+        runtimes,
+        ledgerEntries,
+        artifacts: artifactRows.map(mapArtifactRow),
+      }),
+      this.aiStudioStore,
+    );
 
     const flowImageItems = this.flowImageLedger.listByJob(jobRow.job_id, enriched.steps);
     if (flowImageItems.length === 0) {
@@ -4177,6 +4356,465 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
   }
 
   /**
+   * Transitions a reserved AI Studio analysis step into `waiting_handoff`, preserving its
+   * local draft, pre-checked attachment manifest, and bound `handoffRef` with ZERO external upload,
+   * ZERO auto web submission, and ZERO paid API fallback.
+   */
+  private transitionStepToWaitingHandoff(params: {
+    projectId: string;
+    jobId: string;
+    stepId: string;
+    attemptId: string;
+    expectedAccountAlias: string;
+    spec: PlanStepInput;
+  }): AiStudioHandoffStepView {
+    if (!this.aiStudioStore) {
+      throw new HubError({
+        code: HUB_ERROR_CODES.ADAPTER_UNAVAILABLE,
+        message: "当前 WorkerEngine 未注入 AiStudioStore，无法持久化网页接手步骤。",
+        retryable: false,
+        possibleCharge: false,
+        nextAction: "请通过标准 HubService 启动或向 WorkerEngine 传入 aiStudioStore 实例。",
+      });
+    }
+
+    const nowIso = this.clock().toISOString();
+    const handoff = prepareWorkflowStepHandoff({
+      store: this.aiStudioStore,
+      projectId: params.projectId,
+      jobId: params.jobId,
+      stepId: params.stepId,
+      attemptId: params.attemptId,
+      expectedAccountAlias: params.expectedAccountAlias,
+      step: params.spec,
+      nowIso,
+    });
+
+    const nextAction = sanitizeDisplayText(
+      `请核对期望账号「${handoff.expectedAccountAlias}」与模型「${handoff.targetModel}」，复制提示词打开纯净入口 ${handoff.purePlaygroundUrl} 完成后导入结果（接手凭据：${handoff.handoffRef}）；也可随时取消。`,
+      200,
+    );
+
+    this.db.runInTransaction((tx) => {
+      tx.prepare(
+        `UPDATE step_attempts
+         SET status = 'waiting_handoff',
+             submission_state = 'not_submitted',
+             remote_ref = ?,
+             error_code = NULL,
+             error_message = NULL
+         WHERE attempt_id = ?`,
+      ).run(handoff.handoffRef, params.attemptId);
+
+      tx.prepare(
+        `UPDATE job_steps
+         SET status = 'waiting_handoff',
+             remote_ref = ?,
+             blocked_code = NULL,
+             blocked_reason = ?,
+             next_action = ?,
+             started_at = COALESCE(started_at, ?),
+             updated_at = ?
+         WHERE job_id = ? AND step_id = ?`,
+      ).run(
+        handoff.handoffRef,
+        sanitizeDisplayText(handoff.handoffReason, 240),
+        nextAction,
+        nowIso,
+        nowIso,
+        params.jobId,
+        params.stepId,
+      );
+
+      this.control.appendJobLogInTx(tx, {
+        jobId: params.jobId,
+        projectId: params.projectId,
+        stepId: params.stepId,
+        level: "info",
+        category: "handoff",
+        message: `步骤「${params.spec.title}」已转为「等待网页接手」（凭据 ${handoff.handoffRef} · 期望账号 ${handoff.expectedAccountAlias} · 模型 ${handoff.targetModel} · 附件 ${handoff.attachments.length} 个 · 外发上传 0 · 自动提交 0 · 付费 API 回退 0）。`,
+        createdAt: nowIso,
+      });
+
+      this.db.appendProjectEventInTx(
+        params.projectId,
+        "step_waiting_handoff",
+        `任务 ${params.jobId} 步骤「${params.spec.title}」进入等待人工网页接手（${handoff.handoffRef} · 草稿 ${handoff.draftId} · 外发上传 0）。`,
+        nowIso,
+      );
+      this.db.bumpStateVersionInTx();
+    });
+
+    return handoff;
+  }
+
+  /**
+   * Imports a manually produced AI Studio Playground structured analysis result for a specific
+   * waiting-handoff workflow step:
+   *  - Strict 4-layer validation (attribution, JSON structure, required fields & exact variation count,
+   *    pure-data anti-privilege-escalation & prompt-injection defense — ZERO policy/budget mutation!)
+   *  - Atomic CAS & idempotency guard: duplicate imports do NOT re-increment local_counter,
+   *    do NOT create duplicate artifacts, and NEVER trigger downstream steps a second time!
+   *  - Explicitly tags step attempt, artifact, ledger & logs as `manual_handoff` + `local_counter`.
+   */
+  async importAiStudioHandoffResult(
+    input: ImportAiStudioHandoffInput,
+  ): Promise<ImportAiStudioHandoffOutcome> {
+    if (!this.aiStudioStore) {
+      throw new HubError({
+        code: HUB_ERROR_CODES.ADAPTER_UNAVAILABLE,
+        message: "当前 WorkerEngine 未注入 AiStudioStore，无法导入网页接手结果。",
+        retryable: false,
+        possibleCharge: false,
+        nextAction: "请通过标准 HubService 启动或传入 aiStudioStore 实例。",
+      });
+    }
+
+    const projectId = validateProjectId(input.projectId);
+    const project = this.db.getProjectById(projectId);
+    if (!project) {
+      throw new HubError({
+        code: HUB_ERROR_CODES.PROJECT_NOT_FOUND,
+        message: "指定的项目不存在或尚未登记。",
+        retryable: false,
+        possibleCharge: false,
+        nextAction: "请先选择有效项目后再导入结果。",
+      });
+    }
+
+    const now = this.clock();
+    const nowIso = now.toISOString();
+    const policyVersionBefore = this.policyEngine.getStoredPolicyState(projectId, now).policyVersion;
+
+    // Resolve target handoff first to check job/step status & submissionCount in main SQLite DB
+    const targetHandoff = resolveAndVerifyHandoffTarget({
+      store: this.aiStudioStore,
+      projectId,
+      handoffRef: input.handoffRef,
+      jobId: input.jobId,
+      stepId: input.stepId,
+    });
+
+    const conn = this.db.getConnection();
+    const jobRow = conn
+      .prepare("SELECT * FROM jobs WHERE job_id = ? AND project_id = ?")
+      .get(targetHandoff.jobId, projectId) as StoredJobRow | undefined;
+    const stepRow = conn
+      .prepare("SELECT * FROM job_steps WHERE job_id = ? AND step_id = ?")
+      .get(targetHandoff.jobId, targetHandoff.stepId) as StoredStepRow | undefined;
+
+    if (!jobRow || !stepRow) {
+      throw new HubError({
+        code: HUB_ERROR_CODES.HANDOFF_ATTRIBUTION_MISMATCH,
+        message: `待接手凭据 ${targetHandoff.handoffRef} 关联的任务或步骤在当前项目中不存在，已拒绝导入。`,
+        retryable: false,
+        possibleCharge: false,
+        nextAction: "请核对当前项目任务列表后再导入。",
+      });
+    }
+
+    if (jobRow.status === "cancelled" || stepRow.status === "cancelled") {
+      this.aiStudioStore.markHandoffCancelled(
+        projectId,
+        targetHandoff.jobId,
+        targetHandoff.stepId,
+        "任务已取消",
+        nowIso,
+      );
+      throw new HubError({
+        code: HUB_ERROR_CODES.POLICY_CONFLICT,
+        message: `任务 ${targetHandoff.jobId} 已取消，禁止再导入网页分析结果或推进下游步骤。`,
+        retryable: false,
+        possibleCharge: false,
+        nextAction: "如需重新分析，请重新规划并提交任务。",
+      });
+    }
+
+    const stepSpec = safeJsonParse<PlanStepInput>(stepRow.step_spec_json, {
+      stepId: stepRow.step_id,
+      title: stepRow.title,
+      platform: "aistudio",
+      action: "aistudio:analyze",
+    });
+    const submissionCount = Math.max(1, stepSpec.submissionCount ?? 1);
+
+    let claimed;
+    try {
+      claimed = validateAndClaimHandoffImport({
+        store: this.aiStudioStore,
+        projectId,
+        handoffRef: targetHandoff.handoffRef,
+        jobId: targetHandoff.jobId,
+        stepId: targetHandoff.stepId,
+        rawResultText: input.rawResultText,
+        importedResult: input.importedResult,
+        submissionCount,
+        now,
+      });
+    } catch (error) {
+      // Log validation/attribution failure on the job timeline while strictly preserving waiting_handoff!
+      const errMsg = error instanceof Error ? error.message : String(error);
+      this.db.runInTransaction((tx) => {
+        this.control.appendJobLogInTx(tx, {
+          jobId: targetHandoff.jobId,
+          projectId,
+          stepId: targetHandoff.stepId,
+          level: "warn",
+          category: "handoff",
+          message: `网页结果导入未通过校验（保持等待接手，下游未触发）：${sanitizeDisplayText(errMsg, 220)}`,
+          createdAt: nowIso,
+        });
+        this.db.bumpStateVersionInTx();
+      });
+      throw error;
+    }
+
+    // Strict idempotency protection for duplicate import submissions (double click / repeated tool call)
+    if (claimed.alreadyImported) {
+      const currentJob = this.loadJobDetail(projectId, targetHandoff.jobId)!;
+      const existingArtifact =
+        currentJob.artifacts.find((a) => a.artifactId === claimed.artifactId) ??
+        currentJob.artifacts.find((a) => a.stepId === targetHandoff.stepId) ??
+        null;
+      const policyVersionAfter = this.policyEngine.getStoredPolicyState(projectId, this.clock()).policyVersion;
+
+      return {
+        idempotent: true,
+        downstreamTriggered: false,
+        handoff: claimed.handoff,
+        validatedResult: claimed.validatedResult,
+        artifact: existingArtifact,
+        localCounter: claimed.localCounter,
+        policyVersionBefore,
+        policyVersionAfter,
+        job: currentJob,
+        message: `步骤 ${targetHandoff.stepId}（凭据 ${targetHandoff.handoffRef}）已完成人工导入，本次重复导入已幂等保护：本机计数未重复累加（保持 ${claimed.localCounter.count} 次）、产物未重复生成、下游依赖步骤严格仅触发一次。`,
+      };
+    }
+
+    // Winning first import: materialize pure-data analysis artifact atomically via .part -> verify -> rename
+    const normalizedOutDir = jobRow.output_dir.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "") || "AIHub/outputs";
+    const relativePath = `${normalizedOutDir}/${targetHandoff.jobId}/${targetHandoff.stepId}/analysis-handoff-result.json`;
+    const artifactPayloadObj = {
+      schemaVersion: 1,
+      pureDataOnly: true,
+      executionOrigin: "manual_handoff",
+      countSource: "local_counter",
+      projectId,
+      jobId: targetHandoff.jobId,
+      stepId: targetHandoff.stepId,
+      handoffRef: targetHandoff.handoffRef,
+      draftId: targetHandoff.draftId,
+      expectedAccountAlias: targetHandoff.expectedAccountAlias,
+      targetModel: targetHandoff.targetModel,
+      importedAt: nowIso,
+      localCounterDateKey: claimed.localCounter.dateKey,
+      localCounterValueAfterImport: claimed.localCounter.count,
+      result: claimed.validatedResult,
+    };
+    const artifactBytes = Buffer.from(JSON.stringify(artifactPayloadObj, null, 2) + "\n", "utf-8");
+    const artifactSha256 = crypto.createHash("sha256").update(artifactBytes).digest("hex");
+
+    const mat = materializeArtifactAtomically({
+      db: this.db,
+      projectId,
+      relativePath,
+      contentBytes: artifactBytes,
+      expectedSizeBytes: artifactBytes.byteLength,
+      expectedSha256: artifactSha256,
+    });
+
+    if (!mat.ok) {
+      throw new HubError({
+        code: HUB_ERROR_CODES.INTERNAL_ERROR,
+        message: `人工导入结果原子落盘失败：${mat.errorMessage ?? "磁盘写入异常"}`,
+        retryable: true,
+        possibleCharge: false,
+        nextAction: "请检查项目输出目录写入权限后重试。",
+      });
+    }
+
+    const verificationNote = sanitizeDisplayText(
+      `人工网页接手导入（manual_handoff）· 归属/格式/必填项/精确 ${
+        claimed.validatedResult.variations.length
+      } 条构图校验通过 · 计数来源：本机计数（local_counter）${
+        claimed.validatedResult.rejectedPrivilegePatterns.length > 0
+          ? ` · 已过滤 ${claimed.validatedResult.rejectedPrivilegePatterns.length} 项网页越权指令`
+          : ""
+      }`,
+      200,
+    );
+
+    // Persist artifact row with exact claimed.artifactId
+    this.db.runInTransaction((tx) => {
+      tx.prepare(
+        `INSERT INTO job_artifacts (
+          artifact_id, job_id, step_id, project_id, platform, kind, title,
+          relative_path, mime_type, size_bytes, sha256, verification_status,
+          verification_note, remote_ref, is_simulated, created_at
+        ) VALUES (?, ?, ?, ?, 'aistudio', 'analysis_report', ?, ?, 'application/json', ?, ?, 'verified', ?, ?, 0, ?)`,
+      ).run(
+        claimed.artifactId,
+        targetHandoff.jobId,
+        targetHandoff.stepId,
+        projectId,
+        sanitizeDisplayText(
+          `AI Studio 人工网页导入分析结果（${targetHandoff.targetModel} · ${claimed.validatedResult.variations.length} 条构图）`,
+          120,
+        ),
+        sanitizeDisplayText(relativePath, 240),
+        artifactBytes.byteLength,
+        artifactSha256,
+        verificationNote,
+        targetHandoff.handoffRef,
+        nowIso,
+      );
+      this.db.bumpStateVersionInTx();
+    });
+
+    // Settle the reserved AI Studio model submission strictly ONCE with `local_counter` source!
+    this.settleAttemptOnce({
+      attemptId: targetHandoff.attemptId,
+      actualCosts: [
+        {
+          platform: "aistudio",
+          unitKey: `model:${targetHandoff.targetModel}`,
+          actualMinor: submissionCount,
+          basis: "manual_handoff_local_counter",
+        },
+      ],
+      remoteRef: targetHandoff.handoffRef,
+      settlementSource: "local_counter",
+      markStepStatus: "completed",
+      markAttemptStatus: "succeeded",
+      errorCode: null,
+      errorMessage: null,
+      nextAction: null,
+      skipArtifactInsert: true,
+      summary: `任务 ${targetHandoff.jobId} 步骤「${stepRow.title}」已完成人工网页接手导入（manual_handoff · 计数来源：本机计数 local_counter，${targetHandoff.targetModel} 今日第 ${claimed.localCounter.count} 次）。`,
+    });
+
+    this.db.runInTransaction((tx) => {
+      this.control.appendJobLogInTx(tx, {
+        jobId: targetHandoff.jobId,
+        projectId,
+        stepId: targetHandoff.stepId,
+        level: "info",
+        category: "handoff",
+        message: `【人工网页接手导入】${claimed.resultSummary} · 计数来源：本机计数（${targetHandoff.targetModel} 今日第 ${claimed.localCounter.count} 次，与平台余额严格区分） · 策略版本保持 v${policyVersionBefore} 零变更。`,
+        createdAt: nowIso,
+      });
+      this.refreshJobSummaryInTx(tx, targetHandoff.jobId, nowIso);
+      this.db.bumpStateVersionInTx();
+    });
+
+    // Trigger downstream waiting steps EXACTLY ONCE (respecting T07 pause/cancel/host-exiting guards!)
+    const liveGuardBeforeDownstream = this.readJobLiveControlFlags(projectId, targetHandoff.jobId);
+    let downstreamTriggered = false;
+    if (
+      input.continueDownstream !== false &&
+      !this.supervision.isHostExiting() &&
+      !liveGuardBeforeDownstream.projectPaused &&
+      !liveGuardBeforeDownstream.pauseRequested &&
+      !liveGuardBeforeDownstream.cancelRequested
+    ) {
+      const queuedDownstream = conn
+        .prepare(
+          `SELECT COUNT(*) AS cnt FROM job_steps
+           WHERE job_id = ? AND status IN ('queued', 'skipped_upstream')`,
+        )
+        .get(targetHandoff.jobId) as { cnt: number };
+      if (Number(queuedDownstream.cnt) > 0) {
+        downstreamTriggered = true;
+      }
+      await this.resumeDownstreamSteps(targetHandoff.jobId);
+    }
+
+    const policyVersionAfter = this.policyEngine.getStoredPolicyState(projectId, this.clock()).policyVersion;
+    const updatedJob = this.loadJobDetail(projectId, targetHandoff.jobId)!;
+    const createdArtifact =
+      updatedJob.artifacts.find((a) => a.artifactId === claimed.artifactId) ?? null;
+
+    const message = downstreamTriggered
+      ? `已通过四重校验并导入人工网页分析结果（manual_handoff · 本机计数 local_counter=${claimed.localCounter.count} 次 · 策略 v${policyVersionAfter} 零变更），已恰好触发一次下游依赖步骤（任务最新状态：${updatedJob.statusLabel}，进度 ${updatedJob.completedSteps}/${updatedJob.totalSteps}）。`
+      : `已通过四重校验并导入人工网页分析结果（manual_handoff · 本机计数 local_counter=${claimed.localCounter.count} 次 · 策略 v${policyVersionAfter} 零变更，任务最新状态：${updatedJob.statusLabel}）。`;
+
+    return {
+      idempotent: false,
+      downstreamTriggered,
+      handoff: claimed.handoff,
+      validatedResult: claimed.validatedResult,
+      artifact: createdArtifact,
+      localCounter: claimed.localCounter,
+      policyVersionBefore,
+      policyVersionAfter,
+      job: updatedJob,
+      message,
+    };
+  }
+
+  /**
+   * Cancels a waiting-handoff workflow job through the unified JobControlController path,
+   * safely releasing the unsubmitted reservation and blocking all downstream steps.
+   */
+  async cancelAiStudioHandoff(params: {
+    projectId: string;
+    handoffRef?: string;
+    jobId?: string;
+    stepId?: string;
+    reason?: string;
+    actor?: HubControlActor;
+  }): Promise<{
+    handoff: AiStudioHandoffStepView;
+    controlResult: SharedHubControlResult;
+  }> {
+    if (!this.aiStudioStore) {
+      throw new HubError({
+        code: HUB_ERROR_CODES.ADAPTER_UNAVAILABLE,
+        message: "当前 WorkerEngine 未注入 AiStudioStore，无法取消待接手任务。",
+        retryable: false,
+        possibleCharge: false,
+        nextAction: "请通过标准 HubService 启动。",
+      });
+    }
+
+    const projectId = validateProjectId(params.projectId);
+    const target = resolveAndVerifyHandoffTarget({
+      store: this.aiStudioStore,
+      projectId,
+      handoffRef: params.handoffRef,
+      jobId: params.jobId,
+      stepId: params.stepId,
+    });
+
+    const jobDetail = this.loadJobDetail(projectId, target.jobId);
+    if (!jobDetail) {
+      throw new HubError({
+        code: HUB_ERROR_CODES.JOB_NOT_FOUND,
+        message: `未找到待接手凭据 ${target.handoffRef} 对应的任务 ${target.jobId}。`,
+        retryable: false,
+        possibleCharge: false,
+        nextAction: "请刷新任务列表。",
+      });
+    }
+
+    const controlResult = await this.handleControl(
+      {
+        action: "cancel_job",
+        projectId,
+        jobId: target.jobId,
+        expectedVersion: jobDetail.controlVersion,
+        reason: params.reason ?? "用户取消了等待网页接手的 AI Studio 任务，安全释放未提交预留并阻止下游步骤。",
+      },
+      params.actor ?? "agent",
+    );
+
+    const refreshedHandoff =
+      this.aiStudioStore.getHandoffByRef(projectId, target.handoffRef) ?? target;
+    return { handoff: refreshedHandoff, controlResult };
+  }
+
+  /**
    * Executes a single prepared step with pre-send persistence, atomic budget reservation,
    * atomic artifact materialization (`.part -> verify -> rename`), and single settlement.
    */
@@ -4192,11 +4830,13 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
     stepOverride?: StepSimulationOverride;
   }): Promise<{
     stepCompleted: boolean;
-    haltedStatus?: "blocked" | "reconciling" | "failed";
+    haltedStatus?: "blocked" | "reconciling" | "failed" | "waiting_handoff";
     haltedCode?: HubErrorCode;
     haltedReason?: string;
     haltedNextAction?: string;
   }> {
+    const willEnterManualHandoff = shouldStepEnterManualHandoff(params.spec, params.stepOverride);
+
     // 1. Pre-dispatch live quote lookup (read-only, zero side effects)
     const nowForQuote = this.clock();
     const currentPolicyForQuote = this.policyEngine.getStoredPolicyState(
@@ -4214,7 +4854,9 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
       simulationOverride: params.stepOverride,
     });
 
-    const quoteEval = this.evaluateStepNeeds(params.spec, liveQuote, currentPolicyForQuote);
+    const quoteEval = this.evaluateStepNeeds(params.spec, liveQuote, currentPolicyForQuote, {
+      manualHandoff: willEnterManualHandoff,
+    });
 
     // 2. Atomic pre-dispatch recheck + atomic budget reservation in a SINGLE BEGIN IMMEDIATE transaction
     const reserveDecision = this.recheckAndReserveStepAtomic({
@@ -4234,6 +4876,23 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
         haltedCode: reserveDecision.code,
         haltedReason: reserveDecision.reason,
         haltedNextAction: reserveDecision.nextAction,
+      };
+    }
+
+    if (willEnterManualHandoff) {
+      const handoff = this.transitionStepToWaitingHandoff({
+        projectId: params.projectId,
+        jobId: params.jobId,
+        stepId: params.stepId,
+        attemptId: reserveDecision.attemptId,
+        expectedAccountAlias: params.accountAlias,
+        spec: params.spec,
+      });
+      return {
+        stepCompleted: false,
+        haltedStatus: "waiting_handoff",
+        haltedReason: handoff.handoffReason,
+        haltedNextAction: `请在普通 Playground 完成后导入结构化结果（接手凭据：${handoff.handoffRef}）。`,
       };
     }
 
@@ -4641,7 +5300,7 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
     reason: string;
   }): Promise<{
     stepCompleted: boolean;
-    haltedStatus?: "blocked" | "reconciling" | "failed";
+    haltedStatus?: "blocked" | "reconciling" | "failed" | "waiting_handoff";
     haltedCode?: HubErrorCode;
     haltedReason?: string;
     haltedNextAction?: string;
@@ -4739,6 +5398,7 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
     const hasBlockingStep = stepRows.some(
       (s) =>
         s.status === "reconciling" ||
+        s.status === "waiting_handoff" ||
         s.status === "blocked" ||
         s.status === "failed" ||
         s.status === "submitting" ||
@@ -4775,9 +5435,13 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
     });
 
     let halted = false;
-    let haltStatus: "blocked" | "reconciling" | "failed" = "blocked";
+    let haltStatus: "blocked" | "reconciling" | "failed" | "waiting_handoff" = "blocked";
     let haltCode: HubErrorCode | null = null;
     let haltStepId: string | null = null;
+    const savedSimOptions = safeJsonParse<SubmitSimulationOptions | undefined>(
+      jobRow.simulation_options_json ?? "",
+      undefined,
+    );
 
     for (const s of runnableSteps) {
       // Re-check T07 pause/cancel/host-exiting guard before EVERY downstream step!
@@ -4803,7 +5467,7 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
       if (halted || !depsReady) {
         const nowIso = this.clock().toISOString();
         this.db.runInTransaction((tx) => {
-          if (halted && haltStatus === "reconciling") {
+          if (halted && (haltStatus === "reconciling" || haltStatus === "waiting_handoff")) {
             tx.prepare(
               `UPDATE job_steps
                SET status = 'queued',
@@ -4813,9 +5477,15 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
                    updated_at = ?
                WHERE job_id = ? AND step_id = ?`,
             ).run(
-              haltCode ?? HUB_ERROR_CODES.SUBMISSION_UNKNOWN,
-              `前序步骤 ${haltStepId ?? ""} 处于待对账/待补取状态，核清前严禁派发后续步骤。`,
-              "请先完成前序步骤对账核实或原产物补下载。",
+              haltStatus === "waiting_handoff"
+                ? null
+                : (haltCode ?? HUB_ERROR_CODES.SUBMISSION_UNKNOWN),
+              haltStatus === "waiting_handoff"
+                ? `前序步骤 ${haltStepId ?? ""} 正在等待人工网页接手导入，结果校验通过前严禁提前派发下游步骤。`
+                : `前序步骤 ${haltStepId ?? ""} 处于待对账/待补取状态，核清前严禁派发后续步骤。`,
+              haltStatus === "waiting_handoff"
+                ? "请先在普通 Playground 完成分析并导入校验合格的结果后再继续推进。"
+                : "请先完成前序步骤对账核实或原产物补下载。",
               nowIso,
               jobId,
               s.step_id,
@@ -4853,6 +5523,7 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
         stepOrder: Number(s.step_order),
         spec,
         plannedCosts,
+        stepOverride: savedSimOptions?.stepOverrides?.[s.step_id],
       });
 
       if (res.stepCompleted) {
@@ -4897,6 +5568,7 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
     const failedCount = stepRows.filter((r) => r.status === "failed").length;
 
     const reconcilingStep = stepRows.find((r) => r.status === "reconciling");
+    const waitingHandoffStep = stepRows.find((r) => r.status === "waiting_handoff");
     const blockedStep = stepRows.find((r) => r.status === "blocked");
     const failedStep = stepRows.find((r) => r.status === "failed");
     const activeStep = stepRows.find(
@@ -4941,6 +5613,9 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
     } else if (blockedStep) {
       nextStatus = "blocked";
       primaryIssue = blockedStep;
+    } else if (waitingHandoffStep) {
+      nextStatus = "waiting_handoff";
+      primaryIssue = waitingHandoffStep;
     } else if (activeStep) {
       nextStatus = "running";
     } else if (completedCount < total) {
@@ -4994,6 +5669,7 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
         blockedCount,
         failedCount,
         nextStatus === "reconciling" ||
+          nextStatus === "waiting_handoff" ||
           nextStatus === "running" ||
           nextStatus === "queued" ||
           nextStatus === "paused"
