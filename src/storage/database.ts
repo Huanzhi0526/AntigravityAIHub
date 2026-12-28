@@ -14,7 +14,11 @@ import {
   type ProjectAuditEvent,
   type SelectableProject,
 } from "../shared/index.js";
-import { runMigrations } from "./migrations.js";
+import { runMigrations, type Migration } from "./migrations.js";
+
+export interface HubDatabaseOptions {
+  extraMigrations?: readonly Migration[];
+}
 
 export interface SessionRecord {
   sessionId: string;
@@ -64,22 +68,27 @@ function tryResolveExistingDirectoryRealPath(rawPath: string): string | null {
 export class HubDatabase {
   private readonly db: DatabaseSync;
   readonly dbPath: string;
+  readonly dataDir: string | null;
   readonly schemaVersion: number;
 
-  constructor(dataDir: string) {
+  constructor(dataDir: string, options?: HubDatabaseOptions) {
     if (dataDir === ":memory:") {
       this.dbPath = ":memory:";
+      this.dataDir = null;
       this.db = new DatabaseSync(":memory:");
     } else {
       fs.mkdirSync(dataDir, { recursive: true });
-      this.dbPath = path.join(dataDir, "ai-hub.sqlite");
+      this.dataDir = path.resolve(dataDir);
+      this.dbPath = path.join(this.dataDir, "ai-hub.sqlite");
       this.db = new DatabaseSync(this.dbPath);
     }
 
     this.db.exec("PRAGMA journal_mode = WAL;");
     this.db.exec("PRAGMA foreign_keys = ON;");
     this.db.exec("PRAGMA busy_timeout = 5000;");
-    this.schemaVersion = runMigrations(this.db);
+    this.schemaVersion = runMigrations(this.db, {
+      extraMigrations: options?.extraMigrations,
+    });
   }
 
   close(): void {
@@ -88,6 +97,31 @@ export class HubDatabase {
 
   getConnection(): DatabaseSync {
     return this.db;
+  }
+
+  getDataDir(): string | null {
+    return this.dataDir;
+  }
+
+  getMetaValue(key: string): string | null {
+    const row = this.db
+      .prepare("SELECT value FROM hub_meta WHERE key = ?")
+      .get(key) as { value: string } | undefined;
+    return row ? row.value : null;
+  }
+
+  setMetaValue(key: string, value: string | null): void {
+    this.runInTransaction((conn) => {
+      if (value === null) {
+        conn.prepare("DELETE FROM hub_meta WHERE key = ?").run(key);
+      } else {
+        conn
+          .prepare(
+            "INSERT INTO hub_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+          )
+          .run(key, value);
+      }
+    });
   }
 
   runInTransaction<T>(fn: (db: DatabaseSync) => T): T {

@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -57,6 +58,54 @@ for (const item of targets) {
     }
     if (error && typeof error === "object" && "stderr" in error && error.stderr) {
       console.error(String(error.stderr));
+    }
+  }
+}
+
+const manifestSummaryPath = path.join(
+  repoRoot,
+  "dist",
+  `${pluginName}-${pluginVersion}.manifest.json`,
+);
+if (!fs.existsSync(manifestSummaryPath)) {
+  console.error(`[validate] FAIL: missing package manifest summary ${manifestSummaryPath}`);
+  failed = true;
+} else {
+  const summary = JSON.parse(fs.readFileSync(manifestSummaryPath, "utf-8"));
+  const zipPath = path.join(repoRoot, "dist", `${pluginName}-${pluginVersion}.zip`);
+  const actualZipSha256 = crypto
+    .createHash("sha256")
+    .update(fs.readFileSync(zipPath))
+    .digest("hex");
+  if (summary.zipSha256 !== actualZipSha256) {
+    console.error(
+      `[validate] FAIL (manifest): zip SHA-256 mismatch (manifest=${summary.zipSha256}, actual=${actualZipSha256})`,
+    );
+    failed = true;
+  } else {
+    let fileMismatch = false;
+    for (const fileItem of summary.files ?? []) {
+      const diskPath = path.join(repoRoot, "build", "plugin", ...fileItem.relativePath.split("/"));
+      if (!fs.existsSync(diskPath)) {
+        console.error(`[validate] FAIL (manifest): missing build file ${fileItem.relativePath}`);
+        fileMismatch = true;
+        continue;
+      }
+      const actualSha = crypto
+        .createHash("sha256")
+        .update(fs.readFileSync(diskPath))
+        .digest("hex");
+      if (actualSha !== fileItem.sha256) {
+        console.error(`[validate] FAIL (manifest): SHA-256 mismatch for ${fileItem.relativePath}`);
+        fileMismatch = true;
+      }
+    }
+    if (fileMismatch) {
+      failed = true;
+    } else {
+      console.log(
+        `[validate] PASS (package manifest SHA-256): files=${summary.fileCount}, zipSha256=${actualZipSha256.slice(0, 16)}...`,
+      );
     }
   }
 }

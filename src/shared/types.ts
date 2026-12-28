@@ -1327,6 +1327,7 @@ export interface HubSnapshot {
   tasks: TaskOverviewSummary;
   policy: PolicyOverviewSummary;
   host: HostDiagnostics;
+  lifecycle?: LifecycleSnapshotSummary;
   warnings: string[];
   error?: HubErrorPayload;
 }
@@ -1334,7 +1335,8 @@ export interface HubSnapshot {
 export type HubDiagnosticsAction =
   | "export_diagnostics"
   | "preview_cleanup"
-  | "execute_cleanup";
+  | "execute_cleanup"
+  | "lifecycle_preflight";
 
 export type RemoteResourceReleaseState =
   | "running"
@@ -1685,5 +1687,96 @@ export interface CleanupExecuteResult {
     budgetCountersCount: number;
     idempotencyTombstonesCount: number;
   };
+  summary: string;
+}
+
+export interface MigrationLockdownState {
+  active: boolean;
+  fromVersion: string;
+  targetVersion: string;
+  failedMigrationVersion: number;
+  failedMigrationName: string;
+  errorMessage: string;
+  backupId: string | null;
+  lockedAt: string;
+  newSubmissionsDisabled: true;
+  requiresReconcileOnRollback: true;
+}
+
+export interface PostRollbackReconcileState {
+  pending: boolean;
+  rolledBackFromVersion: string;
+  restoredVersion: string;
+  backupId: string | null;
+  rolledBackAt: string;
+  reconcileCompletedAt: string | null;
+  blindOverwriteAvoided: boolean;
+  preservedPendingJobIds: string[];
+}
+
+export interface CapabilityMatrixEntry {
+  target: PlatformId | "desktop_host";
+  displayName: string;
+  currentStageLabel: string;
+  verifiedCapabilities: string[];
+  notEnabledOrNotRun: string[];
+  externalToolBoundary: string;
+}
+
+export interface LifecyclePackageInfo {
+  pluginName: string;
+  version: string;
+  databaseSchemaVersion: number;
+  packageFormat: string;
+  compatibleSchemaCeiling: number;
+  realDesktopHostLoadStatus: "NOT_RUN";
+  realPlatformSpendStatus: "NOT_RUN";
+}
+
+export interface LifecycleUpgradeReadiness {
+  readyForUpgradeAfterBackup: boolean;
+  dispatchPaused: boolean;
+  activeJobCount: number;
+  reconcilingJobCount: number;
+  waitingHandoffCount: number;
+  unsettledReservationCount: number;
+  unreleasedResourceCount: number;
+  otherProjectsHavePendingWork: boolean;
+  recommendation: string;
+}
+
+export interface LifecycleUninstallReadiness {
+  status: "ready" | "blocked_release_pending" | "warning_pending_tasks";
+  statusLabel: string;
+  canUninstallDirectly: boolean;
+  blockingCode: "RELEASE_PENDING" | null;
+  unreleasedResources: ProtectedResourceSummaryItem[];
+  pendingJobsCount: number;
+  reconcilingJobsCount: number;
+  waitingHandoffCount: number;
+  unsettledReservationCount: number;
+  otherProjectsUnreleasedResourceCount: number;
+  otherProjectsPendingJobCount: number;
+  userArtifactsPreservedCount: number;
+  userArtifactsGuarantee: string;
+  externalCredentialsUntouchedNote: string;
+  officialManageUrls: string[];
+}
+
+export interface LifecycleSnapshotSummary {
+  packageInfo: LifecyclePackageInfo;
+  migrationLockdown: MigrationLockdownState | null;
+  postRollbackReconcile: PostRollbackReconcileState | null;
+  capabilityMatrix: CapabilityMatrixEntry[];
+  upgradeReadiness: LifecycleUpgradeReadiness;
+  uninstallReadiness: LifecycleUninstallReadiness;
+  checkedAt: string;
+}
+
+export interface LifecyclePreflightResult {
+  action: "lifecycle_preflight";
+  projectId: string | null;
+  projectAlias: string | null;
+  lifecycle: LifecycleSnapshotSummary;
   summary: string;
 }

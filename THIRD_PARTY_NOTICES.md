@@ -4,7 +4,7 @@
 
 ## 运行时与内置能力说明
 
-- **Node.js `node:sqlite`**（Node.js v24+ 内置模块）：用于本地 SQLite 账本与状态持久化，避免 Windows 平台引入原生 C++ 编译链依赖。
+- **Node.js `node:sqlite`**（Node.js v24+ 内置模块）：用于本地 SQLite 账本与状态持久化，以及升级前基于 `backup()` 的事务一致性账本备份，避免 Windows 平台引入原生 C++ 编译链依赖。
 
 ## 打包至插件运行时的直接与传递依赖
 
@@ -33,11 +33,14 @@
 | 包名 | 锁定版本 | SPDX 许可证 | 用途说明 |
 |---|---:|---|---|
 | `esbuild` | `0.28.2` | MIT | 打包单文件自包含右侧栏 HTML 与无外部 `node_modules` 的独立服务端 `.mjs` |
-| `fflate` | `0.8.4` | MIT | 生成标准正斜杠路径的可分发 `.zip` 插件包并在测试中校验压缩内容 |
+| `fflate` | `0.8.4` | MIT | 生成固定时间戳的可复现正斜杠路径 `.zip` 插件包，并在隔离安装/回退演练及测试中校验与解压压缩内容（不打包进服务端运行时 `.mjs`） |
 | `playwright-core` | `1.66.1` | Apache-2.0 | 驱动本机既有 Chrome/Edge 运行无头浏览器 MCP Apps `postMessage` 桥接与响应式测试 |
 | `typescript` | `5.9.3` | Apache-2.0 | TypeScript 静态类型检查（`tsc --noEmit`） |
-| `tsx` | `4.23.16` | MIT | 配合 `node --test` 运行 TypeScript 单元与集成测试 |
+| `tsx` | `4.23.16` | MIT | 配合 `node --test` 运行 TypeScript 单元与集成测试，及运行 `scripts/lifecycle-cli.mjs` |
 | `@types/node` | `24.19.5` | MIT | Node.js 24 类型定义（含 `node:sqlite`） |
+| `undici-types` | `7.24.6` | MIT | `@types/node` 传递依赖（Node 内置 fetch/undici 类型定义） |
+| `@esbuild/*`（各平台二进制包） | `0.28.2` | MIT | `esbuild` 可选平台原生编译二进制 |
+| `fsevents`（可选 macOS 依赖） | `2.3.3` | MIT | `tsx` / 文件监听可选平台依赖 |
 
 > 说明：上游 `@modelcontextprotocol/sdk` 在 2.x 架构中拆分为 `@modelcontextprotocol/core`、`@modelcontextprotocol/server` 与 `@modelcontextprotocol/client`；本项目选用 `@modelcontextprotocol/ext-apps@2.2.0` 与对应的官方 MCP 2.6.0 包组，以匹配[技术选型与复用依据](./方案附件/技术选型与复用依据.md)中的评估基线并避免 peerDependencies 冲突。
 

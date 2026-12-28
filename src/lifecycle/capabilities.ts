@@ -1,0 +1,87 @@
+import type {
+  CapabilityMatrixEntry,
+  LifecyclePackageInfo,
+} from "../shared/index.js";
+
+export const LIFECYCLE_PLUGIN_NAME = "ai-hub";
+export const LIFECYCLE_PLUGIN_VERSION = "0.1.0";
+export const COMPATIBLE_SCHEMA_CEILING = 4;
+
+/**
+ * Single source of truth describing what this packaged version (v0.1.0) has verified
+ * via automated / read-only / strict validation vs what remains NOT_ENABLED or NOT_RUN.
+ */
+export const HUB_PACKAGE_CAPABILITY_MATRIX: readonly CapabilityMatrixEntry[] = [
+  {
+    target: "desktop_host",
+    displayName: "Antigravity 插件包与右侧栏",
+    currentStageLabel: "打包与桥接已验证 · 真实桌面主环境待授权实测（NOT_RUN）",
+    verifiedCapabilities: [
+      "build/plugin 目录与 dist/ai-hub-0.1.0.zip 均通过 agy plugin validate --strict --json（0 error / 0 warning）",
+      "无头 Chromium + 严格默认 CSP + SEP-1865 postMessage 桥接验证右侧栏三页、深浅色与 320/375/860px 零水平溢出",
+      "隔离目录安装、升级暂停与备份、迁移失败封锁与防重安全回退、卸载前交还守卫自动化闭环",
+    ],
+    notEnabledOrNotRun: [
+      "真实 Antigravity 桌面 App 主配置目录安装、aux_pane 实时渲染与人工点击交互（NOT_RUN）",
+    ],
+    externalToolBoundary:
+      "严禁自动修改用户日常主配置目录（~/.gemini/config/plugins 或 config.json），正式安装由用户按手册手动或隔离验证后执行。",
+  },
+  {
+    target: "colab",
+    displayName: "Google Colab",
+    currentStageLabel: "只读本机对照已验证 · 受控短任务仅模拟/假 CLI 验证 · 长任务未开放",
+    verifiedCapabilities: [
+      "T02：本机 google-colab-cli 0.8.1 只读查询对照一致，展示混合总 CU（非纯赠额）、三态实例归属与陈旧降级",
+      "T09：隔离假 CLI 子进程验证受监督短任务五步闭环（new→upload→exec→download→stop→sessions）与 RELEASE_PENDING 告警",
+    ],
+    notEnabledOrNotRun: [
+      "T10（#11）Colab 长任务检查点与断线续接：尚未启用",
+      "真实 Windows 云端算力开机、脚本运行与实际 CU 扣费/释放实测：NOT_RUN（需单独测试预算与本人核准 windowsExecutionVerified）",
+    ],
+    externalToolBoundary:
+      "沿用本机 colab CLI 独立授权；AI Hub 卸载绝不删除 colab OAuth 凭据，清理登录由原工具完成。",
+  },
+  {
+    target: "flow",
+    displayName: "Google Flow",
+    currentStageLabel: "只读探测与按张生图仅隔离模拟验证 · 视频生成未开放",
+    verifiedCapabilities: [
+      "T03：隔离版本固定（gflow-cli v0.124.0）只读解析多积分池、默认不补扣 AI credits、429 退避与风控停试",
+      "T11：隔离假 gflow 子进程验证按张独立核价、单次积分硬上限、四项二进制图像核验与单张补下载（禁止整批重跑）",
+    ],
+    notEnabledOrNotRun: [
+      "T12（#13）Flow 视频生成与归档：尚未启用",
+      "隔离安装真实 gflow-cli v0.124.0、官网余额对照与真实生图扣分实测：NOT_RUN（需用户授权与独立测试预算）",
+    ],
+    externalToolBoundary:
+      "gflow-cli 不随插件分发；AI Hub 卸载绝不触碰 gflow 配置或浏览器登录态。",
+  },
+  {
+    target: "aistudio",
+    displayName: "Google AI Studio",
+    currentStageLabel: "计费核验、本地草稿与人工网页接手导入已自动化验证 · 自动网页提交未开放",
+    verifiedCapabilities: [
+      "T04：Fail-Closed 三态计费风险识别、纯净普通 Playground URL 净化、项目内本地草稿与附件 SHA-256 预检（零上传零付费 API）",
+      "T13：waiting_handoff 人工网页接手、四重校验纯数据结果导入（防越权注入）与幂等单次下游推进",
+    ],
+    notEnabledOrNotRun: [
+      "T14（#15）普通 Playground 自动填表/提交/回读与 T15/T17（#16/#18）跨平台串联实测：尚未启用",
+      "真实 Google AI Studio 账号登录普通 Playground 在线 DOM 核验与人工跑通闭环：NOT_RUN",
+    ],
+    externalToolBoundary:
+      "登录完全在宿主或用户浏览器中完成；AI Hub 数据库不保存 Cookie/API Key，卸载绝不触碰浏览器资料。",
+  },
+];
+
+export function buildLifecyclePackageInfo(databaseSchemaVersion: number): LifecyclePackageInfo {
+  return {
+    pluginName: LIFECYCLE_PLUGIN_NAME,
+    version: LIFECYCLE_PLUGIN_VERSION,
+    databaseSchemaVersion,
+    packageFormat: "Antigravity Native Plugin (build/plugin + dist/ai-hub-0.1.0.zip)",
+    compatibleSchemaCeiling: COMPATIBLE_SCHEMA_CEILING,
+    realDesktopHostLoadStatus: "NOT_RUN",
+    realPlatformSpendStatus: "NOT_RUN",
+  };
+}

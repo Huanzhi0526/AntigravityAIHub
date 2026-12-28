@@ -76,6 +76,10 @@ import {
   type RequestKeyTombstoneRow,
 } from "../diagnostics/schema.js";
 import {
+  assertNotInMigrationLockdown,
+  markPostRollbackReconcileCompleted,
+} from "../lifecycle/lockdown.js";
+import {
   JobControlController,
   SupervisionGuard,
   buildJobInFlightWarning,
@@ -449,7 +453,9 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
   async reconcileOnStartup(
     options: { continueDownstream?: boolean } = {},
   ): Promise<StartupReconcileSummary> {
-    return this.reconciler.reconcileOnStartup(options);
+    const summary = await this.reconciler.reconcileOnStartup(options);
+    markPostRollbackReconcileCompleted(this.db, this.clock().toISOString());
+    return summary;
   }
 
   /**
@@ -511,6 +517,10 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
   }
 
   async submitPlan(rawInput: HubSubmitInput): Promise<HubSubmitResult> {
+    // Hard lockdown gate after a failed upgrade migration: NO new submissions permitted
+    // until operators reconcile pending tasks and safely roll back to a compatible version.
+    assertNotInMigrationLockdown(this.db);
+
     const projectId = validateProjectId(rawInput.projectId);
     const project = this.db.getProjectById(projectId);
     if (!project) {
