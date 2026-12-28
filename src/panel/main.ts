@@ -4,14 +4,16 @@ import {
   applyHostStyleVariables,
   type McpUiHostContext,
 } from "@modelcontextprotocol/ext-apps";
-import type { HubTabId } from "../shared/types.js";
+import type { HubSnapshot, HubTabId, PlanAction, PlatformId } from "../shared/types.js";
 import {
   TAB_LABELS,
+  createInitialPolicyFormDraft,
   createInitialViewState,
   getNextTabByKey,
   isHubSnapshot,
   renderHubMarkup,
   type PanelViewState,
+  type PolicyFormDraft,
 } from "./state.js";
 
 const ACTIVE_POLL_INTERVAL_MS = 4000;
@@ -50,10 +52,18 @@ function captureFocusSelector(): string | null {
   if (active.id) {
     return `#${CSS.escape(active.id)}`;
   }
+  const policyField = active.dataset.policyField;
+  if (policyField) {
+    return `[data-policy-field="${CSS.escape(policyField)}"]`;
+  }
   const action = active.dataset.action;
   const projectId = active.dataset.projectId;
   if (action === "select-project" && projectId) {
     return `[data-action="select-project"][data-project-id="${CSS.escape(projectId)}"]`;
+  }
+  const proposalId = active.dataset.proposalId;
+  if (action && proposalId) {
+    return `[data-action="${CSS.escape(action)}"][data-proposal-id="${CSS.escape(proposalId)}"]`;
   }
   if (action) {
     return `[data-action="${CSS.escape(action)}"]`;
@@ -62,7 +72,8 @@ function captureFocusSelector(): string | null {
 }
 
 function render(preserveFocusSelector?: string | null): void {
-  const focusSelector = preserveFocusSelector !== undefined ? preserveFocusSelector : captureFocusSelector();
+  const focusSelector =
+    preserveFocusSelector !== undefined ? preserveFocusSelector : captureFocusSelector();
   rootEl.innerHTML = renderHubMarkup(state);
   if (focusSelector) {
     const target = rootEl.querySelector<HTMLElement>(focusSelector);
@@ -70,6 +81,165 @@ function render(preserveFocusSelector?: string | null): void {
       target.focus({ preventScroll: true });
     }
   }
+}
+
+function hydratePolicyFormFromSnapshot(snapshot: HubSnapshot): void {
+  const p = snapshot.policy;
+  const draft = createInitialPolicyFormDraft();
+  draft.accountAlias = p.accountAlias ?? "";
+  draft.outputDirScope = p.outputDirScope || "AIHub/outputs";
+  draft.allowColab = p.allowedPlatforms.includes("colab");
+  draft.allowFlow = p.allowedPlatforms.includes("flow");
+  draft.allowAiStudio = p.allowedPlatforms.includes("aistudio");
+  draft.colabConcurrency =
+    p.colabMaxConcurrentRuntimes !== null ? String(p.colabMaxConcurrentRuntimes) : "";
+  draft.flowPoolDaily = p.flowAllowedCreditPools.includes("daily_flow_credits");
+  draft.flowPoolMonthly = p.flowAllowedCreditPools.includes("monthly_flow_credits");
+
+  const byKey = new Map(p.budgets.map((b) => [`${b.platform}:${b.unitKey}`, b]));
+  const numStr = (minor: number | null | undefined, scale: number): string => {
+    if (minor === null || minor === undefined) return "";
+    return String(scale === 1 ? minor : minor / scale);
+  };
+
+  const cu = byKey.get("colab:cu");
+  if (cu) {
+    draft.colabCuAccount = numStr(cu.accountCycleLimitMinor, cu.scale);
+    draft.colabCuProject = numStr(cu.projectLimitMinor, cu.scale);
+    draft.colabCuTask = numStr(cu.taskLimitMinor, cu.scale);
+    draft.colabCuMargin = cu.safetyMarginMinor > 0 ? numStr(cu.safetyMarginMinor, cu.scale) : "";
+  }
+  const dur = byKey.get("colab:duration_minutes");
+  if (dur) {
+    draft.colabDurationTask = numStr(dur.taskLimitMinor, dur.scale);
+  }
+  const fc = byKey.get("flow:flow_credits");
+  if (fc) {
+    draft.flowCreditsAccount = numStr(fc.accountCycleLimitMinor, fc.scale);
+    draft.flowCreditsProject = numStr(fc.projectLimitMinor, fc.scale);
+    draft.flowCreditsTask = numStr(fc.taskLimitMinor, fc.scale);
+    draft.flowCreditsMargin = fc.safetyMarginMinor > 0 ? numStr(fc.safetyMarginMinor, fc.scale) : "";
+  }
+  const img = byKey.get("flow:image_count");
+  if (img) {
+    draft.flowImagesTask = numStr(img.taskLimitMinor, img.scale);
+  }
+  const vid = byKey.get("flow:video_count");
+  if (vid) {
+    draft.flowVideosTask = numStr(vid.taskLimitMinor, vid.scale);
+  }
+  const aiBudget = p.budgets.find((b) => b.platform === "aistudio");
+  if (aiBudget && aiBudget.unitKey.startsWith("model:")) {
+    draft.aistudioModelId = aiBudget.unitKey.slice("model:".length);
+    draft.aistudioAccountLimit = numStr(aiBudget.accountCycleLimitMinor, aiBudget.scale);
+    draft.aistudioTaskLimit = numStr(aiBudget.taskLimitMinor, aiBudget.scale);
+  }
+
+  state.policyForm = draft;
+}
+
+function parseOptionalNonNegNumber(raw: string): number | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+  const num = Number(trimmed);
+  if (!Number.isFinite(num) || num < 0) {
+    throw new Error(`非法数值输入：「${trimmed}」，请输入非负数字。`);
+  }
+  return num;
+}
+
+function buildPolicyChangesFromForm(draft: PolicyFormDraft): Record<string, unknown> {
+  const changes: Record<string, unknown> = {};
+
+  if (draft.accountAlias.trim()) {
+    changes.accountAlias = draft.accountAlias.trim();
+  }
+  if (draft.outputDirScope.trim()) {
+    changes.outputDirScope = draft.outputDirScope.trim();
+  }
+
+  const allowedPlatforms: PlatformId[] = [];
+  const allowedActions: PlanAction[] = [];
+  if (draft.allowColab) {
+    allowedPlatforms.push("colab");
+    allowedActions.push("colab:inspect", "colab:run_script");
+  }
+  if (draft.allowFlow) {
+    allowedPlatforms.push("flow");
+    allowedActions.push("flow:generate_image", "flow:generate_video");
+  }
+  if (draft.allowAiStudio) {
+    allowedPlatforms.push("aistudio");
+    allowedActions.push("aistudio:analyze");
+  }
+  changes.allowedPlatforms = allowedPlatforms;
+  changes.allowedActions = allowedActions;
+
+  const colabCu: Record<string, number> = {};
+  const colabCuAcc = parseOptionalNonNegNumber(draft.colabCuAccount);
+  const colabCuProj = parseOptionalNonNegNumber(draft.colabCuProject);
+  const colabCuTask = parseOptionalNonNegNumber(draft.colabCuTask);
+  const colabCuMargin = parseOptionalNonNegNumber(draft.colabCuMargin);
+  if (colabCuAcc !== undefined) colabCu.accountCycleLimit = colabCuAcc;
+  if (colabCuProj !== undefined) colabCu.projectLimit = colabCuProj;
+  if (colabCuTask !== undefined) colabCu.taskLimit = colabCuTask;
+  if (colabCuMargin !== undefined) colabCu.safetyMargin = colabCuMargin;
+
+  const colabDurTask = parseOptionalNonNegNumber(draft.colabDurationTask);
+  const colabConc = parseOptionalNonNegNumber(draft.colabConcurrency);
+  const colabChanges: Record<string, unknown> = {};
+  if (Object.keys(colabCu).length > 0) colabChanges.cu = colabCu;
+  if (colabDurTask !== undefined) colabChanges.durationMinutes = { taskLimit: colabDurTask };
+  if (colabConc !== undefined) colabChanges.maxConcurrentRuntimes = Math.floor(colabConc);
+  if (Object.keys(colabChanges).length > 0) changes.colab = colabChanges;
+
+  const flowCredits: Record<string, number> = {};
+  const fcAcc = parseOptionalNonNegNumber(draft.flowCreditsAccount);
+  const fcProj = parseOptionalNonNegNumber(draft.flowCreditsProject);
+  const fcTask = parseOptionalNonNegNumber(draft.flowCreditsTask);
+  const fcMargin = parseOptionalNonNegNumber(draft.flowCreditsMargin);
+  if (fcAcc !== undefined) flowCredits.accountCycleLimit = fcAcc;
+  if (fcProj !== undefined) flowCredits.projectLimit = fcProj;
+  if (fcTask !== undefined) flowCredits.taskLimit = fcTask;
+  if (fcMargin !== undefined) flowCredits.safetyMargin = fcMargin;
+
+  const flowImgTask = parseOptionalNonNegNumber(draft.flowImagesTask);
+  const flowVidTask = parseOptionalNonNegNumber(draft.flowVideosTask);
+  const flowPools: Array<"daily_flow_credits" | "monthly_flow_credits"> = [];
+  if (draft.flowPoolDaily) flowPools.push("daily_flow_credits");
+  if (draft.flowPoolMonthly) flowPools.push("monthly_flow_credits");
+
+  const flowChanges: Record<string, unknown> = {};
+  if (Object.keys(flowCredits).length > 0) flowChanges.flowCredits = flowCredits;
+  if (flowImgTask !== undefined) flowChanges.imageCount = { taskLimit: Math.floor(flowImgTask) };
+  if (flowVidTask !== undefined) flowChanges.videoCount = { taskLimit: Math.floor(flowVidTask) };
+  if (draft.allowFlow || Object.keys(flowChanges).length > 0) {
+    flowChanges.allowedCreditPools = flowPools;
+  }
+  if (Object.keys(flowChanges).length > 0) changes.flow = flowChanges;
+
+  const aiAcc = parseOptionalNonNegNumber(draft.aistudioAccountLimit);
+  const aiTask = parseOptionalNonNegNumber(draft.aistudioTaskLimit);
+  const modelId = draft.aistudioModelId.trim();
+  if (modelId && (aiAcc !== undefined || aiTask !== undefined)) {
+    const modelTier: Record<string, number> = {};
+    if (aiAcc !== undefined) modelTier.accountCycleLimit = Math.floor(aiAcc);
+    if (aiTask !== undefined) modelTier.taskLimit = Math.floor(aiTask);
+    changes.aistudio = {
+      modelLimits: {
+        [modelId]: modelTier,
+      },
+    };
+  }
+
+  return changes;
+}
+
+function needsChallengeTokenHydration(snapshot: HubSnapshot | null): boolean {
+  if (!snapshot) return false;
+  return snapshot.policy.pendingProposals.some((p) => !p.challengeToken);
 }
 
 function ingestSnapshotFromStructuredContent(
@@ -136,14 +306,35 @@ async function callServerToolSafe(
       return;
     }
 
+    const resultMessage =
+      structured &&
+      typeof structured === "object" &&
+      "result" in structured &&
+      structured.result &&
+      typeof structured.result === "object" &&
+      "message" in structured.result &&
+      typeof (structured.result as { message?: unknown }).message === "string"
+        ? (structured.result as { message: string }).message
+        : undefined;
+
     const updated = ingestSnapshotFromStructuredContent(
       structured,
-      options.silent ? undefined : options.liveMessage,
+      options.silent ? undefined : (resultMessage ?? options.liveMessage),
       options.syncTab ?? false,
     );
 
     if (!updated && !options.silent) {
       state.connectionError = "服务端返回了无法识别的状态结构，请点击刷新重试。";
+    }
+
+    // If a model-visible tool returned pending proposals with redacted challengeToken,
+    // immediately hydrate real challengeToken via app-only hub_app_poll.
+    if (name !== "hub_app_poll" && needsChallengeTokenHydration(state.snapshot)) {
+      const pollRes = await app.callServerTool({
+        name: "hub_app_poll",
+        arguments: { refresh: true },
+      });
+      ingestSnapshotFromStructuredContent(pollRes.structuredContent, undefined, false);
     }
   } catch (error) {
     if (!options.silent) {
@@ -198,6 +389,34 @@ async function selectTab(nextTab: HubTabId, focusTabButton: boolean): Promise<vo
   }
 }
 
+async function submitPolicyAction(action: "propose" | "tighten"): Promise<void> {
+  try {
+    const changes = buildPolicyChangesFromForm(state.policyForm);
+    const reason =
+      state.policyForm.reason.trim() ||
+      (action === "tighten" ? "用户在右侧栏收紧预算或授权上限" : "用户在右侧栏提交授权与预算提案");
+    await callServerToolSafe(
+      "hub_policy",
+      {
+        action,
+        reason,
+        changes,
+      },
+      {
+        liveMessage: action === "tighten" ? "已提交收紧请求。" : "已提交策略变更提案。",
+        focusAfter: "#btn-toggle-policy-form",
+      },
+    );
+    if (!state.snapshot?.error) {
+      state.showPolicyForm = false;
+      render("#btn-toggle-policy-form");
+    }
+  } catch (error) {
+    state.liveMessage = error instanceof Error ? error.message : String(error);
+    render("#btn-submit-proposal");
+  }
+}
+
 // Register event handlers BEFORE app.connect() so no initial notification is missed.
 app.ontoolinput = () => {
   if (!state.snapshot) {
@@ -214,6 +433,9 @@ app.ontoolresult = (result) => {
   );
   if (updated) {
     render();
+    if (needsChallengeTokenHydration(state.snapshot) && state.canCallServerTools) {
+      void callServerToolSafe("hub_app_poll", { refresh: true }, { silent: true });
+    }
   }
 };
 
@@ -227,7 +449,7 @@ app.onhostcontextchanged = (ctx) => {
   applyHostContext(ctx);
 };
 
-// Delegated click / keyboard / input / submit handlers
+// Delegated click / keyboard / input / change / submit handlers
 rootEl.addEventListener("click", (event) => {
   const target = (event.target as HTMLElement | null)?.closest<HTMLElement>("[data-action]");
   if (!target) {
@@ -262,10 +484,121 @@ rootEl.addEventListener("click", (event) => {
   if (action === "select-project") {
     const projectId = target.dataset.projectId;
     if (projectId) {
+      state.showPolicyForm = false;
       void callServerToolSafe(
         "hub_app_select_project",
         { projectId },
         { liveMessage: "已切换当前项目并隔离展示本项目状态。", focusAfter: "#btn-switch-project" },
+      );
+    }
+    return;
+  }
+
+  if (action === "toggle-policy-form") {
+    state.showPolicyForm = !state.showPolicyForm;
+    if (state.showPolicyForm && state.snapshot) {
+      hydratePolicyFormFromSnapshot(state.snapshot);
+    }
+    state.liveMessage = state.showPolicyForm ? "已展开授权与预算调整表单。" : "已收起授权与预算调整表单。";
+    render("#btn-toggle-policy-form");
+    return;
+  }
+
+  if (action === "revoke-policy") {
+    void callServerToolSafe(
+      "hub_policy",
+      {
+        action: "revoke",
+        reason: "用户在右侧栏一键撤销本项目全部授权",
+      },
+      {
+        liveMessage: "已撤销本项目授权，策略版本已更新。",
+        focusAfter: "#btn-revoke-policy",
+      },
+    );
+    return;
+  }
+
+  if (action === "confirm-proposal") {
+    const proposalId = target.dataset.proposalId;
+    const baseVersionRaw = target.dataset.baseVersion;
+    const challengeToken = target.dataset.challengeToken;
+    if (proposalId && baseVersionRaw !== undefined && challengeToken) {
+      void callServerToolSafe(
+        "hub_app_confirm_policy",
+        {
+          proposalId,
+          basePolicyVersion: Number.parseInt(baseVersionRaw, 10),
+          challengeToken,
+          decision: "approve",
+        },
+        {
+          liveMessage: `本人已核对并确认生效提案 ${proposalId}。`,
+          focusAfter: "#tab-budget",
+        },
+      );
+    }
+    return;
+  }
+
+  if (action === "reject-proposal") {
+    const proposalId = target.dataset.proposalId;
+    const baseVersionRaw = target.dataset.baseVersion;
+    if (proposalId && baseVersionRaw !== undefined) {
+      void callServerToolSafe(
+        "hub_app_confirm_policy",
+        {
+          proposalId,
+          basePolicyVersion: Number.parseInt(baseVersionRaw, 10),
+          decision: "reject",
+        },
+        {
+          liveMessage: `已拒绝并作废提案 ${proposalId}。`,
+          focusAfter: "#tab-budget",
+        },
+      );
+    }
+    return;
+  }
+
+  if (action === "submit-tighten") {
+    void submitPolicyAction("tighten");
+    return;
+  }
+
+  if (action === "remove-allowed-dir") {
+    const dirId = target.dataset.dirId;
+    if (dirId) {
+      void callServerToolSafe(
+        "hub_policy",
+        {
+          action: "tighten",
+          reason: "用户在右侧栏移除允许外发目录",
+          changes: { removeAllowedInputDirIds: [dirId] },
+        },
+        {
+          liveMessage: "已立即移除指定允许外发目录。",
+          focusAfter: "#tab-budget",
+        },
+      );
+    }
+    return;
+  }
+
+  if (action === "remove-approved-script") {
+    const scriptId = target.dataset.scriptId;
+    if (scriptId) {
+      void callServerToolSafe(
+        "hub_policy",
+        {
+          action: "tighten",
+          reason: "用户在右侧栏移除已核准脚本模板",
+          changes: { removeApprovedScriptIds: [scriptId] },
+        },
+        {
+          liveMessage: "已立即移除指定脚本模板授权。",
+          focusAfter: "#tab-budget",
+        },
       );
     }
     return;
@@ -293,29 +626,55 @@ rootEl.addEventListener("keydown", (event) => {
 
 rootEl.addEventListener("input", (event) => {
   const target = event.target as HTMLInputElement | null;
-  if (target && target.id === "project-alias-input") {
+  if (!target) {
+    return;
+  }
+  if (target.id === "project-alias-input") {
     state.aliasDraft = target.value;
+    return;
+  }
+  const field = target.dataset.policyField as keyof PolicyFormDraft | undefined;
+  if (field && target.type !== "checkbox") {
+    (state.policyForm[field] as string) = target.value;
+  }
+});
+
+rootEl.addEventListener("change", (event) => {
+  const target = event.target as HTMLInputElement | null;
+  if (!target || target.type !== "checkbox") {
+    return;
+  }
+  const field = target.dataset.policyField as keyof PolicyFormDraft | undefined;
+  if (field) {
+    (state.policyForm[field] as boolean) = target.checked;
   }
 });
 
 rootEl.addEventListener("submit", (event) => {
   const form = event.target as HTMLFormElement | null;
-  if (!form || form.id !== "register-project-form") {
+  if (!form) {
     return;
   }
-  event.preventDefault();
-  const alias = state.aliasDraft.trim();
-  if (!alias) {
-    state.liveMessage = "请输入 1 至 64 个字符的项目别名。";
-    render("#project-alias-input");
+  if (form.id === "register-project-form") {
+    event.preventDefault();
+    const alias = state.aliasDraft.trim();
+    if (!alias) {
+      state.liveMessage = "请输入 1 至 64 个字符的项目别名。";
+      render("#project-alias-input");
+      return;
+    }
+    state.aliasDraft = "";
+    void callServerToolSafe(
+      "hub_app_select_project",
+      { projectAlias: alias },
+      { liveMessage: `已确认并进入项目「${alias}」。`, focusAfter: "#btn-switch-project" },
+    );
     return;
   }
-  state.aliasDraft = "";
-  void callServerToolSafe(
-    "hub_app_select_project",
-    { projectAlias: alias },
-    { liveMessage: `已确认并进入项目「${alias}」。`, focusAfter: "#btn-switch-project" },
-  );
+  if (form.id === "policy-proposal-form") {
+    event.preventDefault();
+    void submitPolicyAction("propose");
+  }
 });
 
 document.addEventListener("visibilitychange", () => {

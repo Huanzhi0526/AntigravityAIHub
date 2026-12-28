@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
+import { PolicyEngine } from "../../src/policy/index.js";
 import {
   HUB_ERROR_CODES,
   detectSensitivePatterns,
@@ -10,7 +12,7 @@ import {
   normalizeAndValidateWorkspacePath,
   sanitizeDisplayText,
 } from "../../src/shared/index.js";
-import { HubDatabase } from "../../src/storage/index.js";
+import { HUB_MIGRATIONS, HubDatabase } from "../../src/storage/index.js";
 
 function createTempDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -21,7 +23,7 @@ describe("HubDatabase storage, migrations, monotonic versioning, and project iso
     const dir = createTempDir("ai-hub-unit-db-");
     try {
       const db1 = new HubDatabase(dir);
-      assert.equal(db1.schemaVersion, 1);
+      assert.equal(db1.schemaVersion, 2);
       const v0 = db1.getStateVersion();
       assert.equal(v0, 1);
 
@@ -57,7 +59,7 @@ describe("HubDatabase storage, migrations, monotonic versioning, and project iso
 
       // Reopen the same SQLite directory to verify idempotent migrations & state retention
       const db2 = new HubDatabase(dir);
-      assert.equal(db2.schemaVersion, 1);
+      assert.equal(db2.schemaVersion, 2);
       assert.equal(db2.getStateVersion(), lastVersionBeforeClose);
       const restoredSession = db2.getSession("sess-1");
       assert.ok(restoredSession);
@@ -103,7 +105,55 @@ describe("HubDatabase storage, migrations, monotonic versioning, and project iso
       assert.ok(!serialized.includes("BETA-442"));
       db.close();
     } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+
+  it("upgrades an existing v1 SQLite database cleanly to v2 (002_policy_budget_and_plans) preserving v1 projects and sessions", () => {
+    const dir = createTempDir("ai-hub-unit-v1-upgrade-");
+    try {
+      // Seed a pure v1 database using only migration 1
+      const dbPath = path.join(dir, "ai-hub.sqlite");
+      const raw = new DatabaseSync(dbPath);
+      raw.exec(`
+        CREATE TABLE schema_migrations (
+          version INTEGER PRIMARY KEY,
+          name TEXT NOT NULL,
+          applied_at TEXT NOT NULL
+        );
+      `);
+      const m1 = HUB_MIGRATIONS[0]!;
+      raw.exec(m1.sql);
+      raw
+        .prepare("INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)")
+        .run(m1.version, m1.name, "2026-12-28T00:00:00.000Z");
+      raw
+        .prepare(
+          "INSERT INTO projects (project_id, alias, workspace_fingerprint, output_dir_label, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .run(
+          "proj_0123456789ab",
+          "旧版项目",
+          "fp_v1_demo",
+          "AIHub/outputs/",
+          "2026-12-28T00:00:00.000Z",
+          "2026-12-28T00:00:00.000Z",
+        );
+      raw.close();
+
+      // Open with HubDatabase -> must run migration 2 cleanly without losing v1 project!
+      const upgraded = new HubDatabase(dir);
+      assert.equal(upgraded.schemaVersion, 2);
+      const restored = upgraded.getProjectById("proj_0123456789ab");
+      assert.equal(restored?.alias, "旧版项目");
+
+      const engine = new PolicyEngine({ db: upgraded });
+      const overview = engine.getOverview("proj_0123456789ab");
+      assert.equal(overview.policyVersion, 0);
+      assert.equal(overview.budgetConfigured, false);
+      upgraded.close();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   });
 });

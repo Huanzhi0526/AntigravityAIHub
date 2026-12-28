@@ -1,5 +1,13 @@
 import { AdapterRegistry } from "../adapters/index.js";
-import { DefaultReadOnlyPolicyProvider, type PolicyProvider } from "../policy/index.js";
+import {
+  PolicyEngine,
+  type ConfirmPolicyResult,
+  type HubPolicyActionResult,
+  type HubPolicyRequestInput,
+  type PlanQuoteProvider,
+  type PlanStepInput,
+  type PolicyProvider,
+} from "../policy/index.js";
 import {
   HUB_ERROR_CODES,
   HubError,
@@ -10,6 +18,7 @@ import {
   type HubErrorPayload,
   type HubSnapshot,
   type HubTabId,
+  type PlanPreviewResult,
 } from "../shared/index.js";
 import { HubDatabase } from "../storage/index.js";
 import { DefaultReadOnlyWorkerProvider, type WorkerStatusProvider } from "../worker/index.js";
@@ -53,8 +62,31 @@ export interface HubServiceDependencies {
   db: HubDatabase;
   adapters?: AdapterRegistry;
   policy?: PolicyProvider;
+  policyEngine?: PolicyEngine;
+  quoteProvider?: PlanQuoteProvider;
   worker?: WorkerStatusProvider;
   trustedWorkspaceEnv?: string;
+}
+
+export interface PolicyOperationOutcome {
+  isError: boolean;
+  result?: HubPolicyActionResult;
+  error?: HubErrorPayload;
+  snapshot: HubSnapshot;
+}
+
+export interface ConfirmPolicyOperationOutcome {
+  isError: boolean;
+  result?: ConfirmPolicyResult;
+  error?: HubErrorPayload;
+  snapshot: HubSnapshot;
+}
+
+export interface PlanOperationOutcome {
+  isError: boolean;
+  plan?: PlanPreviewResult;
+  error?: HubErrorPayload;
+  snapshot: HubSnapshot;
 }
 
 function normalizeSessionId(raw?: string): string {
@@ -68,6 +100,7 @@ function normalizeSessionId(raw?: string): string {
 
 export class HubService {
   readonly db: HubDatabase;
+  readonly policyEngine: PolicyEngine;
   private readonly adapters: AdapterRegistry;
   private readonly policy: PolicyProvider;
   private readonly worker: WorkerStatusProvider;
@@ -76,7 +109,13 @@ export class HubService {
   constructor(deps: HubServiceDependencies) {
     this.db = deps.db;
     this.adapters = deps.adapters ?? new AdapterRegistry();
-    this.policy = deps.policy ?? new DefaultReadOnlyPolicyProvider();
+    this.policyEngine =
+      deps.policyEngine ??
+      new PolicyEngine({
+        db: deps.db,
+        quoteProvider: deps.quoteProvider,
+      });
+    this.policy = deps.policy ?? this.policyEngine;
     this.worker = deps.worker ?? new DefaultReadOnlyWorkerProvider();
     this.trustedWorkspaceEnv = deps.trustedWorkspaceEnv;
   }
@@ -236,6 +275,170 @@ export class HubService {
       stateVersion: snapshot.stateVersion,
       snapshot,
     };
+  }
+
+  async handlePolicy(
+    input: HubPolicyRequestInput,
+    actor: "agent" | "panel",
+    host: HostDiagnostics,
+  ): Promise<PolicyOperationOutcome> {
+    const sessionId = normalizeSessionId(input.sessionId);
+    const resolvedProjectId = this.resolveTargetProjectId(input.projectId, sessionId);
+    const activeProject = resolvedProjectId ? this.db.getProjectById(resolvedProjectId) : null;
+
+    try {
+      const result = this.policyEngine.handlePolicyRequest(
+        {
+          ...input,
+          projectId: resolvedProjectId ?? undefined,
+        },
+        actor,
+      );
+      const refreshedProject = this.db.getProjectById(result.projectId);
+      const snapshot = await this.buildSnapshot({
+        sessionId,
+        activeProject: refreshedProject,
+        reusedExistingSession: Boolean(this.db.getSession(sessionId)?.openCount),
+        refresh: false,
+        host,
+        reason: result.message,
+      });
+      return { isError: false, result, snapshot };
+    } catch (error) {
+      const payload = this.toErrorPayload(error);
+      const snapshot = await this.buildSnapshot({
+        sessionId,
+        activeProject,
+        reusedExistingSession: Boolean(this.db.getSession(sessionId)?.openCount),
+        refresh: false,
+        host,
+        reason: payload.message,
+        error: payload,
+      });
+      return { isError: true, error: payload, snapshot };
+    }
+  }
+
+  async confirmPolicyProposal(
+    input: {
+      projectId?: string;
+      sessionId?: string;
+      proposalId: string;
+      basePolicyVersion: number;
+      decision: "approve" | "reject";
+      challengeToken?: string;
+    },
+    host: HostDiagnostics,
+  ): Promise<ConfirmPolicyOperationOutcome> {
+    const sessionId = normalizeSessionId(input.sessionId);
+    const resolvedProjectId = this.resolveTargetProjectId(input.projectId, sessionId);
+    const activeProject = resolvedProjectId ? this.db.getProjectById(resolvedProjectId) : null;
+
+    try {
+      if (!resolvedProjectId) {
+        throw new HubError({
+          code: HUB_ERROR_CODES.PROJECT_REQUIRED,
+          message: "尚未确认当前项目，无法确认或拒绝策略提案。",
+          retryable: false,
+          possibleCharge: false,
+          nextAction: "请先在右侧栏选择项目后再操作。",
+        });
+      }
+      const result = this.policyEngine.confirmPolicyProposal({
+        projectId: resolvedProjectId,
+        proposalId: input.proposalId,
+        basePolicyVersion: input.basePolicyVersion,
+        decision: input.decision,
+        challengeToken: input.challengeToken,
+      });
+      const refreshedProject = this.db.getProjectById(result.projectId);
+      const snapshot = await this.buildSnapshot({
+        sessionId,
+        activeProject: refreshedProject,
+        reusedExistingSession: Boolean(this.db.getSession(sessionId)?.openCount),
+        refresh: false,
+        host,
+        reason: result.message,
+      });
+      return { isError: false, result, snapshot };
+    } catch (error) {
+      const payload = this.toErrorPayload(error);
+      const snapshot = await this.buildSnapshot({
+        sessionId,
+        activeProject,
+        reusedExistingSession: Boolean(this.db.getSession(sessionId)?.openCount),
+        refresh: false,
+        host,
+        reason: payload.message,
+        error: payload,
+      });
+      return { isError: true, error: payload, snapshot };
+    }
+  }
+
+  async previewPlan(
+    input: {
+      projectId?: string;
+      sessionId?: string;
+      goal: string;
+      outputDir?: string;
+      steps: PlanStepInput[];
+      stopConditions?: string[];
+    },
+    host: HostDiagnostics,
+  ): Promise<PlanOperationOutcome> {
+    const sessionId = normalizeSessionId(input.sessionId);
+    const resolvedProjectId = this.resolveTargetProjectId(input.projectId, sessionId);
+    const activeProject = resolvedProjectId ? this.db.getProjectById(resolvedProjectId) : null;
+
+    try {
+      if (!resolvedProjectId) {
+        throw new HubError({
+          code: HUB_ERROR_CODES.PROJECT_REQUIRED,
+          message: "尚未确认当前项目，无法执行零消费任务预检。",
+          retryable: false,
+          possibleCharge: false,
+          nextAction: "请先选择项目或传入有效的 projectId。",
+        });
+      }
+      const plan = await this.policyEngine.previewPlan({
+        projectId: resolvedProjectId,
+        goal: input.goal,
+        outputDir: input.outputDir,
+        steps: input.steps,
+        stopConditions: input.stopConditions,
+      });
+      const refreshedProject = this.db.getProjectById(plan.projectId);
+      const snapshot = await this.buildSnapshot({
+        sessionId,
+        activeProject: refreshedProject,
+        reusedExistingSession: Boolean(this.db.getSession(sessionId)?.openCount),
+        refresh: false,
+        host,
+        reason: `已完成零消费任务预检 ${plan.planId}（可否派发：${plan.canDispatch ? "可派发" : "已拦截"}）。`,
+      });
+      return { isError: false, plan, snapshot };
+    } catch (error) {
+      const payload = this.toErrorPayload(error);
+      const snapshot = await this.buildSnapshot({
+        sessionId,
+        activeProject,
+        reusedExistingSession: Boolean(this.db.getSession(sessionId)?.openCount),
+        refresh: false,
+        host,
+        reason: payload.message,
+        error: payload,
+      });
+      return { isError: true, error: payload, snapshot };
+    }
+  }
+
+  private resolveTargetProjectId(explicitProjectId: string | undefined, sessionId: string): string | null {
+    if (explicitProjectId?.trim()) {
+      return explicitProjectId.trim();
+    }
+    const session = this.db.getSession(sessionId);
+    return session?.activeProjectId ?? null;
   }
 
   private async resolveAndBuildSnapshot(
@@ -462,9 +665,128 @@ export function formatSnapshotAsText(snapshot: HubSnapshot): string {
 
   lines.push("");
   lines.push(
-    `预算与执行边界：${snapshot.policy.autonomousModeLabel} · 额外付费已关闭 · 禁止回退付费 API · 对外提交次数：${snapshot.tasks.externalSubmissionCount}`,
+    `预算与执行边界：${snapshot.policy.autonomousModeLabel}（策略 v${snapshot.policy.policyVersion} · 绑定账号：${
+      snapshot.policy.accountAlias ?? "未绑定"
+    } · 待核准提案：${snapshot.policy.pendingProposals.length} 条） · 额外付费已关闭 · 禁止回退付费 API · 对外提交次数：${
+      snapshot.tasks.externalSubmissionCount
+    }`,
   );
   lines.push(`任务状态：${snapshot.tasks.notice}`);
+
+  return lines.join("\n");
+}
+
+export function formatPolicyResultAsText(outcome: PolicyOperationOutcome): string {
+  if (outcome.isError || !outcome.result) {
+    const err = outcome.error;
+    return `策略操作失败 [${err?.code ?? "INTERNAL_ERROR"}]：${err?.message ?? "未知错误"}（下一步：${
+      err?.nextAction ?? "请检查参数后重试。"
+    }）`;
+  }
+
+  const r = outcome.result;
+  const lines: string[] = [];
+  lines.push(
+    `项目「${r.projectAlias}」策略操作（${r.action} · ${r.status} · 策略版本 v${r.policyVersion} · 已生效：${
+      r.applied ? "是" : "否"
+    }）`,
+  );
+  lines.push(r.message);
+  lines.push(
+    `绑定账号：${r.policy.accountAlias ?? "未绑定"} · 时区周期：${r.policy.timeZone}（${
+      r.policy.cycleType === "daily" ? "按日" : "按月"
+    } ${r.policy.cycleKey}） · 输出范围：${r.policy.outputDirScope}`,
+  );
+  lines.push(
+    `已授权平台：${r.policy.allowedPlatforms.join("、") || "无"} · 已授权目录：${
+      r.policy.allowedInputDirs.length
+    } 个 · 已核准脚本：${r.policy.approvedScripts.length} 个`,
+  );
+
+  if (r.proposal) {
+    lines.push(
+      `待本人核准提案：${r.proposal.proposalId}（基于策略 v${r.proposal.basePolicyVersion}，有效期至 ${r.proposal.expiresAt}；仅可在右侧栏由本人确认生效）`,
+    );
+  }
+
+  if (r.diffs.length > 0) {
+    lines.push("变更差异：");
+    for (const diff of r.diffs) {
+      lines.push(
+        `- [${diff.riskLevel === "widening" ? "放宽/需本人确认" : "收紧"}] ${diff.label}：${diff.before} -> ${diff.after}`,
+      );
+    }
+  }
+
+  return lines.join("\n");
+}
+
+export function formatConfirmPolicyResultAsText(outcome: ConfirmPolicyOperationOutcome): string {
+  if (outcome.isError || !outcome.result) {
+    const err = outcome.error;
+    return `策略核准操作失败 [${err?.code ?? "INTERNAL_ERROR"}]：${err?.message ?? "未知错误"}（下一步：${
+      err?.nextAction ?? "请刷新右侧栏重新核对。"
+    }）`;
+  }
+  const r = outcome.result;
+  return [
+    `项目「${r.projectAlias}」本人核准结果（提案 ${r.proposal.proposalId} · 决定：${
+      r.decision === "approve" ? "确认生效" : "拒绝作废"
+    } · 策略版本 v${r.policyVersion}）`,
+    r.message,
+  ].join("\n");
+}
+
+export function formatPlanPreviewAsText(outcome: PlanOperationOutcome): string {
+  if (outcome.isError || !outcome.plan) {
+    const err = outcome.error;
+    return `零消费任务预检失败 [${err?.code ?? "INTERNAL_ERROR"}]：${err?.message ?? "未知错误"}（下一步：${
+      err?.nextAction ?? "请核对输入参数后重试。"
+    }）`;
+  }
+
+  const plan = outcome.plan;
+  const lines: string[] = [];
+  lines.push(
+    `零消费任务预检 ${plan.planId}（项目「${plan.projectAlias}」 · 策略 v${plan.policyVersion} · 可否派发：${
+      plan.canDispatch ? "可派发" : "已拦截（仅草稿）"
+    }）`,
+  );
+  lines.push(`目标：${plan.goal}`);
+  lines.push(`输出目录：${plan.outputDir} · 零消费审计：已建任务 0 · 预算预留 0 · 外部生成/上传/开机 0`);
+  lines.push(`步骤拓扑顺序（DAG）：${plan.topologicalOrder.join(" -> ")}`);
+
+  if (plan.costSummaryByUnit.length > 0) {
+    lines.push("各平台独立单位上界核算（绝不跨单位换算）：");
+    for (const unit of plan.costSummaryByUnit) {
+      lines.push(
+        `- ${unit.platformLabel} · ${unit.unitLabel}：预估上界 ${unit.estimatedUpperBoundDisplay} · 可再分配 ${unit.effectiveAllocatableDisplay} · 状态：${
+          unit.withinBudget ? "预算内" : unit.unknownCost ? "费用上界未知" : `超限（缺口 ${unit.shortfallDisplay}）`
+        }`,
+      );
+    }
+  }
+
+  if (plan.unknownItems.length > 0) {
+    lines.push("未知项（COST_UNKNOWN）：");
+    for (const item of plan.unknownItems) {
+      lines.push(`- ${item}`);
+    }
+  }
+
+  if (plan.blockers.length > 0) {
+    lines.push("阻塞原因：");
+    for (const blocker of plan.blockers) {
+      lines.push(
+        `- [${blocker.code}]${blocker.stepId ? `(${blocker.stepId})` : ""} ${blocker.message}（建议：${blocker.nextAction}）`,
+      );
+    }
+  }
+
+  lines.push("停止条件：");
+  for (const cond of plan.stopConditions) {
+    lines.push(`- ${cond}`);
+  }
 
   return lines.join("\n");
 }

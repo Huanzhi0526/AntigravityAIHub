@@ -49,6 +49,18 @@ function normalizeTab(tab?: string): HubTabId {
   return "overview";
 }
 
+function tryResolveExistingDirectoryRealPath(rawPath: string): string | null {
+  try {
+    const stat = fs.statSync(rawPath);
+    if (!stat.isDirectory()) {
+      return null;
+    }
+    return fs.realpathSync(rawPath);
+  } catch {
+    return null;
+  }
+}
+
 export class HubDatabase {
   private readonly db: DatabaseSync;
   readonly dbPath: string;
@@ -74,6 +86,22 @@ export class HubDatabase {
     this.db.close();
   }
 
+  getConnection(): DatabaseSync {
+    return this.db;
+  }
+
+  runInTransaction<T>(fn: (db: DatabaseSync) => T): T {
+    this.db.exec("BEGIN IMMEDIATE;");
+    try {
+      const result = fn(this.db);
+      this.db.exec("COMMIT;");
+      return result;
+    } catch (error) {
+      this.db.exec("ROLLBACK;");
+      throw error;
+    }
+  }
+
   getStateVersion(): number {
     const row = this.db
       .prepare("SELECT value FROM hub_meta WHERE key = 'state_version'")
@@ -82,7 +110,7 @@ export class HubDatabase {
     return Number.isFinite(parsed) && parsed >= 1 ? parsed : 1;
   }
 
-  private bumpStateVersionInTx(): number {
+  bumpStateVersionInTx(): number {
     const next = this.getStateVersion() + 1;
     this.db
       .prepare("INSERT INTO hub_meta (key, value) VALUES ('state_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
@@ -91,15 +119,37 @@ export class HubDatabase {
   }
 
   bumpStateVersion(): number {
-    this.db.exec("BEGIN IMMEDIATE;");
-    try {
-      const next = this.bumpStateVersionInTx();
-      this.db.exec("COMMIT;");
-      return next;
-    } catch (error) {
-      this.db.exec("ROLLBACK;");
-      throw error;
-    }
+    return this.runInTransaction(() => this.bumpStateVersionInTx());
+  }
+
+  getProjectWorkspaceRealPath(rawProjectId: string): string | null {
+    const projectId = validateProjectId(rawProjectId);
+    const row = this.db
+      .prepare("SELECT workspace_real_path FROM projects WHERE project_id = ?")
+      .get(projectId) as { workspace_real_path: string | null } | undefined;
+    return row?.workspace_real_path ?? null;
+  }
+
+  updateProjectOutputDirLabelInTx(projectId: string, outputDirScope: string, now: string): void {
+    const normalized = outputDirScope.endsWith("/") ? outputDirScope : `${outputDirScope}/`;
+    this.db
+      .prepare("UPDATE projects SET output_dir_label = ?, updated_at = ? WHERE project_id = ?")
+      .run(normalized, now, projectId);
+  }
+
+  appendProjectEventInTx(
+    projectId: string,
+    eventType: string,
+    summary: string,
+    createdAt: string,
+  ): void {
+    const safeSummary = sanitizeDisplayText(summary, 200);
+    const safeType = sanitizeDisplayText(eventType, 48);
+    this.db
+      .prepare(
+        "INSERT INTO project_events (project_id, event_type, summary, created_at) VALUES (?, ?, ?, ?)",
+      )
+      .run(projectId, safeType, safeSummary, createdAt);
   }
 
   upsertWorkspaceProject(input: UpsertWorkspaceProjectInput): ActiveProjectSummary {
@@ -107,17 +157,19 @@ export class HubDatabase {
     const alias = input.projectAlias
       ? sanitizeProjectAlias(input.projectAlias)
       : parsed.defaultAlias;
+    const workspaceRealPath = tryResolveExistingDirectoryRealPath(input.workspacePath.trim());
     const now = new Date().toISOString();
 
     this.db.exec("BEGIN IMMEDIATE;");
     try {
       const existing = this.db
-        .prepare("SELECT project_id, alias, output_dir_label, created_at, updated_at FROM projects WHERE project_id = ?")
+        .prepare("SELECT project_id, alias, output_dir_label, workspace_real_path, created_at, updated_at FROM projects WHERE project_id = ?")
         .get(parsed.projectId) as
         | {
             project_id: string;
             alias: string;
             output_dir_label: string;
+            workspace_real_path: string | null;
             created_at: string;
             updated_at: string;
           }
@@ -125,9 +177,10 @@ export class HubDatabase {
 
       if (existing) {
         const nextAlias = input.projectAlias ? alias : existing.alias;
+        const nextRealPath = workspaceRealPath ?? existing.workspace_real_path;
         this.db
-          .prepare("UPDATE projects SET alias = ?, updated_at = ? WHERE project_id = ?")
-          .run(nextAlias, now, parsed.projectId);
+          .prepare("UPDATE projects SET alias = ?, workspace_real_path = ?, updated_at = ? WHERE project_id = ?")
+          .run(nextAlias, nextRealPath, now, parsed.projectId);
         this.bumpStateVersionInTx();
         this.db.exec("COMMIT;");
         return {
@@ -142,9 +195,17 @@ export class HubDatabase {
       const outputDirLabel = "AIHub/outputs/";
       this.db
         .prepare(
-          "INSERT INTO projects (project_id, alias, workspace_fingerprint, output_dir_label, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+          "INSERT INTO projects (project_id, alias, workspace_fingerprint, workspace_real_path, output_dir_label, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
         )
-        .run(parsed.projectId, alias, parsed.workspaceFingerprint, outputDirLabel, now, now);
+        .run(
+          parsed.projectId,
+          alias,
+          parsed.workspaceFingerprint,
+          workspaceRealPath,
+          outputDirLabel,
+          now,
+          now,
+        );
 
       this.appendProjectEventInTx(
         parsed.projectId,
@@ -431,21 +492,6 @@ export class HubDatabase {
       this.db.exec("ROLLBACK;");
       throw error;
     }
-  }
-
-  private appendProjectEventInTx(
-    projectId: string,
-    eventType: string,
-    summary: string,
-    createdAt: string,
-  ): void {
-    const safeSummary = sanitizeDisplayText(summary, 200);
-    const safeType = sanitizeDisplayText(eventType, 48);
-    this.db
-      .prepare(
-        "INSERT INTO project_events (project_id, event_type, summary, created_at) VALUES (?, ?, ?, ?)",
-      )
-      .run(projectId, safeType, safeSummary, createdAt);
   }
 
   listProjectEvents(rawProjectId: string, limit = 10): ProjectAuditEvent[] {

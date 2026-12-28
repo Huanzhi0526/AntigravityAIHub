@@ -1,19 +1,52 @@
 import {
+  FLOW_CREDIT_POOL_LABELS,
   METRIC_SOURCE_LABELS,
   type HubSnapshot,
   type HubTabId,
+  type PlanPreviewResult,
+  type PlatformId,
+  type PolicyChangeHistoryEntry,
+  type PolicyUnitBudgetView,
 } from "../shared/types.js";
+
+export interface PolicyFormDraft {
+  accountAlias: string;
+  outputDirScope: string;
+  allowColab: boolean;
+  allowFlow: boolean;
+  allowAiStudio: boolean;
+  colabCuAccount: string;
+  colabCuProject: string;
+  colabCuTask: string;
+  colabCuMargin: string;
+  colabDurationTask: string;
+  colabConcurrency: string;
+  flowCreditsAccount: string;
+  flowCreditsProject: string;
+  flowCreditsTask: string;
+  flowCreditsMargin: string;
+  flowImagesTask: string;
+  flowVideosTask: string;
+  flowPoolDaily: boolean;
+  flowPoolMonthly: boolean;
+  aistudioModelId: string;
+  aistudioAccountLimit: string;
+  aistudioTaskLimit: string;
+  reason: string;
+}
 
 export interface PanelViewState {
   snapshot: HubSnapshot | null;
   activeTab: HubTabId;
   showProjectSwitcher: boolean;
+  showPolicyForm: boolean;
   busy: boolean;
   liveMessage: string;
   connectionError: string | null;
   canCallServerTools: boolean;
   canOpenLinks: boolean;
   aliasDraft: string;
+  policyForm: PolicyFormDraft;
 }
 
 export const TAB_ORDER: readonly HubTabId[] = ["overview", "tasks", "budget"];
@@ -24,17 +57,60 @@ export const TAB_LABELS: Record<HubTabId, string> = {
   budget: "预算",
 };
 
+const PLATFORM_LABELS: Record<PlatformId, string> = {
+  colab: "Google Colab",
+  flow: "Google Flow",
+  aistudio: "Google AI Studio",
+};
+
+const CHANGE_KIND_LABELS: Record<PolicyChangeHistoryEntry["changeKind"], string> = {
+  proposal_approved: "本人核准生效",
+  proposal_rejected: "本人拒绝提案",
+  tightened: "立即收紧",
+  revoked: "撤销授权",
+};
+
+export function createInitialPolicyFormDraft(): PolicyFormDraft {
+  return {
+    accountAlias: "",
+    outputDirScope: "AIHub/outputs",
+    allowColab: false,
+    allowFlow: false,
+    allowAiStudio: false,
+    colabCuAccount: "",
+    colabCuProject: "",
+    colabCuTask: "",
+    colabCuMargin: "",
+    colabDurationTask: "",
+    colabConcurrency: "",
+    flowCreditsAccount: "",
+    flowCreditsProject: "",
+    flowCreditsTask: "",
+    flowCreditsMargin: "",
+    flowImagesTask: "",
+    flowVideosTask: "",
+    flowPoolDaily: true,
+    flowPoolMonthly: false,
+    aistudioModelId: "gemini-2.5-pro",
+    aistudioAccountLimit: "",
+    aistudioTaskLimit: "",
+    reason: "",
+  };
+}
+
 export function createInitialViewState(): PanelViewState {
   return {
     snapshot: null,
     activeTab: "overview",
     showProjectSwitcher: false,
+    showPolicyForm: false,
     busy: false,
     liveMessage: "",
     connectionError: null,
     canCallServerTools: true,
     canOpenLinks: false,
     aliasDraft: "",
+    policyForm: createInitialPolicyFormDraft(),
   };
 }
 
@@ -111,19 +187,25 @@ export function renderHubMarkup(state: PanelViewState): string {
   const projectResolved = snapshot.projectResolution === "resolved" && snapshot.activeProject !== null;
   const shouldShowPicker = !projectResolved || state.showProjectSwitcher;
 
-  const projectHeaderHtml = projectResolved && snapshot.activeProject
-    ? `
+  const projectHeaderHtml =
+    projectResolved && snapshot.activeProject
+      ? `
       <div class="project-meta">
         <div class="project-name" data-testid="active-project-name">项目：${escapeHtml(snapshot.activeProject.alias)}</div>
-        <div class="sub-text">标识 ${escapeHtml(snapshot.activeProject.projectId)} · 输出 ${escapeHtml(snapshot.activeProject.outputDirLabel)}</div>
+        <div class="sub-text">标识 ${escapeHtml(snapshot.activeProject.projectId)} · 输出 ${escapeHtml(snapshot.activeProject.outputDirLabel)} · 账号 ${escapeHtml(snapshot.policy.accountAlias ?? "未绑定")}</div>
       </div>
     `
-    : `
+      : `
       <div class="project-meta">
         <div class="project-name" data-testid="active-project-name">当前项目：未确认</div>
         <div class="sub-text">为防止跨项目泄露，请先选择或登记项目</div>
       </div>
     `;
+
+  const pendingBadge =
+    snapshot.policy.pendingProposals.length > 0
+      ? `<span class="badge badge-warn">待核准 ${snapshot.policy.pendingProposals.length}</span>`
+      : "";
 
   const headerHtml = `
     <header class="hub-header">
@@ -139,6 +221,7 @@ export function renderHubMarkup(state: PanelViewState): string {
             ${projectResolved ? "项目已核对" : "待确认项目"}
           </span>
           <span class="badge badge-neutral">${escapeHtml(snapshot.policy.autonomousModeLabel)}</span>
+          ${pendingBadge}
         </div>
       </div>
       <div class="project-bar">
@@ -183,6 +266,10 @@ export function renderHubMarkup(state: PanelViewState): string {
     <div class="tab-list" role="tablist" aria-label="AI Hub 视图标签">
       ${TAB_ORDER.map((tab) => {
         const selected = state.activeTab === tab;
+        const badgeSuffix =
+          tab === "budget" && snapshot.policy.pendingProposals.length > 0
+            ? ` (${snapshot.policy.pendingProposals.length})`
+            : "";
         return `<button
           type="button"
           role="tab"
@@ -193,7 +280,7 @@ export function renderHubMarkup(state: PanelViewState): string {
           aria-selected="${selected ? "true" : "false"}"
           aria-controls="panel-${tab}"
           tabindex="${selected ? "0" : "-1"}"
-        >${TAB_LABELS[tab]}</button>`;
+        >${TAB_LABELS[tab]}${badgeSuffix}</button>`;
       }).join("")}
     </div>
   `;
@@ -203,14 +290,15 @@ export function renderHubMarkup(state: PanelViewState): string {
       ? renderOverviewPanel(state, snapshot)
       : state.activeTab === "tasks"
         ? renderTasksPanel(snapshot)
-        : renderBudgetPanel(snapshot);
+        : renderBudgetPanel(state, snapshot);
 
   const footerHtml = `
     <footer class="footer-bar" aria-label="状态与安全边界">
       <span>
         ${escapeHtml(snapshot.activeProject?.alias ?? "未选定项目")}
-        · 版本 v${snapshot.stateVersion}
-        · 会话打开 ${snapshot.session.openCount} 次
+        · 状态 v${snapshot.stateVersion}
+        · 策略 v${snapshot.policy.policyVersion}
+        · 打开 ${snapshot.session.openCount} 次
         · 更新 ${escapeHtml(formatShortTime(snapshot.generatedAt))}
       </span>
       <span>额外付费已关闭 · 宿主模式：${escapeHtml(snapshot.host.uiRenderMode)}</span>
@@ -288,6 +376,14 @@ function renderOverviewPanel(state: PanelViewState, snapshot: HubSnapshot): stri
       ? `<div class="banner banner-warn">${escapeHtml(snapshot.host.uiRenderNote)}</div>`
       : "";
 
+  const pendingAlert =
+    snapshot.policy.pendingProposals.length > 0
+      ? `<div class="banner banner-warn" role="status">
+          <strong>有 ${snapshot.policy.pendingProposals.length} 条策略变更提案待本人确认：</strong>
+          请切换至「预算」标签页核对具体差异后手动确认或拒绝。
+        </div>`
+      : "";
+
   const cardsHtml = snapshot.platforms
     .map((platform) => {
       const statusBadgeClass =
@@ -350,6 +446,7 @@ function renderOverviewPanel(state: PanelViewState, snapshot: HubSnapshot): stri
   return `
     <section id="panel-overview" role="tabpanel" aria-labelledby="tab-overview" class="panel-stack">
       ${hostBanner}
+      ${pendingAlert}
       <div class="platform-grid">${cardsHtml}</div>
     </section>
   `;
@@ -370,12 +467,27 @@ function renderTasksPanel(snapshot: HubSnapshot): string {
             .join("")}</ul>`
         : `<p class="sub-text">当前项目暂无历史记录。</p>`;
 
+  const plansPreviewHtml =
+    snapshot.activeProject && snapshot.policy.recentPlans.length > 0
+      ? `
+        <div class="card">
+          <div class="card-head">
+            <h3 class="card-title">最近零消费预检草稿</h3>
+            <span class="badge badge-neutral">预留 0</span>
+          </div>
+          <div class="panel-stack">
+            ${snapshot.policy.recentPlans.slice(0, 2).map(renderCompactPlanCard).join("")}
+          </div>
+        </div>
+      `
+      : "";
+
   return `
     <section id="panel-tasks" role="tabpanel" aria-labelledby="tab-tasks" class="panel-stack">
       <div class="card">
         <div class="card-head">
           <h2 class="card-title">项目任务与调度摘要</h2>
-          <span class="badge badge-neutral">只读准备阶段</span>
+          <span class="badge badge-neutral">只读与预检阶段</span>
         </div>
         <div class="stat-strip">
           <div class="metric-box">
@@ -397,6 +509,7 @@ function renderTasksPanel(snapshot: HubSnapshot): string {
         </div>
         <p class="sub-text">${escapeHtml(snapshot.tasks.notice)}</p>
       </div>
+      ${plansPreviewHtml}
       <div class="card">
         <div class="card-head">
           <h3 class="card-title">当前项目审计记录</h3>
@@ -408,37 +521,565 @@ function renderTasksPanel(snapshot: HubSnapshot): string {
   `;
 }
 
-function renderBudgetPanel(snapshot: HubSnapshot): string {
-  const slotsHtml = snapshot.policy.slots
+function renderCompactPlanCard(plan: PlanPreviewResult): string {
+  return `
+    <div class="budget-slot">
+      <div class="card-head">
+        <strong>${escapeHtml(plan.planId)}</strong>
+        <span class="badge ${plan.canDispatch ? "badge-ok" : "badge-warn"}">
+          ${plan.canDispatch ? "核验可派发" : `已拦截（${plan.blockers.length} 项阻塞）`}
+        </span>
+      </div>
+      <div class="sub-text">目标：${escapeHtml(plan.goal)}</div>
+      <div class="sub-text">拓扑：${escapeHtml(plan.topologicalOrder.join(" → "))} · 策略 v${plan.policyVersion}</div>
+    </div>
+  `;
+}
+
+function renderBudgetPanel(state: PanelViewState, snapshot: HubSnapshot): string {
+  const policy = snapshot.policy;
+
+  if (!snapshot.activeProject) {
+    const slotsHtml = policy.slots
+      .map(
+        (slot) => `
+        <div class="budget-slot">
+          <div class="card-head">
+            <strong>${escapeHtml(slot.platformLabel)}</strong>
+            <span class="badge badge-warn">未设定上限</span>
+          </div>
+          <div class="sub-text">计量单位：${escapeHtml(slot.unitSummary)}</div>
+          <div class="sub-text">
+            上限：${escapeHtml(slot.limitDisplay)} · 已用：${escapeHtml(
+              slot.usedDisplay,
+            )} · 预留：${escapeHtml(slot.reservedDisplay)} · 状态：${escapeHtml(slot.availableDisplay)}
+          </div>
+        </div>
+      `,
+      )
+      .join("");
+
+    return `
+      <section id="panel-budget" role="tabpanel" aria-labelledby="tab-budget" class="panel-stack">
+        <div class="card">
+          <div class="card-head">
+            <h2 class="card-title">预算与授权边界</h2>
+            <span class="badge badge-ok">额外付费已关闭</span>
+          </div>
+          <p class="sub-text">${escapeHtml(policy.notice)}</p>
+          <div class="panel-stack">${slotsHtml}</div>
+          <p class="sub-text">安全防线：禁止自动切换到开发者付费 API、禁止自动充值或跨未授权积分池补扣；提额与放宽权限须本人本地确认。</p>
+        </div>
+      </section>
+    `;
+  }
+
+  // 1. Policy overview & safety guardrails card
+  const allowedPlatsText =
+    policy.allowedPlatforms.length > 0
+      ? policy.allowedPlatforms.map((p) => PLATFORM_LABELS[p]).join("、")
+      : "无（尚未授权任何平台）";
+  const allowedPoolsText =
+    policy.flowAllowedCreditPools.length > 0
+      ? policy.flowAllowedCreditPools.map((p) => FLOW_CREDIT_POOL_LABELS[p]).join("、")
+      : "未授权";
+
+  const summaryCardHtml = `
+    <div class="card" data-testid="policy-summary-card">
+      <div class="card-head">
+        <h2 class="card-title">预算与授权边界（策略 v${policy.policyVersion}）</h2>
+        <div class="badge-group">
+          <span class="badge badge-ok">额外付费已关闭</span>
+          <span class="badge badge-ok">禁止付费 API</span>
+          ${policy.revoked ? `<span class="badge badge-danger">已撤销授权</span>` : ""}
+        </div>
+      </div>
+      <p class="sub-text">${escapeHtml(policy.notice)}</p>
+      <div class="meta-grid">
+        <div class="metric-box">
+          <div class="metric-label">绑定账号别名</div>
+          <div class="metric-value" data-testid="policy-account-alias">${escapeHtml(
+            policy.accountAlias ?? "未绑定",
+          )}</div>
+        </div>
+        <div class="metric-box">
+          <div class="metric-label">预算周期（用户时区）</div>
+          <div class="metric-value">${escapeHtml(policy.timeZone)} · ${
+            policy.cycleType === "daily" ? "按日" : "按月"
+          } (${escapeHtml(policy.cycleKey)})</div>
+        </div>
+        <div class="metric-box">
+          <div class="metric-label">产物输出目录范围</div>
+          <div class="metric-value">${escapeHtml(policy.outputDirScope)}</div>
+        </div>
+        <div class="metric-box">
+          <div class="metric-label">已授权平台 / Colab 并发</div>
+          <div class="metric-value">${escapeHtml(allowedPlatsText)} · 并发 ${
+            policy.colabMaxConcurrentRuntimes === null
+              ? "未设定"
+              : `${policy.colabMaxConcurrentRuntimes} 个`
+          }</div>
+        </div>
+      </div>
+      <div class="sub-text">Flow 允许积分池：${escapeHtml(
+        allowedPoolsText,
+      )}（禁止未授权 AI credits） · 策略版本：v${policy.policyVersion}</div>
+      ${
+        state.canCallServerTools
+          ? `<div class="header-actions">
+              <button type="button" id="btn-toggle-policy-form" class="btn-primary" data-action="toggle-policy-form" ${
+                state.busy ? "disabled" : ""
+              }>${state.showPolicyForm ? "收起授权/预算表单" : "调整授权与预算"}</button>
+              <button type="button" id="btn-revoke-policy" class="btn-danger" data-action="revoke-policy" ${
+                state.busy ? "disabled" : ""
+              }>一键撤销全部授权</button>
+            </div>`
+          : ""
+      }
+    </div>
+  `;
+
+  // 2. Pending Human Confirmation Proposals
+  const proposalsHtml =
+    policy.pendingProposals.length > 0
+      ? `
+        <section class="card proposal-card" data-testid="pending-proposals" aria-labelledby="pending-proposals-title">
+          <div class="card-head">
+            <h3 id="pending-proposals-title" class="card-title">待本人核准的策略变更提案</h3>
+            <span class="badge badge-warn">仅可由本人在右侧栏确认生效</span>
+          </div>
+          <p class="sub-text">放宽权限、提额、换号或新增外发目录/脚本绝不会由模型自动生效。请核对以下具体差异后手动确认或拒绝：</p>
+          <div class="panel-stack">
+            ${policy.pendingProposals
+              .map((prop) => {
+                const tokenReady = Boolean(prop.challengeToken);
+                return `
+                  <article class="budget-slot" data-testid="proposal-item-${escapeHtml(prop.proposalId)}">
+                    <div class="card-head">
+                      <strong>${escapeHtml(prop.proposalId)}</strong>
+                      <div class="badge-group">
+                        <span class="badge badge-warn">基准策略 v${prop.basePolicyVersion}</span>
+                        <span class="badge badge-neutral">${
+                          prop.createdBy === "agent" ? "Agent 提议" : "面板提议"
+                        }</span>
+                      </div>
+                    </div>
+                    <div class="sub-text">变更说明：${escapeHtml(prop.reason)} · 发起时间：${escapeHtml(
+                      formatShortTime(prop.createdAt),
+                    )}</div>
+                    <ul class="diff-list" data-testid="proposal-diffs">
+                      ${prop.diffs
+                        .map(
+                          (d) => `
+                          <li class="diff-item">
+                            <span class="badge ${
+                              d.riskLevel === "widening" ? "badge-warn" : "badge-ok"
+                            }">${d.riskLevel === "widening" ? "放宽/提额" : "收紧"}</span>
+                            <span><strong>${escapeHtml(d.label)}：</strong>${escapeHtml(
+                              d.before,
+                            )} → ${escapeHtml(d.after)}</span>
+                          </li>
+                        `,
+                        )
+                        .join("")}
+                    </ul>
+                    ${
+                      state.canCallServerTools
+                        ? `<div class="header-actions">
+                            <button
+                              type="button"
+                              class="btn-primary"
+                              data-action="confirm-proposal"
+                              data-proposal-id="${escapeHtml(prop.proposalId)}"
+                              data-base-version="${prop.basePolicyVersion}"
+                              data-challenge-token="${escapeHtml(prop.challengeToken)}"
+                              ${state.busy || !tokenReady ? "disabled" : ""}
+                            >${tokenReady ? "本人核对并确认生效" : "正在同步核准令牌…"}</button>
+                            <button
+                              type="button"
+                              class="btn-subtle"
+                              data-action="reject-proposal"
+                              data-proposal-id="${escapeHtml(prop.proposalId)}"
+                              data-base-version="${prop.basePolicyVersion}"
+                              ${state.busy ? "disabled" : ""}
+                            >拒绝并作废提案</button>
+                          </div>`
+                        : ""
+                    }
+                  </article>
+                `;
+              })
+              .join("")}
+          </div>
+        </section>
+      `
+      : "";
+
+  // 3. Policy Proposal / Tightening Form
+  const formHtml = state.showPolicyForm ? renderPolicyFormCard(state) : "";
+
+  // 4. Three-Platform Multi-Unit Four-Tier Budgets
+  const unitCardsHtml =
+    policy.budgets.length > 0
+      ? policy.budgets.map(renderUnitBudgetCard).join("")
+      : policy.slots
+          .map(
+            (slot) => `
+            <div class="budget-slot">
+              <div class="card-head">
+                <strong>${escapeHtml(slot.platformLabel)}</strong>
+                <span class="badge badge-warn">未设定上限</span>
+              </div>
+              <div class="sub-text">计量单位：${escapeHtml(slot.unitSummary)}</div>
+            </div>
+          `,
+          )
+          .join("");
+
+  const budgetsCardHtml = `
+    <section class="card" data-testid="budget-units-section" aria-labelledby="budget-units-title">
+      <div class="card-head">
+        <h3 id="budget-units-title" class="card-title">三平台独立单位与四级预算</h3>
+        <span class="badge badge-neutral">严禁跨单位换算</span>
+      </div>
+      <div class="panel-stack">${unitCardsHtml}</div>
+    </section>
+  `;
+
+  // 5. Authorization Boundaries (Allowed Dirs + Approved Scripts)
+  const dirsHtml =
+    policy.allowedInputDirs.length > 0
+      ? `<ul class="boundary-list" data-testid="allowed-dirs-list">${policy.allowedInputDirs
+          .map(
+            (dir) => `
+            <li class="boundary-item">
+              <div class="boundary-meta">
+                <strong>${escapeHtml(dir.label)}</strong>
+                <span class="sub-text">指纹 ${escapeHtml(dir.pathFingerprint.slice(0, 12))}</span>
+              </div>
+              ${
+                state.canCallServerTools
+                  ? `<button type="button" class="btn-subtle" data-action="remove-allowed-dir" data-dir-id="${escapeHtml(
+                      dir.dirId,
+                    )}" ${state.busy ? "disabled" : ""}>移除</button>`
+                  : ""
+              }
+            </li>
+          `,
+          )
+          .join("")}</ul>`
+      : `<p class="sub-text">尚未授权任何允许外发目录（默认禁止外发任何本地文件）。</p>`;
+
+  const scriptsHtml =
+    policy.approvedScripts.length > 0
+      ? `<ul class="boundary-list" data-testid="approved-scripts-list">${policy.approvedScripts
+          .map((scr) => {
+            const badgeClass =
+              scr.status === "verified" ? "badge-ok" : "badge-danger";
+            const statusText =
+              scr.status === "verified"
+                ? "SHA-256 一致"
+                : scr.status === "changed"
+                  ? "内容已变更需重核"
+                  : "文件缺失";
+            return `
+              <li class="boundary-item">
+                <div class="boundary-meta">
+                  <strong>${escapeHtml(scr.label)}</strong>
+                  <span class="badge ${badgeClass}">${statusText}</span>
+                  <span class="sub-text">${escapeHtml(PLATFORM_LABELS[scr.platform])} · ${escapeHtml(
+                    scr.sha256.slice(0, 12),
+                  )}</span>
+                </div>
+                ${
+                  state.canCallServerTools
+                    ? `<button type="button" class="btn-subtle" data-action="remove-approved-script" data-script-id="${escapeHtml(
+                        scr.scriptId,
+                      )}" ${state.busy ? "disabled" : ""}>移除</button>`
+                    : ""
+                }
+              </li>
+            `;
+          })
+          .join("")}</ul>`
+      : `<p class="sub-text">尚未核准可运行脚本模板（内容变更后原授权自动失效）。</p>`;
+
+  const boundariesCardHtml = `
+    <section class="card" data-testid="auth-boundaries-section" aria-labelledby="auth-boundaries-title">
+      <div class="card-head">
+        <h3 id="auth-boundaries-title" class="card-title">外发目录白名单与脚本模板</h3>
+        <span class="badge badge-ok">realpath + SHA-256</span>
+      </div>
+      <div class="sub-section-label">允许外发目录（${policy.allowedInputDirs.length}）</div>
+      ${dirsHtml}
+      <div class="sub-section-label">已核准脚本模板（${policy.approvedScripts.length}）</div>
+      ${scriptsHtml}
+    </section>
+  `;
+
+  // 6. Zero-Spend Plan Previews
+  const plansHtml =
+    policy.recentPlans.length > 0
+      ? policy.recentPlans.map(renderFullPlanPreviewCard).join("")
+      : `<p class="sub-text">当前项目尚无零消费任务预检记录。可在对话中调用 hub_plan 预览步骤依赖、上界估算与停止条件。</p>`;
+
+  const plansCardHtml = `
+    <section class="card" data-testid="plan-preview-section" aria-labelledby="plan-preview-title">
+      <div class="card-head">
+        <h3 id="plan-preview-title" class="card-title">零消费任务预检计划</h3>
+        <span class="badge badge-ok">预留 0 · 零外部调用</span>
+      </div>
+      <div class="panel-stack">${plansHtml}</div>
+    </section>
+  `;
+
+  // 7. Immutable Policy Change History
+  const historyHtml =
+    policy.changeHistory.length > 0
+      ? `<ul class="event-list" data-testid="policy-history-list">${policy.changeHistory
+          .map(
+            (entry) => `
+            <li class="event-item">
+              <span class="badge badge-neutral">v${entry.policyVersion} · ${escapeHtml(
+                CHANGE_KIND_LABELS[entry.changeKind],
+              )}</span>
+              <span>${escapeHtml(entry.summary)}</span>
+              <span class="sub-text">(${escapeHtml(formatShortTime(entry.createdAt))})</span>
+            </li>
+          `,
+          )
+          .join("")}</ul>`
+      : `<p class="sub-text">当前项目尚无策略变更历史记录。</p>`;
+
+  const historyCardHtml = `
+    <section class="card" data-testid="policy-history-section" aria-labelledby="policy-history-title">
+      <div class="card-head">
+        <h3 id="policy-history-title" class="card-title">策略变更历史（不可篡改）</h3>
+        <span class="badge badge-neutral">共 ${policy.changeHistory.length} 条</span>
+      </div>
+      ${historyHtml}
+    </section>
+  `;
+
+  return `
+    <section id="panel-budget" role="tabpanel" aria-labelledby="tab-budget" class="panel-stack">
+      ${summaryCardHtml}
+      ${proposalsHtml}
+      ${formHtml}
+      ${budgetsCardHtml}
+      ${boundariesCardHtml}
+      ${plansCardHtml}
+      ${historyCardHtml}
+    </section>
+  `;
+}
+
+function renderUnitBudgetCard(unit: PolicyUnitBudgetView): string {
+  return `
+    <div class="budget-slot" data-testid="unit-budget-${escapeHtml(unit.platform)}-${escapeHtml(
+      unit.unitKey,
+    )}">
+      <div class="card-head">
+        <strong>${escapeHtml(unit.platformLabel)} · ${escapeHtml(unit.unitLabel)}</strong>
+        <span class="badge ${unit.configured ? "badge-ok" : "badge-warn"}">
+          ${unit.configured ? `可分配 ${escapeHtml(unit.allocatableDisplay)}` : "未设定"}
+        </span>
+      </div>
+      <div class="sub-text">最小刻度：${escapeHtml(unit.minorUnitLabel)}${
+        unit.poolNote ? ` · ${escapeHtml(unit.poolNote)}` : ""
+      }</div>
+      <div class="tier-grid">
+        <div class="tier-cell"><span>账号周期上限</span><strong>${escapeHtml(
+          unit.accountCycleLimitDisplay,
+        )}</strong></div>
+        <div class="tier-cell"><span>项目上限</span><strong>${escapeHtml(
+          unit.projectLimitDisplay,
+        )}</strong></div>
+        <div class="tier-cell"><span>单任务上限</span><strong>${escapeHtml(
+          unit.taskLimitDisplay,
+        )}</strong></div>
+        <div class="tier-cell"><span>安全余量</span><strong>${escapeHtml(
+          unit.safetyMarginDisplay,
+        )}</strong></div>
+      </div>
+      <div class="sub-text">
+        账号已用 ${escapeHtml(unit.accountUsedDisplay)} / 预留 ${escapeHtml(
+          unit.accountReservedDisplay,
+        )} · 项目已用 ${escapeHtml(unit.projectUsedDisplay)} / 预留 ${escapeHtml(
+          unit.projectReservedDisplay,
+        )}
+      </div>
+    </div>
+  `;
+}
+
+function renderFullPlanPreviewCard(plan: PlanPreviewResult): string {
+  const unitRows = plan.costSummaryByUnit
     .map(
-      (slot) => `
-      <div class="budget-slot">
-        <div class="card-head">
-          <strong>${escapeHtml(slot.platformLabel)}</strong>
-          <span class="badge badge-warn">${slot.configured ? "已设定上限" : "未设定上限"}</span>
-        </div>
-        <div class="sub-text">计量单位：${escapeHtml(slot.unitSummary)}</div>
-        <div class="sub-text">
-          上限：${escapeHtml(slot.limitDisplay)} · 已用：${escapeHtml(
-            slot.usedDisplay,
-          )} · 预留：${escapeHtml(slot.reservedDisplay)} · 状态：${escapeHtml(slot.availableDisplay)}
-        </div>
+      (u) => `
+      <div class="plan-unit-row">
+        <strong>${escapeHtml(u.platformLabel)} · ${escapeHtml(u.unitLabel)}</strong>
+        <span class="sub-text">上界 ${escapeHtml(u.estimatedUpperBoundDisplay)} · 可分配 ${escapeHtml(
+          u.effectiveAllocatableDisplay,
+        )} · ${
+          u.withinBudget
+            ? "预算内"
+            : u.unknownCost
+              ? "COST_UNKNOWN"
+              : `缺口 ${escapeHtml(u.shortfallDisplay)}`
+        }</span>
       </div>
     `,
     )
     .join("");
 
+  const blockersHtml =
+    plan.blockers.length > 0
+      ? `<ul class="blocker-list">${plan.blockers
+          .map(
+            (b) => `
+            <li class="blocker-item">
+              <strong>[${escapeHtml(b.code)}]</strong> ${escapeHtml(b.message)}
+              <span class="sub-text">建议：${escapeHtml(b.nextAction)}</span>
+            </li>
+          `,
+          )
+          .join("")}</ul>`
+      : `<div class="sub-text">无阻塞项，已满足当前策略 v${plan.policyVersion} 预检条件（未触发执行）。</div>`;
+
   return `
-    <section id="panel-budget" role="tabpanel" aria-labelledby="tab-budget" class="panel-stack">
-      <div class="card">
-        <div class="card-head">
-          <h2 class="card-title">预算与授权边界</h2>
-          <span class="badge badge-ok">额外付费已关闭</span>
+    <article class="budget-slot" data-testid="plan-item-${escapeHtml(plan.planId)}">
+      <div class="card-head">
+        <strong>${escapeHtml(plan.planId)}</strong>
+        <div class="badge-group">
+          <span class="badge ${plan.canDispatch ? "badge-ok" : "badge-warn"}">
+            ${plan.canDispatch ? "可派发" : "已拦截（仅草稿）"}
+          </span>
+          <span class="badge badge-neutral">策略 v${plan.policyVersion}</span>
         </div>
-        <p class="sub-text">${escapeHtml(snapshot.policy.notice)}</p>
-        <div class="panel-stack">${slotsHtml}</div>
-        <p class="sub-text">安全防线：禁止自动切换到开发者付费 API、禁止自动充值或跨未授权积分池补扣；提额与放宽权限须本人本地确认。</p>
       </div>
-    </section>
+      <div class="sub-text">目标：${escapeHtml(plan.goal)}</div>
+      <div class="sub-text">输出目录：${escapeHtml(plan.outputDir)} · 拓扑：${escapeHtml(
+        plan.topologicalOrder.join(" → "),
+      )}</div>
+      <div class="sub-text">零消费审计：已建任务 0 · 预算预留 0 · 外部生成/上传/开机 0</div>
+      <div class="panel-stack">${unitRows}</div>
+      <div class="sub-section-label">阻塞原因</div>
+      ${blockersHtml}
+      <div class="sub-section-label">停止条件（${plan.stopConditions.length}）</div>
+      <ul class="precondition-list">
+        ${plan.stopConditions.map((c) => `<li>${escapeHtml(c)}</li>`).join("")}
+      </ul>
+    </article>
+  `;
+}
+
+function renderPolicyFormCard(state: PanelViewState): string {
+  const f = state.policyForm;
+  const disabled = state.busy ? "disabled" : "";
+  return `
+    <form id="policy-proposal-form" class="card" data-testid="policy-proposal-form">
+      <div class="card-head">
+        <h3 class="card-title">调整授权与四级预算</h3>
+        <span class="badge badge-warn">提额/扩权需生成提案确认</span>
+      </div>
+      <div class="form-grid">
+        <label class="field-stack">
+          <span class="sub-text">绑定账号别名（禁止邮箱）</span>
+          <input type="text" class="text-input" data-policy-field="accountAlias" maxlength="64" placeholder="例如：会员主号" value="${escapeHtml(
+            f.accountAlias,
+          )}" ${disabled}>
+        </label>
+        <label class="field-stack">
+          <span class="sub-text">产物输出相对目录</span>
+          <input type="text" class="text-input" data-policy-field="outputDirScope" maxlength="128" placeholder="AIHub/outputs" value="${escapeHtml(
+            f.outputDirScope,
+          )}" ${disabled}>
+        </label>
+      </div>
+      <div class="checkbox-row" role="group" aria-label="允许启用的平台">
+        <label class="check-item"><input type="checkbox" data-policy-field="allowColab" ${
+          f.allowColab ? "checked" : ""
+        } ${disabled}> Colab</label>
+        <label class="check-item"><input type="checkbox" data-policy-field="allowFlow" ${
+          f.allowFlow ? "checked" : ""
+        } ${disabled}> Flow</label>
+        <label class="check-item"><input type="checkbox" data-policy-field="allowAiStudio" ${
+          f.allowAiStudio ? "checked" : ""
+        } ${disabled}> AI Studio</label>
+      </div>
+      <div class="sub-section-label">Colab（CU / 最长分钟 / 并发实例）</div>
+      <div class="form-grid">
+        <label class="field-stack"><span class="sub-text">账号周期 CU</span><input type="number" step="0.01" min="0" class="text-input" data-policy-field="colabCuAccount" value="${escapeHtml(
+          f.colabCuAccount,
+        )}" ${disabled}></label>
+        <label class="field-stack"><span class="sub-text">项目 CU</span><input type="number" step="0.01" min="0" class="text-input" data-policy-field="colabCuProject" value="${escapeHtml(
+          f.colabCuProject,
+        )}" ${disabled}></label>
+        <label class="field-stack"><span class="sub-text">单任务 CU</span><input type="number" step="0.01" min="0" class="text-input" data-policy-field="colabCuTask" value="${escapeHtml(
+          f.colabCuTask,
+        )}" ${disabled}></label>
+        <label class="field-stack"><span class="sub-text">CU 安全余量</span><input type="number" step="0.01" min="0" class="text-input" data-policy-field="colabCuMargin" value="${escapeHtml(
+          f.colabCuMargin,
+        )}" ${disabled}></label>
+        <label class="field-stack"><span class="sub-text">单任务分钟</span><input type="number" step="1" min="0" class="text-input" data-policy-field="colabDurationTask" value="${escapeHtml(
+          f.colabDurationTask,
+        )}" ${disabled}></label>
+        <label class="field-stack"><span class="sub-text">并发实例上限</span><input type="number" step="1" min="0" class="text-input" data-policy-field="colabConcurrency" value="${escapeHtml(
+          f.colabConcurrency,
+        )}" ${disabled}></label>
+      </div>
+      <div class="sub-section-label">Flow（积分 / 图片张数 / 视频条数）</div>
+      <div class="form-grid">
+        <label class="field-stack"><span class="sub-text">账号周期积分</span><input type="number" step="1" min="0" class="text-input" data-policy-field="flowCreditsAccount" value="${escapeHtml(
+          f.flowCreditsAccount,
+        )}" ${disabled}></label>
+        <label class="field-stack"><span class="sub-text">项目积分</span><input type="number" step="1" min="0" class="text-input" data-policy-field="flowCreditsProject" value="${escapeHtml(
+          f.flowCreditsProject,
+        )}" ${disabled}></label>
+        <label class="field-stack"><span class="sub-text">单任务积分</span><input type="number" step="1" min="0" class="text-input" data-policy-field="flowCreditsTask" value="${escapeHtml(
+          f.flowCreditsTask,
+        )}" ${disabled}></label>
+        <label class="field-stack"><span class="sub-text">积分安全余量</span><input type="number" step="1" min="0" class="text-input" data-policy-field="flowCreditsMargin" value="${escapeHtml(
+          f.flowCreditsMargin,
+        )}" ${disabled}></label>
+        <label class="field-stack"><span class="sub-text">单任务图片张数</span><input type="number" step="1" min="0" class="text-input" data-policy-field="flowImagesTask" value="${escapeHtml(
+          f.flowImagesTask,
+        )}" ${disabled}></label>
+        <label class="field-stack"><span class="sub-text">单任务视频条数</span><input type="number" step="1" min="0" class="text-input" data-policy-field="flowVideosTask" value="${escapeHtml(
+          f.flowVideosTask,
+        )}" ${disabled}></label>
+      </div>
+      <div class="checkbox-row" role="group" aria-label="允许的 Flow 积分池">
+        <label class="check-item"><input type="checkbox" data-policy-field="flowPoolDaily" ${
+          f.flowPoolDaily ? "checked" : ""
+        } ${disabled}> 每日 Flow 积分池</label>
+        <label class="check-item"><input type="checkbox" data-policy-field="flowPoolMonthly" ${
+          f.flowPoolMonthly ? "checked" : ""
+        } ${disabled}> 月度 Flow 积分池</label>
+      </div>
+      <div class="sub-section-label">AI Studio（按模型计次）</div>
+      <div class="form-grid">
+        <label class="field-stack"><span class="sub-text">模型标识</span><input type="text" class="text-input" data-policy-field="aistudioModelId" maxlength="64" value="${escapeHtml(
+          f.aistudioModelId,
+        )}" ${disabled}></label>
+        <label class="field-stack"><span class="sub-text">每日可提交次数</span><input type="number" step="1" min="0" class="text-input" data-policy-field="aistudioAccountLimit" value="${escapeHtml(
+          f.aistudioAccountLimit,
+        )}" ${disabled}></label>
+        <label class="field-stack"><span class="sub-text">单任务次数</span><input type="number" step="1" min="0" class="text-input" data-policy-field="aistudioTaskLimit" value="${escapeHtml(
+          f.aistudioTaskLimit,
+        )}" ${disabled}></label>
+      </div>
+      <label class="field-stack">
+        <span class="sub-text">变更说明</span>
+        <input type="text" class="text-input" data-policy-field="reason" maxlength="200" placeholder="例如：设定本次角色参考图实验测试预算" value="${escapeHtml(
+          f.reason,
+        )}" ${disabled}>
+      </label>
+      <div class="header-actions">
+        <button type="submit" id="btn-submit-proposal" class="btn-primary" ${disabled}>生成待本人确认提案</button>
+        <button type="button" id="btn-submit-tighten" class="btn-subtle" data-action="submit-tighten" ${disabled}>立即收紧上限</button>
+      </div>
+    </form>
   `;
 }

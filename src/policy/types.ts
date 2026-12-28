@@ -1,5 +1,289 @@
-import type { PolicyOverviewSummary } from "../shared/index.js";
+import type {
+  AiStudioBillingStatus,
+  BudgetCycleType,
+  ColabHardware,
+  FlowCreditPool,
+  PendingPolicyProposalView,
+  PlanAction,
+  PlanPreviewResult,
+  PlatformId,
+  PolicyDiffItem,
+  PolicyOverviewSummary,
+} from "../shared/index.js";
 
 export interface PolicyProvider {
   getOverview(projectId: string | null): PolicyOverviewSummary;
 }
+
+export const UNIT_SCALES = {
+  colabCu: 100, // 1 CU = 100 minor units (0.01 CU)
+  colabDurationMinutes: 1,
+  flowCredits: 1,
+  flowImageCount: 1,
+  flowVideoCount: 1,
+  aistudioSubmissions: 1,
+} as const;
+
+export const PLATFORM_LABELS: Record<PlatformId, string> = {
+  colab: "Google Colab",
+  flow: "Google Flow",
+  aistudio: "Google AI Studio",
+};
+
+export const ALLOWED_PLAN_ACTIONS: readonly PlanAction[] = [
+  "colab:inspect",
+  "colab:run_script",
+  "flow:generate_image",
+  "flow:generate_video",
+  "aistudio:analyze",
+] as const;
+
+export const ACTION_PLATFORM_MAP: Record<PlanAction, PlatformId> = {
+  "colab:inspect": "colab",
+  "colab:run_script": "colab",
+  "flow:generate_image": "flow",
+  "flow:generate_video": "flow",
+  "aistudio:analyze": "aistudio",
+};
+
+export interface TierLimitsMinor {
+  accountCycleLimitMinor: number | null;
+  projectLimitMinor: number | null;
+  taskLimitMinor: number | null;
+  safetyMarginMinor: number;
+}
+
+export interface TierLimitsInput {
+  accountCycleLimit?: number | null;
+  projectLimit?: number | null;
+  taskLimit?: number | null;
+  safetyMargin?: number;
+}
+
+export interface ColabPolicyConfig {
+  cu: TierLimitsMinor;
+  durationMinutes: TierLimitsMinor;
+  maxConcurrentRuntimes: number | null;
+  allowMixedBalancePool: boolean;
+}
+
+export interface FlowPolicyConfig {
+  flowCredits: TierLimitsMinor;
+  imageCount: TierLimitsMinor;
+  videoCount: TierLimitsMinor;
+  allowedCreditPools: Array<"daily_flow_credits" | "monthly_flow_credits">;
+  allowUnauthorizedAiCredits: false;
+}
+
+export interface AiStudioPolicyConfig {
+  modelLimits: Record<string, TierLimitsMinor>;
+  requireNonPaidPlayground: true;
+}
+
+export interface StoredAllowedDir {
+  dirId: string;
+  label: string;
+  realPath: string;
+  pathFingerprint: string;
+  createdAt: string;
+}
+
+export interface StoredApprovedScript {
+  scriptId: string;
+  label: string;
+  platform: PlatformId;
+  realPath: string;
+  sha256: string;
+  approvedAt: string;
+}
+
+export interface StoredProjectPolicyState {
+  projectId: string;
+  policyVersion: number;
+  accountAlias: string | null;
+  timeZone: string;
+  cycleType: BudgetCycleType;
+  outputDirScope: string;
+  allowedPlatforms: PlatformId[];
+  allowedActions: PlanAction[];
+  colab: ColabPolicyConfig;
+  flow: FlowPolicyConfig;
+  aistudio: AiStudioPolicyConfig;
+  allowedInputDirs: StoredAllowedDir[];
+  approvedScripts: StoredApprovedScript[];
+  revokedAt: string | null;
+  updatedAt: string;
+}
+
+export interface PolicyChangesInput {
+  accountAlias?: string | null;
+  timeZone?: string;
+  cycleType?: BudgetCycleType;
+  outputDirScope?: string;
+  allowedPlatforms?: PlatformId[];
+  allowedActions?: PlanAction[];
+  addAllowedInputDirs?: Array<{ path: string; label?: string }>;
+  removeAllowedInputDirIds?: string[];
+  addApprovedScripts?: Array<{ path: string; label?: string; platform?: "colab" }>;
+  removeApprovedScriptIds?: string[];
+  colab?: {
+    cu?: TierLimitsInput;
+    durationMinutes?: TierLimitsInput;
+    maxConcurrentRuntimes?: number | null;
+    allowMixedBalancePool?: boolean;
+  };
+  flow?: {
+    flowCredits?: TierLimitsInput;
+    imageCount?: TierLimitsInput;
+    videoCount?: TierLimitsInput;
+    allowedCreditPools?: Array<"daily_flow_credits" | "monthly_flow_credits">;
+  };
+  aistudio?: {
+    modelLimits?: Record<string, TierLimitsInput>;
+  };
+}
+
+export type PolicyActionType = "get" | "propose" | "tighten" | "revoke";
+
+export interface HubPolicyRequestInput {
+  action?: PolicyActionType;
+  projectId?: string;
+  sessionId?: string;
+  reason?: string;
+  changes?: PolicyChangesInput;
+}
+
+export interface HubPolicyActionResult {
+  projectId: string;
+  projectAlias: string;
+  action: PolicyActionType;
+  status:
+    | "read"
+    | "no_change"
+    | "applied_tightening"
+    | "revoked"
+    | "pending_confirmation";
+  applied: boolean;
+  policyVersion: number;
+  message: string;
+  diffs: PolicyDiffItem[];
+  proposal?: PendingPolicyProposalView;
+  policy: PolicyOverviewSummary;
+}
+
+export interface ConfirmPolicyInput {
+  projectId: string;
+  proposalId: string;
+  basePolicyVersion: number;
+  decision: "approve" | "reject";
+  challengeToken?: string;
+}
+
+export interface ConfirmPolicyResult {
+  projectId: string;
+  projectAlias: string;
+  decision: "approve" | "reject";
+  applied: boolean;
+  policyVersion: number;
+  message: string;
+  proposal: PendingPolicyProposalView;
+  policy: PolicyOverviewSummary;
+}
+
+export interface PlanStepInput {
+  stepId: string;
+  title: string;
+  platform: PlatformId;
+  action: PlanAction;
+  dependsOn?: string[];
+  inputs?: string[];
+  scriptId?: string;
+  hardware?: ColabHardware;
+  maxDurationMinutes?: number;
+  cuRateUpperBound?: number;
+  concurrency?: number;
+  modelId?: string;
+  count?: number;
+  creditPool?: FlowCreditPool;
+  creditsPerItemUpperBound?: number;
+  submissionCount?: number;
+  billingStatus?: AiStudioBillingStatus;
+}
+
+export interface HubPlanInput {
+  projectId: string;
+  goal: string;
+  outputDir?: string;
+  steps: PlanStepInput[];
+  stopConditions?: string[];
+}
+
+export interface StepQuoteRequest {
+  projectId: string;
+  platform: PlatformId;
+  action: PlanAction;
+  modelId?: string;
+  hardware?: ColabHardware;
+  count?: number;
+  maxDurationMinutes?: number;
+  creditPool?: FlowCreditPool;
+}
+
+export interface StepQuoteResult {
+  known: boolean;
+  colabCuPerHourMinor?: number | null;
+  flowCreditsPerItem?: number | null;
+  platformVerifiedAvailableMinor?: number | null;
+  creditPool?: FlowCreditPool;
+  billingStatus?: AiStudioBillingStatus;
+  note: string;
+}
+
+export interface PlanQuoteProvider {
+  getStepQuote(request: StepQuoteRequest): Promise<StepQuoteResult>;
+}
+
+export function createEmptyTierLimits(): TierLimitsMinor {
+  return {
+    accountCycleLimitMinor: null,
+    projectLimitMinor: null,
+    taskLimitMinor: null,
+    safetyMarginMinor: 0,
+  };
+}
+
+export function createDefaultPolicyState(projectId: string, now: string): StoredProjectPolicyState {
+  return {
+    projectId,
+    policyVersion: 0,
+    accountAlias: null,
+    timeZone: "Asia/Shanghai",
+    cycleType: "daily",
+    outputDirScope: "AIHub/outputs",
+    allowedPlatforms: [],
+    allowedActions: [],
+    colab: {
+      cu: createEmptyTierLimits(),
+      durationMinutes: createEmptyTierLimits(),
+      maxConcurrentRuntimes: null,
+      allowMixedBalancePool: false,
+    },
+    flow: {
+      flowCredits: createEmptyTierLimits(),
+      imageCount: createEmptyTierLimits(),
+      videoCount: createEmptyTierLimits(),
+      allowedCreditPools: [],
+      allowUnauthorizedAiCredits: false,
+    },
+    aistudio: {
+      modelLimits: {},
+      requireNonPaidPlayground: true,
+    },
+    allowedInputDirs: [],
+    approvedScripts: [],
+    revokedAt: null,
+    updatedAt: now,
+  };
+}
+
+export type PlanPreviewRecord = PlanPreviewResult;

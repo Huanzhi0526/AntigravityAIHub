@@ -12,17 +12,183 @@ import {
   type ServerContext,
 } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
-import { sanitizeDisplayText, type HostDiagnostics, type UiRenderMode } from "../shared/index.js";
+import {
+  sanitizeDisplayText,
+  type HostDiagnostics,
+  type HubSnapshot,
+  type PendingPolicyProposalView,
+  type UiRenderMode,
+} from "../shared/index.js";
 import { loadPanelHtml, type PanelLoaderOptions } from "./panel-loader.js";
 import {
   ANTIGRAVITY_UI_EXTENSION_ID,
   HUB_VERSION,
   HubService,
   PANEL_RESOURCE_URI,
+  formatConfirmPolicyResultAsText,
+  formatPlanPreviewAsText,
+  formatPolicyResultAsText,
   formatSnapshotAsText,
 } from "./snapshot.js";
 
 const TAB_ENUM = z.enum(["overview", "tasks", "budget"]);
+const PLATFORM_ENUM = z.enum(["colab", "flow", "aistudio"]);
+const PLAN_ACTION_ENUM = z.enum([
+  "colab:inspect",
+  "colab:run_script",
+  "flow:generate_image",
+  "flow:generate_video",
+  "aistudio:analyze",
+]);
+const FLOW_ALLOWED_POOL_ENUM = z.enum(["daily_flow_credits", "monthly_flow_credits"]);
+const FLOW_REQUEST_POOL_ENUM = z.enum(["daily_flow_credits", "monthly_flow_credits", "ai_credits"]);
+const COLAB_HARDWARE_ENUM = z.enum(["cpu", "t4", "l4", "a100", "v100", "tpu", "unknown"]);
+const AISTUDIO_BILLING_ENUM = z.enum(["free_playground_verified", "paid_key", "unknown"]);
+
+const TIER_LIMITS_INPUT_SCHEMA = z
+  .object({
+    accountCycleLimit: z.number().min(0).nullable().optional(),
+    projectLimit: z.number().min(0).nullable().optional(),
+    taskLimit: z.number().min(0).nullable().optional(),
+    safetyMargin: z.number().min(0).optional(),
+  })
+  .strict();
+
+const POLICY_CHANGES_SCHEMA = z
+  .object({
+    accountAlias: z.string().min(1).max(64).nullable().optional(),
+    timeZone: z.string().min(1).max(64).optional(),
+    cycleType: z.enum(["daily", "monthly"]).optional(),
+    outputDirScope: z.string().min(1).max(256).optional(),
+    allowedPlatforms: z.array(PLATFORM_ENUM).max(3).optional(),
+    allowedActions: z.array(PLAN_ACTION_ENUM).max(10).optional(),
+    addAllowedInputDirs: z
+      .array(
+        z
+          .object({
+            path: z.string().min(1).max(512),
+            label: z.string().min(1).max(80).optional(),
+          })
+          .strict(),
+      )
+      .max(20)
+      .optional(),
+    removeAllowedInputDirIds: z.array(z.string().min(1).max(64)).max(20).optional(),
+    addApprovedScripts: z
+      .array(
+        z
+          .object({
+            path: z.string().min(1).max(512),
+            label: z.string().min(1).max(80).optional(),
+            platform: z.enum(["colab"]).optional(),
+          })
+          .strict(),
+      )
+      .max(20)
+      .optional(),
+    removeApprovedScriptIds: z.array(z.string().min(1).max(64)).max(20).optional(),
+    colab: z
+      .object({
+        cu: TIER_LIMITS_INPUT_SCHEMA.optional(),
+        durationMinutes: TIER_LIMITS_INPUT_SCHEMA.optional(),
+        maxConcurrentRuntimes: z.number().int().min(0).max(100).nullable().optional(),
+        allowMixedBalancePool: z.boolean().optional(),
+      })
+      .strict()
+      .optional(),
+    flow: z
+      .object({
+        flowCredits: TIER_LIMITS_INPUT_SCHEMA.optional(),
+        imageCount: TIER_LIMITS_INPUT_SCHEMA.optional(),
+        videoCount: TIER_LIMITS_INPUT_SCHEMA.optional(),
+        allowedCreditPools: z.array(FLOW_ALLOWED_POOL_ENUM).max(2).optional(),
+      })
+      .strict()
+      .optional(),
+    aistudio: z
+      .object({
+        modelLimits: z.record(z.string().min(1).max(64), TIER_LIMITS_INPUT_SCHEMA).optional(),
+      })
+      .strict()
+      .optional(),
+  })
+  .strict();
+
+const HUB_POLICY_INPUT_SCHEMA = z
+  .object({
+    action: z.enum(["get", "propose", "tighten", "revoke"]).optional(),
+    projectId: z.string().min(1).max(64).optional(),
+    sessionId: z.string().min(1).max(64).optional(),
+    reason: z.string().min(1).max(300).optional(),
+    changes: POLICY_CHANGES_SCHEMA.optional(),
+  })
+  .strict();
+
+const HUB_APP_CONFIRM_POLICY_INPUT_SCHEMA = z
+  .object({
+    projectId: z.string().min(1).max(64).optional(),
+    sessionId: z.string().min(1).max(64).optional(),
+    proposalId: z.string().min(1).max(64),
+    basePolicyVersion: z.number().int().min(0),
+    decision: z.enum(["approve", "reject"]),
+    challengeToken: z.string().min(1).max(128).optional(),
+  })
+  .strict();
+
+const PLAN_STEP_INPUT_SCHEMA = z
+  .object({
+    stepId: z.string().min(1).max(64),
+    title: z.string().min(1).max(120),
+    platform: PLATFORM_ENUM,
+    action: PLAN_ACTION_ENUM,
+    dependsOn: z.array(z.string().min(1).max(64)).max(20).optional(),
+    inputs: z.array(z.string().min(1).max(512)).max(30).optional(),
+    scriptId: z.string().min(1).max(64).optional(),
+    hardware: COLAB_HARDWARE_ENUM.optional(),
+    maxDurationMinutes: z.number().positive().max(10080).optional(),
+    cuRateUpperBound: z.number().positive().max(10000).optional(),
+    concurrency: z.number().int().min(1).max(100).optional(),
+    modelId: z.string().min(1).max(64).optional(),
+    count: z.number().int().min(1).max(1000).optional(),
+    creditPool: FLOW_REQUEST_POOL_ENUM.optional(),
+    creditsPerItemUpperBound: z.number().min(0).max(1000000).optional(),
+    submissionCount: z.number().int().min(1).max(1000).optional(),
+    billingStatus: AISTUDIO_BILLING_ENUM.optional(),
+  })
+  .strict();
+
+const HUB_PLAN_INPUT_SCHEMA = z
+  .object({
+    projectId: z.string().min(1).max(64).optional(),
+    sessionId: z.string().min(1).max(64).optional(),
+    goal: z.string().min(1).max(400),
+    outputDir: z.string().min(1).max(256).optional(),
+    steps: z.array(PLAN_STEP_INPUT_SCHEMA).min(1).max(20),
+    stopConditions: z.array(z.string().min(1).max(160)).max(10).optional(),
+  })
+  .strict();
+
+function redactProposalForModel(
+  proposal: PendingPolicyProposalView,
+): PendingPolicyProposalView {
+  return {
+    ...proposal,
+    challengeToken: "",
+  };
+}
+
+function redactSnapshotForModel(snapshot: HubSnapshot): HubSnapshot {
+  if (snapshot.policy.pendingProposals.length === 0) {
+    return snapshot;
+  }
+  return {
+    ...snapshot,
+    policy: {
+      ...snapshot.policy,
+      pendingProposals: snapshot.policy.pendingProposals.map(redactProposalForModel),
+    },
+  };
+}
 
 const HUB_OPEN_INPUT_SCHEMA = z
   .object({
@@ -173,7 +339,7 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
         tools: {},
       },
       instructions:
-        "Antigravity AI Hub 共享任务与状态接口。请通过 hub_open 打开或更新右侧栏，通过 hub_status 查询只读状态摘要；严禁绕开 Hub 直接操作本地数据库或虚构平台余额。",
+        "Antigravity AI Hub 共享任务与状态接口。请通过 hub_open 打开或更新右侧栏，通过 hub_status 查询状态，通过 hub_policy 查询/收紧/撤销授权或提出变更提案，通过 hub_plan 执行零消费任务预检。提额、换号、放宽权限或新增授权目录/脚本必须由本人在右侧栏确认，模型无权直接生效；严禁绕开 Hub 操作数据库、虚构平台余额或切换至付费 API。",
     },
   );
 
@@ -241,10 +407,11 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
     async (args, ctx): Promise<CallToolResult> => {
       const host = extractHostDiagnostics(server, ctx);
       const { snapshot, isError } = await service.openHub(args, host);
+      const modelSafe = redactSnapshotForModel(snapshot);
       return {
         isError,
-        content: [{ type: "text", text: formatSnapshotAsText(snapshot) }],
-        structuredContent: snapshot as unknown as Record<string, unknown>,
+        content: [{ type: "text", text: formatSnapshotAsText(modelSafe) }],
+        structuredContent: modelSafe as unknown as Record<string, unknown>,
       };
     },
   );
@@ -270,10 +437,122 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
     async (args, ctx): Promise<CallToolResult> => {
       const host = extractHostDiagnostics(server, ctx);
       const { snapshot, isError } = await service.getStatus(args, host);
+      const modelSafe = redactSnapshotForModel(snapshot);
       return {
         isError,
-        content: [{ type: "text", text: formatSnapshotAsText(snapshot) }],
-        structuredContent: snapshot as unknown as Record<string, unknown>,
+        content: [{ type: "text", text: formatSnapshotAsText(modelSafe) }],
+        structuredContent: modelSafe as unknown as Record<string, unknown>,
+      };
+    },
+  );
+
+  server.registerTool(
+    "hub_policy",
+    {
+      title: "查询、收紧、撤销或提议授权与预算策略",
+      description:
+        "查询当前项目的有效授权边界、四级多单位预算与变更历史；允许立即收紧上限或撤销授权；涉及提额、换号、放宽平台/动作权限或新增允许外发目录/脚本模板时，绝不直接生效，仅生成待本人在右侧栏确认的提案（pendingProposal）。",
+      inputSchema: HUB_POLICY_INPUT_SCHEMA,
+      annotations: {
+        readOnlyHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: {
+          visibility: ["model", "app"],
+        },
+      },
+    },
+    async (args, ctx): Promise<CallToolResult> => {
+      const host = extractHostDiagnostics(server, ctx);
+      const outcome = await service.handlePolicy(args, "agent", host);
+      const modelSafeSnapshot = redactSnapshotForModel(outcome.snapshot);
+      const modelSafeResult = outcome.result
+        ? {
+            ...outcome.result,
+            ...(outcome.result.proposal
+              ? { proposal: redactProposalForModel(outcome.result.proposal) }
+              : {}),
+            policy: modelSafeSnapshot.policy,
+          }
+        : undefined;
+      return {
+        isError: outcome.isError,
+        content: [{ type: "text", text: formatPolicyResultAsText(outcome) }],
+        structuredContent: {
+          ...(modelSafeResult ? { result: modelSafeResult } : {}),
+          ...(outcome.error ? { error: outcome.error } : {}),
+          snapshot: modelSafeSnapshot,
+        },
+      };
+    },
+  );
+
+  registerAppTool(
+    server,
+    "hub_app_confirm_policy",
+    {
+      title: "面板本人核准或拒绝策略变更提案",
+      description:
+        "仅限右侧栏可信本地界面调用（模型不可见）：校验 proposalId、基准策略版本与一次性挑战令牌后，一次性生效或拒绝作废待核准策略提案。",
+      inputSchema: HUB_APP_CONFIRM_POLICY_INPUT_SCHEMA,
+      annotations: {
+        readOnlyHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: {
+          visibility: ["app"],
+        },
+      },
+    },
+    async (args, ctx): Promise<CallToolResult> => {
+      const host = extractHostDiagnostics(server, ctx);
+      const outcome = await service.confirmPolicyProposal(args, host);
+      return {
+        isError: outcome.isError,
+        content: [{ type: "text", text: formatConfirmPolicyResultAsText(outcome) }],
+        structuredContent: {
+          ...(outcome.result ? { result: outcome.result } : {}),
+          ...(outcome.error ? { error: outcome.error } : {}),
+          snapshot: outcome.snapshot,
+        },
+      };
+    },
+  );
+
+  server.registerTool(
+    "hub_plan",
+    {
+      title: "零消费任务预检",
+      description:
+        "对拟执行的跨平台步骤计划执行只读预检：校验 DAG 依赖、核算 Colab/Flow/AI Studio 各独立单位成本上界与四级最小可用余量、校验授权目录与脚本 SHA-256 及输出范围，持久化草稿计划（planId）并返回 canDispatch 与阻塞原因；不创建执行任务、不预留预算、不触发任何外部生成/上传/开机。",
+      inputSchema: HUB_PLAN_INPUT_SCHEMA,
+      annotations: {
+        readOnlyHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: {
+          visibility: ["model", "app"],
+        },
+      },
+    },
+    async (args, ctx): Promise<CallToolResult> => {
+      const host = extractHostDiagnostics(server, ctx);
+      const outcome = await service.previewPlan(args, host);
+      const modelSafeSnapshot = redactSnapshotForModel(outcome.snapshot);
+      return {
+        isError: outcome.isError,
+        content: [{ type: "text", text: formatPlanPreviewAsText(outcome) }],
+        structuredContent: {
+          ...(outcome.plan ? { plan: outcome.plan } : {}),
+          ...(outcome.error ? { error: outcome.error } : {}),
+          snapshot: modelSafeSnapshot,
+        },
       };
     },
   );

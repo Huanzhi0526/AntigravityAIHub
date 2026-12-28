@@ -1,4 +1,4 @@
-import type { HubErrorPayload } from "./errors.js";
+import type { HubErrorCode, HubErrorPayload } from "./errors.js";
 
 export type PlatformId = "colab" | "flow" | "aistudio";
 
@@ -109,6 +109,35 @@ export interface HostDiagnostics {
   uiRenderNote: string;
 }
 
+export type PlanAction =
+  | "colab:inspect"
+  | "colab:run_script"
+  | "flow:generate_image"
+  | "flow:generate_video"
+  | "aistudio:analyze";
+
+export const PLAN_ACTION_LABELS: Record<PlanAction, string> = {
+  "colab:inspect": "Colab 检查资源",
+  "colab:run_script": "Colab 运行已核准脚本",
+  "flow:generate_image": "Flow 生成图片",
+  "flow:generate_video": "Flow 生成视频",
+  "aistudio:analyze": "AI Studio 普通网页分析",
+};
+
+export type BudgetCycleType = "daily" | "monthly";
+
+export type FlowCreditPool = "daily_flow_credits" | "monthly_flow_credits" | "ai_credits";
+
+export const FLOW_CREDIT_POOL_LABELS: Record<FlowCreditPool, string> = {
+  daily_flow_credits: "每日 Flow 积分",
+  monthly_flow_credits: "月度 Flow 积分",
+  ai_credits: "未授权 AI credits",
+};
+
+export type ColabHardware = "cpu" | "t4" | "l4" | "a100" | "v100" | "tpu" | "unknown";
+
+export type AiStudioBillingStatus = "free_playground_verified" | "paid_key" | "unknown";
+
 export interface PolicyBudgetSlot {
   platform: PlatformId;
   platformLabel: string;
@@ -120,14 +149,216 @@ export interface PolicyBudgetSlot {
   availableDisplay: string;
 }
 
+export interface PolicyUnitBudgetView {
+  platform: PlatformId;
+  platformLabel: string;
+  unitKey: string;
+  unitLabel: string;
+  scale: number;
+  minorUnitLabel: string;
+  configured: boolean;
+  accountCycleLimitMinor: number | null;
+  accountCycleLimitDisplay: string;
+  projectLimitMinor: number | null;
+  projectLimitDisplay: string;
+  taskLimitMinor: number | null;
+  taskLimitDisplay: string;
+  safetyMarginMinor: number;
+  safetyMarginDisplay: string;
+  accountUsedMinor: number;
+  accountUsedDisplay: string;
+  accountReservedMinor: number;
+  accountReservedDisplay: string;
+  projectUsedMinor: number;
+  projectUsedDisplay: string;
+  projectReservedMinor: number;
+  projectReservedDisplay: string;
+  allocatableMinor: number;
+  allocatableDisplay: string;
+  poolNote?: string;
+}
+
+export interface SanitizedAllowedDir {
+  dirId: string;
+  label: string;
+  pathFingerprint: string;
+  createdAt: string;
+}
+
+export type ApprovedScriptStatus = "verified" | "changed" | "missing";
+
+export interface SanitizedApprovedScript {
+  scriptId: string;
+  label: string;
+  platform: PlatformId;
+  sha256: string;
+  status: ApprovedScriptStatus;
+  statusNote: string;
+  approvedAt: string;
+}
+
+export interface PolicyDiffItem {
+  field: string;
+  label: string;
+  before: string;
+  after: string;
+  riskLevel: "widening" | "tightening";
+}
+
+export type PolicyProposalStatus =
+  | "pending"
+  | "approved"
+  | "rejected"
+  | "superseded"
+  | "expired";
+
+export interface PendingPolicyProposalView {
+  proposalId: string;
+  projectId: string;
+  basePolicyVersion: number;
+  challengeToken: string;
+  diffHash: string;
+  classification: "widening" | "tightening";
+  reason: string;
+  createdBy: "agent" | "panel";
+  status: PolicyProposalStatus;
+  diffs: PolicyDiffItem[];
+  createdAt: string;
+  expiresAt: string;
+  resolvedAt: string | null;
+}
+
+export interface PolicyChangeHistoryEntry {
+  id: number;
+  policyVersion: number;
+  changeKind: "proposal_approved" | "proposal_rejected" | "tightened" | "revoked";
+  actor: "human_panel" | "agent" | "panel";
+  proposalId: string | null;
+  summary: string;
+  diffs: PolicyDiffItem[];
+  createdAt: string;
+}
+
+export interface PlanBlocker {
+  code: HubErrorCode;
+  stepId?: string;
+  message: string;
+  nextAction: string;
+}
+
+export interface PlanStepCostEstimate {
+  platform: PlatformId;
+  unitKey: string;
+  unitLabel: string;
+  scale: number;
+  minorUnits: number | null;
+  displayValue: string;
+  source: "quote_verified" | "caller_upper_bound" | "unknown";
+  formula: string;
+}
+
+export interface PlanStepInputCheck {
+  label: string;
+  allowed: boolean;
+  reason: string;
+}
+
+export interface PlanStepScriptCheck {
+  scriptId: string;
+  label: string;
+  status: ApprovedScriptStatus | "unapproved";
+  expectedSha256?: string;
+  actualSha256?: string;
+  reason: string;
+}
+
+export interface PlanStepPreview {
+  stepId: string;
+  title: string;
+  platform: PlatformId;
+  action: PlanAction;
+  actionLabel: string;
+  dependsOn: string[];
+  estimatedCosts: PlanStepCostEstimate[];
+  inputChecks: PlanStepInputCheck[];
+  scriptCheck?: PlanStepScriptCheck;
+  blockers: PlanBlocker[];
+}
+
+export interface PlanUnitBudgetCheck {
+  platform: PlatformId;
+  platformLabel: string;
+  unitKey: string;
+  unitLabel: string;
+  scale: number;
+  estimatedUpperBoundMinor: number | null;
+  estimatedUpperBoundDisplay: string;
+  unknownCost: boolean;
+  accountCycleRemainingMinor: number | null;
+  projectRemainingMinor: number | null;
+  taskLimitMinor: number | null;
+  platformVerifiedAvailableMinor: number | null;
+  safetyMarginMinor: number;
+  effectiveAllocatableMinor: number;
+  effectiveAllocatableDisplay: string;
+  withinBudget: boolean;
+  shortfallMinor: number;
+  shortfallDisplay: string;
+}
+
+export interface ZeroSpendAudit {
+  jobCreated: false;
+  reservedDelta: 0;
+  externalGenerateCalls: 0;
+  externalUploadCalls: 0;
+  externalRuntimeCreateCalls: 0;
+}
+
+export interface PlanPreviewResult {
+  planId: string;
+  projectId: string;
+  projectAlias: string;
+  policyVersion: number;
+  goal: string;
+  outputDir: string;
+  createdAt: string;
+  canDispatch: boolean;
+  topologicalOrder: string[];
+  edges: Array<{ from: string; to: string }>;
+  steps: PlanStepPreview[];
+  costSummaryByUnit: PlanUnitBudgetCheck[];
+  unknownItems: string[];
+  stopConditions: string[];
+  blockers: PlanBlocker[];
+  zeroSpendAudit: ZeroSpendAudit;
+}
+
 export interface PolicyOverviewSummary {
   policyVersion: number;
   budgetConfigured: boolean;
   autonomousModeLabel: string;
   extraBillingDisabled: boolean;
   paidApiFallbackBlocked: boolean;
+  unauthorizedAiCreditsBlocked: boolean;
   notice: string;
   slots: PolicyBudgetSlot[];
+  accountAlias: string | null;
+  timeZone: string;
+  cycleType: BudgetCycleType;
+  cycleKey: string;
+  outputDirScope: string;
+  allowedPlatforms: PlatformId[];
+  allowedActions: PlanAction[];
+  colabMaxConcurrentRuntimes: number | null;
+  colabAllowMixedBalancePool: boolean;
+  flowAllowedCreditPools: Array<"daily_flow_credits" | "monthly_flow_credits">;
+  revoked: boolean;
+  budgets: PolicyUnitBudgetView[];
+  allowedInputDirs: SanitizedAllowedDir[];
+  approvedScripts: SanitizedApprovedScript[];
+  pendingProposals: PendingPolicyProposalView[];
+  changeHistory: PolicyChangeHistoryEntry[];
+  recentPlans: PlanPreviewResult[];
 }
 
 export interface TaskOverviewSummary {
