@@ -364,7 +364,12 @@ const HUB_ARTIFACTS_INPUT_SCHEMA = z
 
 const HUB_DIAGNOSTICS_INPUT_SCHEMA = z
   .object({
-    action: z.enum(["export_diagnostics", "preview_cleanup", "execute_cleanup"]),
+    action: z.enum([
+      "export_diagnostics",
+      "preview_cleanup",
+      "execute_cleanup",
+      "lifecycle_preflight",
+    ]),
     projectId: z.string().min(1).max(64).optional(),
     sessionId: z.string().min(1).max(64).optional(),
     writeFile: z.boolean().optional(),
@@ -1037,7 +1042,7 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
     {
       title: "导出脱敏排错诊断并安全预览/清理项目历史",
       description:
-        "Agent 与右侧栏共享的诊断与维护接口（严格项目隔离）：export_diagnostics 导出当前已确认项目的脱敏排错诊断包并按需写入安全输出子目录（含版本、平台能力阶段、宿主 UI 诊断、失败与阻塞原因、脱敏审计/对账事件及各平台用量来源，严禁含凭据、Cookie、challengeToken、提示词原文、敏感绝对路径或其他项目数据）；preview_cleanup 预览可安全清理的已完结历史与受保护保留清单；execute_cleanup 须绑定 previewToken 与 confirmCleanup=true 方可生效，绝不删除磁盘用户素材、活动任务、未结算预留、当期已用预算账目、未释放远端资源及防重 requestKey/对账线索。",
+        "Agent 与右侧栏共享的诊断、生命周期预检与维护接口：export_diagnostics 导出当前已确认项目的脱敏排错诊断包并按需写入安全输出子目录（零凭据/零提示词原文/零跨项目数据）；preview_cleanup 与 execute_cleanup 实现先预览后生效的安全历史清理；lifecycle_preflight 返回当前插件包版本、各平台已验证能力 vs 尚未启用/NOT_RUN 边界矩阵、迁移封锁态与升级/卸载前安全检查摘要（含 RELEASE_PENDING 未释放实例阻塞检查、用户产物保留与外部工具凭据零触碰声明）。",
       inputSchema: HUB_DIAGNOSTICS_INPUT_SCHEMA,
       annotations: {
         readOnlyHint: false,
@@ -1079,6 +1084,13 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
                 result: outcome.executeResult,
                 cleanup: outcome.executeResult,
                 summary: outcome.executeResult.summary,
+              }
+            : {}),
+          ...(outcome.lifecycleResult
+            ? {
+                result: outcome.lifecycleResult,
+                lifecycle: outcome.lifecycleResult.lifecycle,
+                summary: outcome.lifecycleResult.summary,
               }
             : {}),
           ...(outcome.error ? { error: outcome.error } : {}),

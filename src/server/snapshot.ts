@@ -18,6 +18,7 @@ import {
   type StepPermitGateStage,
 } from "../adapters/index.js";
 import { DiagnosticsService } from "../diagnostics/index.js";
+import { buildLifecycleSnapshotSummary } from "../lifecycle/uninstall-guard.js";
 import {
   PolicyEngine,
   type ConfirmPolicyResult,
@@ -62,6 +63,7 @@ import {
   type JobArtifactView,
   type JobDetailView,
   type JobStatus,
+  type LifecyclePreflightResult,
   type PlanPreviewResult,
   type PlatformStatusSummary,
 } from "../shared/index.js";
@@ -318,6 +320,7 @@ export interface DiagnosticsOperationOutcome {
   exportResult?: DiagnosticsExportResult;
   previewResult?: CleanupPreviewResult;
   executeResult?: CleanupExecuteResult;
+  lifecycleResult?: LifecyclePreflightResult;
   error?: HubErrorPayload;
   snapshot: HubSnapshot;
 }
@@ -1006,6 +1009,48 @@ export class HubService {
     const activeProject = resolvedProjectId ? this.db.getProjectById(resolvedProjectId) : null;
 
     try {
+      if (input.action === "lifecycle_preflight") {
+        const nowIso = new Date().toISOString();
+        const lifecycle = buildLifecycleSnapshotSummary({
+          db: this.db,
+          projectId: activeProject?.projectId ?? null,
+          nowIso,
+        });
+        const summaryParts: string[] = [
+          `插件包 ${lifecycle.packageInfo.pluginName} v${lifecycle.packageInfo.version}（DB Schema v${lifecycle.packageInfo.databaseSchemaVersion}）`,
+          lifecycle.migrationLockdown?.active
+            ? `迁移失败封锁中（禁止新提交，目标 v${lifecycle.migrationLockdown.targetVersion}）`
+            : "迁移状态正常",
+          `卸载预检：${lifecycle.uninstallReadiness.statusLabel}`,
+        ];
+        if (lifecycle.uninstallReadiness.unreleasedResources.length > 0) {
+          summaryParts.push(
+            `阻塞卸载的未释放实例 ${lifecycle.uninstallReadiness.unreleasedResources.length} 个`,
+          );
+        }
+        const lifecycleResult: LifecyclePreflightResult = {
+          action: "lifecycle_preflight",
+          projectId: activeProject?.projectId ?? null,
+          projectAlias: activeProject?.alias ?? null,
+          lifecycle,
+          summary: summaryParts.join(" · "),
+        };
+        const snapshot = await this.buildSnapshot({
+          sessionId,
+          activeProject,
+          reusedExistingSession: Boolean(this.db.getSession(sessionId)?.openCount),
+          refresh: false,
+          host,
+          reason: lifecycleResult.summary,
+        });
+        return {
+          isError: false,
+          action: "lifecycle_preflight",
+          lifecycleResult,
+          snapshot,
+        };
+      }
+
       if (!resolvedProjectId) {
         throw new HubError({
           code: HUB_ERROR_CODES.PROJECT_REQUIRED,
@@ -2267,10 +2312,26 @@ export class HubService {
       return enriched;
     });
 
+    const generatedAt = new Date().toISOString();
+    const lifecycle = buildLifecycleSnapshotSummary({
+      db: this.db,
+      projectId: activeProject?.projectId ?? null,
+      nowIso: generatedAt,
+    });
+    if (lifecycle.migrationLockdown?.active) {
+      warnings.push(
+        `[MIGRATION_LOCKDOWN] 升级至 v${lifecycle.migrationLockdown.targetVersion} 迁移 v${lifecycle.migrationLockdown.failedMigrationVersion} 失败，已禁用全部新任务提交；请先对账并安全回退兼容版本，严禁旧备份盲覆盖。`,
+      );
+    } else if (lifecycle.postRollbackReconcile?.pending) {
+      warnings.push(
+        `已安全回退至兼容版本 v${lifecycle.postRollbackReconcile.restoredVersion}（未盲覆盖未决任务），请先完成启动对账核查原任务后再恢复新派发。`,
+      );
+    }
+
     return {
       schemaVersion: 1,
       hubVersion: HUB_VERSION,
-      generatedAt: new Date().toISOString(),
+      generatedAt,
       stateVersion: this.db.getStateVersion(),
       session: {
         sessionId: session.sessionId,
@@ -2287,6 +2348,7 @@ export class HubService {
       tasks,
       policy,
       host: params.host,
+      lifecycle,
       warnings,
       ...(params.error ? { error: params.error } : {}),
     };
@@ -3214,6 +3276,45 @@ export function formatDiagnosticsResultAsText(outcome: DiagnosticsOperationOutco
     lines.push(
       `已完好保留：磁盘文件删除数=0 · 用户素材索引 ${e.preserved.userArtifactsCount} 份 · 活动任务 ${e.preserved.activeJobsCount} 项 · 未结算预留 ${e.preserved.unsettledReservationJobsCount} 项 · 待对账任务 ${e.preserved.reconcilingJobsCount} 项 · 未释放资源 ${e.preserved.unreleasedResourcesCount} 项 · 当期预算计数完好=是（${e.preserved.budgetCountersCount} 项） · 防重 requestKey 墓碑 ${e.preserved.idempotencyTombstonesCount} 条`,
     );
+    return lines.join("\n");
+  }
+
+  if (outcome.lifecycleResult) {
+    const lr = outcome.lifecycleResult;
+    const lc = lr.lifecycle;
+    const lines: string[] = [];
+    lines.push(
+      `插件包版本与生命周期预检（${lc.packageInfo.pluginName} v${lc.packageInfo.version} · DB Schema v${lc.packageInfo.databaseSchemaVersion} · 项目：${
+        lr.projectAlias ?? "未选定项目（仅返回全局非敏感摘要）"
+      }）`,
+    );
+    lines.push(lr.summary);
+    if (lc.migrationLockdown?.active) {
+      lines.push(
+        `[MIGRATION_LOCKDOWN] 迁移 v${lc.migrationLockdown.failedMigrationVersion}（${lc.migrationLockdown.failedMigrationName}）失败，已禁止一切新提交：${lc.migrationLockdown.errorMessage}`,
+      );
+    }
+    lines.push(
+      `升级前检查：当前派发暂停=${lc.upgradeReadiness.dispatchPaused ? "是" : "否"} · 活动任务 ${
+        lc.upgradeReadiness.activeJobCount
+      } · 待对账 ${lc.upgradeReadiness.reconcilingJobCount} · 等待接手 ${
+        lc.upgradeReadiness.waitingHandoffCount
+      } · 未结算预留 ${lc.upgradeReadiness.unsettledReservationCount} · 未释放实例 ${
+        lc.upgradeReadiness.unreleasedResourceCount
+      }`,
+    );
+    lines.push(`升级建议：${lc.upgradeReadiness.recommendation}`);
+    lines.push(
+      `卸载前检查：${lc.uninstallReadiness.statusLabel} · 阻塞码=${
+        lc.uninstallReadiness.blockingCode ?? "无"
+      } · 完整保留用户产物=${lc.uninstallReadiness.userArtifactsPreservedCount} 份`,
+    );
+    lines.push(`产物保留保证：${lc.uninstallReadiness.userArtifactsGuarantee}`);
+    lines.push(`外部工具授权边界：${lc.uninstallReadiness.externalCredentialsUntouchedNote}`);
+    lines.push("本包已验证能力 vs 尚未启用 / 待授权实测（NOT_RUN）：");
+    for (const item of lc.capabilityMatrix) {
+      lines.push(`- ${item.displayName}：${item.currentStageLabel}`);
+    }
     return lines.join("\n");
   }
 

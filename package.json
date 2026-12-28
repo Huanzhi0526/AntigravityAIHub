@@ -11,6 +11,7 @@
     "typecheck": "tsc --noEmit",
     "build": "node scripts/build.mjs",
     "validate:plugin": "node scripts/validate-plugin.mjs",
+    "lifecycle": "node scripts/lifecycle-cli.mjs",
     "test:unit": "node --import tsx --test tests/unit/*.test.ts",
     "test:integration": "node --import tsx --test tests/integration/*.test.ts",
     "test:ui": "node --import tsx --test --test-concurrency=4 tests/ui/*.test.ts",

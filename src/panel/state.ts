@@ -26,6 +26,7 @@ import {
   type JobDetailView,
   type JobLogCategory,
   type JobRuntimeView,
+  type LifecyclePreflightResult,
   type PlanPreviewResult,
   type PlatformGuardState,
   type PlatformId,
@@ -101,6 +102,7 @@ export interface PanelViewState {
   diagnosticsExport: DiagnosticsExportResult | null;
   cleanupPreview: CleanupPreviewResult | null;
   lastCleanupResult: CleanupExecuteResult | null;
+  lifecyclePreflight: LifecyclePreflightResult | null;
   diagnosticsError: string | null;
 }
 
@@ -536,6 +538,7 @@ export function createInitialViewState(): PanelViewState {
     diagnosticsExport: null,
     cleanupPreview: null,
     lastCleanupResult: null,
+    lifecyclePreflight: null,
     diagnosticsError: null,
   };
 }
@@ -544,6 +547,7 @@ export function resetDiagnosticsUiState(state: PanelViewState): void {
   state.diagnosticsExport = null;
   state.cleanupPreview = null;
   state.lastCleanupResult = null;
+  state.lifecyclePreflight = null;
   state.diagnosticsError = null;
 }
 
@@ -2994,6 +2998,167 @@ function renderBudgetDiagnosticsCard(state: PanelViewState, snapshot: HubSnapsho
     </section>
   `;
 }
+
+function renderLifecyclePreflightCard(state: PanelViewState, snapshot: HubSnapshot): string {
+  const lifecycle = state.lifecyclePreflight?.lifecycle ?? snapshot.lifecycle;
+  if (!lifecycle) {
+    return "";
+  }
+
+  const pkg = lifecycle.packageInfo;
+  const lockdown = lifecycle.migrationLockdown;
+  const rollback = lifecycle.postRollbackReconcile;
+  const upgrade = lifecycle.upgradeReadiness;
+  const uninstall = lifecycle.uninstallReadiness;
+
+  const uninstallBadgeClass =
+    uninstall.status === "blocked_release_pending"
+      ? "badge-danger"
+      : uninstall.status === "warning_pending_tasks"
+        ? "badge-warn"
+        : "badge-ok";
+
+  const lockdownBannerHtml = lockdown?.active
+    ? `<div class="banner banner-danger" role="alert" data-testid="lifecycle-migration-lockdown-banner">
+        <strong>[MIGRATION_LOCKDOWN] 数据库迁移失败保护态已激活（已禁止新任务提交）：</strong>
+        由 v${escapeHtml(lockdown.fromVersion)} 升级至 v${escapeHtml(lockdown.targetVersion)} 时迁移 v${
+          lockdown.failedMigrationVersion
+        }（${escapeHtml(lockdown.failedMigrationName)}）失败并已事务回滚。${escapeHtml(
+          lockdown.errorMessage,
+        )} 严禁用旧备份盲覆盖未决任务，请先只读对账再回退兼容版本。
+      </div>`
+    : rollback?.pending
+      ? `<div class="banner banner-warn" role="status" data-testid="lifecycle-rollback-pending-banner">
+          <strong>回退后待对账：</strong>已安全回退至兼容版本 v${escapeHtml(
+            rollback.restoredVersion,
+          )}（严禁旧备份盲覆盖，已保留 ${
+            rollback.preservedPendingJobIds.length
+          } 项未决任务）。请重启完成启动对账核查原远端任务后再解除暂停。
+        </div>`
+      : "";
+
+  const unreleasedListHtml =
+    uninstall.unreleasedResources.length > 0
+      ? `<div class="banner banner-danger" role="alert" data-testid="lifecycle-uninstall-blocked-banner">
+          <strong>[RELEASE_PENDING] 存在 ${uninstall.unreleasedResources.length} 个未证实释放的自建远端实例（默认阻止静默卸载）：</strong>
+          <ul class="precondition-list">
+            ${uninstall.unreleasedResources
+              .map(
+                (r) =>
+                  `<li><strong>${escapeHtml(r.resourceId)}</strong>（${escapeHtml(
+                    PLATFORM_LABELS[r.platform],
+                  )} · ${escapeHtml(r.remoteRef)} · 状态：${escapeHtml(r.releaseState)}）— ${escapeHtml(
+                    r.reason,
+                  )}</li>`,
+              )
+              .join("")}
+          </ul>
+          <div class="official-row">
+            ${uninstall.officialManageUrls
+              .map((url) =>
+                state.canOpenLinks
+                  ? `<button type="button" class="btn-danger" data-action="open-link" data-url="${escapeHtml(
+                      url,
+                    )}">打开官方管理页核查释放</button>`
+                  : `<span class="sub-text official-url">官方核查页：${escapeHtml(url)}</span>`,
+              )
+              .join("")}
+          </div>
+        </div>`
+      : "";
+
+  const matrixHtml = lifecycle.capabilityMatrix
+    .map(
+      (item) => `
+      <li class="lifecycle-matrix-item" data-testid="capability-matrix-${escapeHtml(item.target)}">
+        <div class="card-head">
+          <strong>${escapeHtml(item.displayName)}</strong>
+          <span class="badge badge-neutral">${escapeHtml(item.currentStageLabel)}</span>
+        </div>
+        <div class="sub-text"><strong>已验证能力（自动化/只读/严格校验）：</strong></div>
+        <ul class="precondition-list">
+          ${item.verifiedCapabilities.map((c) => `<li>${escapeHtml(c)}</li>`).join("")}
+        </ul>
+        <div class="sub-text"><strong>尚未启用 / 待授权实测（NOT_RUN）：</strong></div>
+        <ul class="precondition-list">
+          ${item.notEnabledOrNotRun.map((c) => `<li>${escapeHtml(c)}</li>`).join("")}
+        </ul>
+        <div class="sub-text">${escapeHtml(item.externalToolBoundary)}</div>
+      </li>
+    `,
+    )
+    .join("");
+
+  return `
+    <section class="card" data-testid="lifecycle-preflight-card" aria-labelledby="lifecycle-preflight-title">
+      <div class="card-head">
+        <h3 id="lifecycle-preflight-title" class="card-title">版本、能力验证矩阵与升级/卸载预检</h3>
+        <div class="badge-group">
+          <span class="badge badge-neutral" data-testid="lifecycle-package-version">v${escapeHtml(
+            pkg.version,
+          )} · DB v${pkg.databaseSchemaVersion}</span>
+          <span class="badge ${uninstallBadgeClass}" data-testid="lifecycle-uninstall-status">${escapeHtml(
+            uninstall.statusLabel,
+          )}</span>
+        </div>
+      </div>
+      <div class="sub-text">
+        安装包格式：${escapeHtml(pkg.packageFormat)} · 桌面主环境真实加载：<strong>${escapeHtml(
+          pkg.realDesktopHostLoadStatus,
+        )}</strong> · 三平台真实扣费实测：<strong>${escapeHtml(pkg.realPlatformSpendStatus)}</strong>
+      </div>
+      ${lockdownBannerHtml}
+      ${unreleasedListHtml}
+      <div class="lifecycle-summary-grid" data-testid="lifecycle-readiness-grid">
+        <div class="metric-box">
+          <div class="metric-label">升级前检查（当前项目）</div>
+          <div class="metric-value" data-testid="lifecycle-upgrade-summary">
+            派发暂停：${upgrade.dispatchPaused ? "是" : "否"} · 活动 ${upgrade.activeJobCount} · 待对账 ${
+              upgrade.reconcilingJobCount
+            } · 待接手 ${upgrade.waitingHandoffCount}
+          </div>
+          <div class="sub-text">未结算预留 ${upgrade.unsettledReservationCount} 项 · 未释放实例 ${
+            upgrade.unreleasedResourceCount
+          } 个${upgrade.otherProjectsHavePendingWork ? "（其他项目另有在途项）" : ""}</div>
+        </div>
+        <div class="metric-box">
+          <div class="metric-label">卸载前安全核查</div>
+          <div class="metric-value" data-testid="lifecycle-uninstall-summary">
+            ${uninstall.canUninstallDirectly ? "无未释放实例阻塞" : `阻塞码：${escapeHtml(uninstall.blockingCode ?? "RELEASE_PENDING")}`}
+          </div>
+          <div class="sub-text">
+            完整保留用户产物 ${uninstall.userArtifactsPreservedCount} 份（磁盘零删除）${
+              uninstall.otherProjectsUnreleasedResourceCount > 0
+                ? ` · 其他项目未释放实例 ${uninstall.otherProjectsUnreleasedResourceCount} 个`
+                : ""
+            }
+          </div>
+        </div>
+      </div>
+      <div class="sub-text">${escapeHtml(upgrade.recommendation)}</div>
+      <div class="sub-text">${escapeHtml(uninstall.userArtifactsGuarantee)}</div>
+      <div class="sub-text">${escapeHtml(uninstall.externalCredentialsUntouchedNote)}</div>
+      ${
+        state.canCallServerTools
+          ? `<div class="header-actions">
+              <button
+                type="button"
+                id="btn-lifecycle-preflight"
+                class="btn-subtle"
+                data-action="lifecycle-preflight"
+                data-testid="btn-lifecycle-preflight"
+                ${state.busy ? "disabled" : ""}
+              >刷新升级/卸载预检</button>
+            </div>`
+          : ""
+      }
+      <div class="sub-section-label">当前安装包能力验证矩阵（已验证 vs 未启用 / NOT_RUN）</div>
+      <ul class="lifecycle-matrix-list" data-testid="lifecycle-capability-matrix">
+        ${matrixHtml}
+      </ul>
+    </section>
+  `;
+}
 function renderJobCard(state: PanelViewState, job: JobDetailView): string {
   const statusBadgeClass =
     job.status === "completed"
@@ -3653,6 +3818,7 @@ function renderBudgetPanel(state: PanelViewState, snapshot: HubSnapshot): string
           <div class="panel-stack">${slotsHtml}</div>
           <p class="sub-text">安全防线：禁止自动切换到开发者付费 API、禁止自动充值或跨未授权积分池补扣；提额与放宽权限须本人本地确认。</p>
         </div>
+        ${renderLifecyclePreflightCard(state, snapshot)}
       </section>
     `;
   }
@@ -3953,6 +4119,7 @@ function renderBudgetPanel(state: PanelViewState, snapshot: HubSnapshot): string
   `;
 
   const diagnosticsCardHtml = renderBudgetDiagnosticsCard(state, snapshot);
+  const lifecycleCardHtml = renderLifecyclePreflightCard(state, snapshot);
 
   return `
     <section id="panel-budget" role="tabpanel" aria-labelledby="tab-budget" class="panel-stack">
@@ -3963,6 +4130,7 @@ function renderBudgetPanel(state: PanelViewState, snapshot: HubSnapshot): string
       ${boundariesCardHtml}
       ${plansCardHtml}
       ${diagnosticsCardHtml}
+      ${lifecycleCardHtml}
       ${historyCardHtml}
     </section>
   `;

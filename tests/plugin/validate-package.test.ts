@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
@@ -11,6 +12,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..", "..");
 const buildPluginDir = path.join(repoRoot, "build", "plugin");
 const distZipPath = path.join(repoRoot, "dist", "ai-hub-0.1.0.zip");
+const distManifestPath = path.join(repoRoot, "dist", "ai-hub-0.1.0.manifest.json");
 
 const ALLOWED_TOP_LEVEL_MANIFEST_KEYS = new Set([
   "name",
@@ -105,6 +107,48 @@ describe("Plugin package manifest, hygiene, and agy strict validation", () => {
         0,
         `Expected zero findings for ${target}, got: ${JSON.stringify(report.findings)}`,
       );
+    }
+  });
+
+  it("produces a sanitized deterministic dist manifest with matching zip and per-file SHA-256 digests", () => {
+    assert.ok(fs.existsSync(distManifestPath), "dist/ai-hub-0.1.0.manifest.json must exist");
+    const rawManifest = fs.readFileSync(distManifestPath, "utf-8");
+    assert.equal(
+      detectSensitivePatterns(rawManifest).length,
+      0,
+      "dist manifest must contain zero sensitive patterns or personal paths",
+    );
+
+    const parsed = JSON.parse(rawManifest) as {
+      pluginName: string;
+      pluginVersion: string;
+      databaseSchemaVersion: number;
+      zipFileName: string;
+      zipSizeBytes: number;
+      zipSha256: string;
+      fileCount: number;
+      files: Array<{ relativePath: string; sizeBytes: number; sha256: string }>;
+    };
+
+    assert.equal(parsed.pluginName, "ai-hub");
+    assert.equal(parsed.pluginVersion, "0.1.0");
+    assert.equal(parsed.databaseSchemaVersion, 4);
+    assert.equal(parsed.zipFileName, "ai-hub-0.1.0.zip");
+    assert.equal(parsed.fileCount, parsed.files.length);
+    assert.ok(parsed.fileCount >= 7);
+
+    const zipBytes = fs.readFileSync(distZipPath);
+    const actualZipSha = crypto.createHash("sha256").update(zipBytes).digest("hex");
+    assert.equal(parsed.zipSizeBytes, zipBytes.byteLength);
+    assert.equal(parsed.zipSha256, actualZipSha);
+
+    for (const fileEntry of parsed.files) {
+      const diskPath = path.join(buildPluginDir, ...fileEntry.relativePath.split("/"));
+      assert.ok(fs.existsSync(diskPath), `Missing build file: ${fileEntry.relativePath}`);
+      const content = fs.readFileSync(diskPath);
+      const actualSha = crypto.createHash("sha256").update(content).digest("hex");
+      assert.equal(fileEntry.sizeBytes, content.byteLength);
+      assert.equal(fileEntry.sha256, actualSha);
     }
   });
 });

@@ -420,7 +420,38 @@ export const HUB_MIGRATIONS: readonly Migration[] = [
   },
 ];
 
-export function runMigrations(db: DatabaseSync): number {
+export interface RunMigrationsOptions {
+  /**
+   * Optional test/upgrade migrations appended after built-in HUB_MIGRATIONS.
+   * Production schemaVersion remains 4 unless explicit extraMigrations are injected.
+   */
+  extraMigrations?: readonly Migration[];
+}
+
+export class MigrationFailedError extends Error {
+  readonly migrationVersion: number;
+  readonly migrationName: string;
+  readonly previousSchemaVersion: number;
+  readonly causeMessage: string;
+
+  constructor(params: {
+    migrationVersion: number;
+    migrationName: string;
+    previousSchemaVersion: number;
+    causeMessage: string;
+  }) {
+    super(
+      `数据库迁移 v${params.migrationVersion}（${params.migrationName}）失败并已事务回滚（保持在 v${params.previousSchemaVersion}）：${params.causeMessage}`,
+    );
+    this.name = "MigrationFailedError";
+    this.migrationVersion = params.migrationVersion;
+    this.migrationName = params.migrationName;
+    this.previousSchemaVersion = params.previousSchemaVersion;
+    this.causeMessage = params.causeMessage;
+  }
+}
+
+export function runMigrations(db: DatabaseSync, options?: RunMigrationsOptions): number {
   db.exec(`
     CREATE TABLE IF NOT EXISTS schema_migrations (
       version INTEGER PRIMARY KEY,
@@ -435,7 +466,11 @@ export function runMigrations(db: DatabaseSync): number {
 
   let currentVersion = appliedRows.reduce((max, row) => Math.max(max, Number(row.version)), 0);
 
-  for (const migration of HUB_MIGRATIONS) {
+  const allMigrations = options?.extraMigrations?.length
+    ? [...HUB_MIGRATIONS, ...options.extraMigrations].sort((a, b) => a.version - b.version)
+    : HUB_MIGRATIONS;
+
+  for (const migration of allMigrations) {
     if (appliedSet.has(migration.version)) {
       continue;
     }
@@ -450,8 +485,18 @@ export function runMigrations(db: DatabaseSync): number {
       db.exec("COMMIT;");
       currentVersion = Math.max(currentVersion, migration.version);
     } catch (error) {
-      db.exec("ROLLBACK;");
-      throw error;
+      try {
+        db.exec("ROLLBACK;");
+      } catch {
+        // Ignore rollback errors if SQLite already aborted the transaction.
+      }
+      const causeMessage = error instanceof Error ? error.message : String(error);
+      throw new MigrationFailedError({
+        migrationVersion: migration.version,
+        migrationName: migration.name,
+        previousSchemaVersion: currentVersion,
+        causeMessage,
+      });
     }
   }
 

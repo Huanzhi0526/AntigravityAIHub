@@ -11,6 +11,7 @@ import type {
   DiagnosticsExportResult,
   HubSnapshot,
   HubTabId,
+  LifecyclePreflightResult,
   PlanAction,
   PlatformId,
 } from "../shared/types.js";
@@ -435,6 +436,11 @@ async function callDiagnosticsTool(
       state.diagnosticsError = null;
       state.liveMessage = structured.summary ?? options.liveMessage ?? "已完成安全历史清理。";
       nextFocus = state.activeTab === "tasks" ? "#btn-preview-cleanup" : "#btn-budget-preview-cleanup";
+    } else if (structured?.action === "lifecycle_preflight" && structured.result) {
+      state.lifecyclePreflight = structured.result as LifecyclePreflightResult;
+      state.diagnosticsError = null;
+      state.liveMessage = structured.summary ?? options.liveMessage ?? "已刷新插件包版本与升级/卸载前安全预检。";
+      nextFocus = "#btn-lifecycle-preflight";
     }
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
@@ -1400,6 +1406,17 @@ rootEl.addEventListener("click", (event) => {
     state.diagnosticsError = null;
     state.liveMessage = "已取消历史清理预览，未删除任何记录。";
     render(state.activeTab === "tasks" ? "#btn-preview-cleanup" : "#btn-budget-preview-cleanup");
+    return;
+  }
+
+  if (action === "lifecycle-preflight") {
+    void callDiagnosticsTool(
+      { action: "lifecycle_preflight" },
+      {
+        liveMessage: "正在刷新版本能力矩阵与升级/卸载前安全检查…",
+        focusAfter: "#btn-lifecycle-preflight",
+      },
+    );
     return;
   }
 

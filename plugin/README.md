@@ -2,7 +2,7 @@
 
 Antigravity AI Hub 为 Windows 桌面版 Antigravity App 提供统一的本地 MCP 服务与 MCP Apps 会话右侧栏，用于在单一面板中核对当前项目并查看 Google Colab、Flow 与 AI Studio 的连接状态、能力级别与后续任务摘要。
 
-## 当前版本范围（0.1.0 · Wave 1–5A 全量：T01–T14 / T16，共 15/18 工单）
+## 当前版本范围（0.1.0 · Wave 1–5A + T18：T01–T14 / T16 / T18，共 16/18 工单）
 
 - 提供 **10 个共享公开接口**（`hub_open`、`hub_status`、`hub_handoff`、`hub_policy`、`hub_plan`、`hub_submit`、`hub_control`、`hub_jobs`、`hub_artifacts`、`hub_diagnostics`）与 **5 个仅面板可见接口**（`hub_app_poll`、`hub_app_select_project`、`hub_app_set_tab`、`hub_app_aistudio_draft`、`hub_app_confirm_policy`）。
 - 支持从对话由 Agent 调用或从侧栏「＋」空参数手动启动；重复打开复用同一会话状态。
@@ -24,6 +24,9 @@ Antigravity AI Hub 为 Windows 桌面版 Antigravity App 提供统一的本地 M
   - **Colab 长任务监管与检查点保存（T10 / #11）**：支持 `.py`/`.ipynb` 已核准模板门禁、全周期预算（启动+运行+下载+回收余量）、实时进度/增量日志/检查点/停止时限监控、阈值前主动保存检查点与释放、暂停继续监管已有长任务、断网/休眠时钟跳变/磁盘满/重启四类故障受限窗口回收，以及三态交付报告（`训练试跑通过` / `完整训练完成` / `中断检查点恢复`）。
   - **Flow 按报价生成与归档视频（T12 / #13）**：按视频模型、时长、分辨率、宽高比四维独立核价（硬禁复用图片报价尤其是 0 积分图片观测），受 `video_count` 与授权 `flow_credits` 双重约束，取消/断线绝不盲目假定已退款（必须先查远端任务），落盘执行 MP4/WebM 容器结构与 SHA-256 校验，并支持通过 `AI_HUB_FLOW_VIDEO_DISABLED=true` 单独禁用视频而不影响图片生成。
   - **AI Studio 可核实 Playground 一次性许可自动分析（T14 / #15）**：默认 `bridge: null` 诚实保持 `handoff_required`（自动运行安全关闭，绝不谎称真实在线已启用）；接入经核实桥接后通过 `hub_handoff` 一次性四要素许可协议执行上传前与提交前双阶段复查，遇到付费/换号/挑战/DOM 漂移/防重锁缺失时零提交无损降级回 T13 `waiting_handoff`，提交后失联转 `reconciling` 防重复点击，回读沿用同源四重校验并标注 `automated` vs `manual_handoff`。
+- **本地安装、升级、防重回退与安全卸载验证（T18 / #19）**：
+  - 确定性可复现打包（固定 ZIP 时间戳 + `dist/ai-hub-0.1.0.manifest.json` 逐文件 SHA-256）；
+  - 通过 `hub_diagnostics(action="lifecycle_preflight")` 与右侧栏「预算」页卡片、以及 `scripts/lifecycle-cli.mjs` 提供隔离目录安装、升级前自动暂停与 `node:sqlite` 一致性备份、迁移失败 `MIGRATION_LOCKDOWN` 封锁与防盲覆盖安全回退（回退后先对账防重跑），以及卸载前未释放远端资源（含 Colab 短/长任务 `RELEASE_PENDING` 与 T14 活跃许可）交还守卫，100% 保留项目磁盘产物与外部工具凭据。
 
 ## 运行前提
 

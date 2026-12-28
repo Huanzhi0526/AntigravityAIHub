@@ -319,7 +319,7 @@
 - 在获得用户明确授权并设定独立测试预算前，上述真实平台与桌面主目录实测仍保持 `NOT_RUN`。本次无遗留后台进程。
 
 
-## 2026-12-29 03:18 +08:00 · 当前交接 · Wave 5A 全量主干闭环完成（T10/#11 + T12/#13 + T14/#15）
+## 2026-12-29 03:18 +08:00 · Wave 5A 全量主干闭环完成（T10/#11 + T12/#13 + T14/#15）
 
 在 Wave 4 主干（`f302508`）基础上，已按顺序将 Wave 5A 全部三张验收通过的并行工单分支干净合入根目录 `main` 分支，实现 **15 / 18 张工单（Wave 1–5A 全量：T01–T14、T16）** 主干闭环与全量联合回归：
 
@@ -373,3 +373,60 @@
 ### 未决风险与下一步衔接
 
 - 当前仅余 Wave 5B 收口工单（`#16`、`#18`、`#19` 视依赖推进）；所有真实外部平台消费与桌面主目录安装仍严格保持 `NOT_RUN`，待用户明确授权与独立测试预算审批后执行。本次无遗留后台进程。
+
+
+## 2026-12-29 03:30 +08:00 · 当前交接 · T18（#19）主干合入与 16/18 工单联合回归完成
+
+在 Wave 5A 主干（`34bf34f`）基础上，已将 **`feat/issue-19-t18`（commit `8371ed0`，T18 / Issue #19：验证本地安装、升级、回退和卸载）** 干净合入根目录 `main` 分支，并与刚刚合入的 Wave 5A（T10 / T12 / T14）完成全量生命周期联动对齐与联合回归（累计完成 **16 / 18 张工单**，当前仅余 `#16` / T15 与 `#18` / T17）。
+
+全程严格遵守工作区与安全红线：未触碰 `.worktrees/issue-16-t15`，未执行 `git worktree remove` 或 `git push`，未修改用户日常主配置目录（`%USERPROFILE%\.gemini\config\plugins` 或 `config.json`），未发起任何真实账号登录、素材外发、云端开机、生成扣费或付费 API 切换；完整保留 `docs/INSTALL_UPGRADE_ROLLBACK.md` 及全部 15 份逐票脱敏验收报告（`docs/tickets/T02-issue-3.md` 至 `T18-issue-19.md`）。
+
+### T18 合入与 Wave 5A 联动对齐要点
+
+- **确定性打包、SHA-256 清单与生命周期引擎（`scripts/build.mjs`、`scripts/validate-plugin.mjs`、`scripts/lifecycle-cli.mjs`、`src/lifecycle/`）**：
+  - 确定性 ZIP 打包（固定条目顺序与固定时间戳）产出字节级可复现 `dist/ai-hub-0.1.0.zip` 与逐文件摘要清单 `dist/ai-hub-0.1.0.manifest.json`；
+  - `src/storage/migrations.ts` 新增可选 `extraMigrations` 支持（便于模拟 v5 迁移失败演练），正式主库保持 **`schemaVersion === 4`** 零变化；
+  - 服务端启动（`src/server/index.ts`）优先执行 `syncLifecycleStateFromDiskToDb(db)` 同步迁移失败封锁（`MIGRATION_LOCKDOWN`）与回退后待对账标记，再执行 `reconcileOnStartup()`；
+  - `hub_diagnostics` 扩展 `lifecycle_preflight` 并在右侧栏「预算」页展示版本、已验证 vs `NOT_RUN` 能力验证矩阵与升级/卸载预检状态。
+- **Wave 5A + T18 深度联动加固（T10 + T12 + T14 + T18）**：
+  - **卸载前远端资源守卫 & 交还闭环（`src/lifecycle/uninstall-guard.ts`、`src/lifecycle/manager.ts`）**：T10 `colab_long_job_monitors`（运行/保存检查点/待释放）与 T09 `colab_owned_runtimes`、T07 `job_runtimes` 一同阻塞静默卸载（`RELEASE_PENDING`），显式用户交还确认同步更新 `colab_long_job_monitors.supervision_state = 'handed_back_to_user'`；同时 `listWaitingHandoffsFromAiStudioDb` 同步审计 `aistudio-state.sqlite` 中活跃/待对账的 T14 `aistudio_step_permits` 一次性步骤许可；
+  - **一致性备份核验（`src/lifecycle/backup.ts`）**：通过 Node 24 原生 `node:sqlite` `backup()` 与 `PRAGMA integrity_check === 'ok'` 一致性备份并校验 `ai-hub.sqlite`（含 T10 检查点/长任务与 T12 视频账本）及 `aistudio-state.sqlite`（含 T13 接手与 T14 一次性许可）；
+  - **能力验证矩阵对齐（`src/lifecycle/capabilities.ts`、`docs/INSTALL_UPGRADE_ROLLBACK.md`）**：更新 Colab（T02+T09+T10）、Flow（T03+T11+T12）、AI Studio（T04+T13+T14 离线模拟 DOM 许可框架且默认 `bridge=null` 保持 `handoff_required`）当前已验证能力说明，同时继续诚实标明全部真实外部平台账号消费、真实在线 `aistudio.google.com` 自动提交与真实桌面主目录安装均为 **`NOT_RUN`**；
+  - 在 `tests/unit/lifecycle-manager.test.ts` 新增 Wave 5A+T18 跨票联防单测，实证 T10 `colab_long_job_monitors` 阻塞卸载与交还清除、T14 活跃许可审计及双库一致性备份校验。
+
+### 构建产物与复现命令
+
+- 构建产物（均已 `.gitignore`，可通过 `npm run build` 字节级确定性复现）：
+  - 独立插件目录：`build/plugin/`（`bin/ai-hub-server.mjs` 2809.4 KiB、单文件 `bin/panel.html` 418.8 KiB，零外部 `node_modules`）
+  - 确定性版本压缩包：`dist/ai-hub-0.1.0.zip`（681.1 KiB，7 个白名单文件，确定性 `sha256=7f2ed7b13ed54d434204ec95983c0c903c119a9097f48de13ee8a7abaf2a6956`）
+  - 校验清单：`dist/ai-hub-0.1.0.manifest.json`
+- 完整复现命令：
+  1. `npm run typecheck`
+  2. `npm run build`
+  3. `npm run validate:plugin`
+  4. `node scripts/lifecycle-cli.mjs verify-package --zip dist/ai-hub-0.1.0.zip`
+  5. `npm test`
+
+### Wave 1–5A + T18 全量联合验收证据（严格分级）
+
+1. **本机只读 / 严格校验实测（PASS）**：
+   - `npm run typecheck`：退出码 `0`（0 错误）。
+   - `npm run build` 连续两次构建确认 `dist/ai-hub-0.1.0.zip` 字节级 SHA-256 完全一致（`7f2ed7b13ed54d43...`）。
+   - `agy plugin validate build/plugin --strict --json`：退出码 `0`（`errors=0, warnings=0, notes=0`）。
+   - `agy plugin validate dist/ai-hub-0.1.0.zip --strict --json`：退出码 `0`（`errors=0, warnings=0, notes=0`）。
+   - `node scripts/lifecycle-cli.mjs verify-package --zip dist/ai-hub-0.1.0.zip`：`valid: true`、`fileCount: 7`、`sensitiveHits: 0`、`errors: []`。
+   - 脱敏与卫生静态扫描：全仓源码（`src/`）、插件（`plugin/`）、脚本（`scripts/`）、文档（`docs/`）与测试（`tests/`）零个人路径、邮箱、凭据、Token 或真实余额泄露（`SENSITIVE_HITS=0`）。
+2. **模拟 / 自动化测试验证（PASS — 140/140 通过，62 套件，0 失败，0 跳过，107.6s）**：
+   - 单元测试（17 个文件）：涵盖 T01–T14 / T16 / T18 全量核心逻辑，含新增 `lifecycle-manager.test.ts`（4 项测试，含 Wave 5A+T18 跨票保护测试）；
+   - 独立打包服务端 stdio MCP 与本地离线 Chromium 集成测试（15 个文件）：含新增 `lifecycle-e2e-stdio.test.ts`（隔离目录安装、升级暂停与一致性备份、v5 迁移失败封锁、防盲覆盖安全回退重启自动对账、卸载前未释放资源阻塞与显式交还、用户产物与外部凭据零删除验证）；
+   - 本机无头 Chromium + 严格默认 CSP + SEP-1865 桥接 UI 测试（16 个文件）：含新增 `lifecycle-panel-bridge.test.ts`（验证版本/能力验证矩阵 `NOT_RUN` 诚实标注、`RELEASE_PENDING` 卸载阻塞、全键盘刷新与 `320px`/`375px`/`860px` 零水平溢出）；
+   - 插件包安全与白名单校验测试（1 个文件：`validate-package.test.ts`，含确定性打包与 manifest SHA-256 校验）。
+3. **待授权实测（NOT_RUN）**：
+   - **真实 Antigravity 桌面主配置目录安装、`aux_pane` 渲染与人工交互**：`NOT_RUN`（严守不擅自写入 `%USERPROFILE%\.gemini\config\` 红线；手动隔离/主环境操作指南见 `docs/INSTALL_UPGRADE_ROLLBACK.md`）。
+   - **真实 Google Colab Windows 短/长任务算力开机与实际 CU 扣费/释放实测**：`NOT_RUN`。
+   - **真实隔离安装 `gflow-cli v0.124.0` 与 Google Flow 官网按报价生图/生视频扣分实测**：`NOT_RUN`。
+   - **真实在线 `aistudio.google.com` 宿主浏览器自动提交与人工运行端到端实测**：`NOT_RUN`。
+
+### 未决风险与下一步衔接
+
+- 当前仅余 **#16（T15）** 与 **#18（T17）** 两张工单待推进；所有真实外部平台消费与桌面主目录实测仍严格保持 `NOT_RUN`，待用户明确授权与独立测试预算审批后执行。本次无遗留后台进程。

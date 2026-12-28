@@ -1,8 +1,11 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as esbuild from "esbuild";
 import { zipSync } from "fflate";
+
+const DETERMINISTIC_ZIP_MTIME = new Date("2026-01-01T00:00:00.000Z");
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..");
@@ -113,13 +116,44 @@ function copyAllowlistedPluginAssets() {
 function createPluginZip(pluginName, pluginVersion) {
   fs.mkdirSync(distDir, { recursive: true });
   const zipEntries = {};
+  const fileDigests = [];
   for (const { rel, fullPath } of collectRelativeFiles(buildPluginDir)) {
-    zipEntries[rel] = new Uint8Array(fs.readFileSync(fullPath));
+    const raw = fs.readFileSync(fullPath);
+    zipEntries[rel] = new Uint8Array(raw);
+    fileDigests.push({
+      relativePath: rel,
+      sizeBytes: raw.byteLength,
+      sha256: crypto.createHash("sha256").update(raw).digest("hex"),
+    });
   }
-  const zipBytes = zipSync(zipEntries, { level: 6 });
-  const zipPath = path.join(distDir, `${pluginName}-${pluginVersion}.zip`);
+  const zipBytes = zipSync(zipEntries, { level: 6, mtime: DETERMINISTIC_ZIP_MTIME });
+  const zipFileName = `${pluginName}-${pluginVersion}.zip`;
+  const zipPath = path.join(distDir, zipFileName);
   fs.writeFileSync(zipPath, zipBytes);
-  return { zipPath, bytes: zipBytes.byteLength, fileCount: Object.keys(zipEntries).length };
+
+  const zipSha256 = crypto.createHash("sha256").update(zipBytes).digest("hex");
+  const manifestPayload = {
+    manifestSchemaVersion: 1,
+    pluginName,
+    pluginVersion,
+    databaseSchemaVersion: 4,
+    deterministicZipMtime: DETERMINISTIC_ZIP_MTIME.toISOString(),
+    zipFileName,
+    zipSizeBytes: zipBytes.byteLength,
+    zipSha256,
+    fileCount: fileDigests.length,
+    files: fileDigests,
+  };
+  const manifestPath = path.join(distDir, `${pluginName}-${pluginVersion}.manifest.json`);
+  fs.writeFileSync(manifestPath, `${JSON.stringify(manifestPayload, null, 2)}\n`, "utf-8");
+
+  return {
+    zipPath,
+    manifestPath,
+    zipSha256,
+    bytes: zipBytes.byteLength,
+    fileCount: fileDigests.length,
+  };
 }
 
 async function main() {
@@ -143,8 +177,9 @@ async function main() {
   console.log(
     `[build] zip archive: dist/${path.basename(zip.zipPath)} (${(zip.bytes / 1024).toFixed(
       1,
-    )} KiB, ${zip.fileCount} files)`,
+    )} KiB, ${zip.fileCount} files, sha256=${zip.zipSha256.slice(0, 16)}...)`,
   );
+  console.log(`[build] package manifest: dist/${path.basename(zip.manifestPath)}`);
 }
 
 await main();

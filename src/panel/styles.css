@@ -1275,6 +1275,37 @@ textarea:focus-visible {
   overflow-wrap: anywhere;
   word-break: break-word;
 }
+
+.lifecycle-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+  min-width: 0;
+}
+
+.lifecycle-matrix-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.lifecycle-matrix-item {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--hub-border);
+  background: var(--hub-surface-subtle);
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
 .footer-bar {
   margin-top: auto;
   padding: 10px 12px;
@@ -1317,7 +1348,8 @@ textarea:focus-visible {
   .tier-grid,
   .budget-linkage-grid,
   .colab-phase-grid,
-  .handoff-meta-grid {
+  .handoff-meta-grid,
+  .lifecycle-summary-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 }

@@ -18,6 +18,7 @@ import {
   createColabAdapter,
   createFlowAdapter,
 } from "../adapters/index.js";
+import { syncLifecycleStateFromDiskToDb } from "../lifecycle/lockdown.js";
 import { PolicyEngine, isColabLongJobStep } from "../policy/index.js";
 import { HubDatabase } from "../storage/index.js";
 import { CompositeStepDriver, SimulatedStepDriver } from "../worker/index.js";
@@ -121,6 +122,7 @@ async function main(): Promise<void> {
 
   const clock = resolveServiceClock();
   const db = new HubDatabase(config.dataDir);
+  syncLifecycleStateFromDiskToDb(db);
   const colabRuntimeLedger = new ColabRuntimeLedger(db);
   const policyEngine = new PolicyEngine({ db, clock });
   const aiStudioStore = new AiStudioStore(config.dataDir);
