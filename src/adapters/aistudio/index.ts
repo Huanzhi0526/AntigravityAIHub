@@ -35,6 +35,7 @@ import { AiStudioStore, getLocalDateKey } from "./store.js";
 export * from "./attachments.js";
 export * from "./auto-playground-driver.js";
 export * from "./handoff-step-driver.js";
+export * from "./loopback-http-bridge.js";
 export * from "./result-importer.js";
 export * from "./risk-evaluator.js";
 export * from "./sanitizer.js";

@@ -1684,6 +1684,7 @@ export interface HubSnapshot {
   policy: PolicyOverviewSummary;
   host: HostDiagnostics;
   lifecycle?: LifecycleSnapshotSummary;
+  autonomyVerdict?: AutonomyVerificationVerdict;
   warnings: string[];
   error?: HubErrorPayload;
 }
@@ -2124,6 +2125,7 @@ export interface LifecycleSnapshotSummary {
   migrationLockdown: MigrationLockdownState | null;
   postRollbackReconcile: PostRollbackReconcileState | null;
   capabilityMatrix: CapabilityMatrixEntry[];
+  autonomyVerdict: AutonomyVerificationVerdict;
   upgradeReadiness: LifecycleUpgradeReadiness;
   uninstallReadiness: LifecycleUninstallReadiness;
   checkedAt: string;
@@ -2138,13 +2140,54 @@ export interface LifecyclePreflightResult {
 }
 
 export type WorkflowIntegrationLevel =
+  | "zero_handoff_autonomous_three_platform"
   | "handoff_assisted_three_platform"
   | "single_or_partial_workflow";
 
 export const WORKFLOW_INTEGRATION_LEVEL_LABELS: Record<WorkflowIntegrationLevel, string> = {
+  zero_handoff_autonomous_three_platform: "全程零人工接手三平台工作流",
   handoff_assisted_three_platform: "允许人工接手的三平台集成验收",
   single_or_partial_workflow: "单平台或部分阶段工作流",
 };
+
+export type AutonomyPlatformEvidenceTier =
+  | "not_run"
+  | "controlled_offline_mock"
+  | "real_online_verified";
+
+export interface RealAutonomyPrerequisiteItem {
+  id:
+    | "independent_test_budget"
+    | "aistudio_real_online_loop"
+    | "flow_real_online_loop"
+    | "colab_real_online_loop";
+  label: string;
+  satisfied: boolean;
+  evidenceTier: AutonomyPlatformEvidenceTier;
+  statusLabel: string;
+  blockerReason: string | null;
+}
+
+export interface AutonomyVerificationVerdict {
+  integrationLevel: WorkflowIntegrationLevel;
+  integrationLevelLabel: string;
+  zeroHandoffCompleted: boolean;
+  downgradedToManagementEdition: boolean;
+  downgradeLabel: string | null;
+  downgradeReasons: string[];
+  manualHandoffStepCount: number;
+  automatedStepCount: number;
+  paidApiFallbacks: number;
+  controlledAutomatedSuitePassed: boolean;
+  controlledAutomatedStatusLabel: string;
+  realOnlineAutonomousVerified: boolean;
+  realOnlineAutonomousStatusLabel: string;
+  dualLayerSummaryBanner: string;
+  prerequisites: RealAutonomyPrerequisiteItem[];
+  realAutonomyBlockers: string[];
+  forgedRealClaimRejected: boolean;
+  evaluatedAt: string;
+}
 
 export type WorkflowTrialConclusionStatus =
   | "smoke_trial_passed"
@@ -2172,6 +2215,7 @@ export interface ThreePlatformWorkflowPreviewSummary {
   requiredReferenceImageCount: number;
   colabGatedOnUniqueImages: boolean;
   manualHandoffAllowed: boolean;
+  requestedZeroHandoff?: boolean;
 }
 
 export interface WorkflowStageContextView {
@@ -2180,6 +2224,9 @@ export interface WorkflowStageContextView {
   integrationLevelLabel: string;
   requiredReferenceImages: number;
   analysisImported: boolean;
+  analysisExecutionOrigin?: ExecutionOrigin | null;
+  downgradedToManagementEdition?: boolean;
+  downgradeReason?: string | null;
   analysisSourceStepId: string | null;
   analysisArtifactRelativePath: string | null;
   analysisVariationCount: number;
@@ -2305,6 +2352,7 @@ export interface WorkflowDeliveryManifest {
   integrationLevel: WorkflowIntegrationLevel;
   integrationLevelLabel: string;
   integrationLevelNote: string;
+  autonomyVerdict: AutonomyVerificationVerdict;
   gateAudit: {
     requiredReferenceImages: number;
     verifiedUniqueReferenceImages: number;

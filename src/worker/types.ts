@@ -1,6 +1,7 @@
 import type { PlanStepInput } from "../policy/index.js";
 import type {
   AiStudioBillingStatus,
+  AiStudioValidatedAnalysisResult,
   BudgetLedgerEntryView,
   FlowCreditPool,
   HubControlAction,
@@ -249,6 +250,7 @@ export type StepExecutionOutcome =
       artifactWriteFailure?: ArtifactWriteFailureMode;
       externalBalanceNote?: string | null;
       externalRealCallsDelta?: number;
+      validatedAnalysisResult?: AiStudioValidatedAnalysisResult;
     }
   | {
       /** T14: Safe pre-submit abort of automated Playground run -> lossless downgrade to T13 manual waiting_handoff! */
@@ -335,6 +337,7 @@ export type RemoteAttemptLookupResult =
       note: string;
       artifactWriteFailure?: ArtifactWriteFailureMode;
       externalBalanceObservation?: ExternalBalanceObservation;
+      validatedAnalysisResult?: AiStudioValidatedAnalysisResult;
     }
   | {
       state: "found_running";

@@ -783,6 +783,7 @@ export class AiStudioAutoPlaygroundDriver implements StepExecutionDriver {
         },
       ],
       artifacts: [artifactDraft],
+      validatedAnalysisResult: validatedOutcome.validated,
       summary: `AI Studio 已通过双阶段核验完成自动网页分析（executionOrigin=automated · verificationSource=playground_auto_verified · 模型 ${targetModel} 本机今日第 ${completed.localCounter.count} 次 · 完成时间 ${completedAt} · 构图 ${validatedOutcome.validated.variations.length}/${expectedVariationCount} 条）。`,
       externalRealCallsDelta: this.bridge.kind === "local_mock_chromium" ? 0 : 0,
     };
@@ -943,6 +944,7 @@ export class AiStudioAutoPlaygroundDriver implements StepExecutionDriver {
         },
       ],
       artifacts: [artifactDraft],
+      validatedAnalysisResult: validatedOutcome.validated,
       note: `已从原 Playground 会话找回并校验原输出结果（零重复提交 · verificationSource=playground_auto_reconciled · 本机计数 ${permit.targetModel} 今日第 ${completed.localCounter.count} 次 · 完成时间 ${completedAt}）。`,
     };
   }

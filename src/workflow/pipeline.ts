@@ -19,10 +19,12 @@ import {
   detectSensitivePatterns,
   sanitizeDisplayText,
   type AiStudioValidatedAnalysisResult,
+  type ExecutionOrigin,
   type HubErrorCode,
   type JobArtifactKind,
   type JobStepStatus,
   type PlatformId,
+  type WorkflowIntegrationLevel,
   type WorkflowStageContextView,
 } from "../shared/index.js";
 import type { HubDatabase } from "../storage/index.js";
@@ -138,8 +140,56 @@ export function initializeWorkflowStageContextInTx(
     isThreePlatform: true,
     integrationLevel: summary.integrationLevel,
     requiredReferenceImages: summary.requiredReferenceImageCount,
+    analysisSummaryJson: JSON.stringify({
+      requestedZeroHandoff: Boolean(summary.requestedZeroHandoff),
+      downgradedToManagementEdition: false,
+      downgradeReason: null,
+      analysisExecutionOrigin: null,
+    }),
     colabGatePassed: false,
-    colabGateReason: `等待 AI Studio 人工导入分析结果与全部 ${summary.requiredReferenceImageCount} 张合格互异 Flow 参考图齐备（Colab 实例创建数 = 0）。`,
+    colabGateReason: summary.requestedZeroHandoff
+      ? `等待 AI Studio 自动分析回读与全部 ${summary.requiredReferenceImageCount} 张合格互异 Flow 参考图齐备（Colab 实例创建数 = 0）。`
+      : `等待 AI Studio 人工导入分析结果与全部 ${summary.requiredReferenceImageCount} 张合格互异 Flow 参考图齐备（Colab 实例创建数 = 0）。`,
+    nowIso: params.nowIso,
+  });
+}
+
+/**
+ * Records an explicit downgrade from an intended zero-handoff automated three-platform workflow
+ * into `"handoff_assisted_three_platform"` (management edition) when a step falls back to `waiting_handoff`.
+ */
+export function markWorkflowDowngradedToManagementInTx(
+  conn: DatabaseSync,
+  params: {
+    jobId: string;
+    projectId: string;
+    reason: string;
+    nowIso: string;
+  },
+): void {
+  ensureWorkflowSchemaInConn(conn);
+  const existing = readWorkflowStageContextRow(conn, params.jobId);
+  if (!existing || !existing.is_three_platform) {
+    return;
+  }
+  const prevSummary = safeJsonParse<Record<string, unknown>>(existing.analysis_summary_json, {});
+  const safeReason = sanitizeDisplayText(params.reason, 220);
+  const nextSummary = {
+    ...prevSummary,
+    downgradedToManagementEdition: true,
+    downgradeReason: safeReason,
+  };
+  upsertWorkflowStageContextInTx(conn, {
+    jobId: params.jobId,
+    projectId: params.projectId,
+    isThreePlatform: true,
+    integrationLevel: "handoff_assisted_three_platform",
+    requiredReferenceImages: Number(existing.required_reference_images),
+    analysisSummaryJson: JSON.stringify(nextSummary),
+    colabGatePassed: false,
+    colabGateReason: `已降级为管理版三平台工作流（${safeReason}）；等待人工网页接手导入并齐备 ${Number(
+      existing.required_reference_images,
+    )} 张互异参考图后再开启 Colab（当前开机数 = 0）。`,
     nowIso: params.nowIso,
   });
 }
@@ -202,6 +252,7 @@ export function propagateAiStudioAnalysisToFlowStepsInTx(
     sourceStepId: string;
     analysisArtifactRelativePath: string;
     validatedResult: AiStudioValidatedAnalysisResult;
+    executionOrigin?: ExecutionOrigin;
     nowIso: string;
   },
 ): PropagateAnalysisOutcome {
@@ -276,8 +327,32 @@ export function propagateAiStudioAnalysisToFlowStepsInTx(
           )
         : 0;
 
+  const executionOrigin: ExecutionOrigin = params.executionOrigin ?? "manual_handoff";
+  const prevSummary = safeJsonParse<Record<string, unknown>>(existingCtx?.analysis_summary_json, {});
+  const requestedZeroHandoff = Boolean(prevSummary.requestedZeroHandoff);
+  const downgradedToManagementEdition =
+    executionOrigin === "manual_handoff" &&
+    (Boolean(prevSummary.downgradedToManagementEdition) || requestedZeroHandoff);
+  const existingDowngradeReason =
+    typeof prevSummary.downgradeReason === "string" && prevSummary.downgradeReason.trim().length > 0
+      ? prevSummary.downgradeReason
+      : downgradedToManagementEdition
+        ? "AI Studio 分析步骤经由人工网页接手导入完成，已明确降级为管理版三平台工作流。"
+        : null;
+
+  const effectiveIntegrationLevel: WorkflowIntegrationLevel = !isThreePlatform
+    ? "single_or_partial_workflow"
+    : executionOrigin === "automated" && !downgradedToManagementEdition
+      ? "zero_handoff_autonomous_three_platform"
+      : "handoff_assisted_three_platform";
+
   const analysisSummary = {
+    ...prevSummary,
     sourceStepId: params.sourceStepId,
+    analysisExecutionOrigin: executionOrigin,
+    requestedZeroHandoff,
+    downgradedToManagementEdition,
+    downgradeReason: existingDowngradeReason,
     summary: sanitizeDisplayText(params.validatedResult.characterFeatures.summary, 160),
     outfit: sanitizeDisplayText(params.validatedResult.characterFeatures.outfit, 120),
     palette: params.validatedResult.characterFeatures.palette.slice(0, 8),
@@ -292,9 +367,7 @@ export function propagateAiStudioAnalysisToFlowStepsInTx(
     jobId: params.jobId,
     projectId: params.projectId,
     isThreePlatform,
-    integrationLevel: isThreePlatform
-      ? "handoff_assisted_three_platform"
-      : "single_or_partial_workflow",
+    integrationLevel: effectiveIntegrationLevel,
     requiredReferenceImages: requiredImages,
     analysisSourceStepId: params.sourceStepId,
     analysisArtifactRelativePath: params.analysisArtifactRelativePath,
@@ -303,7 +376,11 @@ export function propagateAiStudioAnalysisToFlowStepsInTx(
     colabGatePassed: false,
     colabGateReason:
       requiredImages > 0
-        ? `已将 AI Studio 分析结果（${params.validatedResult.variations.length} 条构图差异）注入 ${injectedStepIds.length} 个 Flow 生图步骤；等待 ${requiredImages} 张合格且互异的参考图全部完成后才允许开启 Colab 算力（当前开机数 = 0）。`
+        ? `已将 AI Studio ${
+            executionOrigin === "automated" ? "自动回读" : "人工导入"
+          }分析结果（${params.validatedResult.variations.length} 条构图差异）注入 ${
+            injectedStepIds.length
+          } 个 Flow 生图步骤；等待 ${requiredImages} 张合格且互异的参考图全部完成后才允许开启 Colab 算力（当前开机数 = 0）。`
         : "AI Studio 分析结果已导入。",
     nowIso: params.nowIso,
   });
@@ -458,6 +535,12 @@ export function evaluateAndPrepareColabUpstreamGate(params: {
     }
   }
 
+  const preservedIntegrationLevel: WorkflowIntegrationLevel = !isThreePlatform
+    ? "single_or_partial_workflow"
+    : existingCtx?.integration_level === "zero_handoff_autonomous_three_platform"
+      ? "zero_handoff_autonomous_three_platform"
+      : "handoff_assisted_three_platform";
+
   const persistGateState = (
     passed: boolean,
     verifiedUnique: number,
@@ -470,9 +553,7 @@ export function evaluateAndPrepareColabUpstreamGate(params: {
         jobId: params.jobId,
         projectId: params.projectId,
         isThreePlatform,
-        integrationLevel: isThreePlatform
-          ? "handoff_assisted_three_platform"
-          : "single_or_partial_workflow",
+        integrationLevel: preservedIntegrationLevel,
         requiredReferenceImages: requiredCount,
         verifiedUniqueImages: verifiedUnique,
         duplicateDetected,
@@ -788,7 +869,7 @@ export function evaluateAndPrepareColabUpstreamGate(params: {
         if (liveSha === analysisArtifact.sha256) {
           uploads.push({
             realPath,
-            fileName: "analysis-handoff-result.json",
+            fileName: path.basename(analysisArtifact.relative_path) || "analysis-handoff-result.json",
             relativePath: analysisArtifact.relative_path,
             sha256: liveSha,
             kind: "analysis_report",
@@ -936,10 +1017,12 @@ export function loadWorkflowStageContextView(params: {
     return null;
   }
 
-  const analysisSummary = safeJsonParse<{ variationCount?: number } | null>(
-    row.analysis_summary_json,
-    null,
-  );
+  const analysisSummary = safeJsonParse<{
+    variationCount?: number;
+    analysisExecutionOrigin?: ExecutionOrigin | null;
+    downgradedToManagementEdition?: boolean;
+    downgradeReason?: string | null;
+  } | null>(row.analysis_summary_json, null);
   const injectedMap = safeJsonParse<Record<string, string>>(
     row.flow_injected_prompts_json,
     {},
@@ -966,6 +1049,9 @@ export function loadWorkflowStageContextView(params: {
     integrationLevelLabel: WORKFLOW_INTEGRATION_LEVEL_LABELS[row.integration_level],
     requiredReferenceImages: Number(row.required_reference_images),
     analysisImported: Boolean(row.analysis_source_step_id),
+    analysisExecutionOrigin: analysisSummary?.analysisExecutionOrigin ?? null,
+    downgradedToManagementEdition: Boolean(analysisSummary?.downgradedToManagementEdition),
+    downgradeReason: analysisSummary?.downgradeReason ?? null,
     analysisSourceStepId: row.analysis_source_step_id,
     analysisArtifactRelativePath: row.analysis_artifact_relative_path,
     analysisVariationCount: Number(analysisSummary?.variationCount ?? 0),

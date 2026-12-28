@@ -17,6 +17,7 @@ import {
   ProcessColabExecRunner,
   createColabAdapter,
   createFlowAdapter,
+  createLoopbackPlaygroundBridgeFromEnv,
 } from "../adapters/index.js";
 import { syncLifecycleStateFromDiskToDb } from "../lifecycle/lockdown.js";
 import { PolicyEngine, isColabLongJobStep } from "../policy/index.js";
@@ -221,12 +222,13 @@ async function main(): Promise<void> {
     fallbackDriver: simulatedFallback,
   });
 
-  // T14: Default bridge = null so live online AI Studio auto-submit stays SAFELY DISABLED
-  // and honestly reports `handoff_required` unless an explicit verified automation bridge is attached!
+  // T14 / T17: Default production bridge = null so live online AI Studio auto-submit stays SAFELY DISABLED
+  // and honestly reports `handoff_required` unless an explicit 127.0.0.1 loopback test bridge env is configured!
+  const loopbackPlaygroundBridge = createLoopbackPlaygroundBridgeFromEnv(process.env);
   const aiStudioAutoDriver = new AiStudioAutoPlaygroundDriver({
     store: aiStudioStore,
     policyEngine,
-    bridge: null,
+    bridge: loopbackPlaygroundBridge,
     clock,
   });
   aiStudioAdapter.setAutomationCapabilityProvider((pid) =>

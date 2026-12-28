@@ -34,6 +34,10 @@ import {
   materializeArtifactAtomically,
   resolveArtifactTargetPath,
 } from "../worker/reconcile.js";
+import {
+  detectLocalMockOrFakeCliSignals,
+  evaluateAutonomyVerificationVerdict,
+} from "./autonomy-verdict.js";
 import { countColabInstancesCreatedForJob, loadWorkflowStageContextView } from "./pipeline.js";
 import {
   ensureWorkflowSchemaInConn,
@@ -45,6 +49,8 @@ const HONEST_TRIAL_BOUNDARY_DISCLAIMER =
   "仅证明训练集检查与试跑脚本在既定最小受控配置下运行通过且结果可读，不推断完整训练收敛效果、模型泛化能力或最终创作质量。";
 
 const INTEGRATION_LEVEL_NOTES: Record<WorkflowIntegrationLevel, string> = {
+  zero_handoff_autonomous_three_platform:
+    "本交付全部三平台步骤均在单次提交后以自动执行（executionOrigin=automated，manualHandoffStepCount=0）无逐步审批完成并核实资源释放；受控本地多进程离线验证与真实在线终验严格分离，真实在线自主通过仍须同时满足独立测试预算与三平台真实在线最小闭环硬门槛。",
   handoff_assisted_three_platform:
     "本交付属于「允许人工接手的三平台集成验收（handoff_assisted_three_platform）」：AI Studio 分析阶段允许人工网页接手并经四重校验导入，Flow 与 Colab 阶段受控执行；与全程零人工接手自主验收严格区分，且不以离线/假 CLI 验证代替真实账号最小预算实测。",
   single_or_partial_workflow:
@@ -146,9 +152,6 @@ export function generateAndPersistDeliveryManifest(params: {
   const isThreePlatform =
     Boolean(stageCtx?.isThreePlatformPipeline) ||
     (platformsInJob.has("aistudio") && platformsInJob.has("flow") && platformsInJob.has("colab"));
-  const integrationLevel: WorkflowIntegrationLevel = isThreePlatform
-    ? "handoff_assisted_three_platform"
-    : "single_or_partial_workflow";
 
   const normalizedOut = normalizeRelativeDir(job.outputDir);
   const manifestRelativePath = `${normalizedOut}/${job.jobId}/delivery-manifest.json`;
@@ -488,37 +491,62 @@ export function generateAndPersistDeliveryManifest(params: {
     });
   }
 
-  // Also include any colab_owned_runtimes ledger rows (e.g. if recorded before job_runtimes hook)
+  // Also include any colab_owned_runtimes / colab_long_job_monitors ledger rows
   if (colabRuntimeLedger) {
     for (const step of job.steps) {
-      if (step.platform !== "colab" || !step.colabShortJob) continue;
+      if (step.platform !== "colab") continue;
       const sj = step.colabShortJob;
-      if (sj.status === "not_created" || seenRuntimeIds.has(sj.runtimeId)) {
-        continue;
+      if (sj && sj.status !== "not_created" && !seenRuntimeIds.has(sj.runtimeId)) {
+        seenRuntimeIds.add(sj.runtimeId);
+        const ev = sj.releaseEvidence;
+        const verified = Boolean(ev?.verified);
+        releaseEntries.push({
+          runtimeId: sj.runtimeId,
+          stepId: step.stepId,
+          sessionName: sj.sessionName,
+          endpoint: sj.endpoint,
+          hardware: sj.hardware,
+          ownership: "hub_owned",
+          ownershipLabel: RUNTIME_OWNERSHIP_LABELS.hub_owned,
+          verified,
+          status: ev?.status ?? sj.status,
+          verifiedAt: ev?.verifiedAt ?? null,
+          stopExitCode: ev?.stopExitCode ?? null,
+          remainingBackendSessionsCount: ev?.remainingBackendSessionsCount ?? null,
+          unrelatedSessionsPreservedCount: ev?.unrelatedSessionsPreservedCount ?? null,
+          summary: sanitizeDisplayText(
+            ev?.summary ?? `自建实例 [${sj.sessionName}] 当前状态：${sj.status}。`,
+            240,
+          ),
+          officialManageUrl: ev?.officialManageUrl ?? PLATFORM_OFFICIAL_VERIFY_URLS.colab,
+        });
       }
-      seenRuntimeIds.add(sj.runtimeId);
-      const ev = sj.releaseEvidence;
-      const verified = Boolean(ev?.verified);
-      releaseEntries.push({
-        runtimeId: sj.runtimeId,
-        stepId: step.stepId,
-        sessionName: sj.sessionName,
-        endpoint: sj.endpoint,
-        hardware: sj.hardware,
-        ownership: "hub_owned",
-        ownershipLabel: RUNTIME_OWNERSHIP_LABELS.hub_owned,
-        verified,
-        status: ev?.status ?? sj.status,
-        verifiedAt: ev?.verifiedAt ?? null,
-        stopExitCode: ev?.stopExitCode ?? null,
-        remainingBackendSessionsCount: ev?.remainingBackendSessionsCount ?? null,
-        unrelatedSessionsPreservedCount: ev?.unrelatedSessionsPreservedCount ?? null,
-        summary: sanitizeDisplayText(
-          ev?.summary ?? `自建实例 [${sj.sessionName}] 当前状态：${sj.status}。`,
-          240,
-        ),
-        officialManageUrl: ev?.officialManageUrl ?? PLATFORM_OFFICIAL_VERIFY_URLS.colab,
-      });
+      const lj = step.colabLongJob;
+      if (lj && !seenRuntimeIds.has(lj.runtimeId)) {
+        seenRuntimeIds.add(lj.runtimeId);
+        const ev = lj.releaseEvidence;
+        const verified = Boolean(ev?.verified);
+        releaseEntries.push({
+          runtimeId: lj.runtimeId,
+          stepId: step.stepId,
+          sessionName: lj.sessionName,
+          endpoint: lj.endpoint,
+          hardware: lj.hardware,
+          ownership: "hub_owned",
+          ownershipLabel: RUNTIME_OWNERSHIP_LABELS.hub_owned,
+          verified,
+          status: ev?.status ?? lj.supervisionState,
+          verifiedAt: ev?.verifiedAt ?? null,
+          stopExitCode: ev?.stopExitCode ?? null,
+          remainingBackendSessionsCount: ev?.remainingBackendSessionsCount ?? null,
+          unrelatedSessionsPreservedCount: ev?.unrelatedSessionsPreservedCount ?? null,
+          summary: sanitizeDisplayText(
+            ev?.summary ?? `长任务自建实例 [${lj.sessionName}] 当前状态：${lj.supervisionStateLabel}。`,
+            240,
+          ),
+          officialManageUrl: ev?.officialManageUrl ?? PLATFORM_OFFICIAL_VERIFY_URLS.colab,
+        });
+      }
     }
   }
 
@@ -620,6 +648,78 @@ export function generateAndPersistDeliveryManifest(params: {
     stageCtx?.colabGatePassed ? (stageCtx.verifiedUniqueReferenceImages ?? 0) : 0,
   );
 
+  // 8. Honest Dual-Layer Autonomy Verification Verdict (AC3 & AC4 hard code gate!)
+  const aiStepsCompletedAuto = job.steps
+    .filter((s) => s.platform === "aistudio")
+    .every((s) => s.status === "completed" && (s.executionOrigin ?? "automated") === "automated");
+  const flowStepsCompletedAuto = job.steps
+    .filter((s) => s.platform === "flow")
+    .every((s) => s.status === "completed" && (s.executionOrigin ?? "automated") === "automated");
+  const colabStepsCompletedAuto = job.steps
+    .filter((s) => s.platform === "colab")
+    .every((s) => s.status === "completed" && (s.executionOrigin ?? "automated") === "automated");
+  const allThreePlatformsAutomatedAndCompleted = Boolean(
+    isThreePlatform &&
+      job.steps.some((s) => s.platform === "aistudio") &&
+      job.steps.some((s) => s.platform === "flow") &&
+      job.steps.some((s) => s.platform === "colab") &&
+      aiStepsCompletedAuto &&
+      flowStepsCompletedAuto &&
+      colabStepsCompletedAuto &&
+      Boolean(stageCtx?.colabGatePassed) &&
+      verifiedUniqueImages >= requiredImages,
+  );
+
+  const autoPermitFallbackReasons: string[] = [];
+  for (const s of job.steps) {
+    if (s.autoPermit?.status === "fallback_handoff" && s.autoPermit.fallbackReason) {
+      autoPermitFallbackReasons.push(s.autoPermit.fallbackReason);
+    } else if (s.handoff?.fallbackFromAutoPermitId && s.handoff.handoffReason) {
+      autoPermitFallbackReasons.push(s.handoff.handoffReason);
+    }
+  }
+  if (stageCtx?.downgradedToManagementEdition && stageCtx.downgradeReason) {
+    if (!autoPermitFallbackReasons.includes(stageCtx.downgradeReason)) {
+      autoPermitFallbackReasons.push(stageCtx.downgradeReason);
+    }
+  }
+
+  const hadWaitingHandoff = Boolean(
+    manualStepsCount > 0 ||
+      job.steps.some((s) => s.status === "waiting_handoff" || Boolean(s.handoff)) ||
+      stageCtx?.downgradedToManagementEdition,
+  );
+  const requestedZeroHandoff = Boolean(
+    stageCtx?.integrationLevel === "zero_handoff_autonomous_three_platform" ||
+      stageCtx?.downgradedToManagementEdition ||
+      autoPermitFallbackReasons.length > 0 ||
+      job.steps.some((s) => Boolean(s.autoPermit)),
+  );
+
+  const autonomyVerdict = evaluateAutonomyVerificationVerdict({
+    isThreePlatform,
+    requestedZeroHandoff,
+    jobStatus: job.status,
+    manualHandoffStepCount: manualStepsCount,
+    automatedStepCount: automatedStepsCount,
+    allThreePlatformsAutomatedAndCompleted,
+    allOwnedRuntimesReleasedVerified,
+    hasReleasePending,
+    pendingVerificationItemsCount: pendingVerificationItems.length,
+    paidApiFallbacks: job.safetyAudit.paidApiFallbacks,
+    autoPermitFallbackReasons,
+    hadWaitingHandoff,
+    mockSignals: detectLocalMockOrFakeCliSignals({
+      hasAnySimulatedArtifact: job.artifacts.some((a) => a.isSimulated),
+    }),
+    nowIso,
+  });
+
+  const integrationLevel: WorkflowIntegrationLevel = autonomyVerdict.integrationLevel;
+  const integrationLevelNote = autonomyVerdict.downgradedToManagementEdition && autonomyVerdict.downgradeLabel
+    ? `${autonomyVerdict.downgradeLabel}。${INTEGRATION_LEVEL_NOTES[integrationLevel]}`
+    : INTEGRATION_LEVEL_NOTES[integrationLevel];
+
   // Build initial manifest (before computing final SHA-256)
   const draftManifest: WorkflowDeliveryManifest = {
     manifestSchemaVersion: 1,
@@ -638,7 +738,8 @@ export function generateAndPersistDeliveryManifest(params: {
     generatedAt: nowIso,
     integrationLevel,
     integrationLevelLabel: WORKFLOW_INTEGRATION_LEVEL_LABELS[integrationLevel],
-    integrationLevelNote: INTEGRATION_LEVEL_NOTES[integrationLevel],
+    integrationLevelNote,
+    autonomyVerdict,
     gateAudit: {
       requiredReferenceImages: requiredImages,
       verifiedUniqueReferenceImages: verifiedUniqueImages,
@@ -805,4 +906,29 @@ export function loadPersistedDeliveryManifest(
   const conn = db.getConnection();
   ensureWorkflowSchemaInConn(conn);
   return readWorkflowDeliveryManifest(conn, projectId, jobId);
+}
+
+export function loadLatestThreePlatformDeliveryManifest(
+  db: HubDatabase,
+  projectId: string,
+): WorkflowDeliveryManifest | null {
+  const conn = db.getConnection();
+  ensureWorkflowSchemaInConn(conn);
+  const row = conn
+    .prepare(
+      `SELECT manifest_json FROM workflow_deliveries
+       WHERE project_id = ?
+         AND integration_level IN ('zero_handoff_autonomous_three_platform', 'handoff_assisted_three_platform')
+       ORDER BY updated_at DESC
+       LIMIT 1`,
+    )
+    .get(projectId) as { manifest_json: string } | undefined;
+  if (!row) {
+    return null;
+  }
+  try {
+    return JSON.parse(row.manifest_json) as WorkflowDeliveryManifest;
+  } catch {
+    return null;
+  }
 }

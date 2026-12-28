@@ -1199,6 +1199,34 @@ export class FlowImageStepDriver implements StepExecutionDriver {
       };
     }
 
+    // 5c-2. Account mismatch check (Flow session account switched vs bound project policy accountAlias!)
+    const cliAccountAlias =
+      typeof parsedJson?.account_alias === "string"
+        ? parsedJson.account_alias.trim()
+        : typeof parsedJson?.accountAlias === "string"
+          ? parsedJson.accountAlias.trim()
+          : "";
+    const cliAccountMismatched =
+      parsedJson?.account_mismatch === true ||
+      (cliAccountAlias.length > 0 &&
+        ctx.accountAlias.trim().length > 0 &&
+        ctx.accountAlias !== "未绑定" &&
+        cliAccountAlias.toLowerCase() !== ctx.accountAlias.trim().toLowerCase());
+    if (cliAccountMismatched) {
+      const observedDisplay = cliAccountAlias
+        ? sanitizeDisplayText(cliAccountAlias, 48)
+        : "其他未绑定账号";
+      const reason = `第 ${seq.itemIndex}/${seq.totalItems} 张图核价前检测到 Flow 登录账号不一致（项目绑定「${ctx.accountAlias}」，当前会话「${observedDisplay}」），已精准拦截，零越权生成！`;
+      recordBlockedLedger(HUB_ERROR_CODES.ACCOUNT_MISMATCH, reason);
+      return {
+        known: false,
+        blockCode: HUB_ERROR_CODES.ACCOUNT_MISMATCH,
+        blockReason: reason,
+        blockNextAction: `已保留已完成的前序成果；请切回期望账号「${ctx.accountAlias}」或由本人在右侧栏「预算」页确认更新账号绑定。`,
+        note: reason,
+      };
+    }
+
     // 5d. Exit code 45 (credit cap refused) or missing/unknown quote
     if (cliRes.exitCode === GFLOW_EXIT_CODE_CREDIT_CAP || parsedJson?.cost_unknown === true) {
       const reason = `第 ${seq.itemIndex}/${seq.totalItems} 张图实时报价未知或超过限额（COST_UNKNOWN），派发前已就地拦截。`;

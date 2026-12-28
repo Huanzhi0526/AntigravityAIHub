@@ -1070,6 +1070,62 @@ function renderOverviewPanel(state: PanelViewState, snapshot: HubSnapshot): stri
     `
     : "";
 
+  const autonomyVerdict = snapshot.autonomyVerdict ?? snapshot.lifecycle?.autonomyVerdict ?? null;
+  const overviewAutonomyCardHtml =
+    snapshot.activeProject && autonomyVerdict
+      ? `
+        <section class="card" data-testid="overview-autonomy-status-card" aria-label="三平台自主能力与双层终验状态">
+          <div class="card-head">
+            <h2 class="card-title">三平台自主状态与诚实双层核验</h2>
+            <div class="badge-group">
+              <span class="badge ${
+                autonomyVerdict.zeroHandoffCompleted
+                  ? "badge-ok"
+                  : autonomyVerdict.downgradedToManagementEdition
+                    ? "badge-warn"
+                    : "badge-neutral"
+              }" data-testid="overview-autonomy-tier-badge">
+                ${escapeHtml(
+                  autonomyVerdict.downgradedToManagementEdition
+                    ? "已降级：管理版三平台工作流"
+                    : autonomyVerdict.integrationLevelLabel,
+                )}
+              </span>
+              <span class="badge ${
+                autonomyVerdict.controlledAutomatedSuitePassed ? "badge-ok" : "badge-neutral"
+              }" data-testid="overview-controlled-autonomy-badge">
+                ${escapeHtml(autonomyVerdict.controlledAutomatedStatusLabel)}
+              </span>
+              <span class="badge ${
+                autonomyVerdict.realOnlineAutonomousVerified ? "badge-ok" : "badge-warn"
+              }" data-testid="overview-real-autonomy-badge">
+                ${escapeHtml(
+                  autonomyVerdict.realOnlineAutonomousVerified
+                    ? "真实在线三平台自主：已通过"
+                    : "真实在线三平台自主：未通过 / NOT_RUN",
+                )}
+              </span>
+            </div>
+          </div>
+          <div class="sub-text" data-testid="overview-autonomy-dual-banner">${escapeHtml(
+            autonomyVerdict.dualLayerSummaryBanner,
+          )}</div>
+          ${
+            autonomyVerdict.downgradedToManagementEdition && autonomyVerdict.downgradeLabel
+              ? `<div class="card-callout card-callout-warn" role="status" data-testid="overview-autonomy-downgrade-callout">${escapeHtml(
+                  autonomyVerdict.downgradeLabel,
+                )}</div>`
+              : ""
+          }
+          <div class="sub-text">
+            付费 API 回退：<strong>${autonomyVerdict.paidApiFallbacks}</strong> · 真实在线自主待补项：${
+              autonomyVerdict.realAutonomyBlockers.length
+            } 项（需独立真实测试预算与三平台真实最小闭环实测，严禁以模拟/假 CLI 冒充实测）
+          </div>
+        </section>
+      `
+      : "";
+
   const overviewLinkageHtml =
     snapshot.activeProject && (configuredBudgets.length > 0 || snapshot.tasks.recentJobs.length > 0)
       ? `
@@ -1116,6 +1172,7 @@ function renderOverviewPanel(state: PanelViewState, snapshot: HubSnapshot): stri
       ${pendingAlert}
       ${blockedAlert}
       ${projectControlCardHtml}
+      ${overviewAutonomyCardHtml}
       ${overviewLinkageHtml}
       <div class="platform-grid">${cardsHtml}</div>
     </section>
@@ -3155,6 +3212,48 @@ function renderLifecyclePreflightCard(state: PanelViewState, snapshot: HubSnapsh
       <ul class="lifecycle-matrix-list" data-testid="lifecycle-capability-matrix">
         ${matrixHtml}
       </ul>
+      ${
+        lifecycle.autonomyVerdict
+          ? `
+            <div class="autonomy-verdict-box" data-testid="budget-real-autonomy-verdict">
+              <div class="card-head">
+                <strong>真实在线三平台自主终验四项硬门槛（严禁以模拟/假 CLI 冒充实测）</strong>
+                <span class="badge ${
+                  lifecycle.autonomyVerdict.realOnlineAutonomousVerified ? "badge-ok" : "badge-warn"
+                }" data-testid="budget-real-autonomy-badge">${escapeHtml(
+                  lifecycle.autonomyVerdict.realOnlineAutonomousVerified
+                    ? "已核实通过"
+                    : "未通过 / NOT_RUN（未勾选）",
+                )}</span>
+              </div>
+              <div class="sub-text">${escapeHtml(lifecycle.autonomyVerdict.dualLayerSummaryBanner)}</div>
+              <ul class="autonomy-prereq-list" data-testid="budget-real-autonomy-prereqs">
+                ${lifecycle.autonomyVerdict.prerequisites
+                  .map(
+                    (pr) => `
+                    <li class="autonomy-prereq-item" data-testid="budget-prereq-${escapeHtml(pr.id)}">
+                      <div class="card-head">
+                        <span>${pr.satisfied ? "[已核实]" : "[未勾选 / NOT_RUN]"} ${escapeHtml(
+                          pr.label,
+                        )}</span>
+                        <span class="badge ${pr.satisfied ? "badge-ok" : "badge-warn"}">${escapeHtml(
+                          pr.statusLabel,
+                        )}</span>
+                      </div>
+                      ${
+                        pr.blockerReason
+                          ? `<div class="sub-text">${escapeHtml(pr.blockerReason)}</div>`
+                          : ""
+                      }
+                    </li>
+                  `,
+                  )
+                  .join("")}
+              </ul>
+            </div>
+          `
+          : ""
+      }
     </section>
   `;
 }
@@ -3169,13 +3268,29 @@ function renderWorkflowPipelineProgressBar(job: JobDetailView): string {
     : wc.duplicateReferenceImagesDetected
       ? "badge-danger"
       : "badge-warn";
+  const stage1StatusLabel = !wc.analysisImported
+    ? "等待人工网页接手 / 自动分析"
+    : wc.analysisExecutionOrigin === "automated"
+      ? `自动网页分析完成（${wc.analysisVariationCount} 条构图已自动注入）`
+      : `已导入并注入（${wc.analysisVariationCount} 条构图）`;
+  const downgradeBannerHtml = wc.downgradedToManagementEdition
+    ? `<div class="card-callout card-callout-warn" role="status" data-testid="workflow-downgrade-notice-${escapeHtml(
+        job.jobId,
+      )}"><strong>已降级为管理版三平台工作流：</strong>${escapeHtml(
+        wc.downgradeReason ?? "步骤已转为人工网页接手，管理版全部功能正常可用（付费 API 回退 = 0）。",
+      )}</div>`
+    : "";
 
   return `
     <div class="workflow-pipeline-box" data-testid="workflow-pipeline-bar-${escapeHtml(job.jobId)}">
       <div class="card-head">
         <strong>三平台串联工作流进展</strong>
         <div class="badge-group">
-          <span class="badge badge-neutral" data-testid="workflow-level-badge-${escapeHtml(
+          <span class="badge ${
+            wc.integrationLevel === "zero_handoff_autonomous_three_platform"
+              ? "badge-ok"
+              : "badge-neutral"
+          }" data-testid="workflow-level-badge-${escapeHtml(
             job.jobId,
           )}">${escapeHtml(wc.integrationLevelLabel)}</span>
           <span class="badge ${gateBadgeClass}" data-testid="workflow-gate-badge-${escapeHtml(
@@ -3183,10 +3298,11 @@ function renderWorkflowPipelineProgressBar(job: JobDetailView): string {
           )}">${escapeHtml(wc.colabGateStatusLabel)}</span>
         </div>
       </div>
+      ${downgradeBannerHtml}
       <div class="workflow-stage-grid">
         <div class="tier-cell" data-testid="workflow-stage-aistudio-${escapeHtml(job.jobId)}">
           <span>阶段 1 · AI Studio 分析</span>
-          <strong>${wc.analysisImported ? `已导入并注入（${wc.analysisVariationCount} 条构图）` : "等待人工网页接手"}</strong>
+          <strong>${escapeHtml(stage1StatusLabel)}</strong>
           <span>已注入下游 Flow：${wc.flowPromptsInjectedCount} 步</span>
         </div>
         <div class="tier-cell" data-testid="workflow-stage-flow-${escapeHtml(job.jobId)}">
@@ -3327,6 +3443,60 @@ function renderWorkflowDeliveryManifestCard(state: PanelViewState, job: JobDetai
       <div class="sub-text">
         <strong>验收层级说明：</strong>${escapeHtml(dm.integrationLevelNote)}
       </div>
+      ${
+        dm.autonomyVerdict
+          ? `
+            <div class="autonomy-verdict-box" data-testid="delivery-autonomy-verdict-${escapeHtml(
+              job.jobId,
+            )}">
+              <div class="card-head">
+                <strong>双层自主终验裁决（模拟/离线验证 vs 真实在线终验）</strong>
+                <div class="badge-group">
+                  <span class="badge ${
+                    dm.autonomyVerdict.controlledAutomatedSuitePassed ? "badge-ok" : "badge-warn"
+                  }" data-testid="delivery-controlled-verdict-${escapeHtml(job.jobId)}">${escapeHtml(
+                    dm.autonomyVerdict.controlledAutomatedSuitePassed
+                      ? "受控零人工接手闭环：已验证通过"
+                      : dm.autonomyVerdict.downgradedToManagementEdition
+                        ? "已降级管理版（人工接手）"
+                        : "受控闭环未完成",
+                  )}</span>
+                  <span class="badge ${
+                    dm.autonomyVerdict.realOnlineAutonomousVerified ? "badge-ok" : "badge-warn"
+                  }" data-testid="delivery-real-verdict-${escapeHtml(job.jobId)}">${escapeHtml(
+                    dm.autonomyVerdict.realOnlineAutonomousVerified
+                      ? "真实在线三平台自主：已通过"
+                      : "真实在线三平台自主：未通过 / NOT_RUN",
+                  )}</span>
+                </div>
+              </div>
+              <div class="sub-text">${escapeHtml(dm.autonomyVerdict.dualLayerSummaryBanner)}</div>
+              ${
+                dm.autonomyVerdict.downgradedToManagementEdition && dm.autonomyVerdict.downgradeLabel
+                  ? `<div class="card-callout card-callout-warn" role="status" data-testid="delivery-downgrade-banner-${escapeHtml(
+                      job.jobId,
+                    )}">${escapeHtml(dm.autonomyVerdict.downgradeLabel)}${
+                      dm.autonomyVerdict.downgradeReasons.length > 0
+                        ? `（原因：${escapeHtml(dm.autonomyVerdict.downgradeReasons.join("；"))}）`
+                        : ""
+                    }</div>`
+                  : ""
+              }
+              ${
+                dm.autonomyVerdict.realAutonomyBlockers.length > 0
+                  ? `<div class="sub-text" data-testid="delivery-real-blockers-${escapeHtml(
+                      job.jobId,
+                    )}"><strong>真实在线自主缺失条件（${
+                      dm.autonomyVerdict.realAutonomyBlockers.length
+                    } 项，绝不勾选真实自主通过）：</strong><ul class="precondition-list">${dm.autonomyVerdict.realAutonomyBlockers
+                      .map((b) => `<li>${escapeHtml(b)}</li>`)
+                      .join("")}</ul></div>`
+                  : ""
+              }
+            </div>
+          `
+          : ""
+      }
       <div class="sub-text" data-testid="delivery-step-breakdown-${escapeHtml(job.jobId)}">
         步骤构成：共 ${dm.stepExecutionBreakdown.totalSteps} 步（已完成 ${
           dm.stepExecutionBreakdown.completedSteps

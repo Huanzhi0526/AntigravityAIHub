@@ -17,6 +17,8 @@ import {
   type RemoteResourceOwnershipRecord,
 } from "../shared/index.js";
 import { HubDatabase } from "../storage/index.js";
+import { buildHubLevelAutonomyVerdict } from "../workflow/autonomy-verdict.js";
+import type { WorkflowDeliveryManifest } from "../shared/index.js";
 import {
   HUB_PACKAGE_CAPABILITY_MATRIX,
   buildLifecyclePackageInfo,
@@ -486,11 +488,40 @@ export function buildLifecycleSnapshotSummary(params: {
     officialManageUrls: [...officialManageUrls],
   };
 
+  let latestThreePlatformManifest: WorkflowDeliveryManifest | null = null;
+  if (currentProjectId && tableExists(conn, "workflow_deliveries")) {
+    const manifestRow = conn
+      .prepare(
+        `SELECT manifest_json FROM workflow_deliveries
+         WHERE project_id = ?
+           AND integration_level IN ('zero_handoff_autonomous_three_platform', 'handoff_assisted_three_platform')
+         ORDER BY updated_at DESC
+         LIMIT 1`,
+      )
+      .get(currentProjectId) as { manifest_json: string } | undefined;
+    if (manifestRow) {
+      try {
+        latestThreePlatformManifest = JSON.parse(
+          manifestRow.manifest_json,
+        ) as WorkflowDeliveryManifest;
+      } catch {
+        latestThreePlatformManifest = null;
+      }
+    }
+  }
+
+  const autonomyVerdict = buildHubLevelAutonomyVerdict({
+    latestManifest: latestThreePlatformManifest,
+    hasActiveWaitingHandoff: waitingHandoffCount > 0,
+    nowIso: params.nowIso,
+  });
+
   return {
     packageInfo,
     migrationLockdown,
     postRollbackReconcile,
     capabilityMatrix: [...HUB_PACKAGE_CAPABILITY_MATRIX],
+    autonomyVerdict,
     upgradeReadiness,
     uninstallReadiness,
     checkedAt: params.nowIso,

@@ -122,6 +122,7 @@ import {
   initializeWorkflowStageContextInTx,
   loadPersistedDeliveryManifest,
   loadWorkflowStageContextView,
+  markWorkflowDowngradedToManagementInTx,
   propagateAiStudioAnalysisToFlowStepsInTx,
 } from "../workflow/index.js";
 import type {
@@ -1414,12 +1415,20 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
         break;
       }
 
-      const spec = safeJsonParse<PlanStepInput>(storedStep.step_spec_json, {
-        stepId: storedStep.step_id,
-        title: storedStep.title,
-        platform: storedStep.platform,
-        action: storedStep.action,
-      });
+      // Re-read freshest step_spec_json from SQLite before each step so upstream Stage 1 -> Stage 2
+      // prompt propagation (AI Studio auto readback -> Flow #1..#4) takes effect in the SAME job loop!
+      const freshStepSpecRow = conn
+        .prepare("SELECT step_spec_json FROM job_steps WHERE job_id = ? AND step_id = ?")
+        .get(jobId, storedStep.step_id) as { step_spec_json: string } | undefined;
+      const spec = safeJsonParse<PlanStepInput>(
+        freshStepSpecRow?.step_spec_json ?? storedStep.step_spec_json,
+        {
+          stepId: storedStep.step_id,
+          title: storedStep.title,
+          platform: storedStep.platform,
+          action: storedStep.action,
+        },
+      );
       const plannedCosts = safeJsonParse<StepUnitCostView[]>(storedStep.planned_costs_json, []);
       const deps = spec.dependsOn ?? [];
       const depsReady = deps.every((dep) => completedStepIds.has(dep));
@@ -1965,6 +1974,25 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
           continue;
         }
 
+        if (
+          spec.platform === "aistudio" &&
+          spec.action === "aistudio:analyze" &&
+          execOutcome.validatedAnalysisResult
+        ) {
+          const analysisArtRel =
+            artResult.materializedArtifacts[0]?.relativePath ??
+            execOutcome.artifacts[0]?.relativePath ??
+            "";
+          this.propagateAiStudioAutoAnalysisIfApplicable({
+            projectId,
+            jobId,
+            stepId: storedStep.step_id,
+            artifactRelativePath: analysisArtRel,
+            validatedResult: execOutcome.validatedAnalysisResult,
+            nowIso: artNowIso,
+          });
+        }
+
         this.db.runInTransaction((tx) => {
           this.control.appendJobLogInTx(tx, {
             jobId,
@@ -1993,6 +2021,12 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
             settlementSource: "not_settled",
             reconcileOutcome: "confirmed_not_submitted",
             reconcileNote: `提交前中止自动分析并无损降级转人工网页接手（自动提交 0 次）：${execOutcome.reason}`,
+            nowIso: fbNowIso,
+          });
+          markWorkflowDowngradedToManagementInTx(tx, {
+            jobId,
+            projectId,
+            reason: `[${execOutcome.code}] ${execOutcome.reason}`,
             nowIso: fbNowIso,
           });
         });
@@ -4844,6 +4878,46 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
   }
 
   /**
+   * Automatically propagates validated AI Studio automated Playground analysis results
+   * (4 variations + basePrompt) into downstream queued Flow image steps so a single
+   * zero-handoff `hub_submit` seamlessly advances through all three platforms.
+   */
+  propagateAiStudioAutoAnalysisIfApplicable(params: {
+    projectId: string;
+    jobId: string;
+    stepId: string;
+    artifactRelativePath: string;
+    validatedResult: AiStudioValidatedAnalysisResult;
+    nowIso: string;
+  }): void {
+    this.db.runInTransaction((tx) => {
+      const propagated = propagateAiStudioAnalysisToFlowStepsInTx(tx, {
+        projectId: params.projectId,
+        jobId: params.jobId,
+        sourceStepId: params.stepId,
+        analysisArtifactRelativePath: params.artifactRelativePath,
+        validatedResult: params.validatedResult,
+        executionOrigin: "automated",
+        nowIso: params.nowIso,
+      });
+      if (propagated.injectedStepIds.length > 0) {
+        this.control.appendJobLogInTx(tx, {
+          jobId: params.jobId,
+          projectId: params.projectId,
+          stepId: params.stepId,
+          level: "info",
+          category: "step",
+          message: `【自动跨平台传播】已将 AI Studio 自动分析提取的 ${params.validatedResult.variations.length} 条构图差异与统一提示词无缝注入下游 Flow 生图步骤（${propagated.injectedStepIds.join(
+            "、",
+          )}），零人工接手、零逐步审批自动推进。`,
+          createdAt: params.nowIso,
+        });
+      }
+      this.db.bumpStateVersionInTx();
+    });
+  }
+
+  /**
    * Automatically generates and atomically persists `AIHub/outputs/<jobId>/delivery-manifest.json`
    * when a three-platform / multi-stage workflow reaches a terminal state (`completed`, `blocked`,
    * `failed`, `cancelled`) or `RELEASE_PENDING` checkpoint.
@@ -6298,6 +6372,7 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
         sourceStepId: permitBefore.stepId,
         analysisArtifactRelativePath: artDraft.relativePath,
         validatedResult: validatedOutcome.validated,
+        executionOrigin: "automated",
         nowIso,
       });
       this.control.appendJobLogInTx(tx, {
@@ -6822,6 +6897,24 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
           haltedNextAction: "请调用 hub_control(action='redownload_artifact') 或点击面板「补下载原产物」，绝不重新生成。",
         };
       }
+      if (
+        params.spec.platform === "aistudio" &&
+        params.spec.action === "aistudio:analyze" &&
+        execOutcome.validatedAnalysisResult
+      ) {
+        const analysisArtRel =
+          artResult.materializedArtifacts[0]?.relativePath ??
+          execOutcome.artifacts[0]?.relativePath ??
+          "";
+        this.propagateAiStudioAutoAnalysisIfApplicable({
+          projectId: params.projectId,
+          jobId: params.jobId,
+          stepId: params.stepId,
+          artifactRelativePath: analysisArtRel,
+          validatedResult: execOutcome.validatedAnalysisResult,
+          nowIso,
+        });
+      }
       return { stepCompleted: true };
     }
 
@@ -6836,6 +6929,12 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
           settlementSource: "not_settled",
           reconcileOutcome: "confirmed_not_submitted",
           reconcileNote: `提交前中止自动分析并无损降级转人工接手：${execOutcome.reason}`,
+          nowIso: fbNowIso,
+        });
+        markWorkflowDowngradedToManagementInTx(tx, {
+          jobId: params.jobId,
+          projectId: params.projectId,
+          reason: `[${execOutcome.code}] ${execOutcome.reason}`,
           nowIso: fbNowIso,
         });
       });
@@ -7278,7 +7377,10 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
         break;
       }
 
-      const spec = safeJsonParse<PlanStepInput>(s.step_spec_json, {
+      const freshStepRow = conn
+        .prepare("SELECT step_spec_json FROM job_steps WHERE job_id = ? AND step_id = ?")
+        .get(jobId, s.step_id) as { step_spec_json: string } | undefined;
+      const spec = safeJsonParse<PlanStepInput>(freshStepRow?.step_spec_json ?? s.step_spec_json, {
         stepId: s.step_id,
         title: s.title,
         platform: s.platform,

@@ -196,6 +196,14 @@ export interface WorkerReconcileHost {
     haltedNextAction?: string;
   }>;
   resumeDownstreamSteps(jobId: string): Promise<void>;
+  propagateAiStudioAutoAnalysisIfApplicable?(params: {
+    projectId: string;
+    jobId: string;
+    stepId: string;
+    artifactRelativePath: string;
+    validatedResult: import("../shared/index.js").AiStudioValidatedAnalysisResult;
+    nowIso: string;
+  }): void;
   refreshWorkflowDeliveryManifestIfApplicable?(projectId: string, jobId: string): void;
   refreshJobSummaryInTx(conn: DatabaseSync, jobId: string, nowIso: string): void;
   loadJobDetail(projectId: string, jobId: string): JobDetailView | null;
@@ -1943,6 +1951,26 @@ export class ReconcileCoordinator {
           this.host.refreshJobSummaryInTx(tx, params.jobId, nowIso);
           this.host.db.bumpStateVersionInTx();
         });
+
+        if (
+          artResult.allVerified &&
+          stepRow.platform === "aistudio" &&
+          stepSpec.action === "aistudio:analyze" &&
+          lookupRes.validatedAnalysisResult
+        ) {
+          const analysisArtRel =
+            artResult.materializedArtifacts[0]?.relativePath ??
+            lookupRes.artifacts[0]?.relativePath ??
+            "";
+          this.host.propagateAiStudioAutoAnalysisIfApplicable?.({
+            projectId: params.projectId,
+            jobId: params.jobId,
+            stepId: stepRow.step_id,
+            artifactRelativePath: analysisArtRel,
+            validatedResult: lookupRes.validatedAnalysisResult,
+            nowIso,
+          });
+        }
 
         if (!artResult.allVerified) {
           stillReconciling += 1;

@@ -2351,6 +2351,7 @@ export class HubService {
       policy,
       host: params.host,
       lifecycle,
+      autonomyVerdict: lifecycle.autonomyVerdict,
       warnings,
       ...(params.error ? { error: params.error } : {}),
     };
@@ -2397,6 +2398,14 @@ export function formatSnapshotAsText(snapshot: HubSnapshot): string {
 
   lines.push(`项目解析说明：${snapshot.projectResolutionReason}`);
   lines.push(`宿主界面能力：${snapshot.host.uiRenderMode} — ${snapshot.host.uiRenderNote}`);
+  if (snapshot.autonomyVerdict) {
+    lines.push(`自主状态双层裁决：${snapshot.autonomyVerdict.dualLayerSummaryBanner}`);
+    if (snapshot.autonomyVerdict.realAutonomyBlockers.length > 0) {
+      lines.push(
+        `真实在线自主缺失条件（${snapshot.autonomyVerdict.realAutonomyBlockers.length} 项）：${snapshot.autonomyVerdict.realAutonomyBlockers.join("；")}`,
+      );
+    }
+  }
 
   if (snapshot.error) {
     lines.push(
@@ -2850,12 +2859,13 @@ export function formatSubmitResultAsText(outcome: SubmitJobOperationOutcome): st
   }
   if (job.workflowContext) {
     const wc = job.workflowContext;
+    const analysisStageLabel = !wc.analysisImported
+      ? "待接手/等待自动回读"
+      : wc.analysisExecutionOrigin === "automated"
+        ? "已自动回读并注入"
+        : "已导入";
     lines.push(
-      `三平台串联进度 [${wc.integrationLevelLabel}]：分析导入=${
-        wc.analysisImported ? "已导入" : "待接手"
-      } · 合格互异参考图=${wc.verifiedUniqueReferenceImages}/${wc.requiredReferenceImages} · Colab 门禁=${
-        wc.colabGateStatusLabel
-      } · Colab 开机数=${wc.colabInstanceCreateCount}`,
+      `三平台串联进度 [${wc.integrationLevelLabel}]：分析=${analysisStageLabel} · 合格互异参考图=${wc.verifiedUniqueReferenceImages}/${wc.requiredReferenceImages} · Colab 门禁=${wc.colabGateStatusLabel} · Colab 开机数=${wc.colabInstanceCreateCount}`,
     );
   }
   if (job.deliveryManifest) {
@@ -2870,6 +2880,12 @@ export function formatSubmitResultAsText(outcome: SubmitJobOperationOutcome): st
         dm.stepExecutionBreakdown.automatedStepsCount
       } · 释放证据=${dm.resourceReleaseEvidence.summary}`,
     );
+    lines.push(`双层终验裁决：${dm.autonomyVerdict.dualLayerSummaryBanner}`);
+    if (dm.autonomyVerdict.realAutonomyBlockers.length > 0) {
+      lines.push(
+        `真实在线自主阻塞项（realOnlineAutonomousVerified=${dm.autonomyVerdict.realOnlineAutonomousVerified}）：${dm.autonomyVerdict.realAutonomyBlockers.join("；")}`,
+      );
+    }
   }
   const configuredBudgets = budgetSummary.filter((b) => b.configured);
   if (configuredBudgets.length > 0) {
@@ -2950,12 +2966,13 @@ export function formatJobsResultAsText(outcome: ListJobsOperationOutcome): strin
     }
     if (job.workflowContext) {
       const wc = job.workflowContext;
+      const analysisStageLabel = !wc.analysisImported
+        ? "待网页接手/等待自动分析"
+        : wc.analysisExecutionOrigin === "automated"
+          ? "已自动回读并注入 Flow"
+          : "已导入并注入 Flow";
       lines.push(
-        `  三平台串联进展 [${wc.integrationLevelLabel}]：分析=${
-          wc.analysisImported ? "已导入并注入 Flow" : "待网页接手"
-        } · 合格互异参考图 ${wc.verifiedUniqueReferenceImages}/${wc.requiredReferenceImages} · Colab 门禁=${
-          wc.colabGateStatusLabel
-        } · Colab 开机数=${wc.colabInstanceCreateCount}`,
+        `  三平台串联进展 [${wc.integrationLevelLabel}]：分析=${analysisStageLabel} · 合格互异参考图 ${wc.verifiedUniqueReferenceImages}/${wc.requiredReferenceImages} · Colab 门禁=${wc.colabGateStatusLabel} · Colab 开机数=${wc.colabInstanceCreateCount}`,
       );
     }
     if (job.deliveryManifest) {
@@ -2963,6 +2980,12 @@ export function formatJobsResultAsText(outcome: ListJobsOperationOutcome): strin
       lines.push(
         `  三平台交付清单：${dm.manifestRelativePath}（${dm.integrationLevelLabel} · 试跑结论：${dm.trialConclusion.label} · 人工 ${dm.stepExecutionBreakdown.manualStepsCount} / 自动 ${dm.stepExecutionBreakdown.automatedStepsCount} 步 · 产物 ${dm.artifacts.length} 项 · 释放：${dm.resourceReleaseEvidence.summary}）`,
       );
+      lines.push(`  双层终验裁决：${dm.autonomyVerdict.dualLayerSummaryBanner}`);
+      if (dm.autonomyVerdict.realAutonomyBlockers.length > 0) {
+        lines.push(
+          `  真实在线自主阻塞项（realOnlineAutonomousVerified=${dm.autonomyVerdict.realOnlineAutonomousVerified}）：${dm.autonomyVerdict.realAutonomyBlockers.join("；")}`,
+        );
+      }
       for (const u of dm.usageByPlatformUnit) {
         lines.push(
           `    * 用量 [${u.platformLabel} · ${u.unitLabel}]：预估 ${u.estimatedDisplay} / 结算 ${u.settledDisplay} / 误差 ${u.estimationDeltaDisplay}`,
@@ -3377,6 +3400,15 @@ export function formatDiagnosticsResultAsText(outcome: DiagnosticsOperationOutco
     lines.push("本包已验证能力 vs 尚未启用 / 待授权实测（NOT_RUN）：");
     for (const item of lc.capabilityMatrix) {
       lines.push(`- ${item.displayName}：${item.currentStageLabel}`);
+    }
+    if (lc.autonomyVerdict) {
+      lines.push(`三平台自主终验双层裁决：${lc.autonomyVerdict.dualLayerSummaryBanner}`);
+      lines.push(
+        `真实在线自主通过状态：${lc.autonomyVerdict.realOnlineAutonomousVerified ? "是" : "否（NOT_RUN）"} · 付费 API 回退：${lc.autonomyVerdict.paidApiFallbacks}`,
+      );
+      for (const blocker of lc.autonomyVerdict.realAutonomyBlockers) {
+        lines.push(`  - 缺失条件：${blocker}`);
+      }
     }
     return lines.join("\n");
   }

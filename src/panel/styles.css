@@ -1355,6 +1355,45 @@ textarea:focus-visible {
   overflow-wrap: anywhere;
   word-break: break-word;
 }
+
+.autonomy-verdict-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--hub-warn-border);
+  background: var(--hub-surface-subtle);
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.autonomy-prereq-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.autonomy-prereq-item {
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--hub-border);
+  background: var(--hub-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
 .footer-bar {
   margin-top: auto;
   padding: 10px 12px;
