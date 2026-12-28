@@ -3,6 +3,7 @@ import type {
   BudgetCycleType,
   ColabHardware,
   FlowCreditPool,
+  JobArtifactKind,
   PendingPolicyProposalView,
   PlanAction,
   PlanPreviewResult,
@@ -60,11 +61,16 @@ export interface TierLimitsInput {
   safetyMargin?: number;
 }
 
+export const DEFAULT_COLAB_MIN_RECLAIM_MARGIN_MINUTES = 2;
+
 export interface ColabPolicyConfig {
   cu: TierLimitsMinor;
   durationMinutes: TierLimitsMinor;
   maxConcurrentRuntimes: number | null;
   allowMixedBalancePool: boolean;
+  allowedHardware?: ColabHardware[];
+  windowsExecutionVerified?: boolean;
+  minReclaimMarginMinutes?: number;
 }
 
 export interface FlowPolicyConfig {
@@ -131,6 +137,9 @@ export interface PolicyChangesInput {
     durationMinutes?: TierLimitsInput;
     maxConcurrentRuntimes?: number | null;
     allowMixedBalancePool?: boolean;
+    allowedHardware?: ColabHardware[];
+    windowsExecutionVerified?: boolean;
+    minReclaimMarginMinutes?: number;
   };
   flow?: {
     flowCredits?: TierLimitsInput;
@@ -190,6 +199,14 @@ export interface ConfirmPolicyResult {
   policy: PolicyOverviewSummary;
 }
 
+export interface ColabExpectedOutputSpec {
+  remotePath: string;
+  localFileName?: string;
+  kind?: JobArtifactKind;
+  title?: string;
+  mimeType?: string;
+}
+
 export interface PlanStepInput {
   stepId: string;
   title: string;
@@ -202,6 +219,10 @@ export interface PlanStepInput {
   maxDurationMinutes?: number;
   cuRateUpperBound?: number;
   concurrency?: number;
+  executionChannel?: "simulated" | "colab_cli";
+  reclaimMarginMinutes?: number;
+  scriptTimeoutMinutes?: number;
+  expectedRemoteOutputs?: ColabExpectedOutputSpec[];
   modelId?: string;
   count?: number;
   creditPool?: FlowCreditPool;
@@ -267,6 +288,9 @@ export function createDefaultPolicyState(projectId: string, now: string): Stored
       durationMinutes: createEmptyTierLimits(),
       maxConcurrentRuntimes: null,
       allowMixedBalancePool: false,
+      allowedHardware: [],
+      windowsExecutionVerified: false,
+      minReclaimMarginMinutes: DEFAULT_COLAB_MIN_RECLAIM_MARGIN_MINUTES,
     },
     flow: {
       flowCredits: createEmptyTierLimits(),

@@ -3,6 +3,8 @@ import {
   AdapterRegistry,
   AiStudioAdapter,
   AiStudioStore,
+  COLAB_OFFICIAL_URL,
+  ColabRuntimeLedger,
   createColabAdapter,
   createFlowAdapter,
   assertNoSensitiveLeakage,
@@ -20,6 +22,8 @@ import {
   type PolicyProvider,
 } from "../policy/index.js";
 import {
+  CAPABILITY_LEVEL_LABELS,
+  CONNECTION_STATUS_LABELS,
   HUB_ERROR_CODES,
   HubError,
   METRIC_FRESHNESS_LABELS,
@@ -33,6 +37,7 @@ import {
   type AiStudioDraftDetail,
   type AiStudioDraftSummary,
   type AiStudioOverviewDetail,
+  type ColabCalibrationEntrySummary,
   type HostDiagnostics,
   type HubControlAction,
   type HubControlResult,
@@ -41,6 +46,7 @@ import {
   type HubTabId,
   type JobStatus,
   type PlanPreviewResult,
+  type PlatformStatusSummary,
 } from "../shared/index.js";
 import { HubDatabase } from "../storage/index.js";
 import {
@@ -169,6 +175,7 @@ export interface HubServiceDependencies {
   worker?: WorkerStatusProvider;
   workerEngine?: WorkerEngine;
   stepDriver?: StepExecutionDriver;
+  colabRuntimeLedger?: ColabRuntimeLedger;
   supervisionConfig?: Partial<SupervisionConfig>;
   clock?: () => Date;
   trustedWorkspaceEnv?: string;
@@ -235,6 +242,7 @@ export class HubService {
   readonly policyEngine: PolicyEngine;
   readonly workerEngine: WorkerEngine;
   readonly aiStudio: AiStudioAdapter;
+  readonly colabRuntimeLedger: ColabRuntimeLedger;
   private readonly ownedAiStudioStore: AiStudioStore | null;
   private readonly adapters: AdapterRegistry;
   private readonly policy: PolicyProvider;
@@ -243,6 +251,7 @@ export class HubService {
 
   constructor(deps: HubServiceDependencies) {
     this.db = deps.db;
+    this.colabRuntimeLedger = deps.colabRuntimeLedger ?? new ColabRuntimeLedger(deps.db);
     if (deps.aiStudio) {
       this.aiStudio = deps.aiStudio;
       this.ownedAiStudioStore = null;
@@ -256,7 +265,9 @@ export class HubService {
     this.adapters =
       deps.adapters ??
       new AdapterRegistry([
-        createColabAdapter(),
+        createColabAdapter({
+          ownedRuntimeLookup: this.colabRuntimeLedger.asOwnedRuntimeLookup(),
+        }),
         createFlowAdapter(),
         this.aiStudio,
       ]);
@@ -274,6 +285,7 @@ export class HubService {
         db: deps.db,
         policyEngine: this.policyEngine,
         driver: deps.stepDriver,
+        colabRuntimeLedger: this.colabRuntimeLedger,
         supervisionConfig: deps.supervisionConfig,
         clock: deps.clock,
       });
@@ -1425,7 +1437,7 @@ export class HubService {
     const projectId = activeProject?.projectId ?? null;
     const availableProjects = this.db.listSelectableProjects();
     const recentEvents = projectId ? this.db.listProjectEvents(projectId, 10) : [];
-    const platforms = await this.adapters.collectAllStatuses({
+    const rawPlatforms = await this.adapters.collectAllStatuses({
       projectId,
       refresh: params.refresh,
     });
@@ -1440,6 +1452,97 @@ export class HubService {
     if (params.host.uiRenderMode === "text_only") {
       warnings.push(params.host.uiRenderNote);
     }
+
+    const platforms: PlatformStatusSummary[] = rawPlatforms.map((plat) => {
+      if (plat.id !== "colab" || !projectId) {
+        return plat;
+      }
+
+      const winVerified = Boolean(policy.colabWindowsExecutionVerified);
+      const releasePendingAlerts = this.colabRuntimeLedger.listReleasePendingForProject(projectId);
+      const recentShortJob = this.colabRuntimeLedger.getLatestForProject(projectId);
+      const colabCalibration: ColabCalibrationEntrySummary = winVerified
+        ? {
+            windowsExecutionVerified: true,
+            statusLabel: "Windows 执行已核验（受监督短任务）",
+            guidance:
+              "已开启受控短任务五步闭环（new → upload → exec → download → stop → sessions），全路径强制核验后端释放；长任务检查点监管留待 T10。",
+            officialManageUrl: COLAB_OFFICIAL_URL,
+            recommendedSteps: [
+              "短任务仅允许使用已核准的脚本模板、允许硬件白名单与充足回收余量。",
+              "每次任务结束后必须核对后端 sessions 释放证据，绝不误停其他来源实例。",
+            ],
+          }
+        : {
+            windowsExecutionVerified: false,
+            statusLabel: "保留只读 · Windows 执行未核验",
+            guidance:
+              "默认保留只读模式，未完成 Windows 执行渠道核验前绝不自动创建云端实例；如需验证请按受监督最小校准验证入口操作。",
+            officialManageUrl: COLAB_OFFICIAL_URL,
+            recommendedSteps: [
+              "1. 确认本机 Colab CLI 登录账号与当前项目绑定账号一致。",
+              "2. 在「预算」页设定最小测试预算（CU/时长/回收余量）、允许硬件与已核准脚本，并由本人确认启用 windowsExecutionVerified。",
+              "3. 仅用最小 CPU/短脚本执行受监督校准验证，逐项核对输出 SHA-256 与后端 sessions 释放证据。",
+            ],
+          };
+
+      let enriched: PlatformStatusSummary = {
+        ...plat,
+        colabCalibration,
+        ...(releasePendingAlerts.length > 0
+          ? { colabReleasePendingAlerts: releasePendingAlerts }
+          : {}),
+        ...(recentShortJob ? { colabRecentShortJob: recentShortJob } : {}),
+      };
+
+      if (winVerified && plat.connectionStatus === "connected" && releasePendingAlerts.length === 0) {
+        enriched = {
+          ...enriched,
+          capabilityLevel: "supervised_exec",
+          capabilityLevelLabel: CAPABILITY_LEVEL_LABELS.supervised_exec,
+          capabilityDisclaimer:
+            "已通过本项目 Windows 受监督短任务核验授权（new → upload → exec → download → stop → sessions 全路径强制后端释放核实）；无人值守长任务仍受监管门禁限制。",
+        };
+      }
+
+      if (releasePendingAlerts.length > 0) {
+        const firstAlert = releasePendingAlerts[0]!;
+        warnings.push(
+          `[RELEASE_PENDING] 存在 ${releasePendingAlerts.length} 个停机未获后端 sessions 证实的 Colab 自建实例（${releasePendingAlerts
+            .map((a) => `[${a.sessionName}]`)
+            .join("、")}），消耗速率未证实归零，请立即访问 ${COLAB_OFFICIAL_URL} 人工核对！`,
+        );
+
+        const safeMetrics = enriched.metrics.map((m) => {
+          if (m.key === "burn_rate" && (m.value === 0 || m.value === null)) {
+            return {
+              ...m,
+              value: null,
+              displayValue: "待释放核实（未证实归零）",
+              freshness: "unverified" as const,
+              note: "存在待释放核实（RELEASE_PENDING）的自建实例，严禁将消耗速率标为归零！",
+            };
+          }
+          return m;
+        });
+
+        enriched = {
+          ...enriched,
+          connectionStatus: "degraded",
+          connectionStatusLabel: CONNECTION_STATUS_LABELS.degraded,
+          metrics: safeMetrics,
+          error: enriched.error ?? {
+            code: HUB_ERROR_CODES.RELEASE_PENDING,
+            message: firstAlert.message,
+            retryable: true,
+            possibleCharge: true,
+            nextAction: `请立即前往 Colab 官方管理页（${COLAB_OFFICIAL_URL}）核实并手动终止实例 [${firstAlert.sessionName}]，随后点击「刷新状态」与「核对原任务」。`,
+          },
+        };
+      }
+
+      return enriched;
+    });
 
     return {
       schemaVersion: 1,
@@ -1585,6 +1688,36 @@ export function formatSnapshotAsText(snapshot: HubSnapshot): string {
     }
     if (platform.capabilityDisclaimer) {
       lines.push(`  能力边界：${platform.capabilityDisclaimer}`);
+    }
+    if (platform.colabCalibration) {
+      lines.push(
+        `  Windows 执行核验与校准入口：${platform.colabCalibration.statusLabel} — ${platform.colabCalibration.guidance}`,
+      );
+    }
+    if (platform.colabReleasePendingAlerts && platform.colabReleasePendingAlerts.length > 0) {
+      for (const alert of platform.colabReleasePendingAlerts) {
+        lines.push(
+          `  [RELEASE_PENDING 待释放持续告警] 实例 [${alert.sessionName}]${
+            alert.endpoint ? `（${alert.endpoint}）` : ""
+          }：${alert.message} 官方管理页：${alert.officialManageUrl}`,
+        );
+      }
+    }
+    if (platform.colabRecentShortJob) {
+      const sj = platform.colabRecentShortJob;
+      const phaseText = sj.phases.map((p) => `${p.phaseLabel}:${p.status}`).join(" → ");
+      lines.push(
+        `  最近 Colab 短任务：[${sj.sessionName}]${sj.endpoint ? `（${sj.endpoint}）` : ""} · ${
+          sj.hardware
+        } · 预留 ${sj.reservedCuDisplay}${
+          sj.settledCuDisplay ? ` / 结算 ${sj.settledCuDisplay}` : ""
+        } · 执行次数 ${sj.execCount} · 阶段：${phaseText}`,
+      );
+      if (sj.releaseEvidence) {
+        lines.push(
+          `  后端释放核验证据（${sj.releaseEvidence.verified ? "已核实释放" : "RELEASE_PENDING 待释放"}）：${sj.releaseEvidence.summary}`,
+        );
+      }
     }
     if (platform.verificationBoundary) {
       const cliList =
@@ -1771,6 +1904,23 @@ export function formatSubmitResultAsText(outcome: SubmitJobOperationOutcome): st
         step.blockedCode ? ` — [${step.blockedCode}] ${step.blockedReason}` : ""
       }`,
     );
+    if (step.colabShortJob) {
+      const sj = step.colabShortJob;
+      lines.push(
+        `  Colab 短任务明细：自建实例 [${sj.sessionName}]${
+          sj.endpoint ? `（${sj.endpoint}）` : ""
+        } · 硬件 ${sj.hardware} · 预留 ${sj.reservedCuDisplay}${
+          sj.settledCuDisplay ? ` · 结算 ${sj.settledCuDisplay}` : ""
+        } · 脚本执行 ${sj.execCount} 次 · 阶段：${sj.phases
+          .map((p) => `${p.phaseLabel}[${p.status}]`)
+          .join(" → ")}`,
+      );
+      if (sj.releaseEvidence) {
+        lines.push(
+          `  后端释放证据（${sj.releaseEvidence.verified ? "已核实释放" : "RELEASE_PENDING 待释放"}）：${sj.releaseEvidence.summary}`,
+        );
+      }
+    }
   }
   if (job.artifacts.length > 0) {
     lines.push(`已生成模拟产物（${job.artifacts.length} 项）：`);

@@ -122,6 +122,11 @@ function hydratePolicyFormFromSnapshot(snapshot: HubSnapshot): void {
   draft.allowAiStudio = p.allowedPlatforms.includes("aistudio");
   draft.colabConcurrency =
     p.colabMaxConcurrentRuntimes !== null ? String(p.colabMaxConcurrentRuntimes) : "";
+  const allowedHw = p.colabAllowedHardware ?? [];
+  draft.colabHwCpu = allowedHw.includes("cpu");
+  draft.colabHwT4 = allowedHw.includes("t4");
+  draft.colabHwL4 = allowedHw.includes("l4");
+  draft.colabWindowsVerified = Boolean(p.colabWindowsExecutionVerified);
   draft.flowPoolDaily = p.flowAllowedCreditPools.includes("daily_flow_credits");
   draft.flowPoolMonthly = p.flowAllowedCreditPools.includes("monthly_flow_credits");
 
@@ -222,6 +227,14 @@ function buildPolicyChangesFromForm(draft: PolicyFormDraft): Record<string, unkn
   if (Object.keys(colabCu).length > 0) colabChanges.cu = colabCu;
   if (colabDurTask !== undefined) colabChanges.durationMinutes = { taskLimit: colabDurTask };
   if (colabConc !== undefined) colabChanges.maxConcurrentRuntimes = Math.floor(colabConc);
+  const selectedHw: Array<"cpu" | "t4" | "l4"> = [];
+  if (draft.colabHwCpu) selectedHw.push("cpu");
+  if (draft.colabHwT4) selectedHw.push("t4");
+  if (draft.colabHwL4) selectedHw.push("l4");
+  if (selectedHw.length > 0 || draft.colabWindowsVerified) {
+    colabChanges.allowedHardware = selectedHw;
+    colabChanges.windowsExecutionVerified = draft.colabWindowsVerified;
+  }
   if (Object.keys(colabChanges).length > 0) changes.colab = colabChanges;
 
   const flowCredits: Record<string, number> = {};

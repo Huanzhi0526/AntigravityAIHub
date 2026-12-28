@@ -99,6 +99,9 @@ const POLICY_CHANGES_SCHEMA = z
         durationMinutes: TIER_LIMITS_INPUT_SCHEMA.optional(),
         maxConcurrentRuntimes: z.number().int().min(0).max(100).nullable().optional(),
         allowMixedBalancePool: z.boolean().optional(),
+        allowedHardware: z.array(COLAB_HARDWARE_ENUM).max(6).optional(),
+        windowsExecutionVerified: z.boolean().optional(),
+        minReclaimMarginMinutes: z.number().int().min(0).max(60).optional(),
       })
       .strict()
       .optional(),
@@ -141,6 +144,16 @@ const HUB_APP_CONFIRM_POLICY_INPUT_SCHEMA = z
   })
   .strict();
 
+const COLAB_EXPECTED_OUTPUT_SCHEMA = z
+  .object({
+    remotePath: z.string().min(1).max(240),
+    localFileName: z.string().min(1).max(120).optional(),
+    kind: z.enum(["training_report", "checkpoint", "manifest"]).optional(),
+    title: z.string().min(1).max(120).optional(),
+    mimeType: z.string().min(1).max(80).optional(),
+  })
+  .strict();
+
 const PLAN_STEP_INPUT_SCHEMA = z
   .object({
     stepId: z.string().min(1).max(64),
@@ -154,6 +167,10 @@ const PLAN_STEP_INPUT_SCHEMA = z
     maxDurationMinutes: z.number().positive().max(10080).optional(),
     cuRateUpperBound: z.number().positive().max(10000).optional(),
     concurrency: z.number().int().min(1).max(100).optional(),
+    executionChannel: z.enum(["simulated", "colab_cli"]).optional(),
+    reclaimMarginMinutes: z.number().min(0).max(120).optional(),
+    scriptTimeoutMinutes: z.number().positive().max(10080).optional(),
+    expectedRemoteOutputs: z.array(COLAB_EXPECTED_OUTPUT_SCHEMA).max(10).optional(),
     modelId: z.string().min(1).max(64).optional(),
     count: z.number().int().min(1).max(1000).optional(),
     creditPool: FLOW_REQUEST_POOL_ENUM.optional(),

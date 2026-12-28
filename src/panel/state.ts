@@ -8,6 +8,8 @@ import {
   type AiStudioOverviewDetail,
   type BudgetLedgerBasis,
   type BudgetLedgerEntryType,
+  type ColabReleaseEvidenceView,
+  type ColabShortJobStepSummary,
   type HubSnapshot,
   type HubTabId,
   type JobDetailView,
@@ -35,6 +37,10 @@ export interface PolicyFormDraft {
   colabCuMargin: string;
   colabDurationTask: string;
   colabConcurrency: string;
+  colabHwCpu: boolean;
+  colabHwT4: boolean;
+  colabHwL4: boolean;
+  colabWindowsVerified: boolean;
   flowCreditsAccount: string;
   flowCreditsProject: string;
   flowCreditsTask: string;
@@ -141,6 +147,10 @@ export function createInitialPolicyFormDraft(): PolicyFormDraft {
     colabCuMargin: "",
     colabDurationTask: "",
     colabConcurrency: "",
+    colabHwCpu: false,
+    colabHwT4: false,
+    colabHwL4: false,
+    colabWindowsVerified: false,
     flowCreditsAccount: "",
     flowCreditsProject: "",
     flowCreditsTask: "",
@@ -562,6 +572,35 @@ function renderOverviewPanel(state: PanelViewState, snapshot: HubSnapshot): stri
         </div>`
       : "";
 
+  const colabPlatform = snapshot.platforms.find((p) => p.id === "colab");
+  const releasePendingAlerts = colabPlatform?.colabReleasePendingAlerts ?? [];
+  const releasePendingOverviewBanner =
+    releasePendingAlerts.length > 0
+      ? `<div class="banner banner-danger" role="alert" data-testid="overview-release-pending-alert">
+          <strong>[RELEASE_PENDING 待释放持续告警] 有 ${releasePendingAlerts.length} 个 Colab 自建实例尚未经后端 sessions 核实释放（消耗速率未证实归零）：</strong>
+          ${releasePendingAlerts
+            .map(
+              (a) =>
+                `<div class="sub-text">[${escapeHtml(a.sessionName)}]${
+                  a.endpoint ? `（${escapeHtml(a.endpoint)}）` : ""
+                } · 任务 ${escapeHtml(a.jobId)} — ${escapeHtml(a.message)}</div>`,
+            )
+            .join("")}
+          <div class="official-row">
+            ${
+              state.canOpenLinks
+                ? `<button type="button" class="btn-danger" data-action="open-link" data-url="${escapeHtml(
+                    releasePendingAlerts[0]!.officialManageUrl,
+                  )}" data-testid="btn-overview-colab-manage">打开 Colab 官方管理页核对释放</button>`
+                : ""
+            }
+            <span class="sub-text official-url">官方管理页：${escapeHtml(
+              releasePendingAlerts[0]!.officialManageUrl,
+            )}</span>
+          </div>
+        </div>`
+      : "";
+
   const blockedJob = snapshot.tasks.recentJobs.find(
     (j) => j.status === "reconciling" || j.status === "blocked",
   );
@@ -682,6 +721,7 @@ function renderOverviewPanel(state: PanelViewState, snapshot: HubSnapshot): stri
 
   return `
     <section id="panel-overview" role="tabpanel" aria-labelledby="tab-overview" class="panel-stack">
+      ${releasePendingOverviewBanner}
       ${hostBanner}
       ${pendingAlert}
       ${blockedAlert}
@@ -813,6 +853,67 @@ function renderGenericPlatformCard(
       )}</div>`
     : "";
 
+  const colabReleasePendingHtml =
+    platform.id === "colab" &&
+    platform.colabReleasePendingAlerts &&
+    platform.colabReleasePendingAlerts.length > 0
+      ? `<div class="card-callout card-callout-danger colab-alert-box" role="alert" data-testid="colab-release-pending-alert">
+          <div><strong>[RELEASE_PENDING] 待释放持续告警（${platform.colabReleasePendingAlerts.length} 个自建实例未证实停机）</strong></div>
+          ${platform.colabReleasePendingAlerts
+            .map(
+              (a) => `
+              <div class="sub-text">实例 [${escapeHtml(a.sessionName)}]${
+                a.endpoint ? `（${escapeHtml(a.endpoint)}）` : ""
+              } · ${escapeHtml(a.hardware)} · 任务 ${escapeHtml(a.jobId)}</div>
+              <div class="sub-text">${escapeHtml(a.message)}</div>
+              <ol class="manual-verify-list">
+                ${a.manualVerifySteps.map((st) => `<li>${escapeHtml(st)}</li>`).join("")}
+              </ol>
+            `,
+            )
+            .join("")}
+          <div class="official-row">
+            ${
+              state.canOpenLinks
+                ? `<button type="button" class="btn-danger" data-action="open-link" data-url="${escapeHtml(
+                    platform.colabReleasePendingAlerts[0]!.officialManageUrl,
+                  )}" data-testid="btn-colab-card-release-manage">直达 Colab 官方管理页</button>`
+                : ""
+            }
+            <span class="sub-text official-url">管理页：${escapeHtml(
+              platform.colabReleasePendingAlerts[0]!.officialManageUrl,
+            )}</span>
+          </div>
+        </div>`
+      : "";
+
+  const colabCalibrationHtml =
+    platform.id === "colab" && platform.colabCalibration
+      ? `<div class="colab-calibration-box" data-testid="colab-calibration-entry">
+          <div class="card-head">
+            <strong class="sub-section-label">受监督最小校准与执行能力</strong>
+            <span class="badge ${
+              platform.colabCalibration.windowsExecutionVerified ? "badge-ok" : "badge-warn"
+            }" data-testid="colab-win-verify-badge">${escapeHtml(
+              platform.colabCalibration.statusLabel,
+            )}</span>
+          </div>
+          <div class="sub-text">${escapeHtml(platform.colabCalibration.guidance)}</div>
+          ${
+            !platform.colabCalibration.windowsExecutionVerified
+              ? `<ul class="precondition-list">${platform.colabCalibration.recommendedSteps
+                  .map((step) => `<li>${escapeHtml(step)}</li>`)
+                  .join("")}</ul>`
+              : ""
+          }
+        </div>`
+      : "";
+
+  const colabCardShortJobHtml =
+    platform.id === "colab" && platform.colabRecentShortJob
+      ? renderColabShortJobBox(state, platform.colabRecentShortJob, "colab-card-short-job")
+      : "";
+
   const boundaryHtml = platform.verificationBoundary
     ? `<div class="platform-boundary" data-testid="boundary-${escapeHtml(platform.id)}">
         <div><strong>CLI 实测：</strong>${escapeHtml(
@@ -872,10 +973,13 @@ function renderGenericPlatformCard(
       </div>
       ${dependencyHtml}
       ${staleBannerHtml}
+      ${colabReleasePendingHtml}
       ${platformErrorHtml}
       <div class="metrics-grid">${metricsHtml}</div>
       ${balanceNoteHtml}
       ${runtimesHtml}
+      ${colabCardShortJobHtml}
+      ${colabCalibrationHtml}
       ${capabilityDisclaimerHtml}
       ${boundaryHtml}
       ${riskNoticeHtml}
@@ -1362,6 +1466,165 @@ function renderTasksPanel(state: PanelViewState, snapshot: HubSnapshot): string 
   `;
 }
 
+function phaseStatusText(status: "pending" | "running" | "completed" | "failed" | "warning"): string {
+  switch (status) {
+    case "completed":
+      return "已完成";
+    case "running":
+      return "进行中";
+    case "failed":
+      return "失败";
+    case "warning":
+      return "告警";
+    default:
+      return "待执行";
+  }
+}
+
+function phaseBadgeClass(status: "pending" | "running" | "completed" | "failed" | "warning"): string {
+  if (status === "completed") return "badge-ok";
+  if (status === "failed") return "badge-danger";
+  if (status === "running" || status === "warning") return "badge-warn";
+  return "badge-neutral";
+}
+
+function renderColabReleaseEvidenceBox(
+  state: PanelViewState,
+  evidence: ColabReleaseEvidenceView,
+  testId: string,
+): string {
+  if (evidence.verified) {
+    return `
+      <div class="colab-evidence-box colab-evidence-ok" data-testid="${escapeHtml(testId)}">
+        <div class="card-head">
+          <strong>后端释放确认证据</strong>
+          <span class="badge badge-ok">后端 sessions 已证实释放</span>
+        </div>
+        <div class="sub-text">核实时间：${escapeHtml(
+          evidence.verifiedAt ? `${formatShortTime(evidence.verifiedAt)} (${evidence.verifiedAt})` : "已核实",
+        )}${
+          evidence.unrelatedSessionsPreservedCount !== null
+            ? ` · 无关实例保持原状：${evidence.unrelatedSessionsPreservedCount} 个`
+            : ""
+        }</div>
+        ${
+          evidence.usageBeforeCu !== null || evidence.usageAfterCu !== null
+            ? `<div class="sub-text">账户总 CU 对照：运行前 ${
+                evidence.usageBeforeCu !== null ? `${evidence.usageBeforeCu.toFixed(2)} CU` : "未知"
+              } → 释放后 ${
+                evidence.usageAfterCu !== null ? `${evidence.usageAfterCu.toFixed(2)} CU` : "未知"
+              }${
+                evidence.usageAfterBurnRateCuPerHour !== null
+                  ? ` · 释放后速率 ${evidence.usageAfterBurnRateCuPerHour.toFixed(2)} CU/h`
+                  : ""
+              }</div>`
+            : ""
+        }
+        <div class="sub-text">${escapeHtml(evidence.summary)}</div>
+      </div>
+    `;
+  }
+
+  return `
+    <div class="colab-evidence-box colab-evidence-danger" role="alert" data-testid="${escapeHtml(testId)}">
+      <div class="card-head">
+        <strong>RELEASE_PENDING 待释放持续告警</strong>
+        <span class="badge badge-danger">停机未证实 · 禁止标为完成/速率归零</span>
+      </div>
+      <div class="sub-text">${escapeHtml(evidence.summary)}</div>
+      ${
+        evidence.manualVerifySteps.length > 0
+          ? `<ol class="manual-verify-list">${evidence.manualVerifySteps
+              .map((s) => `<li>${escapeHtml(s)}</li>`)
+              .join("")}</ol>`
+          : ""
+      }
+      <div class="official-row">
+        ${
+          state.canOpenLinks
+            ? `<button type="button" class="btn-danger" data-action="open-link" data-url="${escapeHtml(
+                evidence.officialManageUrl,
+              )}" data-testid="btn-release-evidence-manage">打开 Colab 官方管理页</button>`
+            : ""
+        }
+        <span class="sub-text official-url">官方管理页：${escapeHtml(evidence.officialManageUrl)}</span>
+      </div>
+    </div>
+  `;
+}
+
+function renderColabShortJobBox(
+  state: PanelViewState,
+  summary: ColabShortJobStepSummary,
+  testId: string,
+): string {
+  const statusBadgeClass =
+    summary.status === "released_verified"
+      ? "badge-ok"
+      : summary.status === "release_pending"
+        ? "badge-danger"
+        : "badge-warn";
+  const statusLabel =
+    summary.status === "released_verified"
+      ? "已核实释放"
+      : summary.status === "release_pending"
+        ? "待释放（RELEASE_PENDING）"
+        : summary.status === "active"
+          ? "运行中"
+          : summary.status === "not_created"
+            ? "未创建实例"
+            : "准备/创建中";
+
+  const phasesHtml = `
+    <div class="colab-phase-grid" data-testid="colab-phases-${escapeHtml(summary.runtimeId)}">
+      ${summary.phases
+        .map(
+          (p) => `
+          <div class="colab-phase-chip" data-phase="${escapeHtml(p.phase)}" data-phase-status="${escapeHtml(
+            p.status,
+          )}">
+            <div class="card-head">
+              <strong>${escapeHtml(p.phaseLabel)}</strong>
+              <span class="badge ${phaseBadgeClass(p.status)}">${phaseStatusText(p.status)}</span>
+            </div>
+            <div class="sub-text">${escapeHtml(p.summary)}</div>
+          </div>
+        `,
+        )
+        .join("")}
+    </div>
+  `;
+
+  const evidenceHtml = summary.releaseEvidence
+    ? renderColabReleaseEvidenceBox(
+        state,
+        summary.releaseEvidence,
+        `colab-release-evidence-${summary.runtimeId}`,
+      )
+    : "";
+
+  return `
+    <div class="colab-short-job-box" data-testid="${escapeHtml(testId)}">
+      <div class="card-head">
+        <strong>Colab 短任务执行与释放核验</strong>
+        <span class="badge ${statusBadgeClass}">${statusLabel}</span>
+      </div>
+      <div class="sub-text">
+        自建运行时：[${escapeHtml(summary.sessionName)}]（${escapeHtml(summary.runtimeId)}${
+          summary.endpoint ? ` · ${escapeHtml(summary.endpoint)}` : ""
+        }） · 硬件 ${escapeHtml(summary.hardware)} · 脚本执行 ${summary.execCount} 次
+      </div>
+      <div class="sub-text">
+        预留 CU：<strong>${escapeHtml(summary.reservedCuDisplay)}</strong> · 结算 CU：<strong>${escapeHtml(
+          summary.settledCuDisplay ?? (summary.status === "release_pending" ? "预留冻结（待释放核清）" : "待结算"),
+        )}</strong>
+      </div>
+      ${phasesHtml}
+      ${evidenceHtml}
+    </div>
+  `;
+}
+
 function renderJobRuntimeSection(state: PanelViewState, job: JobDetailView): string {
   if (job.runtimes.length === 0) {
     return "";
@@ -1471,10 +1734,19 @@ function renderJobRuntimeSection(state: PanelViewState, job: JobDetailView): str
               <span class="badge badge-neutral">v${rt.controlVersion}</span>
             </div>
           </div>
-          <div class="sub-text">标识 ${escapeHtml(rt.runtimeId)} · 步骤 ${escapeHtml(rt.stepId)}${
+          <div class="sub-text">标识 ${escapeHtml(rt.runtimeId)}${
+            rt.endpoint ? ` · 远端 ${escapeHtml(rt.endpoint)}` : ""
+          } · 步骤 ${escapeHtml(rt.stepId)}${
             rt.scheduledStopAt ? ` · 计划回收 ${escapeHtml(formatShortTime(rt.scheduledStopAt))}` : ""
           }</div>
           <div class="sub-text">${escapeHtml(rt.ownershipReason)}</div>
+          ${
+            rt.releaseEvidence
+              ? `<div class="sub-text"><strong>释放核验：</strong>${escapeHtml(
+                  rt.releaseEvidence.summary,
+                )}</div>`
+              : ""
+          }
           ${unsavedHtml}
           ${actionHtml}
           ${confirmBoxHtml}
@@ -1677,6 +1949,15 @@ function renderJobCard(state: PanelViewState, job: JobDetailView): string {
               ? `<div class="sub-text official-url" data-testid="step-official-url-${escapeHtml(
                   step.stepId,
                 )}">官方核对入口：${escapeHtml(step.officialVerifyUrl)}</div>`
+              : ""
+          }
+          ${
+            step.colabShortJob
+              ? renderColabShortJobBox(
+                  state,
+                  step.colabShortJob,
+                  `colab-short-job-${step.stepId}`,
+                )
               : ""
           }
           ${
@@ -2047,7 +2328,13 @@ function renderBudgetPanel(state: PanelViewState, snapshot: HubSnapshot): string
           }</div>
         </div>
       </div>
-      <div class="sub-text">Flow 允许积分池：${escapeHtml(
+      <div class="sub-text">Colab 允许硬件：${escapeHtml(
+        policy.colabAllowedHardware && policy.colabAllowedHardware.length > 0
+          ? policy.colabAllowedHardware.join("、")
+          : "未授权",
+      )} · Windows 执行核验：${
+        policy.colabWindowsExecutionVerified ? "已核验（受监督短任务）" : "未核验（保留只读）"
+      } · Flow 允许积分池：${escapeHtml(
         allowedPoolsText,
       )}（禁止未授权 AI credits） · 策略版本：v${policy.policyVersion}</div>
       ${
@@ -2475,6 +2762,20 @@ function renderPolicyFormCard(state: PanelViewState): string {
         <label class="field-stack"><span class="sub-text">并发实例上限</span><input type="number" step="1" min="0" class="text-input" data-policy-field="colabConcurrency" value="${escapeHtml(
           f.colabConcurrency,
         )}" ${disabled}></label>
+      </div>
+      <div class="checkbox-row" role="group" aria-label="Colab 允许硬件与 Windows 执行核验">
+        <label class="check-item"><input type="checkbox" data-policy-field="colabHwCpu" ${
+          f.colabHwCpu ? "checked" : ""
+        } ${disabled}> 允许 CPU</label>
+        <label class="check-item"><input type="checkbox" data-policy-field="colabHwT4" ${
+          f.colabHwT4 ? "checked" : ""
+        } ${disabled}> 允许 T4</label>
+        <label class="check-item"><input type="checkbox" data-policy-field="colabHwL4" ${
+          f.colabHwL4 ? "checked" : ""
+        } ${disabled}> 允许 L4</label>
+        <label class="check-item"><input type="checkbox" data-policy-field="colabWindowsVerified" ${
+          f.colabWindowsVerified ? "checked" : ""
+        } ${disabled}> 已核验 Windows 短任务执行</label>
       </div>
       <div class="sub-section-label">Flow（积分 / 图片张数 / 视频条数）</div>
       <div class="form-grid">

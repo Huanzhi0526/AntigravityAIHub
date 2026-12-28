@@ -5,11 +5,15 @@ import {
   AdapterRegistry,
   AiStudioAdapter,
   AiStudioStore,
+  ColabRuntimeLedger,
+  ColabShortJobDriver,
+  ProcessColabExecRunner,
   createColabAdapter,
   createFlowAdapter,
 } from "../adapters/index.js";
+import { PolicyEngine } from "../policy/index.js";
 import { HubDatabase } from "../storage/index.js";
-import { SimulatedStepDriver } from "../worker/index.js";
+import { CompositeStepDriver, SimulatedStepDriver } from "../worker/index.js";
 import { createHubMcpServer } from "./mcp-server.js";
 import { HUB_VERSION, HubService } from "./snapshot.js";
 
@@ -24,6 +28,13 @@ function resolveServiceClock(): (() => Date) | undefined {
   }
   const startedRealMs = Date.now();
   return () => new Date(parsedMs + (Date.now() - startedRealMs));
+}
+
+function parseOptionalPositiveIntEnv(name: string): number | undefined {
+  const raw = process.env[name]?.trim();
+  if (!raw) return undefined;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
 }
 
 export interface CliConfig {
@@ -87,25 +98,100 @@ async function main(): Promise<void> {
     return;
   }
 
+  const clock = resolveServiceClock();
   const db = new HubDatabase(config.dataDir);
+  const colabRuntimeLedger = new ColabRuntimeLedger(db);
+  const policyEngine = new PolicyEngine({ db, clock });
   const aiStudioStore = new AiStudioStore(config.dataDir);
   const aiStudioAdapter = new AiStudioAdapter(aiStudioStore);
+
+  const explicitColabCliPath = process.env.AI_HUB_COLAB_CLI_PATH?.trim() || undefined;
+  const colabReadOnlyRunner = explicitColabCliPath
+    ? new ProcessColabExecRunner({
+        locateOptions: { explicitExecutablePath: explicitColabCliPath },
+        readOnlyStrict: true,
+      })
+    : undefined;
+  const colabExecRunner = new ProcessColabExecRunner({
+    locateOptions: explicitColabCliPath ? { explicitExecutablePath: explicitColabCliPath } : undefined,
+    readOnlyStrict: false,
+  });
+
   const adapters = new AdapterRegistry([
     createColabAdapter({
+      ...(colabReadOnlyRunner ? { runner: colabReadOnlyRunner } : {}),
+      ownedRuntimeLookup: colabRuntimeLedger.asOwnedRuntimeLookup(),
       cacheFilePath: path.join(config.dataDir, "colab-readonly-cache.json"),
+      freshTtlMs: explicitColabCliPath ? 0 : undefined,
     }),
     createFlowAdapter(),
     aiStudioAdapter,
   ]);
-  const stepDriver = new SimulatedStepDriver({
+
+  const simulatedFallback = new SimulatedStepDriver({
     remoteStorePath: path.join(config.dataDir, "simulated-remote-ledger.json"),
   });
+
+  const forceColabCliDriver =
+    process.env.AI_HUB_COLAB_EXEC_DRIVER?.trim().toLowerCase() === "cli" ||
+    Boolean(explicitColabCliPath);
+
+  const rawTargetPlatform = process.env.AI_HUB_COLAB_TARGET_PLATFORM?.trim();
+  const targetPlatform =
+    rawTargetPlatform === "win32" || rawTargetPlatform === "linux" || rawTargetPlatform === "darwin"
+      ? rawTargetPlatform
+      : process.platform;
+
+  const colabShortJobDriver = new ColabShortJobDriver({
+    db,
+    policyEngine,
+    runtimeLedger: colabRuntimeLedger,
+    runner: colabExecRunner,
+    stagingRootDir: path.join(config.dataDir, "colab-staging"),
+    targetPlatform,
+    controlTimeoutMs: parseOptionalPositiveIntEnv("AI_HUB_COLAB_CONTROL_TIMEOUT_MS"),
+    provisionTimeoutMs: parseOptionalPositiveIntEnv("AI_HUB_COLAB_PROVISION_TIMEOUT_MS"),
+    transferTimeoutMs: parseOptionalPositiveIntEnv("AI_HUB_COLAB_TRANSFER_TIMEOUT_MS"),
+    execTimeoutMsOverride: parseOptionalPositiveIntEnv("AI_HUB_COLAB_EXEC_TIMEOUT_MS"),
+    stopTimeoutMs: parseOptionalPositiveIntEnv("AI_HUB_COLAB_STOP_TIMEOUT_MS"),
+    clock,
+  });
+
+  const stepDriver = new CompositeStepDriver({
+    fallback: simulatedFallback,
+    drivers: {
+      colab: colabShortJobDriver,
+    },
+    shouldRoute: ({ platform, projectId, step }) => {
+      if (platform !== "colab") {
+        return false;
+      }
+      if (step?.executionChannel === "simulated") {
+        return false;
+      }
+      if (step?.action && step.action !== "colab:run_script") {
+        return false;
+      }
+      if (step?.executionChannel === "colab_cli" || forceColabCliDriver) {
+        return true;
+      }
+      try {
+        const storedPolicy = policyEngine.getStoredPolicyState(projectId);
+        return Boolean(storedPolicy.colab.windowsExecutionVerified);
+      } catch {
+        return false;
+      }
+    },
+  });
+
   const service = new HubService({
     db,
     adapters,
     aiStudio: aiStudioAdapter,
+    policyEngine,
     stepDriver,
-    clock: resolveServiceClock(),
+    colabRuntimeLedger,
+    clock,
     trustedWorkspaceEnv: process.env.AI_HUB_TRUSTED_WORKSPACE,
   });
 

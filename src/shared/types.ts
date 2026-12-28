@@ -121,6 +121,91 @@ export type PlatformGuardState =
   | "verification_halted"
   | "disabled";
 
+export type ColabShortJobPhaseName =
+  | "prepare"
+  | "provision"
+  | "upload"
+  | "exec"
+  | "download"
+  | "release_verify";
+
+export const COLAB_SHORT_JOB_PHASE_LABELS: Record<ColabShortJobPhaseName, string> = {
+  prepare: "准备",
+  provision: "创建",
+  upload: "上传",
+  exec: "运行",
+  download: "取回",
+  release_verify: "回收核验",
+};
+
+export interface ColabShortJobPhaseEventView {
+  phase: ColabShortJobPhaseName;
+  phaseLabel: string;
+  status: "pending" | "running" | "completed" | "failed" | "warning";
+  summary: string;
+  updatedAt: string;
+}
+
+export interface ColabReleaseEvidenceView {
+  verified: boolean;
+  status: "released_verified" | "release_pending" | "not_created" | "active";
+  verifiedAt: string | null;
+  runtimeId: string;
+  sessionName: string;
+  endpoint: string | null;
+  hardware: string;
+  stopExitCode: number | null;
+  stopTimedOut: boolean;
+  remainingBackendSessionsCount: number | null;
+  unrelatedSessionsPreservedCount: number | null;
+  usageBeforeCu: number | null;
+  usageAfterCu: number | null;
+  usageAfterBurnRateCuPerHour: number | null;
+  summary: string;
+  officialManageUrl: string;
+  manualVerifySteps: string[];
+}
+
+export interface ColabShortJobStepSummary {
+  runtimeId: string;
+  sessionName: string;
+  endpoint: string | null;
+  hardware: string;
+  status:
+    | "creating"
+    | "active"
+    | "stopping"
+    | "released_verified"
+    | "release_pending"
+    | "not_created";
+  reservedCuDisplay: string;
+  settledCuDisplay: string | null;
+  execCount: number;
+  phases: ColabShortJobPhaseEventView[];
+  releaseEvidence: ColabReleaseEvidenceView | null;
+}
+
+export interface ColabCalibrationEntrySummary {
+  windowsExecutionVerified: boolean;
+  statusLabel: string;
+  guidance: string;
+  officialManageUrl: string;
+  recommendedSteps: string[];
+}
+
+export interface ColabReleasePendingAlertView {
+  runtimeId: string;
+  jobId: string;
+  stepId: string;
+  sessionName: string;
+  endpoint: string | null;
+  hardware: string;
+  message: string;
+  officialManageUrl: string;
+  manualVerifySteps: string[];
+  detectedAt: string;
+}
+
 export interface PlatformStatusSummary {
   id: PlatformId;
   displayName: string;
@@ -147,6 +232,9 @@ export interface PlatformStatusSummary {
   verificationBoundary?: PlatformVerificationBoundary;
   disabled?: boolean;
   guardState?: PlatformGuardState;
+  colabCalibration?: ColabCalibrationEntrySummary;
+  colabReleasePendingAlerts?: ColabReleasePendingAlertView[];
+  colabRecentShortJob?: ColabShortJobStepSummary | null;
 }
 
 export type ProjectResolution = "resolved" | "selection_required";
@@ -428,6 +516,9 @@ export interface PolicyOverviewSummary {
   allowedActions: PlanAction[];
   colabMaxConcurrentRuntimes: number | null;
   colabAllowMixedBalancePool: boolean;
+  colabAllowedHardware?: ColabHardware[];
+  colabWindowsExecutionVerified?: boolean;
+  colabMinReclaimMarginMinutes?: number;
   flowAllowedCreditPools: Array<"daily_flow_credits" | "monthly_flow_credits">;
   revoked: boolean;
   budgets: PolicyUnitBudgetView[];
@@ -678,6 +769,7 @@ export interface JobStepView {
   needsArtifactRedownload?: boolean;
   reconcileNote?: string | null;
   externalBalanceNote?: string | null;
+  colabShortJob?: ColabShortJobStepSummary;
 }
 
 export interface JobSafetyAudit {
@@ -738,6 +830,8 @@ export interface JobRuntimeView {
   stoppedAt: string | null;
   stopReason: string | null;
   stopConfirmed: boolean;
+  endpoint?: string | null;
+  releaseEvidence?: ColabReleaseEvidenceView | null;
   createdAt: string;
   updatedAt: string;
 }

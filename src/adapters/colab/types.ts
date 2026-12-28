@@ -15,6 +15,7 @@ export type ColabCliLocateResult =
 
 export interface ColabCliExecOptions {
   timeoutMs: number;
+  signal?: AbortSignal;
 }
 
 export interface ColabCliExecResult {

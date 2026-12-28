@@ -952,6 +952,82 @@ textarea:focus-visible {
   overflow-wrap: anywhere;
 }
 
+.colab-calibration-box,
+.colab-short-job-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 9px;
+  border-radius: 8px;
+  background: var(--hub-surface-subtle);
+  border: 1px solid var(--hub-border);
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.colab-phase-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(126px, 1fr));
+  gap: 6px;
+  min-width: 0;
+}
+
+.colab-phase-chip {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 6px 7px;
+  border-radius: 7px;
+  background: var(--hub-surface);
+  border: 1px solid var(--hub-border);
+  font-size: 11.5px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.colab-evidence-box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px 8px;
+  border-radius: 7px;
+  font-size: 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.colab-evidence-ok {
+  background: var(--hub-accent-soft);
+  border: 1px solid var(--hub-accent);
+}
+
+.colab-evidence-danger {
+  background: var(--hub-danger-bg);
+  color: var(--hub-danger-text);
+  border: 1px solid var(--hub-danger-border);
+}
+
+.colab-alert-box {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.manual-verify-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
 .footer-bar {
   margin-top: auto;
   padding: 10px 12px;
@@ -992,7 +1068,8 @@ textarea:focus-visible {
   .meta-grid,
   .form-grid,
   .tier-grid,
-  .budget-linkage-grid {
+  .budget-linkage-grid,
+  .colab-phase-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 }

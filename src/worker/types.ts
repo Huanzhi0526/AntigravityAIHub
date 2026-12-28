@@ -213,6 +213,7 @@ export type StepExecutionOutcome =
       settlementSource?: "platform_verified" | "estimated";
       artifactWriteFailure?: ArtifactWriteFailureMode;
       externalBalanceNote?: string | null;
+      externalRealCallsDelta?: number;
     }
   | {
       outcome: "cancelled";
@@ -221,12 +222,14 @@ export type StepExecutionOutcome =
       possibleCharge: boolean;
       actualCosts?: StepActualCostItem[];
       reason: string;
+      externalRealCallsDelta?: number;
     }
   | {
       outcome: "failed_before_submit";
       code: HubErrorCode;
       reason: string;
       nextAction: string;
+      externalRealCallsDelta?: number;
     }
   | {
       outcome: "failed_after_submit";
@@ -235,6 +238,7 @@ export type StepExecutionOutcome =
       nextAction: string;
       remoteRef?: string;
       actualCosts?: StepActualCostItem[];
+      externalRealCallsDelta?: number;
     }
   | {
       outcome: "unknown_submission";
@@ -242,6 +246,8 @@ export type StepExecutionOutcome =
       reason: string;
       nextAction: string;
       remoteRef?: string;
+      artifacts?: SimulatedArtifactDraft[];
+      externalRealCallsDelta?: number;
     };
 
 export interface RemoteAttemptLookupContext {
@@ -333,6 +339,11 @@ export type RemoteArtifactDownloadResult =
 
 export interface StepExecutionDriver {
   readonly mode: "simulated" | "real";
+  resolveStepMode?(
+    projectId: string,
+    step: PlanStepInput,
+    simulationOverride?: StepSimulationOverride,
+  ): "simulated" | "real";
   quoteStep(ctx: StepQuoteContext): Promise<StepLiveQuote>;
   executeStep(ctx: StepExecutionContext): Promise<StepExecutionOutcome>;
   cancelStep?(ctx: StepCancelContext): Promise<StepCancelResult>;

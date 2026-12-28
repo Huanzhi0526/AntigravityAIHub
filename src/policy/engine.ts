@@ -54,6 +54,7 @@ import {
 import {
   ACTION_PLATFORM_MAP,
   ALLOWED_PLAN_ACTIONS,
+  DEFAULT_COLAB_MIN_RECLAIM_MARGIN_MINUTES,
   PLATFORM_LABELS,
   UNIT_SCALES,
   createDefaultPolicyState,
@@ -111,6 +112,15 @@ function sortUniquePlatforms(platforms: readonly PlatformId[]): PlatformId[] {
 function sortUniqueActions(actions: readonly PlanAction[]): PlanAction[] {
   const set = new Set(actions);
   return ALLOWED_PLAN_ACTIONS.filter((a) => set.has(a));
+}
+
+const COLAB_HARDWARE_ORDER = ["cpu", "t4", "l4", "a100", "v100", "tpu"] as const;
+
+function sortUniqueColabHardware(
+  hardwareList: readonly ("cpu" | "t4" | "l4" | "a100" | "v100" | "tpu" | "unknown")[],
+): Array<"cpu" | "t4" | "l4" | "a100" | "v100" | "tpu"> {
+  const set = new Set(hardwareList);
+  return COLAB_HARDWARE_ORDER.filter((hw) => set.has(hw));
 }
 
 function sortUniquePools(
@@ -1018,6 +1028,77 @@ export class PolicyEngine implements PolicyProvider {
             });
           }
 
+          const isCliShortJob = step.executionChannel === "colab_cli";
+          const allowedHardware = policy.colab.allowedHardware ?? [];
+          const minReclaimMargin =
+            policy.colab.minReclaimMarginMinutes ?? DEFAULT_COLAB_MIN_RECLAIM_MARGIN_MINUTES;
+
+          if (isCliShortJob && !policy.colab.windowsExecutionVerified) {
+            stepBlockers.push({
+              code: HUB_ERROR_CODES.READ_ONLY_BLOCKED,
+              stepId,
+              message: `步骤「${step.title}」请求通过本机 Colab CLI 执行，但当前项目尚未完成 Windows 执行渠道核验授权（windowsExecutionVerified=false），当前明确保留「仅只读（readonly）」级别，已拦截自动创建算力实例。`,
+              nextAction:
+                "请保持只读模式，或在右侧栏「预算」页由本人确认最小测试预算、允许硬件与 windowsExecutionVerified 后，使用受监督最小校准验证入口执行短任务。",
+            });
+          }
+
+          if (step.hardware === "unknown" || (isCliShortJob && !step.hardware)) {
+            stepBlockers.push({
+              code: HUB_ERROR_CODES.AUTH_REQUIRED,
+              stepId,
+              message: `步骤「${step.title}」未指定合法的 Colab 硬件类型（当前：${step.hardware ?? "未指定"}），禁止向 Colab 申请未核实硬件。`,
+              nextAction: "请明确指定允许的硬件类型（如 cpu 或 t4）并在项目策略中核准。",
+            });
+          } else if (
+            step.hardware &&
+            (isCliShortJob || allowedHardware.length > 0) &&
+            !allowedHardware.includes(step.hardware)
+          ) {
+            stepBlockers.push({
+              code: HUB_ERROR_CODES.AUTH_REQUIRED,
+              stepId,
+              message: `步骤「${step.title}」请求的 Colab 硬件类型（${step.hardware}）不在当前项目允许硬件白名单内（当前允许：${
+                allowedHardware.length > 0 ? allowedHardware.join("、") : "未授权"
+              }）。`,
+              nextAction: "请切换为已授权硬件类型，或由本人在右侧栏「预算」页核准允许硬件列表。",
+            });
+          }
+
+          if (
+            step.reclaimMarginMinutes !== undefined &&
+            step.reclaimMarginMinutes < minReclaimMargin
+          ) {
+            stepBlockers.push({
+              code: HUB_ERROR_CODES.BUDGET_BLOCKED,
+              stepId,
+              message: `步骤「${step.title}」指定的回收余量（${step.reclaimMarginMinutes} 分钟）低于最低安全要求（${minReclaimMargin} 分钟），无法覆盖启动、下载与停机释放余量，已拦截。`,
+              nextAction: `请确保 Colab 最长运行时长中至少预留 ${minReclaimMargin} 分钟回收余量。`,
+            });
+          } else if (
+            isCliShortJob &&
+            step.maxDurationMinutes !== undefined &&
+            step.maxDurationMinutes <= minReclaimMargin
+          ) {
+            stepBlockers.push({
+              code: HUB_ERROR_CODES.BUDGET_BLOCKED,
+              stepId,
+              message: `步骤「${step.title}」的最长运行时长（${step.maxDurationMinutes} 分钟）不足以覆盖最低回收余量（${minReclaimMargin} 分钟），已拦截。`,
+              nextAction: `请将 maxDurationMinutes 提高至大于 ${minReclaimMargin} 分钟并确保预算充足。`,
+            });
+          } else if (
+            step.scriptTimeoutMinutes !== undefined &&
+            step.maxDurationMinutes !== undefined &&
+            step.maxDurationMinutes - step.scriptTimeoutMinutes < minReclaimMargin
+          ) {
+            stepBlockers.push({
+              code: HUB_ERROR_CODES.BUDGET_BLOCKED,
+              stepId,
+              message: `步骤「${step.title}」最长运行时长（${step.maxDurationMinutes} 分钟）减去脚本超时（${step.scriptTimeoutMinutes} 分钟）后剩余回收余量不足 ${minReclaimMargin} 分钟，已拦截。`,
+              nextAction: `请缩短 scriptTimeoutMinutes 或提高 maxDurationMinutes 以保留不少于 ${minReclaimMargin} 分钟的下载与停机余量。`,
+            });
+          }
+
           if (step.maxDurationMinutes === undefined || step.maxDurationMinutes <= 0) {
             unknownItems.push(`步骤「${step.title}」未提供最长运行分钟数，无法估算 Colab 时长与 CU 上界。`);
             estimatedCosts.push({
@@ -1827,6 +1908,10 @@ export class PolicyEngine implements PolicyProvider {
         durationMinutes: { ...current.colab.durationMinutes },
         maxConcurrentRuntimes: current.colab.maxConcurrentRuntimes,
         allowMixedBalancePool: current.colab.allowMixedBalancePool,
+        allowedHardware: [...(current.colab.allowedHardware ?? [])],
+        windowsExecutionVerified: Boolean(current.colab.windowsExecutionVerified),
+        minReclaimMarginMinutes:
+          current.colab.minReclaimMarginMinutes ?? DEFAULT_COLAB_MIN_RECLAIM_MARGIN_MINUTES,
       },
       flow: {
         flowCredits: { ...current.flow.flowCredits },
@@ -1950,6 +2035,19 @@ export class PolicyEngine implements PolicyProvider {
       } else if (changes.colab.cu && isTierConfigured(next.colab.cu)) {
         next.colab.allowMixedBalancePool = true;
       }
+      if (changes.colab.allowedHardware !== undefined) {
+        next.colab.allowedHardware = sortUniqueColabHardware(changes.colab.allowedHardware);
+      }
+      if (changes.colab.windowsExecutionVerified !== undefined) {
+        next.colab.windowsExecutionVerified = Boolean(changes.colab.windowsExecutionVerified);
+      }
+      if (changes.colab.minReclaimMarginMinutes !== undefined) {
+        next.colab.minReclaimMarginMinutes = toLimitMinorUnits(
+          changes.colab.minReclaimMarginMinutes,
+          1,
+          "Colab 最低回收余量（分钟）",
+        );
+      }
     }
 
     if (changes.flow) {
@@ -2025,6 +2123,10 @@ export class PolicyEngine implements PolicyProvider {
         durationMinutes: zeroTier(current.colab.durationMinutes),
         maxConcurrentRuntimes: current.colab.maxConcurrentRuntimes !== null ? 0 : null,
         allowMixedBalancePool: false,
+        allowedHardware: [],
+        windowsExecutionVerified: false,
+        minReclaimMarginMinutes:
+          current.colab.minReclaimMarginMinutes ?? DEFAULT_COLAB_MIN_RECLAIM_MARGIN_MINUTES,
       },
       flow: {
         flowCredits: zeroTier(current.flow.flowCredits),
@@ -2120,6 +2222,14 @@ export class PolicyEngine implements PolicyProvider {
         durationMinutes: { ...createEmptyTierLimits(), ...(colabRaw.durationMinutes ?? {}) },
         maxConcurrentRuntimes: colabRaw.maxConcurrentRuntimes ?? null,
         allowMixedBalancePool: Boolean(colabRaw.allowMixedBalancePool),
+        allowedHardware: sortUniqueColabHardware(colabRaw.allowedHardware ?? []),
+        windowsExecutionVerified: Boolean(colabRaw.windowsExecutionVerified),
+        minReclaimMarginMinutes:
+          typeof colabRaw.minReclaimMarginMinutes === "number" &&
+          Number.isFinite(colabRaw.minReclaimMarginMinutes) &&
+          colabRaw.minReclaimMarginMinutes >= 0
+            ? colabRaw.minReclaimMarginMinutes
+            : DEFAULT_COLAB_MIN_RECLAIM_MARGIN_MINUTES,
       },
       flow: {
         flowCredits: { ...createEmptyTierLimits(), ...(flowRaw.flowCredits ?? {}) },
@@ -2706,6 +2816,10 @@ export class PolicyEngine implements PolicyProvider {
       allowedActions: state.allowedActions,
       colabMaxConcurrentRuntimes: state.colab.maxConcurrentRuntimes,
       colabAllowMixedBalancePool: state.colab.allowMixedBalancePool,
+      colabAllowedHardware: state.colab.allowedHardware ?? [],
+      colabWindowsExecutionVerified: Boolean(state.colab.windowsExecutionVerified),
+      colabMinReclaimMarginMinutes:
+        state.colab.minReclaimMarginMinutes ?? DEFAULT_COLAB_MIN_RECLAIM_MARGIN_MINUTES,
       flowAllowedCreditPools: state.flow.allowedCreditPools,
       revoked,
       budgets,
@@ -2769,6 +2883,9 @@ export class PolicyEngine implements PolicyProvider {
       allowedActions: [],
       colabMaxConcurrentRuntimes: null,
       colabAllowMixedBalancePool: false,
+      colabAllowedHardware: [],
+      colabWindowsExecutionVerified: false,
+      colabMinReclaimMarginMinutes: DEFAULT_COLAB_MIN_RECLAIM_MARGIN_MINUTES,
       flowAllowedCreditPools: [],
       revoked: false,
       budgets: [],

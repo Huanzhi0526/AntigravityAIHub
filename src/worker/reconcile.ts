@@ -1875,6 +1875,15 @@ export class ReconcileCoordinator {
         });
 
         this.host.db.runInTransaction((tx) => {
+          tx.prepare(
+            `UPDATE job_runtimes
+             SET status = 'stopped_scheduled',
+                 stop_confirmed = 1,
+                 stopped_at = COALESCE(stopped_at, ?),
+                 updated_at = ?
+             WHERE job_id = ? AND step_id = ? AND attempt_id = ? AND status = 'release_pending'`,
+          ).run(nowIso, nowIso, params.jobId, stepRow.step_id, att.attempt_id);
+
           updateReconcileAttemptStateInTx(tx, {
             attemptId: att.attempt_id,
             settlementSource: lookupRes.settlementSource,
@@ -2019,8 +2028,19 @@ export class ReconcileCoordinator {
         // state === "unknown" -> KEEP reconciling & reservation FROZEN, block downstream, show official URL!
         stillReconciling += 1;
         settlementSources.push("unknown");
-        const unknownNote = `远端暂无法确认原请求是否已受理/扣用，继续保持待对账（SUBMISSION_UNKNOWN）并冻结在途预留、阻止下游步骤派发。${lookupRes.note}`;
-        const nextAction = `存在在途扣费风险，严禁直接重投；请前往官方核对入口核实原记录：${officialUrl}`;
+        const isReleasePending =
+          stepRow.blocked_code === HUB_ERROR_CODES.RELEASE_PENDING ||
+          att.error_code === HUB_ERROR_CODES.RELEASE_PENDING ||
+          lookupRes.note.includes("RELEASE_PENDING");
+        const effectiveBlockedCode = isReleasePending
+          ? HUB_ERROR_CODES.RELEASE_PENDING
+          : HUB_ERROR_CODES.SUBMISSION_UNKNOWN;
+        const unknownNote = isReleasePending
+          ? `自建运行实例仍处于待释放状态（RELEASE_PENDING），后端尚未证实其已销毁，继续保留高优告警与在途冻结。${lookupRes.note}`
+          : `远端暂无法确认原请求是否已受理/扣用，继续保持待对账（SUBMISSION_UNKNOWN）并冻结在途预留、阻止下游步骤派发。${lookupRes.note}`;
+        const nextAction = isReleasePending
+          ? `请立即前往官方 Colab 管理页（${officialUrl}）检查并手动终止对应自建会话，确认消失后再执行对账（reconcile）。`
+          : `存在在途扣费风险，严禁直接重投；请前往官方核对入口核实原记录：${officialUrl}`;
 
         this.host.db.runInTransaction((tx) => {
           tx.prepare(
@@ -2034,7 +2054,7 @@ export class ReconcileCoordinator {
              WHERE attempt_id = ?`,
           ).run(
             lookupRes.remoteTaskId ?? null,
-            HUB_ERROR_CODES.SUBMISSION_UNKNOWN,
+            effectiveBlockedCode,
             sanitizeDisplayText(unknownNote, 220),
             nowIso,
             att.attempt_id,
@@ -2050,7 +2070,7 @@ export class ReconcileCoordinator {
              WHERE job_id = ? AND step_id = ?`,
           ).run(
             lookupRes.remoteTaskId ?? null,
-            HUB_ERROR_CODES.SUBMISSION_UNKNOWN,
+            effectiveBlockedCode,
             sanitizeDisplayText(unknownNote, 220),
             sanitizeDisplayText(nextAction, 200),
             nowIso,

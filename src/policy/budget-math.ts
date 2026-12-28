@@ -491,6 +491,55 @@ export function computePolicyDiff(
     });
   }
 
+  const beforeHw = before.colab.allowedHardware ?? [];
+  const afterHw = after.colab.allowedHardware ?? [];
+  const beforeHwSet = new Set(beforeHw);
+  const afterHwSet = new Set(afterHw);
+  const addedHw = afterHw.filter((h) => !beforeHwSet.has(h));
+  const removedHw = beforeHw.filter((h) => !afterHwSet.has(h));
+  if (addedHw.length > 0) {
+    diffs.push({
+      field: "colab.allowedHardware.add",
+      label: "Colab 新增允许硬件类型",
+      before: beforeHw.length > 0 ? beforeHw.join("、") : "未授权",
+      after: addedHw.join("、"),
+      riskLevel: "widening",
+    });
+  }
+  if (removedHw.length > 0) {
+    diffs.push({
+      field: "colab.allowedHardware.remove",
+      label: "Colab 移除允许硬件类型",
+      before: removedHw.join("、"),
+      after: afterHw.length > 0 ? afterHw.join("、") : "未授权",
+      riskLevel: "tightening",
+    });
+  }
+
+  const beforeWinVerified = Boolean(before.colab.windowsExecutionVerified);
+  const afterWinVerified = Boolean(after.colab.windowsExecutionVerified);
+  if (beforeWinVerified !== afterWinVerified) {
+    diffs.push({
+      field: "colab.windowsExecutionVerified",
+      label: "Colab Windows 执行渠道核验授权",
+      before: beforeWinVerified ? "已核验启用" : "未核验（保留只读）",
+      after: afterWinVerified ? "已核验启用（受监督短任务）" : "未核验（保留只读）",
+      riskLevel: afterWinVerified ? "widening" : "tightening",
+    });
+  }
+
+  const beforeReclaimMargin = before.colab.minReclaimMarginMinutes ?? 2;
+  const afterReclaimMargin = after.colab.minReclaimMarginMinutes ?? 2;
+  if (beforeReclaimMargin !== afterReclaimMargin) {
+    diffs.push({
+      field: "colab.minReclaimMarginMinutes",
+      label: "Colab 最低回收余量（分钟）",
+      before: `${beforeReclaimMargin} 分钟`,
+      after: `${afterReclaimMargin} 分钟`,
+      riskLevel: afterReclaimMargin < beforeReclaimMargin ? "widening" : "tightening",
+    });
+  }
+
   // Flow budgets
   diffTierLimits(
     diffs,
