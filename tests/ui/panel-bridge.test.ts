@@ -193,10 +193,32 @@ describe("Real Chromium + SEP-1865 MCP Apps postMessage bridge + live MCP Server
       },
     );
 
+    const isolatedEnv: Record<string, string> = {};
+    for (const [key, value] of Object.entries(process.env)) {
+      if (value === undefined) continue;
+      const upper = key.toUpperCase();
+      if (
+        upper === "PATH" ||
+        upper === "USERPROFILE" ||
+        upper === "HOME" ||
+        upper === "LOCALAPPDATA" ||
+        upper === "APPDATA"
+      ) {
+        continue;
+      }
+      isolatedEnv[key] = value;
+    }
+    isolatedEnv.PATH = path.dirname(process.execPath);
+    isolatedEnv.USERPROFILE = isolatedCwd;
+    isolatedEnv.HOME = isolatedCwd;
+    isolatedEnv.LOCALAPPDATA = isolatedCwd;
+    isolatedEnv.APPDATA = isolatedCwd;
+
     const transport = new StdioClientTransport({
       command: process.execPath,
       args: [serverEntryPath, `--data-dir=${dataDir}`],
       cwd: isolatedCwd,
+      env: isolatedEnv,
       stderr: "pipe",
     });
 

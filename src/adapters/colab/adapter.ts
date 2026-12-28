@@ -1,0 +1,694 @@
+import {
+  CAPABILITY_LEVEL_LABELS,
+  CONNECTION_STATUS_LABELS,
+  HUB_ERROR_CODES,
+  sanitizeDisplayText,
+  type HubErrorPayload,
+  type PlatformDependencyInfo,
+  type PlatformMetric,
+  type PlatformRuntimeSummary,
+  type PlatformStatusSummary,
+} from "../../shared/index.js";
+import type { AdapterReadOnlyContext, PlatformAdapter } from "../types.js";
+import { ColabReadOnlyCacheStore } from "./cache.js";
+import { EmptyOwnedRuntimeLookup, classifyColabRuntime } from "./ownership.js";
+import {
+  detectColabAuthFailure,
+  parseColabSessionsOutput,
+  parseColabStatusOutput,
+  parseColabUsageOutput,
+  parseColabVersionOutput,
+  parseColabWhoamiOutput,
+} from "./parser.js";
+import { ProcessColabCliRunner } from "./runner.js";
+import type {
+  ColabAuthMode,
+  ColabCliExecResult,
+  ColabCliRunner,
+  ColabParsedLocalStatus,
+  ColabReadOnlyAdapterOptions,
+  KnownOwnedRuntimeLookup,
+} from "./types.js";
+import { assertReadOnlyColabArgs } from "./whitelist.js";
+
+export const COLAB_OFFICIAL_URL = "https://colab.research.google.com/";
+export const COLAB_BALANCE_DISCLOSURE =
+  "账户混合总余额（含订阅与各类可用额度，非纯赠额）；不可假定仅扣除单一赠额池。";
+export const COLAB_CAPABILITY_DISCLAIMER =
+  "Windows 只读查询成功不代表算力创建/执行/释放能力已验证（待 T09 / Issue #10 独立核验）；当前仅开放只读查询，创建/执行/停机操作已硬性禁用。";
+export const COLAB_INSTALL_GUIDE =
+  "请在本机终端执行 `uv tool install google-colab-cli` 或 `pip install google-colab-cli` 安装官方 Colab CLI，再点击「刷新状态」。";
+
+const DEFAULT_COMMAND_TIMEOUT_MS = 15_000;
+const DEFAULT_FRESH_TTL_MS = 15_000;
+
+function makeUnknownMetrics(): PlatformMetric[] {
+  return [
+    {
+      key: "total_cu",
+      label: "账户总 CU（非纯赠额）",
+      value: null,
+      displayValue: "未知",
+      unit: "CU",
+      source: "unknown",
+      freshness: "unverified",
+      note: COLAB_BALANCE_DISCLOSURE,
+    },
+    {
+      key: "burn_rate",
+      label: "总消耗速率",
+      value: null,
+      displayValue: "未知",
+      unit: "CU/h",
+      source: "unknown",
+      freshness: "unverified",
+    },
+    {
+      key: "active_runtimes",
+      label: "活动实例",
+      value: null,
+      displayValue: "未知",
+      unit: "个",
+      source: "unknown",
+      freshness: "unverified",
+    },
+  ];
+}
+
+export class ColabReadOnlyAdapter implements PlatformAdapter {
+  readonly id = "colab" as const;
+  readonly displayName = "Google Colab";
+  readonly officialUrl = COLAB_OFFICIAL_URL;
+
+  private readonly runner: ColabCliRunner;
+  private readonly ownedRuntimeLookup: KnownOwnedRuntimeLookup;
+  private readonly cache: ColabReadOnlyCacheStore;
+  private readonly commandTimeoutMs: number;
+  private readonly freshTtlMs: number;
+  private readonly authMode?: ColabAuthMode;
+  private readonly now: () => Date;
+  private readonly versionCache = new Map<string, string | null>();
+
+  constructor(options: ColabReadOnlyAdapterOptions = {}) {
+    this.runner = options.runner ?? new ProcessColabCliRunner();
+    this.ownedRuntimeLookup = options.ownedRuntimeLookup ?? new EmptyOwnedRuntimeLookup();
+    this.cache = new ColabReadOnlyCacheStore(options.cacheFilePath);
+    this.commandTimeoutMs = options.commandTimeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS;
+    this.freshTtlMs = options.freshTtlMs ?? DEFAULT_FRESH_TTL_MS;
+    this.authMode = options.authMode;
+    this.now = options.now ?? (() => new Date());
+  }
+
+  async getStatus(context: AdapterReadOnlyContext): Promise<PlatformStatusSummary> {
+    const nowDate = this.now();
+    const nowMs = nowDate.getTime();
+    const cached = this.cache.get(context.projectId);
+
+    if (!context.refresh && cached && this.freshTtlMs > 0 && nowMs - cached.cachedAtMs < this.freshTtlMs) {
+      return cached.summary;
+    }
+
+    const located = await this.runner.locate();
+    if (!located.found) {
+      return this.buildNotInstalledSummary(located.locationLabel, located.checkedHints);
+    }
+
+    const executablePath = located.executablePath;
+    const versionPromise = this.resolveCliVersion(executablePath);
+    const usagePromise = this.execReadOnly(executablePath, this.withAuth(["usage"]));
+    const [cliVersion, usageResult] = await Promise.all([versionPromise, usagePromise]);
+
+    const dependency: PlatformDependencyInfo = {
+      name: "google-colab-cli",
+      installed: true,
+      version: cliVersion,
+      locationLabel: located.locationLabel,
+    };
+
+    if (usageResult.spawnErrorCode === "ENOENT") {
+      return this.buildNotInstalledSummary("可执行文件不可访问（ENOENT）", ["PATH", "~/.local/bin/"]);
+    }
+
+    if (usageResult.timedOut) {
+      const timeoutError: HubErrorPayload = {
+        code: HUB_ERROR_CODES.ADAPTER_UNAVAILABLE,
+        message: `本机 Colab CLI 用量查询超时（超过 ${this.commandTimeoutMs}ms，已清理子进程）。`,
+        retryable: true,
+        possibleCharge: false,
+        nextAction:
+          "请检查本机网络与 Colab 服务连通性后重试刷新；本次查询超时未触发任何算力创建或扣费。",
+      };
+      if (cached) {
+        return this.cache.toStaleSummary(cached, timeoutError);
+      }
+      return this.buildTransientFailureSummary(dependency, timeoutError);
+    }
+
+    const usageAuthFailure = detectColabAuthFailure(
+      usageResult.stdout,
+      usageResult.stderr,
+      usageResult.exitCode,
+    );
+    if (usageAuthFailure.isAuthError) {
+      return this.buildAuthRequiredSummary(dependency, usageAuthFailure.reason, usageAuthFailure.nextAction);
+    }
+
+    if (usageResult.exitCode !== 0) {
+      const detail = sanitizeDisplayText(
+        usageResult.stderr.trim() || usageResult.stdout.trim() || "未知 CLI 执行错误",
+        140,
+      );
+      const failureError: HubErrorPayload = {
+        code: HUB_ERROR_CODES.ADAPTER_UNAVAILABLE,
+        message: `本机 Colab CLI 用量查询失败（退出码 ${usageResult.exitCode ?? "unknown"}）：${detail}`,
+        retryable: true,
+        possibleCharge: false,
+        nextAction: "请检查本机网络状态或稍后重试刷新；其他平台仍可正常使用。",
+      };
+      if (cached) {
+        return this.cache.toStaleSummary(cached, failureError);
+      }
+      return this.buildTransientFailureSummary(dependency, failureError);
+    }
+
+    const parsedUsage = parseColabUsageOutput(usageResult.stdout);
+    const sampledAt = this.now().toISOString();
+
+    if (!parsedUsage.ok) {
+      return this.buildFormatChangedSummary(dependency, sampledAt, parsedUsage.reason);
+    }
+
+    // `usage` succeeded & parsed cleanly. Query server-side `sessions` and `whoami` in parallel.
+    const [sessionsResult, whoamiResult] = await Promise.all([
+      this.execReadOnly(executablePath, this.withAuth(["sessions"])),
+      this.execReadOnly(executablePath, this.withAuth(["whoami"])),
+    ]);
+
+    // Check if `whoami` explicitly exposed auth revocation
+    if (whoamiResult.exitCode !== 0 && !whoamiResult.timedOut) {
+      const whoamiAuth = detectColabAuthFailure(
+        whoamiResult.stdout,
+        whoamiResult.stderr,
+        whoamiResult.exitCode,
+      );
+      if (whoamiAuth.isAuthError) {
+        return this.buildAuthRequiredSummary(dependency, whoamiAuth.reason, whoamiAuth.nextAction);
+      }
+    }
+
+    // Check if `sessions` timed out or failed
+    if (sessionsResult.timedOut) {
+      const timeoutError: HubErrorPayload = {
+        code: HUB_ERROR_CODES.ADAPTER_UNAVAILABLE,
+        message: `本机 Colab CLI 实例列表查询超时（超过 ${this.commandTimeoutMs}ms，已清理子进程）。`,
+        retryable: true,
+        possibleCharge: false,
+        nextAction: "请稍后重试刷新以核对活动实例；本次超时未产生任何创建或停机副作用。",
+      };
+      if (cached) {
+        return this.cache.toStaleSummary(cached, timeoutError);
+      }
+      return this.buildPartialVerifiedSummary({
+        dependency,
+        sampledAt,
+        parsedUsage: parsedUsage.data,
+        whoamiResult,
+        runtimeListStatus: "unknown",
+        runtimes: [],
+        degradationError: timeoutError,
+        extraWarnings: ["活动实例列表查询超时，未能核实各实例归属；严禁在归属未核实前执行任何停机。"],
+      });
+    }
+
+    const sessionsAuth = detectColabAuthFailure(
+      sessionsResult.stdout,
+      sessionsResult.stderr,
+      sessionsResult.exitCode,
+    );
+    if (sessionsAuth.isAuthError) {
+      return this.buildAuthRequiredSummary(dependency, sessionsAuth.reason, sessionsAuth.nextAction);
+    }
+
+    if (sessionsResult.exitCode !== 0) {
+      const detail = sanitizeDisplayText(
+        sessionsResult.stderr.trim() || sessionsResult.stdout.trim() || "未知错误",
+        140,
+      );
+      const sessionsErr: HubErrorPayload = {
+        code: HUB_ERROR_CODES.ADAPTER_UNAVAILABLE,
+        message: `本机 Colab CLI 实例列表查询失败（退出码 ${sessionsResult.exitCode ?? "unknown"}）：${detail}`,
+        retryable: true,
+        possibleCharge: false,
+        nextAction: "请稍后重试刷新，或点击打开 Colab 官网核对活动运行时。",
+      };
+      if (cached) {
+        return this.cache.toStaleSummary(cached, sessionsErr);
+      }
+      return this.buildPartialVerifiedSummary({
+        dependency,
+        sampledAt,
+        parsedUsage: parsedUsage.data,
+        whoamiResult,
+        runtimeListStatus: "unknown",
+        runtimes: [],
+        degradationError: sessionsErr,
+        extraWarnings: ["活动实例列表查询失败，实例归属标记为未知。"],
+      });
+    }
+
+    const parsedSessions = parseColabSessionsOutput(sessionsResult.stdout);
+    if (!parsedSessions.ok) {
+      const formatErr: HubErrorPayload = {
+        code: HUB_ERROR_CODES.ADAPTER_UNAVAILABLE,
+        message: parsedSessions.reason,
+        retryable: true,
+        possibleCharge: false,
+        nextAction: "上游 colab sessions 输出格式可能已变化；请到 Colab 官网核对活动实例，切勿猜测归属。",
+      };
+      return this.buildPartialVerifiedSummary({
+        dependency,
+        sampledAt,
+        parsedUsage: parsedUsage.data,
+        whoamiResult,
+        runtimeListStatus: "unknown",
+        runtimes: [],
+        degradationError: formatErr,
+        extraWarnings: [parsedSessions.reason],
+      });
+    }
+
+    // Only invoke `colab status` when there is at least one locally tracked session to enrich.
+    let localStatuses = new Map<string, ColabParsedLocalStatus>();
+    let localStatusAvailable = true;
+    const extraWarnings: string[] = [];
+
+    if (parsedSessions.data.some((s) => s.hasLocalRecord)) {
+      const statusResult = await this.execReadOnly(executablePath, this.withAuth(["status"]));
+      if (statusResult.timedOut || statusResult.exitCode !== 0) {
+        localStatusAvailable = false;
+        extraWarnings.push(
+          "本机 `colab status` 元数据读取失败或超时，已保守将未登记实例标为归属未知（禁停）。",
+        );
+      } else {
+        const parsedStatus = parseColabStatusOutput(statusResult.stdout);
+        if (parsedStatus.ok) {
+          localStatuses = parsedStatus.data;
+        } else {
+          localStatusAvailable = false;
+          extraWarnings.push(
+            "本机 `colab status` 输出格式异常，已保守将未登记实例标为归属未知（禁停）。",
+          );
+        }
+      }
+    }
+
+    const runtimes: PlatformRuntimeSummary[] = [];
+    for (const session of parsedSessions.data) {
+      const classified = await classifyColabRuntime({
+        projectId: context.projectId,
+        session,
+        localStatus: localStatuses.get(session.endpoint),
+        localStatusAvailable,
+        lookup: this.ownedRuntimeLookup,
+      });
+      runtimes.push(classified);
+    }
+
+    if (parsedUsage.data.activeAssignmentsCount !== runtimes.length) {
+      extraWarnings.push(
+        `注：usage 统计的活动分配数（${parsedUsage.data.activeAssignmentsCount}）与 sessions 列表数（${runtimes.length}）存在瞬时差异，请点击刷新再次核对。`,
+      );
+    }
+
+    const summary = this.buildPartialVerifiedSummary({
+      dependency,
+      sampledAt,
+      parsedUsage: parsedUsage.data,
+      whoamiResult,
+      runtimeListStatus: "verified",
+      runtimes,
+      extraWarnings,
+    });
+
+    // Persist verified snapshot to in-memory & optional --data-dir JSON cache for stale degradation.
+    this.cache.set(context.projectId, summary, this.now().getTime());
+    return summary;
+  }
+
+  private withAuth(subcommandArgs: readonly string[]): string[] {
+    if (!this.authMode) {
+      return [...subcommandArgs];
+    }
+    return [`--auth=${this.authMode}`, ...subcommandArgs];
+  }
+
+  private async execReadOnly(
+    executablePath: string,
+    args: readonly string[],
+  ): Promise<ColabCliExecResult> {
+    const safeArgs = assertReadOnlyColabArgs(args);
+    return this.runner.exec(executablePath, safeArgs, {
+      timeoutMs: this.commandTimeoutMs,
+    });
+  }
+
+  private async resolveCliVersion(executablePath: string): Promise<string | null> {
+    if (this.versionCache.has(executablePath)) {
+      return this.versionCache.get(executablePath) ?? null;
+    }
+
+    const versionRes = await this.execReadOnly(executablePath, ["version"]);
+    if (!versionRes.timedOut && versionRes.exitCode === 0) {
+      const parsed = parseColabVersionOutput(versionRes.stdout, versionRes.stderr);
+      if (parsed) {
+        this.versionCache.set(executablePath, parsed);
+        return parsed;
+      }
+    }
+
+    // Fallback to `-h` probe if a CLI build does not expose the `version` subcommand
+    const helpRes = await this.execReadOnly(executablePath, ["-h"]);
+    if (!helpRes.timedOut && helpRes.exitCode === 0) {
+      const parsed = parseColabVersionOutput(helpRes.stdout, helpRes.stderr);
+      this.versionCache.set(executablePath, parsed);
+      return parsed;
+    }
+
+    return null;
+  }
+
+  private buildNotInstalledSummary(
+    locationLabel: string,
+    checkedHints: readonly string[],
+  ): PlatformStatusSummary {
+    return {
+      id: this.id,
+      displayName: this.displayName,
+      connectionStatus: "unconfigured",
+      connectionStatusLabel: CONNECTION_STATUS_LABELS.unconfigured,
+      capabilityLevel: "unconfigured",
+      capabilityLevelLabel: CAPABILITY_LEVEL_LABELS.unconfigured,
+      accountAlias: "未安装本机 CLI",
+      sampledAt: null,
+      dataSourceLabel: "未检测到本机 Colab CLI",
+      freshness: "unverified",
+      dependency: {
+        name: "google-colab-cli",
+        installed: false,
+        version: null,
+        locationLabel: `${locationLabel}（已检索：${checkedHints.join("、")}）`,
+        installGuide: COLAB_INSTALL_GUIDE,
+      },
+      balanceDisclosure: COLAB_BALANCE_DISCLOSURE,
+      capabilityDisclaimer:
+        "当前未安装本机 Colab CLI，未执行任何只读查询或算力创建/执行/停机操作。",
+      runtimes: [],
+      runtimeListStatus: "unknown",
+      metrics: makeUnknownMetrics(),
+      missingPreconditions: [
+        "本机未检测到 `colab` 可执行文件（google-colab-cli）",
+        COLAB_INSTALL_GUIDE,
+        "尚未设定 Colab 算力 CU 与最长运行时间预算上限",
+      ],
+      nextStep: `${COLAB_INSTALL_GUIDE} 也可点击打开 Colab 官网手动查看算力余额。`,
+      officialUrl: this.officialUrl,
+    };
+  }
+
+  private buildAuthRequiredSummary(
+    dependency: PlatformDependencyInfo,
+    reason: string,
+    nextAction: string,
+  ): PlatformStatusSummary {
+    const error: HubErrorPayload = {
+      code: HUB_ERROR_CODES.AUTH_REQUIRED,
+      message: reason,
+      retryable: false,
+      possibleCharge: false,
+      nextAction,
+    };
+
+    return {
+      id: this.id,
+      displayName: this.displayName,
+      connectionStatus: "disconnected",
+      connectionStatusLabel: CONNECTION_STATUS_LABELS.disconnected,
+      capabilityLevel: "unconfigured",
+      capabilityLevelLabel: CAPABILITY_LEVEL_LABELS.unconfigured,
+      accountAlias: "未登录 / 授权失效",
+      sampledAt: null,
+      dataSourceLabel: dependency.version
+        ? `本机 Colab CLI v${dependency.version}（待授权）`
+        : "本机 Colab CLI（待授权）",
+      freshness: "unverified",
+      dependency,
+      balanceDisclosure: COLAB_BALANCE_DISCLOSURE,
+      capabilityDisclaimer:
+        "当前未完成 Colab 账号授权；Hub 绝不自行触发交互式 `colab login`，也未创建或停止任何实例。",
+      runtimes: [],
+      runtimeListStatus: "unknown",
+      metrics: makeUnknownMetrics(),
+      missingPreconditions: [
+        reason,
+        "Hub 严禁自行登录账号，请在本机终端由本人完成授权后再刷新",
+        "尚未设定 Colab 算力 CU 与最长运行时间预算上限",
+      ],
+      nextStep: nextAction,
+      officialUrl: this.officialUrl,
+      error,
+    };
+  }
+
+  private buildTransientFailureSummary(
+    dependency: PlatformDependencyInfo,
+    error: HubErrorPayload,
+  ): PlatformStatusSummary {
+    return {
+      id: this.id,
+      displayName: this.displayName,
+      connectionStatus: "disconnected",
+      connectionStatusLabel: CONNECTION_STATUS_LABELS.disconnected,
+      capabilityLevel: "unconfigured",
+      capabilityLevelLabel: CAPABILITY_LEVEL_LABELS.unconfigured,
+      accountAlias: "未知（查询失败）",
+      sampledAt: null,
+      dataSourceLabel: dependency.version
+        ? `本机 Colab CLI v${dependency.version}（刷新失败）`
+        : "本机 Colab CLI（刷新失败）",
+      freshness: "unverified",
+      dependency,
+      balanceDisclosure: COLAB_BALANCE_DISCLOSURE,
+      capabilityDisclaimer: COLAB_CAPABILITY_DISCLAIMER,
+      runtimes: [],
+      runtimeListStatus: "unknown",
+      metrics: makeUnknownMetrics(),
+      missingPreconditions: [
+        error.message,
+        "当前无先前成功采样快照可供降级展示，已将所有未核实数值标为「未知」。",
+      ],
+      nextStep: error.nextAction,
+      officialUrl: this.officialUrl,
+      error,
+    };
+  }
+
+  private buildFormatChangedSummary(
+    dependency: PlatformDependencyInfo,
+    sampledAt: string,
+    reason: string,
+  ): PlatformStatusSummary {
+    const error: HubErrorPayload = {
+      code: HUB_ERROR_CODES.ADAPTER_UNAVAILABLE,
+      message: reason,
+      retryable: true,
+      possibleCharge: false,
+      nextAction:
+        "上游 Colab CLI 输出格式可能已变化；请避免依据未知数值做决策，点击打开 Colab 官网核对余额并检查 google-colab-cli 版本。",
+    };
+
+    return {
+      id: this.id,
+      displayName: this.displayName,
+      connectionStatus: "degraded",
+      connectionStatusLabel: CONNECTION_STATUS_LABELS.degraded,
+      capabilityLevel: "readonly",
+      capabilityLevelLabel: CAPABILITY_LEVEL_LABELS.readonly,
+      accountAlias: "账号状态待核对（输出格式异常）",
+      sampledAt,
+      dataSourceLabel: dependency.version
+        ? `本机 Colab CLI v${dependency.version}（格式异常告警）`
+        : "本机 Colab CLI（格式异常告警）",
+      freshness: "unverified",
+      dependency,
+      balanceDisclosure: COLAB_BALANCE_DISCLOSURE,
+      capabilityDisclaimer: COLAB_CAPABILITY_DISCLAIMER,
+      runtimes: [],
+      runtimeListStatus: "unknown",
+      metrics: makeUnknownMetrics(),
+      missingPreconditions: [
+        reason,
+        "已拒绝猜测数值或以 0/旧值冒充新实测结果；所有无法核实的字段均保持「未知」。",
+        COLAB_CAPABILITY_DISCLAIMER,
+      ],
+      nextStep: error.nextAction,
+      officialUrl: this.officialUrl,
+      error,
+    };
+  }
+
+  private buildPartialVerifiedSummary(params: {
+    dependency: PlatformDependencyInfo;
+    sampledAt: string;
+    parsedUsage: { totalCu: number; burnRateCuPerHour: number; activeAssignmentsCount: number };
+    whoamiResult: ColabCliExecResult;
+    runtimeListStatus: "verified" | "unknown";
+    runtimes: PlatformRuntimeSummary[];
+    degradationError?: HubErrorPayload;
+    extraWarnings: string[];
+  }): PlatformStatusSummary {
+    const {
+      dependency,
+      sampledAt,
+      parsedUsage,
+      whoamiResult,
+      runtimeListStatus,
+      runtimes,
+      degradationError,
+      extraWarnings,
+    } = params;
+
+    let accountAlias = "已通过本机 CLI 授权（身份核验暂不可用）";
+    const preconditions: string[] = [];
+
+    if (!whoamiResult.timedOut && whoamiResult.exitCode === 0) {
+      const parsedWhoami = parseColabWhoamiOutput(whoamiResult.stdout);
+      if (parsedWhoami.ok) {
+        accountAlias = parsedWhoami.data.maskedAccountAlias;
+        if (!parsedWhoami.data.hasColaboratoryScope) {
+          preconditions.push("当前令牌未显式包含 colaboratory 权限范围，后续执行阶段需单独复核。");
+        }
+      } else {
+        preconditions.push("`colab whoami` 身份字段未完整解析，仅显示脱敏授权状态。");
+      }
+    } else {
+      preconditions.push("`colab whoami` 账号身份核验未返回结果，当前仅确认本机 CLI 已通过用量鉴权。");
+    }
+
+    const hasUnknownOwnership = runtimes.some((rt) => rt.ownership === "ownership_unknown");
+    if (hasUnknownOwnership) {
+      preconditions.push(
+        "检测到归属未知的后端实例（标记为归属未知/禁停），严禁由 Agent 误停；如需释放请到 Colab 官网人工核对。",
+      );
+    }
+
+    preconditions.push(...extraWarnings);
+    preconditions.push(COLAB_CAPABILITY_DISCLAIMER);
+    preconditions.push("尚未设定 Colab 算力 CU 与最长运行时间预算上限（当前仅开放只读查询）。");
+
+    const metrics: PlatformMetric[] = [
+      {
+        key: "total_cu",
+        label: "账户总 CU（非纯赠额）",
+        value: parsedUsage.totalCu,
+        displayValue: `${parsedUsage.totalCu.toFixed(2)} CU`,
+        unit: "CU",
+        source: "platform_verified",
+        freshness: "verified",
+        note: COLAB_BALANCE_DISCLOSURE,
+      },
+      {
+        key: "burn_rate",
+        label: "总消耗速率",
+        value: parsedUsage.burnRateCuPerHour,
+        displayValue: `${parsedUsage.burnRateCuPerHour.toFixed(2)} CU/h`,
+        unit: "CU/h",
+        source: "platform_verified",
+        freshness: "verified",
+      },
+      {
+        key: "active_runtimes",
+        label: "活动实例",
+        value: parsedUsage.activeAssignmentsCount,
+        displayValue: `${parsedUsage.activeAssignmentsCount} 个`,
+        unit: "个",
+        source: "platform_verified",
+        freshness: "verified",
+        ...(runtimeListStatus === "unknown"
+          ? { note: "数量来自 usage，但实例明细与归属列表解析异常，已标记为未知。" }
+          : {}),
+      },
+    ];
+
+    const isDegraded = Boolean(degradationError) || runtimeListStatus !== "verified";
+    const nextStep = degradationError
+      ? degradationError.nextAction
+      : runtimes.length > 0
+        ? "已核对当前账户混合总 CU 与活动实例归属；只读阶段严禁自动停机，若存在外部或归属未知实例请到 Colab 官网人工确认。"
+        : "本机 Colab CLI 只读查询正常（当前无活动实例）。如需后续开启受控任务，请等待预算策略（T05）与 Windows 执行独立核验（T09）。";
+
+    return {
+      id: this.id,
+      displayName: this.displayName,
+      connectionStatus: isDegraded ? "degraded" : "connected",
+      connectionStatusLabel: isDegraded
+        ? CONNECTION_STATUS_LABELS.degraded
+        : CONNECTION_STATUS_LABELS.connected,
+      // Strictly readonly in T02: Windows read-only success NEVER implies execution readiness.
+      capabilityLevel: "readonly",
+      capabilityLevelLabel: CAPABILITY_LEVEL_LABELS.readonly,
+      accountAlias,
+      sampledAt,
+      dataSourceLabel: dependency.version
+        ? `本机 Colab CLI v${dependency.version}（只读）`
+        : "本机 Colab CLI（只读）",
+      freshness: "verified",
+      dependency,
+      balanceDisclosure: COLAB_BALANCE_DISCLOSURE,
+      capabilityDisclaimer: COLAB_CAPABILITY_DISCLAIMER,
+      runtimes,
+      runtimeListStatus,
+      metrics,
+      missingPreconditions: preconditions,
+      nextStep,
+      officialUrl: this.officialUrl,
+      ...(degradationError ? { error: degradationError } : {}),
+    };
+  }
+}
+
+/**
+ * Legacy T01 unconfigured placeholder kept exported for explicit offline/baseline tests.
+ */
+export class UnconfiguredColabAdapter implements PlatformAdapter {
+  readonly id = "colab" as const;
+  readonly displayName = "Google Colab";
+  readonly officialUrl = COLAB_OFFICIAL_URL;
+
+  async getStatus(_context: AdapterReadOnlyContext): Promise<PlatformStatusSummary> {
+    return {
+      id: this.id,
+      displayName: this.displayName,
+      connectionStatus: "unconfigured",
+      connectionStatusLabel: CONNECTION_STATUS_LABELS.unconfigured,
+      capabilityLevel: "unconfigured",
+      capabilityLevelLabel: CAPABILITY_LEVEL_LABELS.unconfigured,
+      accountAlias: "未绑定",
+      sampledAt: null,
+      dataSourceLabel: "未接入本机 Colab CLI",
+      freshness: "unverified",
+      balanceDisclosure: COLAB_BALANCE_DISCLOSURE,
+      metrics: makeUnknownMetrics(),
+      missingPreconditions: [
+        "尚未启用本机 Colab CLI 只读查询模块",
+        "尚未绑定当前项目允许使用的 Google 账号别名",
+        "尚未设定 Colab 算力 CU 与最长运行时间预算上限",
+      ],
+      nextStep: "当前未调用任何 Colab 命令，也未创建或停止任何云端实例。",
+      officialUrl: this.officialUrl,
+    };
+  }
+}
+
+export function createColabAdapter(options?: ColabReadOnlyAdapterOptions): PlatformAdapter {
+  return new ColabReadOnlyAdapter(options);
+}

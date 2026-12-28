@@ -11,6 +11,7 @@ import {
 import {
   HUB_ERROR_CODES,
   HubError,
+  METRIC_FRESHNESS_LABELS,
   isHubError,
   sanitizeDisplayText,
   type ActiveProjectSummary,
@@ -650,15 +651,58 @@ export function formatSnapshotAsText(snapshot: HubSnapshot): string {
   lines.push("");
   lines.push("三平台连接与能力摘要：");
   for (const platform of snapshot.platforms) {
+    const freshnessTag =
+      platform.freshness === "stale"
+        ? ` / ${METRIC_FRESHNESS_LABELS.stale}`
+        : "";
+    const sampledText = platform.sampledAt ?? "尚未采样";
     const metricsSummary = platform.metrics
-      .map((m) => `${m.label}: ${m.displayValue}`)
+      .map((m) => {
+        const staleHint = m.freshness === "stale" ? "（陈旧）" : "";
+        return `${m.label}: ${m.displayValue}${staleHint}`;
+      })
       .join(" | ");
     lines.push(
-      `- ${platform.displayName} [${platform.connectionStatusLabel} / ${platform.capabilityLevelLabel}]（账号：${platform.accountAlias}；来源：${platform.dataSourceLabel}）`,
+      `- ${platform.displayName} [${platform.connectionStatusLabel} / ${platform.capabilityLevelLabel}${freshnessTag}]（账号：${platform.accountAlias}；来源：${platform.dataSourceLabel}；采样时间：${sampledText}）`,
     );
+    if (platform.dependency) {
+      const depStatus = platform.dependency.installed
+        ? `已安装${platform.dependency.version ? ` v${platform.dependency.version}` : ""}（${platform.dependency.locationLabel}）`
+        : `未安装（${platform.dependency.locationLabel}）`;
+      lines.push(`  依赖：${platform.dependency.name} — ${depStatus}`);
+    }
     lines.push(`  指标：${metricsSummary}`);
+    if (platform.balanceDisclosure) {
+      lines.push(`  余额说明：${platform.balanceDisclosure}`);
+    }
+    if (platform.freshness === "stale" && platform.staleReason) {
+      lines.push(`  陈旧数据告警：${platform.staleReason}`);
+    }
+    if (platform.runtimeListStatus === "unknown") {
+      lines.push("  活动实例列表：未知（未能核实实例明细与归属）");
+    } else if (platform.runtimes && platform.runtimes.length > 0) {
+      lines.push(`  活动实例列表（${platform.runtimes.length} 个）：`);
+      for (const rt of platform.runtimes) {
+        const execSuffix = rt.lastExecution ? `；最近执行：${rt.lastExecution}` : "";
+        lines.push(
+          `    * [${rt.sessionName}] ${rt.id} | ${rt.hardware} / ${rt.machineShape} / ${rt.variant} | ${rt.status} | 归属：${rt.ownershipLabel}（${rt.ownershipReason}${execSuffix}）`,
+        );
+      }
+    } else if (platform.runtimeListStatus === "verified") {
+      lines.push("  活动实例列表：当前无活动实例（0 个）");
+    }
+    if (platform.capabilityDisclaimer) {
+      lines.push(`  能力边界：${platform.capabilityDisclaimer}`);
+    }
+    if (platform.error) {
+      lines.push(
+        `  平台诊断 [${platform.error.code}]：${platform.error.message}（可能扣费：${
+          platform.error.possibleCharge ? "是" : "否"
+        }）`,
+      );
+    }
     if (platform.missingPreconditions.length > 0) {
-      lines.push(`  缺失条件：${platform.missingPreconditions.join("；")}`);
+      lines.push(`  缺失条件与提示：${platform.missingPreconditions.join("；")}`);
     }
     lines.push(`  下一步：${platform.nextStep}`);
   }
