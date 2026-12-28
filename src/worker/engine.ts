@@ -13,8 +13,13 @@ import {
 import {
   DEFAULT_FLOW_ASPECT_RATIO,
   DEFAULT_FLOW_IMAGE_MODEL,
+  DEFAULT_FLOW_VIDEO_ASPECT_RATIO,
+  DEFAULT_FLOW_VIDEO_DURATION_SECONDS,
+  DEFAULT_FLOW_VIDEO_MODEL,
+  DEFAULT_FLOW_VIDEO_RESOLUTION,
 } from "../adapters/flow/constants.js";
 import { FlowImageLedger } from "../adapters/flow/image-ledger.js";
+import { FlowVideoLedger } from "../adapters/flow/video-ledger.js";
 import {
   DEFAULT_COLAB_MIN_RECLAIM_MARGIN_MINUTES,
   PLATFORM_LABELS,
@@ -393,6 +398,7 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
   readonly control: JobControlController;
   readonly reconciler: ReconcileCoordinator;
   readonly flowImageLedger: FlowImageLedger;
+  readonly flowVideoLedger: FlowVideoLedger;
   private readonly activeJobLoops = new Map<string, Promise<void>>();
   private readonly activeStepHandles = new Map<string, ActiveStepAbortHandle>();
 
@@ -417,6 +423,8 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
         settleAttemptOnce: (params) => {
           this.settleAttemptOnce(params);
         },
+        persistAndMaterializeStepArtifacts: (params) =>
+          this.reconciler.persistAndMaterializeStepArtifacts(params),
         onHandoffStepCancelled: (projectId, jobId, stepId, reason) => {
           this.aiStudioStore?.markHandoffCancelled(
             projectId,
@@ -435,6 +443,7 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
     ensureReconcileSchema(this.db);
     ensureDiagnosticsSchema(this.db);
     this.flowImageLedger = new FlowImageLedger(this.db);
+    this.flowVideoLedger = new FlowVideoLedger(this.db);
     this.reconciler = new ReconcileCoordinator(this);
     for (const action of ["reconcile", "retry_unsubmitted", "redownload_artifact"] as const) {
       this.control.registerReservedActionHandler(action, (input) =>
@@ -884,6 +893,47 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
             });
           }
           depRewrite.set(stepId, `${stepId}#${count}`);
+        } else if (
+          spec.platform === "flow" &&
+          spec.action === "flow:generate_video" &&
+          count > 1 &&
+          this.driver.supportsPerVideoExpansionForStep?.(spec)
+        ) {
+          const perVideoPlanned: StepUnitCostView[] = basePlannedCosts.map((c) => {
+            if (c.unitKey === "video_count") {
+              return { ...c, minorUnits: 1, displayValue: "1 条", basis: "1 条" };
+            }
+            if (c.unitKey === "flow_credits" && c.minorUnits !== null) {
+              const perItem = Math.ceil(c.minorUnits / count);
+              return {
+                ...c,
+                minorUnits: perItem,
+                displayValue: formatMinorUnits(perItem, c.scale, c.unitLabel),
+                basis: `逐条视频拆分上界 ${perItem} 积分`,
+              };
+            }
+            return c;
+          });
+
+          for (let i = 1; i <= count; i += 1) {
+            const childId = `${stepId}#${i}`;
+            const childSpec: PlanStepInput = {
+              ...spec,
+              stepId: childId,
+              title: `${spec.title}（第 ${i}/${count} 条）`,
+              count: 1,
+              flowVideoIndex: i,
+              flowVideoTotal: count,
+              flowVideoBatchGroupId: stepId,
+              dependsOn: i === 1 ? [...(spec.dependsOn ?? [])] : [`${stepId}#${i - 1}`],
+            };
+            expandedEntries.push({
+              stepId: childId,
+              spec: childSpec,
+              plannedCosts: perVideoPlanned,
+            });
+          }
+          depRewrite.set(stepId, `${stepId}#${count}`);
         } else {
           expandedEntries.push({
             stepId,
@@ -991,6 +1041,36 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
             creditPool: entry.spec.creditPool ?? null,
             chargeBasis: "not_charged",
             chargeEvidence: flowIdx === 0 ? "待核价与预留" : "等待前序图片完成",
+            status: flowIdx === 0 && !isProjectPaused ? "queued" : "waiting_upstream",
+            nowIso,
+          });
+        });
+      }
+
+      // Pre-seed Flow per-video ledger entries when Flow video driver is active so queued/waiting items
+      // immediately surface model/duration/resolution and in-flight risk notes even before dispatch!
+      const flowVideoEntries = expandedEntries.filter(
+        (e) =>
+          e.spec.platform === "flow" &&
+          e.spec.action === "flow:generate_video" &&
+          Boolean(this.driver.supportsPerVideoExpansionForStep?.({ ...e.spec, count: 2 })),
+      );
+      if (flowVideoEntries.length > 0) {
+        flowVideoEntries.forEach((entry, flowIdx) => {
+          this.flowVideoLedger.upsertItemInTx(conn, {
+            jobId,
+            stepId: entry.stepId,
+            projectId,
+            itemIndex: entry.spec.flowVideoIndex ?? flowIdx + 1,
+            totalItems: entry.spec.flowVideoTotal ?? flowVideoEntries.length,
+            modelId: entry.spec.modelId ?? DEFAULT_FLOW_VIDEO_MODEL,
+            durationSeconds: entry.spec.durationSeconds ?? DEFAULT_FLOW_VIDEO_DURATION_SECONDS,
+            resolution: entry.spec.resolution ?? DEFAULT_FLOW_VIDEO_RESOLUTION,
+            aspectRatio: entry.spec.aspectRatio ?? DEFAULT_FLOW_VIDEO_ASPECT_RATIO,
+            creditPool: entry.spec.creditPool ?? null,
+            chargeBasis: "not_charged",
+            chargeEvidence: flowIdx === 0 ? "待针对视频四维参数独立核价" : "等待前序视频完成",
+            remoteStage: "not_submitted",
             status: flowIdx === 0 && !isProjectPaused ? "queued" : "waiting_upstream",
             nowIso,
           });
@@ -2090,9 +2170,12 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
       const completedCount = stepRows.filter((r) => r.status === "completed").length;
       const blockedCount = stepRows.filter((r) => r.status === "blocked").length;
       const failedCount = stepRows.filter((r) => r.status === "failed").length;
+      const hasReconcilingStep = stepRows.some((r) => r.status === "reconciling");
 
       let finalStatus: JobStatus = halted ? haltStatus : "completed";
-      if (postLoopControl.cancelRequested) {
+      if (hasReconcilingStep) {
+        finalStatus = "reconciling";
+      } else if (postLoopControl.cancelRequested) {
         finalStatus = "cancelled";
       }
 
@@ -2994,19 +3077,34 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
       this.aiStudioStore,
     );
     const activeViews = handoffEnriched.map((art) => {
-      if (art.platform !== "flow" || art.kind !== "image") {
+      if (art.platform !== "flow") {
         return art;
       }
-      const item = this.flowImageLedger.getItem(art.jobId, art.stepId);
-      if (!item) {
-        return art;
+      if (art.kind === "image") {
+        const item = this.flowImageLedger.getItem(art.jobId, art.stepId);
+        if (!item) {
+          return art;
+        }
+        return {
+          ...art,
+          width: item.width,
+          height: item.height,
+          duplicateDetected: item.duplicateDetected,
+        };
       }
-      return {
-        ...art,
-        width: item.width,
-        height: item.height,
-        duplicateDetected: item.duplicateDetected,
-      };
+      if (art.kind === "video") {
+        const vItem = this.flowVideoLedger.getItem(art.jobId, art.stepId);
+        if (!vItem) {
+          return art;
+        }
+        return {
+          ...art,
+          containerFormat: vItem.containerFormat,
+          durationSeconds: vItem.durationSeconds,
+          resolution: vItem.resolution,
+        };
+      }
+      return art;
     });
     const preservedViews = listPreservedArtifactsForProject(conn, projectId, jobId);
 
@@ -4495,28 +4593,49 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
     );
 
     const flowImageItems = this.flowImageLedger.listByJob(jobRow.job_id, enriched.steps);
-    if (flowImageItems.length === 0) {
+    const flowVideoItems = this.flowVideoLedger.listByJob(jobRow.job_id, enriched.steps);
+    if (flowImageItems.length === 0 && flowVideoItems.length === 0) {
       return enriched;
     }
 
-    const flowByStep = new Map(flowImageItems.map((item) => [item.stepId, item]));
+    const flowImgByStep = new Map(flowImageItems.map((item) => [item.stepId, item]));
+    const flowVidByStep = new Map(flowVideoItems.map((item) => [item.stepId, item]));
     const artifactsWithMeta = enriched.artifacts.map((art) => {
-      const flowItem = flowByStep.get(art.stepId);
-      if (!flowItem || art.platform !== "flow" || art.kind !== "image") {
+      if (art.platform !== "flow") {
         return art;
       }
-      return {
-        ...art,
-        width: flowItem.width,
-        height: flowItem.height,
-        duplicateDetected: flowItem.duplicateDetected,
-      };
+      if (art.kind === "image") {
+        const flowItem = flowImgByStep.get(art.stepId);
+        if (!flowItem) {
+          return art;
+        }
+        return {
+          ...art,
+          width: flowItem.width,
+          height: flowItem.height,
+          duplicateDetected: flowItem.duplicateDetected,
+        };
+      }
+      if (art.kind === "video") {
+        const vItem = flowVidByStep.get(art.stepId);
+        if (!vItem) {
+          return art;
+        }
+        return {
+          ...art,
+          containerFormat: vItem.containerFormat,
+          durationSeconds: vItem.durationSeconds,
+          resolution: vItem.resolution,
+        };
+      }
+      return art;
     });
 
     return {
       ...enriched,
       artifacts: artifactsWithMeta,
-      flowImageItems,
+      ...(flowImageItems.length > 0 ? { flowImageItems } : {}),
+      ...(flowVideoItems.length > 0 ? { flowVideoItems } : {}),
     };
   }
 

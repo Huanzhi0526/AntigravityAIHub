@@ -11,6 +11,7 @@ import {
   type EarlyStopConfirmationDetails,
   type HubControlAction,
   type HubControlResult,
+  type HubErrorCode,
   type InFlightControlNotice,
   type JobDetailView,
   type JobLogCategory,
@@ -34,6 +35,7 @@ import type {
   HubControlActor,
   HubControlInput,
   ReservedControlActionHandler,
+  SimulatedArtifactDraft,
   SimulatedRuntimeSpawnInfo,
   StepExecutionDriver,
   StepSimulationOverride,
@@ -165,12 +167,24 @@ export interface JobControlEngineCallbacks {
     }>;
     remoteRef?: string | null;
     summary?: string;
+    settlementSource?: "platform_verified" | "estimated";
     markStepStatus?: JobStepStatus;
     markAttemptStatus?: "succeeded" | "failed_after_submit";
-    errorCode?: typeof HUB_ERROR_CODES.RELEASE_PENDING | null;
+    errorCode?: HubErrorCode | null;
     errorMessage?: string | null;
     nextAction?: string | null;
+    skipArtifactInsert?: boolean;
   }) => void;
+  persistAndMaterializeStepArtifacts?: (params: {
+    jobId: string;
+    stepId: string;
+    attemptId: string;
+    projectId: string;
+    platform: PlatformId;
+    remoteRef: string;
+    artifacts: SimulatedArtifactDraft[];
+    nowIso: string;
+  }) => { allVerified: boolean; firstError: string | null };
   onHandoffStepCancelled?: (projectId: string, jobId: string, stepId: string, reason: string) => void;
   startOrResumeJobLoop: (jobId: string, dispatchMode: DispatchMode) => Promise<void>;
   hasActiveJobLoop: (jobId: string) => boolean;
@@ -2028,7 +2042,7 @@ export class JobControlController {
         .prepare(
           `SELECT step_id, title, platform, status, step_spec_json, remote_ref
            FROM job_steps
-           WHERE job_id = ? AND status IN ('waiting_handoff', 'reserved', 'submitting', 'running')
+           WHERE job_id = ? AND status IN ('waiting_handoff', 'reserved', 'submitting', 'running', 'reconciling')
            ORDER BY step_order ASC`,
         )
         .all(params.jobId) as unknown as StoredStepForControlRow[];
@@ -2166,6 +2180,7 @@ export class JobControlController {
     // 2. For in-flight submitted steps, attempt driver cancellation & handle non-cancellable / unconfirmed cases explicitly
     const nonCancellableStepIds: string[] = [];
     const unconfirmedCancelStepIds: string[] = [];
+    const reconcilingStepIds: string[] = [];
     const cancelDetailMessages: string[] = [];
     let anyPossibleCharge = false;
 
@@ -2220,13 +2235,55 @@ export class JobControlController {
         }
 
         // Settle incurred cost once (idempotent if loop also receives abort)
-        if (cancelRes.actualCosts && cancelRes.actualCosts.length > 0) {
+        if (
+          cancelRes.alreadyCompletedRemotely &&
+          cancelRes.artifacts &&
+          cancelRes.artifacts.length > 0 &&
+          this.callbacks.persistAndMaterializeStepArtifacts
+        ) {
+          const artNowIso = this.clock().toISOString();
+          const artResult = this.callbacks.persistAndMaterializeStepArtifacts({
+            jobId: params.jobId,
+            stepId: active.stepId,
+            attemptId: active.attemptId,
+            projectId: params.projectId,
+            platform: active.spec.platform,
+            remoteRef: active.remoteRef ?? `remote_${active.attemptId.slice(-8)}`,
+            artifacts: cancelRes.artifacts,
+            nowIso: artNowIso,
+          });
+          if (!artResult.allVerified) {
+            reconcilingStepIds.push(active.stepId);
+          }
+          if (cancelRes.actualCosts && cancelRes.actualCosts.length > 0) {
+            try {
+              this.callbacks.settleAttemptOnce({
+                attemptId: active.attemptId,
+                actualCosts: cancelRes.actualCosts,
+                remoteRef: active.remoteRef,
+                summary: cancelRes.message,
+                settlementSource: cancelRes.settlementSource ?? "platform_verified",
+                markStepStatus: artResult.allVerified ? "completed" : "reconciling",
+                markAttemptStatus: "succeeded",
+                errorCode: artResult.allVerified ? null : HUB_ERROR_CODES.ADAPTER_UNAVAILABLE,
+                errorMessage: artResult.allVerified ? null : artResult.firstError,
+                nextAction: artResult.allVerified
+                  ? "远端原任务在取消前已完成扣用，已归档原产物并阻止后续步骤。"
+                  : "原视频已完成扣用但本地校验失败，请调用 redownload_artifact 仅补下载原视频（重生成 = 0）。",
+                skipArtifactInsert: true,
+              });
+            } catch {
+              // Already settled idempotently.
+            }
+          }
+        } else if (cancelRes.actualCosts && cancelRes.actualCosts.length > 0) {
           try {
             this.callbacks.settleAttemptOnce({
               attemptId: active.attemptId,
               actualCosts: cancelRes.actualCosts,
               remoteRef: active.remoteRef,
               summary: cancelRes.message,
+              settlementSource: cancelRes.settlementSource,
               markStepStatus: "cancelled",
               markAttemptStatus: "failed_after_submit",
               errorMessage: cancelRes.message,
@@ -2258,6 +2315,72 @@ export class JobControlController {
         }
 
         this.db.runInTransaction((conn) => {
+          this.appendJobLogInTx(conn, {
+            jobId: params.jobId,
+            projectId: params.projectId,
+            stepId: active.stepId,
+            level: "warn",
+            category: "control",
+            message: cancelRes.message,
+          });
+          this.db.bumpStateVersionInTx();
+        });
+      } else if (!cancelRes.cancellable && cancelRes.requiresReconcile) {
+        // Non-refund-assuming cancel: remote is still running or charge/refund status is unverified -> freeze in reconciling!
+        nonCancellableStepIds.push(active.stepId);
+        reconcilingStepIds.push(active.stepId);
+        const handle = this.callbacks.getActiveStepHandle(params.jobId);
+        if (handle && handle.stepId === active.stepId && handle.attemptId === active.attemptId) {
+          handle.controller.abort({
+            kind: "reconciling",
+            reason: cancelRes.message,
+          });
+        }
+        const recCode = cancelRes.reconcileCode ?? HUB_ERROR_CODES.SUBMISSION_UNKNOWN;
+        const recNow = this.clock().toISOString();
+        this.db.runInTransaction((conn) => {
+          conn
+            .prepare(
+              `UPDATE step_attempts
+               SET status = 'unknown_submission',
+                   error_code = ?,
+                   error_message = ?,
+                   finished_at = COALESCE(finished_at, ?)
+               WHERE attempt_id = ?`,
+            )
+            .run(recCode, sanitizeDisplayText(cancelRes.message, 220), recNow, active.attemptId);
+          conn
+            .prepare(
+              `UPDATE job_steps
+               SET status = 'reconciling',
+                   blocked_code = ?,
+                   blocked_reason = ?,
+                   next_action = ?,
+                   updated_at = ?
+               WHERE job_id = ? AND step_id = ?`,
+            )
+            .run(
+              recCode,
+              sanitizeDisplayText(cancelRes.message, 240),
+              "取消后绝不假设已退款：预留已保持冻结，请调用 hub_control(action='reconcile') 核对原任务或访问平台官方活动页。",
+              recNow,
+              params.jobId,
+              active.stepId,
+            );
+          try {
+            conn
+              .prepare(
+                `UPDATE reconcile_attempt_records
+                 SET settlement_source = 'unknown',
+                     reconcile_outcome = 'still_unknown',
+                     reconcile_note = ?,
+                     updated_at = ?
+                 WHERE attempt_id = ?`,
+              )
+              .run(sanitizeDisplayText(cancelRes.message, 260), recNow, active.attemptId);
+          } catch {
+            // Reconcile table may not have a row in legacy unit tests; safe no-op.
+          }
           this.appendJobLogInTx(conn, {
             jobId: params.jobId,
             projectId: params.projectId,
@@ -2346,7 +2469,7 @@ export class JobControlController {
       }
     }
 
-    // 3. Finalize job status as cancelled immediately if no supervised non-cancellable steps remain in-flight
+    // 3. Finalize job status: preserve `reconciling` when any in-flight step has unverified refund/charge!
     const finalNow = this.clock().toISOString();
     const stillSupervisedInFlight =
       nonCancellableStepIds.length > 0 || unconfirmedCancelStepIds.length > 0;
@@ -2356,11 +2479,20 @@ export class JobControlController {
         .prepare("SELECT status FROM job_steps WHERE job_id = ?")
         .all(params.jobId) as Array<{ status: JobStepStatus }>;
       const completedCount = stepRows.filter((r) => r.status === "completed").length;
+      const hasReconciling =
+        reconcilingStepIds.length > 0 || stepRows.some((r) => r.status === "reconciling");
+      const finalJobStatus: JobStatus = hasReconciling ? "reconciling" : "cancelled";
+      const finalBlockedCode =
+        unconfirmedCancelStepIds.length > 0
+          ? HUB_ERROR_CODES.RELEASE_PENDING
+          : hasReconciling
+            ? HUB_ERROR_CODES.SUBMISSION_UNKNOWN
+            : null;
 
       conn
         .prepare(
           `UPDATE jobs
-           SET status = 'cancelled',
+           SET status = ?,
                blocked_code = ?,
                blocked_reason = ?,
                next_action = ?,
@@ -2370,18 +2502,21 @@ export class JobControlController {
            WHERE job_id = ?`,
         )
         .run(
-          unconfirmedCancelStepIds.length > 0 ? HUB_ERROR_CODES.RELEASE_PENDING : null,
+          finalJobStatus,
+          finalBlockedCode,
           sanitizeDisplayText(
             cancelDetailMessages.length > 0
               ? cancelDetailMessages.join("；")
               : `任务已取消（已阻止后续步骤）：${safeReason}`,
             240,
           ),
-          stillSupervisedInFlight
-            ? "已阻止后续步骤，但该已提交操作无法中断或尚未获远端确认、仍可能扣用；将继续监管并核对已发生消耗。"
-            : "任务已取消，已保留此前完成步骤的产物与账本记录。",
+          hasReconciling
+            ? "取消已阻止后续步骤，但原远端任务状态/退款尚未证实，预留保持冻结；请核对原任务或访问平台官方活动页（绝不假设已退款）。"
+            : stillSupervisedInFlight
+              ? "已阻止后续步骤，但该已提交操作无法中断或尚未获远端确认、仍可能扣用；将继续监管并核对已发生消耗。"
+              : "任务已取消，已保留此前完成步骤的产物与账本记录。",
           completedCount,
-          stillSupervisedInFlight ? 1 : 0,
+          stillSupervisedInFlight || hasReconciling ? 1 : 0,
           finalNow,
           finalNow,
           params.jobId,

@@ -357,6 +357,9 @@ export interface PlatformStatusSummary {
   colabRecentShortJob?: ColabShortJobStepSummary | null;
   colabActiveLongJob?: ColabLongJobMonitorView | null;
   flowImageItems?: FlowImageItemView[];
+  flowVideoItems?: FlowVideoItemView[];
+  flowVideoDisabled?: boolean;
+  flowVideoDisabledReason?: string;
 }
 
 export type ProjectResolution = "resolved" | "selection_required";
@@ -883,6 +886,9 @@ export interface JobArtifactView {
   width?: number | null;
   height?: number | null;
   duplicateDetected?: boolean;
+  containerFormat?: "mp4" | "webm" | "unknown" | null;
+  durationSeconds?: number | null;
+  resolution?: string | null;
   executionOrigin?: ExecutionOrigin;
   executionOriginLabel?: string;
   countSource?: MetricSource;
@@ -970,6 +976,115 @@ export interface FlowImageItemView {
   redownloadCount: number;
   resubmitCount: number;
   batchRerunBlockedCount: number;
+  officialVerifyUrl: string;
+  updatedAt: string;
+}
+
+export type FlowVideoItemStatus =
+  | "waiting_upstream"
+  | "queued"
+  | "remote_queued"
+  | "rendering"
+  | "completed"
+  | "reconciling"
+  | "redownload_needed"
+  | "blocked"
+  | "failed"
+  | "cancelled_unverified"
+  | "cancelled_not_charged";
+
+export const FLOW_VIDEO_ITEM_STATUS_LABELS: Record<FlowVideoItemStatus, string> = {
+  waiting_upstream: "等待前序",
+  queued: "待派发",
+  remote_queued: "远端排队等待",
+  rendering: "远端渲染中",
+  completed: "已完成",
+  reconciling: "待对账",
+  redownload_needed: "待补下载",
+  blocked: "已拦截",
+  failed: "远端渲染失败",
+  cancelled_unverified: "已取消（待核实扣费）",
+  cancelled_not_charged: "已取消（证实未扣费）",
+};
+
+export type FlowVideoChargeBasis =
+  | "actual_verified"
+  | "estimated_conservative"
+  | "unsettled_unknown"
+  | "not_charged";
+
+export const FLOW_VIDEO_CHARGE_BASIS_LABELS: Record<FlowVideoChargeBasis, string> = {
+  actual_verified: "平台实测积分",
+  estimated_conservative: "保守估计（无精确账单）",
+  unsettled_unknown: "待核对（预留冻结）",
+  not_charged: "未扣费",
+};
+
+export type FlowVideoRemoteStage =
+  | "not_submitted"
+  | "queued"
+  | "generating"
+  | "rendering"
+  | "ready"
+  | "failed"
+  | "cancelled_not_charged"
+  | "unknown";
+
+export const FLOW_VIDEO_REMOTE_STAGE_LABELS: Record<FlowVideoRemoteStage, string> = {
+  not_submitted: "尚未提交",
+  queued: "远端排队等待",
+  generating: "远端生成中",
+  rendering: "远端渲染中",
+  ready: "远端已就绪",
+  failed: "远端渲染失败",
+  cancelled_not_charged: "远端证实未扣费取消",
+  unknown: "远端状态未明（预留冻结）",
+};
+
+export interface FlowVideoItemView {
+  itemId: string;
+  jobId: string;
+  stepId: string;
+  projectId: string;
+  itemIndex: number;
+  totalItems: number;
+  modelId: string;
+  durationSeconds: number;
+  resolution: string;
+  aspectRatio: string;
+  referenceImageLabels: string[];
+  quoteSignature: string;
+  creditPool: string | null;
+  creditCapPassed: number | null;
+  quotedCredits: number | null;
+  actualCredits: number | null;
+  videoCountCharged: number;
+  chargeBasis: FlowVideoChargeBasis;
+  chargeBasisLabel: string;
+  chargeEvidence: string;
+  remoteId: string | null;
+  remoteArtifactRef: string | null;
+  remoteStage: FlowVideoRemoteStage;
+  remoteStageLabel: string;
+  remoteProgressPercent: number | null;
+  inFlightRiskNote: string;
+  pollCount: number;
+  relativePath: string | null;
+  containerFormat: "mp4" | "webm" | "unknown" | null;
+  mimeType: string | null;
+  sizeBytes: number | null;
+  sha256: string | null;
+  shortSha256: string | null;
+  openable: boolean | null;
+  lengthOk: boolean | null;
+  digestOk: boolean | null;
+  containerSummary: string | null;
+  status: FlowVideoItemStatus;
+  statusLabel: string;
+  blockedCode: HubErrorCode | null;
+  blockedReason: string | null;
+  redownloadCount: number;
+  reconcileCount: number;
   officialVerifyUrl: string;
   updatedAt: string;
 }
@@ -1173,6 +1288,7 @@ export interface JobDetailView {
   officialVerifyUrls?: Array<{ platform: PlatformId; url: string }>;
   reconcileSummary?: JobReconcileSummary;
   flowImageItems?: FlowImageItemView[];
+  flowVideoItems?: FlowVideoItemView[];
   waitingHandoffSteps?: AiStudioHandoffStepView[];
 }
 

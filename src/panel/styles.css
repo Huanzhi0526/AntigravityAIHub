@@ -1070,6 +1070,62 @@ textarea:focus-visible {
   border-color: var(--hub-danger-border);
 }
 
+.flow-video-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--hub-border);
+  min-width: 0;
+}
+
+.flow-video-list {
+  list-style: none;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.flow-video-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: var(--hub-surface);
+  border: 1px solid var(--hub-border);
+  font-size: 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.flow-video-item[data-flow-video-status="remote_queued"],
+.flow-video-item[data-flow-video-status="rendering"],
+.flow-video-item[data-flow-video-status="reconciling"] {
+  border-color: var(--hub-warn-border);
+}
+
+.flow-video-item[data-flow-video-status="redownload_needed"],
+.flow-video-item[data-flow-video-status="failed"],
+.flow-video-item[data-flow-video-status="blocked"],
+.flow-video-item[data-flow-video-status="cancelled_unverified"] {
+  border-color: var(--hub-danger-border);
+}
+
+.flow-video-risk-note {
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: var(--hub-warn-bg);
+  color: var(--hub-warn-text);
+  border: 1px solid var(--hub-warn-border);
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
 .handoff-box {
   display: flex;
   flex-direction: column;

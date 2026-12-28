@@ -17,6 +17,8 @@ import {
   type DiagnosticsExportResult,
   type FlowImageItemStatus,
   type FlowImageItemView,
+  type FlowVideoItemStatus,
+  type FlowVideoItemView,
   type HubSnapshot,
   type HubTabId,
   type JobDetailView,
@@ -281,6 +283,188 @@ function renderFlowImageItemsSection(
     <div class="flow-image-section" data-testid="${scope}-flow-images">
       <div class="sub-section-label">Flow 逐张图片状态（已完成 ${completedCount}/${items.length} 张 · 禁止整批重跑）</div>
       <ul class="flow-image-list">${rowsHtml}</ul>
+    </div>
+  `;
+}
+
+function flowVideoStatusBadgeClass(status: FlowVideoItemStatus): string {
+  if (status === "completed") return "badge-ok";
+  if (
+    status === "blocked" ||
+    status === "failed" ||
+    status === "redownload_needed" ||
+    status === "cancelled_unverified"
+  ) {
+    return "badge-danger";
+  }
+  if (status === "reconciling" || status === "remote_queued" || status === "rendering") {
+    return "badge-warn";
+  }
+  return "badge-neutral";
+}
+
+function renderFlowVideoItemsSection(
+  state: PanelViewState,
+  items: readonly FlowVideoItemView[] | undefined,
+  scope: "overview" | "job",
+): string {
+  if (!items || items.length === 0) {
+    return "";
+  }
+
+  const completedCount = items.filter((i) => i.status === "completed").length;
+  const rowsHtml = items
+    .map((item) => {
+      const badgeClass = flowVideoStatusBadgeClass(item.status);
+      const showInFlightRisk =
+        item.status === "remote_queued" ||
+        item.status === "rendering" ||
+        item.status === "reconciling" ||
+        item.status === "cancelled_unverified" ||
+        item.status === "redownload_needed";
+
+      const checkBadges: string[] = [];
+      if (item.openable === true) {
+        checkBadges.push(
+          `容器可打开 (${(item.containerFormat ?? "mp4").toUpperCase()})`,
+        );
+      } else if (item.openable === false) {
+        checkBadges.push("容器校验失败");
+      }
+      if (item.lengthOk === true && item.sizeBytes !== null) {
+        checkBadges.push(`长度 ${formatBytes(item.sizeBytes)}`);
+      } else if (item.lengthOk === false) {
+        checkBadges.push("长度异常");
+      }
+      if (item.digestOk === true && item.shortSha256) {
+        checkBadges.push(`SHA-256 ${item.shortSha256}`);
+      } else if (item.digestOk === false) {
+        checkBadges.push("摘要不符");
+      }
+
+      const actions: string[] = [];
+      if (
+        state.canCallServerTools &&
+        (item.status === "reconciling" ||
+          item.status === "remote_queued" ||
+          item.status === "rendering" ||
+          item.status === "cancelled_unverified")
+      ) {
+        actions.push(
+          `<button
+            type="button"
+            class="btn-primary"
+            data-action="control-reconcile"
+            data-job-id="${escapeHtml(item.jobId)}"
+            data-step-id="${escapeHtml(item.stepId)}"
+            data-testid="${scope}-flow-video-reconcile-${escapeHtml(item.stepId)}"
+            ${state.busy ? "disabled" : ""}
+          >核对原任务</button>`,
+        );
+      }
+      if (state.canCallServerTools && item.status === "redownload_needed") {
+        actions.push(
+          `<button
+            type="button"
+            class="btn-primary"
+            data-action="control-redownload-artifact"
+            data-job-id="${escapeHtml(item.jobId)}"
+            data-step-id="${escapeHtml(item.stepId)}"
+            data-testid="${scope}-flow-video-redownload-${escapeHtml(item.stepId)}"
+            ${state.busy ? "disabled" : ""}
+          >补下载原视频（不重生成）</button>`,
+        );
+      }
+      if (
+        state.canOpenLinks &&
+        (item.status === "reconciling" ||
+          item.status === "redownload_needed" ||
+          item.status === "failed" ||
+          item.status === "cancelled_unverified" ||
+          item.blockedCode === "VERIFICATION_REQUIRED")
+      ) {
+        actions.push(
+          `<button
+            type="button"
+            class="btn-subtle"
+            data-action="open-link"
+            data-url="${escapeHtml(item.officialVerifyUrl)}"
+          >打开 Flow 官网核对</button>`,
+        );
+      }
+
+      const stageDisplay =
+        item.remoteProgressPercent !== null &&
+        (item.remoteStage === "queued" ||
+          item.remoteStage === "generating" ||
+          item.remoteStage === "rendering")
+          ? `${item.remoteStageLabel} (${item.remoteProgressPercent}%)`
+          : item.remoteStageLabel;
+
+      return `
+        <li class="flow-video-item" data-testid="${scope}-flow-video-${escapeHtml(item.stepId)}" data-flow-video-status="${escapeHtml(item.status)}">
+          <div class="card-head">
+            <strong data-testid="${scope}-flow-video-spec-${escapeHtml(item.stepId)}">第 ${item.itemIndex}/${item.totalItems} 条 · ${escapeHtml(item.modelId)} · ${item.durationSeconds}s · ${escapeHtml(item.resolution)} (${escapeHtml(item.aspectRatio)})</strong>
+            <div class="badge-group">
+              <span class="badge ${badgeClass}" data-testid="${scope}-flow-video-status-${escapeHtml(item.stepId)}">${escapeHtml(item.statusLabel)}</span>
+              <span class="badge badge-neutral">${escapeHtml(item.chargeBasisLabel)}</span>
+              ${
+                item.redownloadCount > 0
+                  ? `<span class="badge badge-ok">补下载 ${item.redownloadCount} 次 · 重投 0</span>`
+                  : ""
+              }
+            </div>
+          </div>
+          <div class="sub-text" data-testid="${scope}-flow-video-quote-${escapeHtml(item.stepId)}">
+            独立核价：${item.quotedCredits !== null ? `${item.quotedCredits} 积分` : "未核实"}
+            ${item.creditCapPassed !== null ? ` · Hub 单次硬上限：${item.creditCapPassed} 积分` : ""}
+            ${item.creditPool ? ` · 积分池：${escapeHtml(item.creditPool)}` : ""}
+          </div>
+          <div class="sub-text" data-testid="${scope}-flow-video-remote-${escapeHtml(item.stepId)}">
+            远端编号：${escapeHtml(item.remoteId ?? "尚未受理")}
+            · 等待/渲染阶段：<strong>${escapeHtml(stageDisplay)}</strong>
+            ${item.pollCount > 0 ? ` · 已轮询 ${item.pollCount} 次` : ""}
+          </div>
+          <div class="sub-text" data-testid="${scope}-flow-video-charge-${escapeHtml(item.stepId)}">扣用依据：${escapeHtml(item.chargeEvidence)}</div>
+          ${
+            showInFlightRisk
+              ? `<div class="flow-video-risk-note" role="status" data-testid="${scope}-flow-video-risk-${escapeHtml(item.stepId)}">${escapeHtml(item.inFlightRiskNote)}</div>`
+              : ""
+          }
+          ${
+            checkBadges.length > 0
+              ? `<div class="sub-text" data-testid="${scope}-flow-video-checks-${escapeHtml(item.stepId)}">容器与文件核验：${escapeHtml(checkBadges.join(" · "))}</div>`
+              : ""
+          }
+          ${
+            item.relativePath
+              ? `<div class="sub-text official-url">本地归档路径（仅元数据引用）：${escapeHtml(item.relativePath)}</div>`
+              : ""
+          }
+          ${
+            item.containerSummary
+              ? `<div class="sub-text" data-testid="${scope}-flow-video-container-${escapeHtml(item.stepId)}"><strong>容器核验摘要：</strong>${escapeHtml(item.containerSummary)}</div>`
+              : ""
+          }
+          ${
+            item.blockedReason && (item.status === "blocked" || item.status === "failed")
+              ? `<div class="sub-text"><strong>${item.status === "failed" ? "远端失败" : "拦截"} [${escapeHtml(item.blockedCode ?? "BLOCKED")}]：</strong>${escapeHtml(item.blockedReason)}</div>`
+              : ""
+          }
+          ${
+            actions.length > 0
+              ? `<div class="header-actions">${actions.join("")}</div>`
+              : ""
+          }
+        </li>
+      `;
+    })
+    .join("");
+
+  return `
+    <div class="flow-video-section" data-testid="${scope}-flow-videos">
+      <div class="sub-section-label">Flow 视频任务状态（已完成 ${completedCount}/${items.length} 条 · 独立视频核价 · 取消/断线绝不假定退款）</div>
+      <ul class="flow-video-list">${rowsHtml}</ul>
     </div>
   `;
 }
@@ -1165,8 +1349,23 @@ function renderGenericPlatformCard(
       ? renderFlowImageItemsSection(state, platform.flowImageItems, "overview")
       : "";
 
+  const flowVideoDisabledHtml =
+    platform.id === "flow" && platform.flowVideoDisabled
+      ? `<div class="card-callout card-callout-warn" role="status" data-testid="overview-flow-video-disabled"><strong>Flow 视频独立降级：</strong>${escapeHtml(
+          platform.flowVideoDisabledReason ??
+            "Flow 视频生成功能已单独关闭；Flow 按张生图与只读查询不受影响。",
+        )}</div>`
+      : "";
+
+  const flowVideosHtml =
+    platform.id === "flow"
+      ? renderFlowVideoItemsSection(state, platform.flowVideoItems, "overview")
+      : "";
+
   const expandedFlowClass =
-    (platform.id === "flow" && platform.flowImageItems && platform.flowImageItems.length > 0) ||
+    (platform.id === "flow" &&
+      ((platform.flowImageItems && platform.flowImageItems.length > 0) ||
+        (platform.flowVideoItems && platform.flowVideoItems.length > 0))) ||
     (platform.id === "colab" && Boolean(platform.colabActiveLongJob))
       ? " card-span-full"
       : "";
@@ -1194,7 +1393,9 @@ function renderGenericPlatformCard(
       ${colabReleasePendingHtml}
       ${platformErrorHtml}
       <div class="metrics-grid">${metricsHtml}</div>
+      ${flowVideoDisabledHtml}
       ${flowImagesHtml}
+      ${flowVideosHtml}
       ${balanceNoteHtml}
       ${runtimesHtml}
       ${colabCardLongJobHtml}
@@ -2917,6 +3118,7 @@ function renderJobCard(state: PanelViewState, job: JobDetailView): string {
 
   const runtimesHtml = renderJobRuntimeSection(state, job);
   const flowJobImagesHtml = renderFlowImageItemsSection(state, job.flowImageItems, "job");
+  const flowJobVideosHtml = renderFlowVideoItemsSection(state, job.flowVideoItems, "job");
 
   const artifactsHtml =
     job.artifacts.length > 0
@@ -2940,7 +3142,13 @@ function renderJobCard(state: PanelViewState, job: JobDetailView): string {
                     ? "模拟校验通过"
                     : "已校验";
               const dimSuffix =
-                art.width && art.height ? ` · ${art.width}×${art.height}` : "";
+                art.width && art.height
+                  ? ` · ${art.width}×${art.height}`
+                  : art.durationSeconds && art.resolution
+                    ? ` · ${art.durationSeconds}s ${art.resolution}${
+                        art.containerFormat ? ` ${art.containerFormat.toUpperCase()}` : ""
+                      }`
+                    : "";
               const redownloadBtn =
                 state.canCallServerTools && isFailed
                   ? `<div class="header-actions">
@@ -3116,6 +3324,7 @@ function renderJobCard(state: PanelViewState, job: JobDetailView): string {
       ${blockedBanner}
       ${reconcileSummaryHtml}
       ${flowJobImagesHtml}
+      ${flowJobVideosHtml}
       ${stepsHtml}
       ${runtimesHtml}
       ${artifactsHtml}

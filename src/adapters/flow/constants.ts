@@ -33,6 +33,11 @@ export const FLOW_ENV_KEYS = {
   ENABLED: "AI_HUB_FLOW_ENABLED",
   DISABLE_PATH_LOOKUP: "AI_HUB_FLOW_DISABLE_PATH_LOOKUP",
   IMAGE_CLI_SCRIPT: "AI_HUB_FLOW_IMAGE_CLI_SCRIPT",
+  VIDEO_CLI_SCRIPT: "AI_HUB_FLOW_VIDEO_CLI_SCRIPT",
+  VIDEO_DISABLED: "AI_HUB_FLOW_VIDEO_DISABLED",
+  VIDEO_ENABLED: "AI_HUB_FLOW_VIDEO_ENABLED",
+  VIDEO_POLL_INTERVAL_MS: "AI_HUB_FLOW_VIDEO_POLL_INTERVAL_MS",
+  VIDEO_MAX_POLLS: "AI_HUB_FLOW_VIDEO_MAX_POLLS",
 } as const;
 
 export const ALLOWED_FLOW_IMAGE_MODELS = [
@@ -66,5 +71,44 @@ export const ALLOWED_FLOW_ASPECT_RATIOS = [
 export type AllowedFlowAspectRatio = (typeof ALLOWED_FLOW_ASPECT_RATIOS)[number];
 
 export const DEFAULT_FLOW_ASPECT_RATIO: AllowedFlowAspectRatio = "1:1";
+
+export const ALLOWED_FLOW_VIDEO_MODELS = [
+  "veo-2",
+  "veo-2-fast",
+  "veo-3",
+  "veo-3-fast",
+  "veo-3-quality",
+  "flow-video-default",
+] as const;
+
+export type AllowedFlowVideoModel = (typeof ALLOWED_FLOW_VIDEO_MODELS)[number];
+
+export const DEFAULT_FLOW_VIDEO_MODEL: AllowedFlowVideoModel = "veo-3-fast";
+
+export const ALLOWED_FLOW_VIDEO_DURATIONS_SECONDS = [5, 8] as const;
+
+export type AllowedFlowVideoDurationSeconds =
+  (typeof ALLOWED_FLOW_VIDEO_DURATIONS_SECONDS)[number];
+
+export const DEFAULT_FLOW_VIDEO_DURATION_SECONDS: AllowedFlowVideoDurationSeconds = 5;
+
+export const ALLOWED_FLOW_VIDEO_RESOLUTIONS = ["720p", "1080p"] as const;
+
+export type AllowedFlowVideoResolution = (typeof ALLOWED_FLOW_VIDEO_RESOLUTIONS)[number];
+
+export const DEFAULT_FLOW_VIDEO_RESOLUTION: AllowedFlowVideoResolution = "720p";
+
+export const ALLOWED_FLOW_VIDEO_ASPECT_RATIOS = ["16:9", "9:16", "1:1"] as const;
+
+export type AllowedFlowVideoAspectRatio = (typeof ALLOWED_FLOW_VIDEO_ASPECT_RATIOS)[number];
+
+export const DEFAULT_FLOW_VIDEO_ASPECT_RATIO: AllowedFlowVideoAspectRatio = "16:9";
+
+export const DEFAULT_FLOW_VIDEO_POLL_INTERVAL_MS = 1500;
+
+export const DEFAULT_FLOW_VIDEO_MAX_POLLS = 6;
+
+export const FLOW_VIDEO_IN_FLIGHT_RISK_NOTICE =
+  "在途扣费风险提示：Flow 视频提交进入远端排队或渲染后通常无法即时撤回，取消或断线后绝不假定已自动退款；必须先查原远端任务状态，仅当远端明确证实从未受理或全额未扣费时才释放预留。";
 
 export const GFLOW_EXIT_CODE_CREDIT_CAP = 45;
