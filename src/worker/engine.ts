@@ -2,6 +2,11 @@ import crypto from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { ColabRuntimeLedger } from "../adapters/colab/runtime-ledger.js";
 import {
+  DEFAULT_FLOW_ASPECT_RATIO,
+  DEFAULT_FLOW_IMAGE_MODEL,
+} from "../adapters/flow/constants.js";
+import { FlowImageLedger } from "../adapters/flow/image-ledger.js";
+import {
   DEFAULT_COLAB_MIN_RECLAIM_MARGIN_MINUTES,
   PLATFORM_LABELS,
   UNIT_SCALES,
@@ -341,6 +346,7 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
   readonly supervision: SupervisionGuard;
   readonly control: JobControlController;
   readonly reconciler: ReconcileCoordinator;
+  readonly flowImageLedger: FlowImageLedger;
   private readonly activeJobLoops = new Map<string, Promise<void>>();
   private readonly activeStepHandles = new Map<string, ActiveStepAbortHandle>();
 
@@ -371,6 +377,7 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
       },
     });
     ensureReconcileSchema(this.db);
+    this.flowImageLedger = new FlowImageLedger(this.db);
     this.reconciler = new ReconcileCoordinator(this);
     for (const action of ["reconcile", "retry_unsubmitted", "redownload_artifact"] as const) {
       this.control.registerReservedActionHandler(action, (input) =>
@@ -723,6 +730,89 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
       const projectCtrl = this.control.ensureProjectControlRowInTx(conn, projectId, nowIso);
       const isProjectPaused = Boolean(projectCtrl.dispatch_paused);
 
+      // If driver requires per-image Flow expansion (T11), split any `flow:generate_image` step with count > 1
+      // into independent sequential single-image steps so each image is quoted, capped, generated, & verified individually.
+      const expandedEntries: Array<{
+        stepId: string;
+        spec: PlanStepInput;
+        plannedCosts: StepUnitCostView[];
+      }> = [];
+      const depRewrite = new Map<string, string>();
+
+      for (const stepId of preview.topologicalOrder) {
+        const spec = stepSpecMap.get(stepId)!;
+        const prevStep = previewStepMap.get(stepId);
+        const basePlannedCosts: StepUnitCostView[] = (prevStep?.estimatedCosts ?? []).map((c) => ({
+          platform: c.platform,
+          unitKey: c.unitKey,
+          unitLabel: c.unitLabel,
+          scale: c.scale,
+          minorUnits: c.minorUnits,
+          displayValue: c.displayValue,
+          basis: c.formula,
+        }));
+
+        const count = spec.count ?? 1;
+        if (
+          spec.platform === "flow" &&
+          spec.action === "flow:generate_image" &&
+          count > 1 &&
+          this.driver.supportsPerImageExpansionForStep?.(spec)
+        ) {
+          const perImagePlanned: StepUnitCostView[] = basePlannedCosts.map((c) => {
+            if (c.unitKey === "image_count") {
+              return { ...c, minorUnits: 1, displayValue: "1 张", basis: "1 张" };
+            }
+            if (c.unitKey === "flow_credits" && c.minorUnits !== null) {
+              const perItem = Math.ceil(c.minorUnits / count);
+              return {
+                ...c,
+                minorUnits: perItem,
+                displayValue: formatMinorUnits(perItem, c.scale, c.unitLabel),
+                basis: `逐张拆分上界 ${perItem} 积分`,
+              };
+            }
+            return c;
+          });
+
+          for (let i = 1; i <= count; i += 1) {
+            const childId = `${stepId}#${i}`;
+            const childSpec: PlanStepInput = {
+              ...spec,
+              stepId: childId,
+              title: `${spec.title}（第 ${i}/${count} 张）`,
+              count: 1,
+              flowImageIndex: i,
+              flowImageTotal: count,
+              flowBatchGroupId: stepId,
+              dependsOn: i === 1 ? [...(spec.dependsOn ?? [])] : [`${stepId}#${i - 1}`],
+            };
+            expandedEntries.push({
+              stepId: childId,
+              spec: childSpec,
+              plannedCosts: perImagePlanned,
+            });
+          }
+          depRewrite.set(stepId, `${stepId}#${count}`);
+        } else {
+          expandedEntries.push({
+            stepId,
+            spec: { ...spec },
+            plannedCosts: basePlannedCosts,
+          });
+        }
+      }
+
+      if (depRewrite.size > 0) {
+        for (const entry of expandedEntries) {
+          if (entry.spec.dependsOn && entry.spec.dependsOn.length > 0) {
+            entry.spec.dependsOn = entry.spec.dependsOn.map(
+              (dep) => depRewrite.get(dep.trim()) ?? dep,
+            );
+          }
+        }
+      }
+
       conn
         .prepare(
           `INSERT INTO jobs (
@@ -756,7 +846,7 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
             : null,
           isUnattendedLongTask ? 1 : 0,
           simJson,
-          preview.topologicalOrder.length,
+          expandedEntries.length,
           nowIso,
           isProjectPaused ? null : nowIso,
           nowIso,
@@ -771,19 +861,7 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', '[]', ?, 0, NULL, NULL, ?, NULL, NULL, NULL, ?)`,
       );
 
-      preview.topologicalOrder.forEach((stepId, idx) => {
-        const spec = stepSpecMap.get(stepId)!;
-        const prevStep = previewStepMap.get(stepId);
-        const plannedCosts: StepUnitCostView[] = (prevStep?.estimatedCosts ?? []).map((c) => ({
-          platform: c.platform,
-          unitKey: c.unitKey,
-          unitLabel: c.unitLabel,
-          scale: c.scale,
-          minorUnits: c.minorUnits,
-          displayValue: c.displayValue,
-          basis: c.formula,
-        }));
-
+      expandedEntries.forEach(({ stepId, spec, plannedCosts }, idx) => {
         insertStep.run(
           jobId,
           stepId,
@@ -800,6 +878,35 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
         );
       });
 
+      // Pre-seed Flow per-image ledger entries when Flow image driver is active so waiting images (#4 etc.)
+      // are immediately visible with per-item status even before dispatch!
+      const flowImageEntries = expandedEntries.filter(
+        (e) =>
+          e.spec.platform === "flow" &&
+          e.spec.action === "flow:generate_image" &&
+          Boolean(this.driver.supportsPerImageExpansionForStep?.({ ...e.spec, count: 2 })),
+      );
+      if (flowImageEntries.length > 0) {
+        flowImageEntries.forEach((entry, flowIdx) => {
+          this.flowImageLedger.upsertItemInTx(conn, {
+            jobId,
+            stepId: entry.stepId,
+            projectId,
+            itemIndex: entry.spec.flowImageIndex ?? flowIdx + 1,
+            totalItems: entry.spec.flowImageTotal ?? flowImageEntries.length,
+            modelId: entry.spec.modelId ?? DEFAULT_FLOW_IMAGE_MODEL,
+            aspectRatio: entry.spec.aspectRatio ?? DEFAULT_FLOW_ASPECT_RATIO,
+            expectedWidth: entry.spec.outputWidth ?? null,
+            expectedHeight: entry.spec.outputHeight ?? null,
+            creditPool: entry.spec.creditPool ?? null,
+            chargeBasis: "not_charged",
+            chargeEvidence: flowIdx === 0 ? "待核价与预留" : "等待前序图片完成",
+            status: flowIdx === 0 && !isProjectPaused ? "queued" : "waiting_upstream",
+            nowIso,
+          });
+        });
+      }
+
       this.control.appendJobLogInTx(conn, {
         jobId,
         projectId,
@@ -807,7 +914,7 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
         category: "lifecycle",
         message: isProjectPaused
           ? `已登记任务 ${jobId}，但因当前项目处于「暂停新派发」状态未提交任何步骤（预留 0，外部调用 0）；恢复项目派发后将重新核验授权、报价与预算。`
-          : `已创建受监管模拟任务 ${jobId}（共 ${preview.topologicalOrder.length} 步 · 策略 v${
+          : `已创建受监管模拟任务 ${jobId}（共 ${expandedEntries.length} 步 · 策略 v${
               currentPolicy.policyVersion
             } · 模式 ${normalizedInput.dispatchMode ?? "sync"}${
               isUnattendedLongTask ? " · 无人值守长任务监管已核验" : ""
@@ -820,7 +927,7 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
         isProjectPaused ? "job_queued_paused" : "job_submitted",
         isProjectPaused
           ? `任务 ${jobId} 已登记为暂停状态（当前项目已暂停新派发，未提交任何步骤）。`
-          : `已提交模拟任务 ${jobId}（共 ${preview.topologicalOrder.length} 步 · 策略 v${currentPolicy.policyVersion} · 账号 ${accountAlias}）。`,
+          : `已提交模拟任务 ${jobId}（共 ${expandedEntries.length} 步 · 策略 v${currentPolicy.policyVersion} · 账号 ${accountAlias}）。`,
         nowIso,
       );
       this.db.bumpStateVersionInTx();
@@ -1235,6 +1342,9 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
           accountAlias,
           outputDir,
           reservedCosts: reserveDecision.reservedCosts,
+          ...(reserveDecision.flowCreditCap !== undefined
+            ? { flowCreditCap: reserveDecision.flowCreditCap }
+            : {}),
           simulationOverride: stepOverride,
           signal: stepAbortController.signal,
           onSubmitted: ({ remoteRef, runtime }) => {
@@ -2618,7 +2728,22 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
       )
       .all(...baseParams, limit, offset) as unknown as StoredArtifactRow[];
 
-    const artifacts = this.reconciler.enrichArtifactViews(rows.map(mapArtifactRow));
+    const rawArtifacts = this.reconciler.enrichArtifactViews(rows.map(mapArtifactRow));
+    const artifacts = rawArtifacts.map((art) => {
+      if (art.platform !== "flow" || art.kind !== "image") {
+        return art;
+      }
+      const item = this.flowImageLedger.getItem(art.jobId, art.stepId);
+      if (!item) {
+        return art;
+      }
+      return {
+        ...art,
+        width: item.width,
+        height: item.height,
+        duplicateDetected: item.duplicateDetected,
+      };
+    });
     const nextCursor =
       offset + artifacts.length < totalCount ? encodeOffsetCursor(offset + artifacts.length) : null;
 
@@ -2764,6 +2889,33 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
     policy: StoredProjectPolicyState,
   ): QuotedStepEvaluation {
     const needs: UnitNeed[] = [];
+
+    if (liveQuote.blockCode) {
+      return {
+        needs,
+        quoteFailure: {
+          code: liveQuote.blockCode,
+          reason: liveQuote.blockReason ?? liveQuote.note,
+          nextAction: liveQuote.blockNextAction ?? "请根据阻塞原因处理后重试。",
+        },
+        quoteNote: liveQuote.note,
+      };
+    }
+
+    if (step.platform === "flow" && step.provider !== undefined && step.provider.trim().toLowerCase() !== "flow") {
+      return {
+        needs,
+        quoteFailure: {
+          code: HUB_ERROR_CODES.BILLING_RISK_BLOCKED,
+          reason: `步骤「${step.title}」要求切换至非 Flow 渠道（${sanitizeDisplayText(
+            step.provider,
+            48,
+          )}），已硬性拦截（付费 API 回退 = 0）。`,
+          nextAction: "仅允许锁定 Flow 会员渠道，禁止切换至 Gemini API 或第三方付费服务。",
+        },
+        quoteNote: liveQuote.note,
+      };
+    }
 
     if (step.platform === "colab") {
       if (step.action === "colab:inspect") {
@@ -3022,6 +3174,7 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
         attemptNo: number;
         idempotencyToken: string;
         reservedCosts: StepUnitCostView[];
+        flowCreditCap?: number;
       }
     | {
         allowed: false;
@@ -3367,6 +3520,7 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
       const plannedByUnit = new Map<string, number | null>(
         params.plannedCosts.map((c) => [`${c.platform}:${c.unitKey}`, c.minorUnits]),
       );
+      let computedFlowCreditCap: number | undefined;
 
       for (const need of params.quoteEval.needs) {
         if (need.minorUnits === null) {
@@ -3489,6 +3643,13 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
             "请等待在途预留核清/周期重置、缩小任务规模，或由本人在右侧栏「预算」页核准提额。",
           );
         }
+
+        if (need.platform === "flow" && need.unitKey === "flow_credits") {
+          computedFlowCreditCap = Math.max(
+            0,
+            Math.min(requiredMinor, avail.effectiveAllocatableMinor),
+          );
+        }
       }
 
       // 5. All checks passed -> Atomically create attempt & reserve ALL units in the SAME transaction!
@@ -3601,6 +3762,7 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
         attemptNo,
         idempotencyToken,
         reservedCosts: latestQuotedViews,
+        ...(computedFlowCreditCap !== undefined ? { flowCreditCap: computedFlowCreditCap } : {}),
       };
     });
   }
@@ -3940,7 +4102,7 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
       runtimes,
     });
 
-    return this.reconciler.enrichJobDetailView({
+    const enriched = this.reconciler.enrichJobDetailView({
       jobId: jobRow.job_id,
       projectId: jobRow.project_id,
       projectAlias: project?.alias ?? "未知项目",
@@ -3987,6 +4149,31 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
       ledgerEntries,
       artifacts: artifactRows.map(mapArtifactRow),
     });
+
+    const flowImageItems = this.flowImageLedger.listByJob(jobRow.job_id, enriched.steps);
+    if (flowImageItems.length === 0) {
+      return enriched;
+    }
+
+    const flowByStep = new Map(flowImageItems.map((item) => [item.stepId, item]));
+    const artifactsWithMeta = enriched.artifacts.map((art) => {
+      const flowItem = flowByStep.get(art.stepId);
+      if (!flowItem || art.platform !== "flow" || art.kind !== "image") {
+        return art;
+      }
+      return {
+        ...art,
+        width: flowItem.width,
+        height: flowItem.height,
+        duplicateDetected: flowItem.duplicateDetected,
+      };
+    });
+
+    return {
+      ...enriched,
+      artifacts: artifactsWithMeta,
+      flowImageItems,
+    };
   }
 
   /**
@@ -4128,6 +4315,9 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
       accountAlias: params.accountAlias,
       outputDir: params.outputDir,
       reservedCosts: reserveDecision.reservedCosts,
+      ...(reserveDecision.flowCreditCap !== undefined
+        ? { flowCreditCap: reserveDecision.flowCreditCap }
+        : {}),
       simulationOverride: params.stepOverride,
       onSubmitted: ({ remoteRef, runtime }) => {
         const subIso = this.clock().toISOString();

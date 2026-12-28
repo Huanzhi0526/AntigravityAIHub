@@ -572,6 +572,7 @@ export class HubService {
       outputDir?: string;
       steps: PlanStepInput[];
       stopConditions?: string[];
+      expandPerImage?: boolean;
     },
     host: HostDiagnostics,
   ): Promise<PlanOperationOutcome> {
@@ -595,6 +596,7 @@ export class HubService {
         outputDir: input.outputDir,
         steps: input.steps,
         stopConditions: input.stopConditions,
+        expandPerImage: input.expandPerImage,
       });
       const refreshedProject = this.db.getProjectById(plan.projectId);
       const snapshot = await this.buildSnapshot({
@@ -1454,6 +1456,22 @@ export class HubService {
     }
 
     const platforms: PlatformStatusSummary[] = rawPlatforms.map((plat) => {
+      if (plat.id === "flow" && projectId) {
+        const latestFlowJob = tasks.recentJobs.find(
+          (j) => j.flowImageItems && j.flowImageItems.length > 0,
+        );
+        const recentFlowItems =
+          latestFlowJob?.flowImageItems ??
+          this.workerEngine.flowImageLedger.listRecentByProject(projectId, 8);
+        if (recentFlowItems.length > 0) {
+          return {
+            ...plat,
+            flowImageItems: recentFlowItems,
+          };
+        }
+        return plat;
+      }
+
       if (plat.id !== "colab" || !projectId) {
         return plat;
       }
@@ -1743,6 +1761,16 @@ export function formatSnapshotAsText(snapshot: HubSnapshot): string {
     if (platform.missingPreconditions.length > 0) {
       lines.push(`  缺失条件与提示：${platform.missingPreconditions.join("；")}`);
     }
+    if (platform.flowImageItems && platform.flowImageItems.length > 0) {
+      lines.push(`  Flow 逐张图片状态（共 ${platform.flowImageItems.length} 张）：`);
+      for (const item of platform.flowImageItems) {
+        lines.push(
+          `    * #${item.itemIndex}/${item.totalItems} [${item.statusLabel}] ${item.modelId} (${item.aspectRatio}) · 尺寸 ${item.dimensionsDisplay}${
+            item.shortSha256 ? ` · SHA-256 ${item.shortSha256}` : ""
+          }${item.remoteId ? ` · 远端 ${item.remoteId}` : ""} · 扣用：${item.chargeEvidence}`,
+        );
+      }
+    }
     lines.push(`  下一步：${platform.nextStep}`);
     lines.push(`  官方入口：${platform.officialUrl}`);
   }
@@ -1922,6 +1950,18 @@ export function formatSubmitResultAsText(outcome: SubmitJobOperationOutcome): st
       }
     }
   }
+  if (job.flowImageItems && job.flowImageItems.length > 0) {
+    lines.push(`Flow 逐张图片成果与核验（${job.flowImageItems.length} 张）：`);
+    for (const item of job.flowImageItems) {
+      lines.push(
+        `- #${item.itemIndex}/${item.totalItems} [${item.statusLabel}] ${item.stepId} · ${item.modelId} (${item.aspectRatio}) · 尺寸 ${item.dimensionsDisplay}${
+          item.shortSha256 ? ` · SHA-256 ${item.shortSha256}` : ""
+        }${item.remoteId ? ` · 远端 ${item.remoteId}` : ""} · ${item.chargeEvidence}${
+          item.duplicateDetected ? " · 【完全重复告警】" : ""
+        }`,
+      );
+    }
+  }
   if (job.artifacts.length > 0) {
     lines.push(`已生成模拟产物（${job.artifacts.length} 项）：`);
     for (const art of job.artifacts) {
@@ -2008,10 +2048,13 @@ export function formatArtifactsResultAsText(outcome: ListArtifactsOperationOutco
     lines.push("暂无产物记录。");
   }
   for (const art of r.artifacts) {
+    const dimSuffix =
+      art.width && art.height ? ` · ${art.width}×${art.height}` : "";
+    const dupSuffix = art.duplicateDetected ? " · 【完全重复告警】" : "";
     lines.push(
-      `- [${art.platform}] ${art.title} · ${art.relativePath}（${art.sizeBytes} B · SHA-256 ${art.sha256.slice(0, 12)} · 远端引用：${
+      `- [${art.platform}] ${art.title} · ${art.relativePath}（${art.sizeBytes} B${dimSuffix} · SHA-256 ${art.sha256.slice(0, 12)} · 远端引用：${
         art.remoteArtifactRef ?? art.remoteRef ?? "无"
-      } · 状态：${art.downloadStatus ?? art.verificationStatus} · ${art.verificationNote}）`,
+      } · 状态：${art.downloadStatus ?? art.verificationStatus}${dupSuffix} · ${art.verificationNote}）`,
     );
   }
   if (r.nextCursor) {

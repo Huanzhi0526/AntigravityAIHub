@@ -1,5 +1,9 @@
 import crypto from "node:crypto";
 import {
+  ALLOWED_FLOW_ASPECT_RATIOS,
+  ALLOWED_FLOW_IMAGE_MODELS,
+} from "../adapters/flow/constants.js";
+import {
   FLOW_CREDIT_POOL_LABELS,
   HUB_ERROR_CODES,
   HubError,
@@ -78,6 +82,61 @@ import {
 
 const PROPOSAL_TTL_MS = 30 * 60 * 1000;
 const PLATFORM_ORDER: readonly PlatformId[] = ["colab", "flow", "aistudio"];
+const ALLOWED_FLOW_MODEL_SET = new Set<string>(ALLOWED_FLOW_IMAGE_MODELS);
+const ALLOWED_FLOW_ASPECT_SET = new Set<string>(ALLOWED_FLOW_ASPECT_RATIOS);
+const PAID_OR_NON_FLOW_MODEL_RE = /(?:gemini|openai|dall[-_]?e|gpt[-_]?image|midjourney|vertex|paid|api[-_]?key|elevenlabs)/i;
+
+function expandFlowImageStepsIfRequested(
+  rawSteps: readonly HubPlanInput["steps"][number][],
+  globalExpand: boolean,
+): HubPlanInput["steps"] {
+  const rewriteMap = new Map<string, string>();
+  const expanded: HubPlanInput["steps"] = [];
+
+  for (const step of rawSteps) {
+    const count = step.count ?? 1;
+    const shouldExpand =
+      step.platform === "flow" &&
+      step.action === "flow:generate_image" &&
+      Number.isInteger(count) &&
+      count > 1 &&
+      (globalExpand || step.expandPerImage === true);
+
+    if (!shouldExpand) {
+      expanded.push({ ...step });
+      continue;
+    }
+
+    const baseId = step.stepId.trim();
+    for (let idx = 1; idx <= count; idx += 1) {
+      const childId = `${baseId}__img_${idx}`;
+      expanded.push({
+        ...step,
+        stepId: childId,
+        title: `${step.title}（第 ${idx}/${count} 张）`,
+        count: 1,
+        expandPerImage: false,
+        flowImageIndex: idx,
+        flowImageTotal: count,
+        flowBatchGroupId: baseId,
+        dependsOn: idx === 1 ? [...(step.dependsOn ?? [])] : [`${baseId}__img_${idx - 1}`],
+      });
+    }
+    rewriteMap.set(baseId, `${baseId}__img_${count}`);
+  }
+
+  if (rewriteMap.size === 0) {
+    return expanded;
+  }
+
+  return expanded.map((step) => {
+    if (!step.dependsOn || step.dependsOn.length === 0) {
+      return step;
+    }
+    const rewritten = step.dependsOn.map((dep) => rewriteMap.get(dep.trim()) ?? dep);
+    return { ...step, dependsOn: rewritten };
+  });
+}
 
 interface UsageCounters {
   accountUsedMinor: number;
@@ -788,8 +847,12 @@ export class PolicyEngine implements PolicyProvider {
       });
     }
 
-    // 1. Validate & topologically sort step DAG (reject missing deps & cycles)
-    const { topologicalOrder, edges, stepMap } = this.sortStepDag(input.steps);
+    // 1. Optionally expand multi-image Flow requests into independent per-image steps, then sort DAG
+    const effectiveSteps = expandFlowImageStepsIfRequested(
+      input.steps,
+      input.expandPerImage === true,
+    );
+    const { topologicalOrder, edges, stepMap } = this.sortStepDag(effectiveSteps);
 
     const now = this.clock();
     const nowIso = now.toISOString();
@@ -1229,6 +1292,71 @@ export class PolicyEngine implements PolicyProvider {
           });
         }
 
+        // Hard Flow-only channel lock & allowed image model / aspect / dimension whitelists
+        if (step.provider !== undefined && step.provider.trim().toLowerCase() !== "flow") {
+          stepBlockers.push({
+            code: HUB_ERROR_CODES.BILLING_RISK_BLOCKED,
+            stepId,
+            message: `步骤「${step.title}」请求切换至非 Flow 渠道（${sanitizeDisplayText(
+              step.provider,
+              48,
+            )}），已硬性拦截（仅允许 Flow 渠道，付费 API 回退 = 0）。`,
+            nextAction: "请移除非 Flow 提供方配置，仅通过 Google Flow 会员渠道执行。",
+          });
+        }
+
+        if (step.action === "flow:generate_image") {
+          if (step.modelId !== undefined) {
+            const normalizedModel = step.modelId.trim().toLowerCase();
+            if (!ALLOWED_FLOW_MODEL_SET.has(normalizedModel)) {
+              const isPaidLike = PAID_OR_NON_FLOW_MODEL_RE.test(normalizedModel);
+              stepBlockers.push({
+                code: isPaidLike ? HUB_ERROR_CODES.BILLING_RISK_BLOCKED : HUB_ERROR_CODES.INVALID_INPUT,
+                stepId,
+                message: isPaidLike
+                  ? `步骤「${step.title}」指定的模型「${sanitizeDisplayText(
+                      step.modelId,
+                      64,
+                    )}」属于非 Flow / 疑似付费 API 模型，已硬性拦截（付费 API 回退 = 0）。`
+                  : `步骤「${step.title}」指定的图片模型「${sanitizeDisplayText(
+                      step.modelId,
+                      64,
+                    )}」不在允许的 Flow 图片模型白名单内（允许：${ALLOWED_FLOW_IMAGE_MODELS.join("、")}）。`,
+                nextAction: `请选用允许的 Flow 图片模型（如 ${ALLOWED_FLOW_IMAGE_MODELS.slice(0, 4).join(" / ")}）。`,
+              });
+            }
+          }
+
+          if (step.aspectRatio !== undefined) {
+            const normalizedRatio = step.aspectRatio.trim();
+            if (!ALLOWED_FLOW_ASPECT_SET.has(normalizedRatio)) {
+              stepBlockers.push({
+                code: HUB_ERROR_CODES.INVALID_INPUT,
+                stepId,
+                message: `步骤「${step.title}」指定的输出宽高比「${sanitizeDisplayText(
+                  step.aspectRatio,
+                  24,
+                )}」不在 Flow 白名单内（允许：${ALLOWED_FLOW_ASPECT_RATIOS.join("、")}）。`,
+                nextAction: "请调整为支持的 Flow 图片宽高比（如 1:1、3:4、16:9）。",
+              });
+            }
+          }
+
+          if (
+            (step.outputWidth !== undefined &&
+              (!Number.isInteger(step.outputWidth) || step.outputWidth < 16 || step.outputWidth > 4096)) ||
+            (step.outputHeight !== undefined &&
+              (!Number.isInteger(step.outputHeight) || step.outputHeight < 16 || step.outputHeight > 4096))
+          ) {
+            stepBlockers.push({
+              code: HUB_ERROR_CODES.INVALID_INPUT,
+              stepId,
+              message: `步骤「${step.title}」的输出像素宽高超出允许范围（需为 16 至 4096 的整数）。`,
+              nextAction: "请提供合法的输出像素尺寸或仅指定白名单宽高比。",
+            });
+          }
+        }
+
         const isVideo = step.action === "flow:generate_video";
         const countUnitKey = isVideo ? "video_count" : "image_count";
         const countUnitLabel = isVideo ? "条" : "张";
@@ -1547,8 +1675,9 @@ export class PolicyEngine implements PolicyProvider {
             projectId,
             goal,
             outputDir: input.outputDir,
-            steps: input.steps,
+            steps: effectiveSteps,
             stopConditions: input.stopConditions,
+            ...(input.expandPerImage !== undefined ? { expandPerImage: input.expandPerImage } : {}),
           }),
           nowIso,
         );

@@ -7,6 +7,7 @@ import {
   AiStudioStore,
   ColabRuntimeLedger,
   ColabShortJobDriver,
+  FlowImageStepDriver,
   ProcessColabExecRunner,
   createColabAdapter,
   createFlowAdapter,
@@ -127,7 +128,6 @@ async function main(): Promise<void> {
     createFlowAdapter(),
     aiStudioAdapter,
   ]);
-
   const simulatedFallback = new SimulatedStepDriver({
     remoteStorePath: path.join(config.dataDir, "simulated-remote-ledger.json"),
   });
@@ -157,30 +157,46 @@ async function main(): Promise<void> {
     clock,
   });
 
+  const flowImageDriver = new FlowImageStepDriver({
+    db,
+    policyEngine,
+    now: clock,
+  });
+
   const stepDriver = new CompositeStepDriver({
     fallback: simulatedFallback,
     drivers: {
       colab: colabShortJobDriver,
+      flow: flowImageDriver,
     },
     shouldRoute: ({ platform, projectId, step }) => {
-      if (platform !== "colab") {
-        return false;
-      }
       if (step?.executionChannel === "simulated") {
         return false;
       }
-      if (step?.action && step.action !== "colab:run_script") {
-        return false;
+      if (platform === "colab") {
+        if (step?.action && step.action !== "colab:run_script") {
+          return false;
+        }
+        if (step?.executionChannel === "colab_cli" || forceColabCliDriver) {
+          return true;
+        }
+        if (!projectId) {
+          return false;
+        }
+        try {
+          const storedPolicy = policyEngine.getStoredPolicyState(projectId);
+          return Boolean(storedPolicy.colab.windowsExecutionVerified);
+        } catch {
+          return false;
+        }
       }
-      if (step?.executionChannel === "colab_cli" || forceColabCliDriver) {
-        return true;
+      if (platform === "flow") {
+        if (step?.action !== undefined && step.action !== "flow:generate_image") {
+          return false;
+        }
+        return flowImageDriver.isConfigured() || flowImageDriver.isDisabled();
       }
-      try {
-        const storedPolicy = policyEngine.getStoredPolicyState(projectId);
-        return Boolean(storedPolicy.colab.windowsExecutionVerified);
-      } catch {
-        return false;
-      }
+      return false;
     },
   });
 

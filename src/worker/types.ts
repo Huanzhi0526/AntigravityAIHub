@@ -104,6 +104,9 @@ export interface StepLiveQuote {
   platformVerifiedAvailableMinor?: number | null;
   creditPool?: FlowCreditPool;
   billingStatus?: AiStudioBillingStatus;
+  blockCode?: HubErrorCode;
+  blockReason?: string;
+  blockNextAction?: string;
   note: string;
 }
 
@@ -132,6 +135,8 @@ export interface StepExecutionContext {
   accountAlias: string;
   outputDir: string;
   reservedCosts: StepUnitCostView[];
+  /** Hub-computed single-item credit cap enforced for Flow generation (NEVER accepted as caller override). */
+  flowCreditCap?: number;
   simulationOverride?: StepSimulationOverride;
   signal?: AbortSignal;
   onSubmitted?: (info: {
@@ -194,6 +199,11 @@ export interface SimulatedArtifactDraft {
   remoteArtifactRef?: string | null;
   contentBytes?: Uint8Array;
   isSimulated: boolean;
+  /** Non-empty when binary image inspection (decodability, dimensions, digest, or exact duplicate) failed. */
+  inspectionFailure?: string;
+  width?: number | null;
+  height?: number | null;
+  duplicateDetected?: boolean;
 }
 
 export interface StepActualCostItem {
@@ -344,6 +354,7 @@ export interface StepExecutionDriver {
     step: PlanStepInput,
     simulationOverride?: StepSimulationOverride,
   ): "simulated" | "real";
+  supportsPerImageExpansionForStep?(step: PlanStepInput): boolean;
   quoteStep(ctx: StepQuoteContext): Promise<StepLiveQuote>;
   executeStep(ctx: StepExecutionContext): Promise<StepExecutionOutcome>;
   cancelStep?(ctx: StepCancelContext): Promise<StepCancelResult>;

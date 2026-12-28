@@ -32,4 +32,39 @@ export const FLOW_ENV_KEYS = {
   DISABLED: "AI_HUB_FLOW_DISABLED",
   ENABLED: "AI_HUB_FLOW_ENABLED",
   DISABLE_PATH_LOOKUP: "AI_HUB_FLOW_DISABLE_PATH_LOOKUP",
+  IMAGE_CLI_SCRIPT: "AI_HUB_FLOW_IMAGE_CLI_SCRIPT",
 } as const;
+
+export const ALLOWED_FLOW_IMAGE_MODELS = [
+  "nano3",
+  "nano-3",
+  "nano_banana_3",
+  "nano2",
+  "nano2-lite",
+  "imagen-3",
+  "imagen-4",
+  "flow-image-default",
+] as const;
+
+export type AllowedFlowImageModel = (typeof ALLOWED_FLOW_IMAGE_MODELS)[number];
+
+export const DEFAULT_FLOW_IMAGE_MODEL: AllowedFlowImageModel = "nano3";
+
+export const ALLOWED_FLOW_ASPECT_RATIOS = [
+  "1:1",
+  "16:9",
+  "9:16",
+  "4:3",
+  "3:4",
+  "3:2",
+  "2:3",
+  "21:9",
+  "5:4",
+  "4:5",
+] as const;
+
+export type AllowedFlowAspectRatio = (typeof ALLOWED_FLOW_ASPECT_RATIOS)[number];
+
+export const DEFAULT_FLOW_ASPECT_RATIO: AllowedFlowAspectRatio = "1:1";
+
+export const GFLOW_EXIT_CODE_CREDIT_CAP = 45;

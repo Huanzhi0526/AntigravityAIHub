@@ -111,6 +111,22 @@ export class CompositeStepDriver implements StepExecutionDriver {
     }).mode;
   }
 
+  supportsPerImageExpansionForStep(step: PlanStepInput): boolean {
+    const platformDriver = this.drivers[step.platform];
+    if (
+      platformDriver?.supportsPerImageExpansionForStep &&
+      (!this.shouldRoute ||
+        this.shouldRoute({
+          platform: step.platform,
+          projectId: "",
+          step,
+        }))
+    ) {
+      return platformDriver.supportsPerImageExpansionForStep(step);
+    }
+    return Boolean(this.fallback.supportsPerImageExpansionForStep?.(step));
+  }
+
   async quoteStep(ctx: StepQuoteContext): Promise<StepLiveQuote> {
     const target = this.pickDriver({
       platform: ctx.step.platform,
@@ -228,13 +244,32 @@ export class CompositeStepDriver implements StepExecutionDriver {
     const isColabCliArtifact =
       ctx.platform === "colab" &&
       Boolean(this.drivers.colab && ctx.remoteArtifactRef.startsWith("colab://"));
+    const isFlowImageArtifact =
+      ctx.platform === "flow" &&
+      ctx.kind === "image" &&
+      Boolean(
+        this.drivers.flow &&
+          (!this.shouldRoute ||
+            this.shouldRoute({
+              platform: "flow",
+              projectId: ctx.projectId,
+              step: {
+                stepId: ctx.stepId,
+                platform: "flow",
+                action: "flow:generate_image",
+                title: ctx.title,
+              },
+            })),
+      );
     const target = isColabCliArtifact
       ? this.drivers.colab!
-      : this.pickDriver({
-          platform: ctx.platform,
-          projectId: ctx.projectId,
-          attemptId: ctx.attemptId,
-        });
+      : isFlowImageArtifact
+        ? this.drivers.flow!
+        : this.pickDriver({
+            platform: ctx.platform,
+            projectId: ctx.projectId,
+            attemptId: ctx.attemptId,
+          });
 
     if (target.downloadRemoteArtifact) {
       return target.downloadRemoteArtifact(ctx);

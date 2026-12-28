@@ -858,7 +858,7 @@ rootEl.addEventListener("click", (event) => {
         },
         {
           liveMessage: `已核对任务 ${jobId} 的原远端状态。`,
-          focusAfter: "#tab-tasks",
+          focusAfter: state.activeTab === "overview" ? "#tab-overview" : "#tab-tasks",
         },
       );
     }
@@ -904,7 +904,7 @@ rootEl.addEventListener("click", (event) => {
         },
         {
           liveMessage: `已触发任务 ${jobId} 的原产物安全补下载。`,
-          focusAfter: "#tab-tasks",
+          focusAfter: state.activeTab === "overview" ? "#tab-overview" : "#tab-tasks",
         },
       );
     }

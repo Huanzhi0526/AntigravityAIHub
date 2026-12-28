@@ -175,6 +175,12 @@ const PLAN_STEP_INPUT_SCHEMA = z
     count: z.number().int().min(1).max(1000).optional(),
     creditPool: FLOW_REQUEST_POOL_ENUM.optional(),
     creditsPerItemUpperBound: z.number().min(0).max(1000000).optional(),
+    aspectRatio: z.string().min(1).max(16).optional(),
+    outputWidth: z.number().int().min(16).max(4096).optional(),
+    outputHeight: z.number().int().min(16).max(4096).optional(),
+    prompt: z.string().min(1).max(400).optional(),
+    provider: z.string().min(1).max(48).optional(),
+    expandPerImage: z.boolean().optional(),
     submissionCount: z.number().int().min(1).max(1000).optional(),
     billingStatus: AISTUDIO_BILLING_ENUM.optional(),
   })
@@ -188,6 +194,7 @@ const HUB_PLAN_INPUT_SCHEMA = z
     outputDir: z.string().min(1).max(256).optional(),
     steps: z.array(PLAN_STEP_INPUT_SCHEMA).min(1).max(20),
     stopConditions: z.array(z.string().min(1).max(160)).max(10).optional(),
+    expandPerImage: z.boolean().optional(),
   })
   .strict();
 
