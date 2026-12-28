@@ -147,6 +147,7 @@ export interface PlatformStatusSummary {
   verificationBoundary?: PlatformVerificationBoundary;
   disabled?: boolean;
   guardState?: PlatformGuardState;
+  flowImageItems?: FlowImageItemView[];
 }
 
 export type ProjectResolution = "resolved" | "selection_required";
@@ -648,6 +649,94 @@ export interface JobArtifactView {
   downloadStatus?: ArtifactDownloadStatus;
   redownloadCount?: number;
   lastDownloadError?: string | null;
+  width?: number | null;
+  height?: number | null;
+  duplicateDetected?: boolean;
+}
+
+export type FlowImageItemStatus =
+  | "waiting_upstream"
+  | "queued"
+  | "generating"
+  | "completed"
+  | "reconciling"
+  | "redownload_needed"
+  | "duplicate_alert"
+  | "blocked"
+  | "failed";
+
+export const FLOW_IMAGE_ITEM_STATUS_LABELS: Record<FlowImageItemStatus, string> = {
+  waiting_upstream: "等待前序",
+  queued: "待派发",
+  generating: "生成中",
+  completed: "已完成",
+  reconciling: "待对账",
+  redownload_needed: "待补下载",
+  duplicate_alert: "重复文件告警",
+  blocked: "已拦截",
+  failed: "失败",
+};
+
+export type FlowImageChargeBasis =
+  | "actual_verified"
+  | "zero_credit_counted"
+  | "estimated_conservative"
+  | "unsettled_unknown"
+  | "not_charged";
+
+export const FLOW_IMAGE_CHARGE_BASIS_LABELS: Record<FlowImageChargeBasis, string> = {
+  actual_verified: "平台实测积分",
+  zero_credit_counted: "0 积分（计图片张数）",
+  estimated_conservative: "保守估计（无精确账单）",
+  unsettled_unknown: "待核对（预留冻结）",
+  not_charged: "未扣费",
+};
+
+export interface FlowImageItemView {
+  itemId: string;
+  jobId: string;
+  stepId: string;
+  projectId: string;
+  itemIndex: number;
+  totalItems: number;
+  modelId: string;
+  aspectRatio: string;
+  expectedWidth: number | null;
+  expectedHeight: number | null;
+  referenceImageLabels: string[];
+  creditPool: string | null;
+  creditCapPassed: number | null;
+  quotedCredits: number | null;
+  actualCredits: number | null;
+  imageCountCharged: number;
+  chargeBasis: FlowImageChargeBasis;
+  chargeBasisLabel: string;
+  chargeEvidence: string;
+  remoteId: string | null;
+  remoteArtifactRef: string | null;
+  relativePath: string | null;
+  mimeType: string | null;
+  sizeBytes: number | null;
+  sha256: string | null;
+  shortSha256: string | null;
+  width: number | null;
+  height: number | null;
+  dimensionsDisplay: string;
+  decodable: boolean | null;
+  dimensionsOk: boolean | null;
+  digestOk: boolean | null;
+  duplicateDetected: boolean;
+  duplicateOfStepId: string | null;
+  inspectionSummary: string | null;
+  status: FlowImageItemStatus;
+  statusLabel: string;
+  blockedCode: HubErrorCode | null;
+  blockedReason: string | null;
+  redownloadCount: number;
+  resubmitCount: number;
+  batchRerunBlockedCount: number;
+  officialVerifyUrl: string;
+  updatedAt: string;
 }
 
 export interface JobStepView {
@@ -839,6 +928,7 @@ export interface JobDetailView {
   artifacts: JobArtifactView[];
   officialVerifyUrls?: Array<{ platform: PlatformId; url: string }>;
   reconcileSummary?: JobReconcileSummary;
+  flowImageItems?: FlowImageItemView[];
 }
 
 export interface HubControlResult {

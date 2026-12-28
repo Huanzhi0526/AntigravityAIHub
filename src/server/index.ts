@@ -5,9 +5,12 @@ import {
   AdapterRegistry,
   AiStudioAdapter,
   AiStudioStore,
+  CompositePlatformStepDriver,
+  FlowImageStepDriver,
   createColabAdapter,
   createFlowAdapter,
 } from "../adapters/index.js";
+import { PolicyEngine } from "../policy/index.js";
 import { HubDatabase } from "../storage/index.js";
 import { SimulatedStepDriver } from "../worker/index.js";
 import { createHubMcpServer } from "./mcp-server.js";
@@ -97,15 +100,30 @@ async function main(): Promise<void> {
     createFlowAdapter(),
     aiStudioAdapter,
   ]);
-  const stepDriver = new SimulatedStepDriver({
+  const serviceClock = resolveServiceClock();
+  const policyEngine = new PolicyEngine({
+    db,
+    clock: serviceClock,
+  });
+  const simulatedDriver = new SimulatedStepDriver({
     remoteStorePath: path.join(config.dataDir, "simulated-remote-ledger.json"),
+  });
+  const flowImageDriver = new FlowImageStepDriver({
+    db,
+    policyEngine,
+    now: serviceClock,
+  });
+  const stepDriver = new CompositePlatformStepDriver({
+    flowImageDriver,
+    fallbackDriver: simulatedDriver,
   });
   const service = new HubService({
     db,
     adapters,
     aiStudio: aiStudioAdapter,
+    policyEngine,
     stepDriver,
-    clock: resolveServiceClock(),
+    clock: serviceClock,
     trustedWorkspaceEnv: process.env.AI_HUB_TRUSTED_WORKSPACE,
   });
 

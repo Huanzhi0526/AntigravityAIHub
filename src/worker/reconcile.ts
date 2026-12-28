@@ -760,7 +760,19 @@ export class ReconcileCoordinator {
       let verificationStatus = art.verificationStatus;
       let verificationNote = art.verificationNote;
 
-      if (shouldMaterialize) {
+      if (art.inspectionFailure) {
+        failedCount += 1;
+        downloadStatus = "corrupted";
+        lastError = art.inspectionFailure;
+        if (!firstError) {
+          firstError = lastError;
+        }
+        verificationStatus = "failed";
+        verificationNote = sanitizeDisplayText(
+          `${lastError}（原远端引用：${remoteArtifactRef}；仅需补下载或核对，禁止整批重投）`,
+          200,
+        );
+      } else if (shouldMaterialize) {
         const bytes =
           art.contentBytes ??
           Buffer.from(
@@ -1475,9 +1487,28 @@ export class ReconcileCoordinator {
         this.host.db.runInTransaction((tx) => {
           tx.prepare(
             `UPDATE reconcile_remote_artifacts
-             SET download_status = 'failed', last_error = ?, updated_at = ?
+             SET download_status = 'corrupted', last_error = ?, updated_at = ?
              WHERE ref_id = ?`,
           ).run(sanitizeDisplayText(dl.reason, 240), nowIso, ref.ref_id);
+          tx.prepare(
+            `UPDATE job_artifacts
+             SET verification_status = 'failed', verification_note = ?
+             WHERE job_id = ? AND step_id = ? AND relative_path = ?`,
+          ).run(sanitizeDisplayText(dl.reason, 200), jobId, ref.step_id, ref.relative_path);
+          appendReconcileAuditInTx(tx, {
+            jobId,
+            stepId: ref.step_id,
+            attemptId: ref.attempt_id,
+            projectId,
+            action: "redownload_artifact",
+            outcome: "failed",
+            resubmitCount: 0,
+            regenerateCount: 0,
+            settlementSource: null,
+            note: `补下载原产物「${ref.title}」未通过核验（重新生成次数 0）：${dl.reason}`,
+            nowIso,
+          });
+          this.host.db.bumpStateVersionInTx();
         });
         continue;
       }

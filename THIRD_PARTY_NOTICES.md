@@ -48,4 +48,4 @@
 | 工具名 | 评估/固定版本 | SPDX 许可证 | 复用范围与边界 |
 |---|---:|---|---|
 | `google-colab-cli`（[上游仓库](https://github.com/googlecolab/google-colab-cli)） | `0.8.1` | Apache-2.0 | T02 只读查询 `version`/`usage`/`sessions`/`status`/`whoami`；硬禁登录、创建、执行、停机等变更命令 |
-| `gflow-cli`（[上游仓库](https://github.com/ffroliva/gflow-cli)） | `0.124.0` | MIT | T03 隔离定位并仅调用 `--version`、`auth status --json`、`credits user --json`；硬禁生成、上传、续期与替代付费渠道 |
+| `gflow-cli`（[上游仓库](https://github.com/ffroliva/gflow-cli)） | `0.124.0` | MIT | T03 只读查询 `--version`/`auth status --json`/`credits user --json`；T11 受控单张生图白名单（`--provider flow`、`--count 1`、`--max-credits` / `GFLOW_CLI_MAX_CREDITS` 与 `media status`/`media download` 补取原图）；硬禁整批重跑（`cli_run.py`）、自动续期与替代付费渠道 |

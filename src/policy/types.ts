@@ -206,6 +206,15 @@ export interface PlanStepInput {
   count?: number;
   creditPool?: FlowCreditPool;
   creditsPerItemUpperBound?: number;
+  aspectRatio?: string;
+  outputWidth?: number;
+  outputHeight?: number;
+  prompt?: string;
+  provider?: string;
+  expandPerImage?: boolean;
+  flowImageIndex?: number;
+  flowImageTotal?: number;
+  flowBatchGroupId?: string;
   submissionCount?: number;
   billingStatus?: AiStudioBillingStatus;
 }
@@ -216,6 +225,7 @@ export interface HubPlanInput {
   outputDir?: string;
   steps: PlanStepInput[];
   stopConditions?: string[];
+  expandPerImage?: boolean;
 }
 
 export interface StepQuoteRequest {
