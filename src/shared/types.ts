@@ -45,6 +45,43 @@ export const METRIC_SOURCE_LABELS: Record<MetricSource, string> = {
 
 export type MetricFreshness = "verified" | "stale" | "unverified";
 
+export const METRIC_FRESHNESS_LABELS: Record<MetricFreshness, string> = {
+  verified: "已核实",
+  stale: "陈旧数据",
+  unverified: "未核实",
+};
+
+export type RuntimeOwnership = "hub_owned" | "external_owned" | "ownership_unknown";
+
+export const RUNTIME_OWNERSHIP_LABELS: Record<RuntimeOwnership, string> = {
+  hub_owned: "本任务自建",
+  external_owned: "其他来源",
+  ownership_unknown: "归属未知（禁停）",
+};
+
+export interface PlatformDependencyInfo {
+  name: string;
+  installed: boolean;
+  version: string | null;
+  locationLabel: string;
+  installGuide?: string;
+}
+
+export interface PlatformRuntimeSummary {
+  id: string;
+  sessionName: string;
+  hardware: string;
+  machineShape: string;
+  variant: string;
+  status: string;
+  ownership: RuntimeOwnership;
+  ownershipLabel: string;
+  ownershipReason: string;
+  hasLocalRecord: boolean;
+  stopAllowed: boolean;
+  lastExecution?: string;
+}
+
 export interface PlatformMetric {
   key: string;
   label: string;
@@ -53,6 +90,7 @@ export interface PlatformMetric {
   unit: string;
   source: MetricSource;
   freshness: MetricFreshness;
+  note?: string;
 }
 
 export interface PlatformStatusSummary {
@@ -65,6 +103,13 @@ export interface PlatformStatusSummary {
   accountAlias: string;
   sampledAt: string | null;
   dataSourceLabel: string;
+  freshness?: MetricFreshness;
+  staleReason?: string;
+  dependency?: PlatformDependencyInfo;
+  balanceDisclosure?: string;
+  capabilityDisclaimer?: string;
+  runtimes?: PlatformRuntimeSummary[];
+  runtimeListStatus?: "verified" | "stale" | "unknown";
   metrics: PlatformMetric[];
   missingPreconditions: string[];
   nextStep: string;

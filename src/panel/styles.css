@@ -443,6 +443,73 @@ input:focus-visible {
   margin-top: 1px;
 }
 
+.card-callout {
+  padding: 7px 9px;
+  border-radius: 8px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.card-callout-warn {
+  background: var(--hub-warn-bg);
+  color: var(--hub-warn-text);
+  border: 1px solid var(--hub-warn-border);
+}
+
+.card-callout-danger {
+  background: var(--hub-danger-bg);
+  color: var(--hub-danger-text);
+  border: 1px solid var(--hub-danger-border);
+}
+
+.runtime-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 4px;
+  border-top: 1px solid var(--hub-border);
+  min-width: 0;
+}
+
+.runtime-section-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--hub-text);
+}
+
+.runtime-list {
+  list-style: none;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.runtime-item {
+  padding: 7px 8px;
+  border: 1px solid var(--hub-border);
+  border-radius: 8px;
+  background: var(--hub-surface-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.runtime-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.runtime-name {
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+
 .precondition-list,
 .event-list {
   padding-left: 18px;

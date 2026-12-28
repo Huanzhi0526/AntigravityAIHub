@@ -1,6 +1,12 @@
 import os from "node:os";
 import path from "node:path";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
+import {
+  AdapterRegistry,
+  createAiStudioAdapter,
+  createColabAdapter,
+  createFlowAdapter,
+} from "../adapters/index.js";
 import { HubDatabase } from "../storage/index.js";
 import { createHubMcpServer } from "./mcp-server.js";
 import { HUB_VERSION, HubService } from "./snapshot.js";
@@ -67,8 +73,16 @@ async function main(): Promise<void> {
   }
 
   const db = new HubDatabase(config.dataDir);
+  const adapters = new AdapterRegistry([
+    createColabAdapter({
+      cacheFilePath: path.join(config.dataDir, "colab-readonly-cache.json"),
+    }),
+    createFlowAdapter(),
+    createAiStudioAdapter(),
+  ]);
   const service = new HubService({
     db,
+    adapters,
     trustedWorkspaceEnv: process.env.AI_HUB_TRUSTED_WORKSPACE,
   });
 

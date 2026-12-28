@@ -1,9 +1,29 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { AdapterRegistry, createAiStudioAdapter, createColabAdapter, type PlatformAdapter } from "../../src/adapters/index.js";
+import {
+  AdapterRegistry,
+  createAiStudioAdapter,
+  createColabAdapter,
+  createFlowAdapter,
+  type ColabCliRunner,
+  type PlatformAdapter,
+} from "../../src/adapters/index.js";
 import { HubService, formatSnapshotAsText } from "../../src/server/snapshot.js";
 import { detectSensitivePatterns, type HostDiagnostics } from "../../src/shared/index.js";
 import { HubDatabase } from "../../src/storage/index.js";
+
+const NOT_INSTALLED_COLAB_RUNNER: ColabCliRunner = {
+  async locate() {
+    return {
+      found: false,
+      locationLabel: "未检测到本机 colab 可执行文件",
+      checkedHints: ["PATH", "~/.local/bin/"],
+    };
+  },
+  async exec() {
+    throw new Error("Should not execute when CLI is not installed");
+  },
+};
 
 const HEADLESS_HOST: HostDiagnostics = {
   clientName: "cli-headless",
@@ -18,7 +38,12 @@ const HEADLESS_HOST: HostDiagnostics = {
 describe("HubService snapshot, unconfigured platforms, fault isolation, and text parity", () => {
   it("reports all three platforms as unconfigured with unknown balances and zero fabricated numbers", async () => {
     const db = new HubDatabase(":memory:");
-    const service = new HubService({ db });
+    const adapters = new AdapterRegistry([
+      createColabAdapter({ runner: NOT_INSTALLED_COLAB_RUNNER }),
+      createFlowAdapter(),
+      createAiStudioAdapter(),
+    ]);
+    const service = new HubService({ db, adapters });
 
     const { snapshot, isError } = await service.openHub(
       { workspacePath: "C:\\Users\\PrivateUser\\Projects\\DemoWorkspace", projectAlias: "演示工作区" },
@@ -82,7 +107,7 @@ describe("HubService snapshot, unconfigured platforms, fault isolation, and text
 
     const db = new HubDatabase(":memory:");
     const registry = new AdapterRegistry([
-      createColabAdapter(),
+      createColabAdapter({ runner: NOT_INSTALLED_COLAB_RUNNER }),
       brokenFlowAdapter,
       createAiStudioAdapter(),
     ]);

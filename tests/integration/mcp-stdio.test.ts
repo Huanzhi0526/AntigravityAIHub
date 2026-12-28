@@ -17,6 +17,30 @@ function createTempDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
+function buildIsolatedOfflineEnv(isolatedHome: string): Record<string, string> {
+  const clean: Record<string, string> = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value === undefined) continue;
+    const upper = key.toUpperCase();
+    if (
+      upper === "PATH" ||
+      upper === "USERPROFILE" ||
+      upper === "HOME" ||
+      upper === "LOCALAPPDATA" ||
+      upper === "APPDATA"
+    ) {
+      continue;
+    }
+    clean[key] = value;
+  }
+  clean.PATH = path.dirname(process.execPath);
+  clean.USERPROFILE = isolatedHome;
+  clean.HOME = isolatedHome;
+  clean.LOCALAPPDATA = isolatedHome;
+  clean.APPDATA = isolatedHome;
+  return clean;
+}
+
 async function connectStandaloneServer(options: {
   dataDir: string;
   cwd: string;
@@ -49,6 +73,7 @@ async function connectStandaloneServer(options: {
     command: process.execPath,
     args: [serverEntryPath, `--data-dir=${options.dataDir}`],
     cwd: options.cwd,
+    env: buildIsolatedOfflineEnv(options.cwd),
     stderr: "pipe",
   });
 
