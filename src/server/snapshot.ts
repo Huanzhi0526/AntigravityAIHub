@@ -33,6 +33,8 @@ import {
   type AiStudioDraftSummary,
   type AiStudioOverviewDetail,
   type HostDiagnostics,
+  type HubControlAction,
+  type HubControlResult,
   type HubErrorPayload,
   type HubSnapshot,
   type HubTabId,
@@ -42,11 +44,16 @@ import {
 import { HubDatabase } from "../storage/index.js";
 import {
   WorkerEngine,
+  isEarlyStopConfirmationRequiredError,
+  type DispatchMode,
+  type HostExitRecoverySummary,
   type HubArtifactsQueryResult,
+  type HubControlActor,
   type HubJobsQueryResult,
   type HubSubmitResult,
   type StepExecutionDriver,
   type SubmitSimulationOptions,
+  type SupervisionConfig,
   type WorkerStatusProvider,
 } from "../worker/index.js";
 
@@ -159,12 +166,20 @@ export interface HubServiceDependencies {
   worker?: WorkerStatusProvider;
   workerEngine?: WorkerEngine;
   stepDriver?: StepExecutionDriver;
+  supervisionConfig?: Partial<SupervisionConfig>;
   trustedWorkspaceEnv?: string;
 }
 
 export interface SubmitJobOperationOutcome {
   isError: boolean;
   result?: HubSubmitResult;
+  error?: HubErrorPayload;
+  snapshot: HubSnapshot;
+}
+
+export interface ControlJobOperationOutcome {
+  isError: boolean;
+  result?: HubControlResult;
   error?: HubErrorPayload;
   snapshot: HubSnapshot;
 }
@@ -254,6 +269,7 @@ export class HubService {
         db: deps.db,
         policyEngine: this.policyEngine,
         driver: deps.stepDriver,
+        supervisionConfig: deps.supervisionConfig,
       });
     this.worker = deps.worker ?? this.workerEngine;
     this.trustedWorkspaceEnv = deps.trustedWorkspaceEnv;
@@ -585,6 +601,8 @@ export class HubService {
       planId: string;
       policyVersion?: number;
       requestKey: string;
+      dispatchMode?: DispatchMode;
+      unattendedLongTask?: boolean;
       simulation?: SubmitSimulationOptions;
     },
     host: HostDiagnostics,
@@ -609,6 +627,10 @@ export class HubService {
         planId: input.planId,
         ...(input.policyVersion !== undefined ? { policyVersion: input.policyVersion } : {}),
         requestKey: input.requestKey,
+        ...(input.dispatchMode !== undefined ? { dispatchMode: input.dispatchMode } : {}),
+        ...(input.unattendedLongTask !== undefined
+          ? { unattendedLongTask: input.unattendedLongTask }
+          : {}),
         ...(input.simulation ? { simulation: input.simulation } : {}),
       });
       const refreshedProject = this.db.getProjectById(result.job.projectId);
@@ -634,6 +656,112 @@ export class HubService {
       });
       return { isError: true, error: payload, snapshot };
     }
+  }
+
+  async controlJobOrProject(
+    input: {
+      action: HubControlAction;
+      projectId?: string;
+      sessionId?: string;
+      jobId?: string;
+      stepId?: string;
+      runtimeId?: string;
+      artifactId?: string;
+      expectedVersion?: number;
+      expectedJobVersion?: number;
+      commandId?: string;
+      reason?: string;
+      confirmedTargetRuntimeId?: string;
+      confirmUnsavedDataLoss?: boolean;
+      dispatchMode?: DispatchMode;
+      simulation?: SubmitSimulationOptions;
+    },
+    actor: HubControlActor,
+    host: HostDiagnostics,
+  ): Promise<ControlJobOperationOutcome> {
+    const sessionId = normalizeSessionId(input.sessionId);
+    const resolvedProjectId = this.resolveTargetProjectId(input.projectId, sessionId);
+    const activeProject = resolvedProjectId ? this.db.getProjectById(resolvedProjectId) : null;
+
+    try {
+      if (!resolvedProjectId) {
+        throw new HubError({
+          code: HUB_ERROR_CODES.PROJECT_REQUIRED,
+          message: "尚未确认当前项目，无法执行任务或项目调度控制。",
+          retryable: false,
+          possibleCharge: false,
+          nextAction: "请先通过 hub_open 或右侧栏选择当前项目后再执行 hub_control。",
+        });
+      }
+
+      const result = await this.workerEngine.handleControl(
+        {
+          action: input.action,
+          projectId: resolvedProjectId,
+          jobId: input.jobId,
+          stepId: input.stepId,
+          runtimeId: input.runtimeId,
+          artifactId: input.artifactId,
+          expectedVersion: input.expectedVersion,
+          expectedJobVersion: input.expectedJobVersion,
+          commandId: input.commandId,
+          reason: input.reason,
+          confirmedTargetRuntimeId: input.confirmedTargetRuntimeId,
+          confirmUnsavedDataLoss: input.confirmUnsavedDataLoss,
+          dispatchMode: input.dispatchMode,
+          simulation: input.simulation,
+        },
+        actor,
+      );
+
+      const refreshedProject = this.db.getProjectById(result.projectId);
+      const snapshot = await this.buildSnapshot({
+        sessionId,
+        activeProject: refreshedProject,
+        reusedExistingSession: Boolean(this.db.getSession(sessionId)?.openCount),
+        refresh: false,
+        host,
+        reason: result.message,
+      });
+      return { isError: false, result, snapshot };
+    } catch (error) {
+      if (isEarlyStopConfirmationRequiredError(error)) {
+        const payload = error.hubError.toPayload();
+        const snapshot = await this.buildSnapshot({
+          sessionId,
+          activeProject,
+          reusedExistingSession: Boolean(this.db.getSession(sessionId)?.openCount),
+          refresh: false,
+          host,
+          reason: payload.message,
+          error: payload,
+        });
+        return {
+          isError: true,
+          result: error.controlResult,
+          error: payload,
+          snapshot,
+        };
+      }
+      const payload = this.toErrorPayload(error);
+      const snapshot = await this.buildSnapshot({
+        sessionId,
+        activeProject,
+        reusedExistingSession: Boolean(this.db.getSession(sessionId)?.openCount),
+        refresh: false,
+        host,
+        reason: payload.message,
+        error: payload,
+      });
+      return { isError: true, error: payload, snapshot };
+    }
+  }
+
+  async handleHostExiting(
+    reason?: string,
+    graceTimeoutMs = 5000,
+  ): Promise<HostExitRecoverySummary> {
+    return await this.workerEngine.handleHostExiting(reason, graceTimeoutMs);
   }
 
   async listJobs(input: {
@@ -1471,17 +1599,75 @@ export function formatSnapshotAsText(snapshot: HubSnapshot): string {
     }`,
   );
   lines.push(`任务状态：${snapshot.tasks.notice}`);
+  lines.push(
+    `项目派发控制：${
+      snapshot.tasks.projectControl.dispatchPaused ? "已暂停新派发" : "正常派发"
+    }（控制 v${snapshot.tasks.projectControl.controlVersion}） · 后台监管：${
+      snapshot.tasks.supervision.reliableSupervisionAvailable ? "可靠监管就绪" : "不可靠（禁止无人值守长任务）"
+    }${snapshot.tasks.supervision.hostExiting ? " · 宿主正在退出" : ""}`,
+  );
   if (snapshot.tasks.recentJobs.length > 0) {
     lines.push("最近任务摘要：");
     for (const job of snapshot.tasks.recentJobs.slice(0, 3)) {
       lines.push(
-        `- ${job.jobId} [${job.statusLabel}]（${job.completedSteps}/${job.totalSteps} 步 · 模拟产物 ${job.artifacts.length} 项${
+        `- ${job.jobId} [${job.statusLabel} · 控制 v${job.controlVersion}]（${job.completedSteps}/${job.totalSteps} 步 · 日志 ${job.logs.length} 条 · 模拟产物 ${job.artifacts.length} 项${
+          job.inFlightWarning ? ` · 在途风险: ${job.inFlightWarning}` : ""
+        }${
           job.blockedCode ? ` · 拦截 [${job.blockedCode}]: ${job.blockedReason}` : ""
         }）`,
       );
     }
   }
 
+  return lines.join("\n");
+}
+
+export function formatControlResultAsText(outcome: ControlJobOperationOutcome): string {
+  if (outcome.isError) {
+    const err = outcome.error;
+    const lines: string[] = [
+      `任务控制未执行 [${err?.code ?? "INTERNAL_ERROR"}]：${err?.message ?? "未知错误"}（可能扣费：${
+        err?.possibleCharge ? "是" : "否"
+      }；下一步：${err?.nextAction ?? "请刷新状态后重试。"}）`,
+    ];
+    if (outcome.result?.earlyStopConfirmation) {
+      const conf = outcome.result.earlyStopConfirmation;
+      lines.push(
+        `待确认目标自建实例：${conf.sessionName}（${conf.runtimeId} · ${conf.hardware}）`,
+      );
+      if (conf.unsavedFiles.length > 0) {
+        lines.push(`未保存文件风险：${conf.unsavedFiles.join("、")}`);
+      }
+      lines.push(`影响评估：${conf.estimatedImpact}`);
+      lines.push(`确认要求：${conf.confirmationPrompt}`);
+    }
+    return lines.join("\n");
+  }
+
+  const r = outcome.result!;
+  const lines: string[] = [
+    `控制操作 [${r.action}]（项目「${r.projectAlias}」 · 目标 ${r.targetType}:${r.targetId} · 版本 v${r.previousVersion} -> v${r.currentVersion}${
+      r.idempotent ? " · 幂等处理" : ""
+    }）`,
+    r.message,
+  ];
+  if (r.inFlightNotice) {
+    lines.push(
+      `在途与扣用提示（可能扣费：${r.inFlightNotice.possibleCharge ? "是" : "否"}）：${
+        r.inFlightNotice.warningMessage
+      }`,
+    );
+  }
+  if (r.job) {
+    lines.push(
+      `当前任务状态：${r.job.jobId} [${r.job.statusLabel} · 控制 v${r.job.controlVersion}]（进度 ${r.job.completedSteps}/${r.job.totalSteps} · 日志 ${r.job.logs.length} 条）`,
+    );
+  }
+  if (r.runtime) {
+    lines.push(
+      `实例状态：${r.runtime.sessionName}（${r.runtime.runtimeId} · ${r.runtime.statusLabel} · 归属：${r.runtime.ownershipLabel}）`,
+    );
+  }
   return lines.join("\n");
 }
 
@@ -1546,8 +1732,11 @@ export function formatJobsResultAsText(outcome: ListJobsOperationOutcome): strin
   }
   for (const job of r.jobs) {
     lines.push(
-      `- ${job.jobId} [${job.statusLabel}] ${job.goal}（进度 ${job.completedSteps}/${job.totalSteps} · 账本流水 ${job.ledgerEntries.length} 条 · 模拟产物 ${job.artifacts.length} 项）`,
+      `- ${job.jobId} [${job.statusLabel} · 控制 v${job.controlVersion}] ${job.goal}（进度 ${job.completedSteps}/${job.totalSteps} · 在途 ${job.inFlightStepCount} · 日志 ${job.logs.length} 条 · 实例 ${job.runtimes.length} 个 · 账本流水 ${job.ledgerEntries.length} 条 · 模拟产物 ${job.artifacts.length} 项）`,
     );
+    if (job.inFlightWarning) {
+      lines.push(`  在途提示：${job.inFlightWarning}`);
+    }
     if (job.blockedCode) {
       lines.push(`  拦截原因 [${job.blockedCode}]：${job.blockedReason ?? ""}`);
     }

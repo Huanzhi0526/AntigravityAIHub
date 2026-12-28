@@ -333,6 +333,91 @@ export const HUB_MIGRATIONS: readonly Migration[] = [
         ON job_artifacts (project_id, created_at DESC, artifact_id DESC);
     `,
   },
+  {
+    version: 4,
+    name: "004_job_control_and_supervision",
+    sql: `
+      ALTER TABLE jobs ADD COLUMN control_version INTEGER NOT NULL DEFAULT 1;
+      ALTER TABLE jobs ADD COLUMN pause_requested_at TEXT NULL;
+      ALTER TABLE jobs ADD COLUMN pause_source TEXT NULL;
+      ALTER TABLE jobs ADD COLUMN pause_reason TEXT NULL;
+      ALTER TABLE jobs ADD COLUMN cancel_requested_at TEXT NULL;
+      ALTER TABLE jobs ADD COLUMN cancel_reason TEXT NULL;
+      ALTER TABLE jobs ADD COLUMN unattended_long_task INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE jobs ADD COLUMN simulation_options_json TEXT NULL;
+
+      CREATE TABLE IF NOT EXISTS project_dispatch_controls (
+        project_id TEXT PRIMARY KEY REFERENCES projects(project_id) ON DELETE CASCADE,
+        control_version INTEGER NOT NULL DEFAULT 1,
+        dispatch_paused INTEGER NOT NULL DEFAULT 0,
+        pause_reason TEXT NULL,
+        paused_by TEXT NULL,
+        paused_at TEXT NULL,
+        resumed_at TEXT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS job_logs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        job_id TEXT NOT NULL REFERENCES jobs(job_id) ON DELETE CASCADE,
+        project_id TEXT NOT NULL REFERENCES projects(project_id) ON DELETE CASCADE,
+        step_id TEXT NULL,
+        level TEXT NOT NULL DEFAULT 'info',
+        category TEXT NOT NULL,
+        message TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_job_logs_job_id
+        ON job_logs (job_id, id ASC);
+
+      CREATE TABLE IF NOT EXISTS job_runtimes (
+        runtime_id TEXT PRIMARY KEY,
+        job_id TEXT NOT NULL REFERENCES jobs(job_id) ON DELETE CASCADE,
+        step_id TEXT NOT NULL,
+        attempt_id TEXT NOT NULL REFERENCES step_attempts(attempt_id) ON DELETE CASCADE,
+        project_id TEXT NOT NULL REFERENCES projects(project_id) ON DELETE CASCADE,
+        platform TEXT NOT NULL,
+        session_name TEXT NOT NULL,
+        hardware TEXT NOT NULL DEFAULT 't4',
+        ownership TEXT NOT NULL,
+        ownership_reason TEXT NOT NULL,
+        status TEXT NOT NULL,
+        control_version INTEGER NOT NULL DEFAULT 1,
+        unsaved_files_json TEXT NOT NULL DEFAULT '[]',
+        checkpoint_note TEXT NOT NULL DEFAULT '',
+        scheduled_stop_at TEXT NULL,
+        stopped_at TEXT NULL,
+        stop_reason TEXT NULL,
+        stop_confirmed INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_job_runtimes_job
+        ON job_runtimes (job_id, created_at ASC);
+
+      CREATE INDEX IF NOT EXISTS idx_job_runtimes_project_status
+        ON job_runtimes (project_id, status);
+
+      CREATE TABLE IF NOT EXISTS control_commands (
+        command_id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(project_id) ON DELETE CASCADE,
+        target_type TEXT NOT NULL,
+        target_id TEXT NOT NULL,
+        action TEXT NOT NULL,
+        actor TEXT NOT NULL,
+        expected_version INTEGER NULL,
+        resulting_version INTEGER NOT NULL,
+        reason TEXT NULL,
+        outcome_json TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_control_commands_target
+        ON control_commands (project_id, target_type, target_id, created_at DESC);
+    `,
+  },
 ];
 
 export function runMigrations(db: DatabaseSync): number {

@@ -71,6 +71,10 @@ function captureFocusSelector(): string | null {
     return `[data-action="aistudio-reopen-draft"][data-draft-id="${CSS.escape(draftId)}"]`;
   }
   const jobId = active.dataset.jobId;
+  const runtimeId = active.dataset.runtimeId;
+  if (action && runtimeId) {
+    return `[data-action="${CSS.escape(action)}"][data-runtime-id="${CSS.escape(runtimeId)}"]`;
+  }
   if (action && jobId) {
     return `[data-action="${CSS.escape(action)}"][data-job-id="${CSS.escape(jobId)}"]`;
   }
@@ -290,6 +294,10 @@ function ingestSnapshotFromStructuredContent(
   const projectChanged = nextProjectId !== state.loadedProjectId;
   if (projectChanged) {
     state.loadedProjectId = nextProjectId;
+    state.expandedJobId = null;
+    state.expandedLogsJobId = null;
+    state.earlyStopTargetRuntimeId = null;
+    state.earlyStopAckChecked = false;
     state.aiStudioWorkbenchOpen = false;
     resetAiStudioDraftEditor(state, candidate.aistudio?.selectedModel ?? "gemini-2.5-pro");
   }
@@ -634,6 +642,182 @@ rootEl.addEventListener("click", (event) => {
     return;
   }
 
+  if (action === "toggle-job-logs") {
+    const jobId = target.dataset.jobId;
+    if (jobId) {
+      state.expandedLogsJobId = state.expandedLogsJobId === jobId ? null : jobId;
+      state.liveMessage =
+        state.expandedLogsJobId === jobId
+          ? `已展开任务 ${jobId} 的步骤与监管日志。`
+          : `已收起任务 ${jobId} 的步骤与监管日志。`;
+      render(`[data-action="toggle-job-logs"][data-job-id="${CSS.escape(jobId)}"]`);
+    }
+    return;
+  }
+
+  if (action === "pause-project") {
+    const verRaw = target.dataset.controlVersion;
+    const expectedVersion = verRaw ? Number.parseInt(verRaw, 10) : 1;
+    const projectId = state.snapshot?.activeProject?.projectId ?? "proj";
+    void callServerToolSafe(
+      "hub_control",
+      {
+        action: "pause_project",
+        source: "panel",
+        expectedVersion,
+        commandId: `panel-pause-project-${projectId}-v${expectedVersion}`,
+        reason: "用户在右侧栏总览页暂停本项目新派发",
+      },
+      {
+        liveMessage: "已暂停本项目新派发（已在途步骤将继续受监管回收与结算）。",
+        focusAfter: "#btn-resume-project",
+      },
+    );
+    return;
+  }
+
+  if (action === "resume-project") {
+    const verRaw = target.dataset.controlVersion;
+    const expectedVersion = verRaw ? Number.parseInt(verRaw, 10) : 1;
+    const projectId = state.snapshot?.activeProject?.projectId ?? "proj";
+    void callServerToolSafe(
+      "hub_control",
+      {
+        action: "resume_project",
+        source: "panel",
+        expectedVersion,
+        commandId: `panel-resume-project-${projectId}-v${expectedVersion}`,
+        reason: "用户在右侧栏总览页恢复本项目派发",
+      },
+      {
+        liveMessage: "已恢复本项目派发并触发恢复前完整核验。",
+        focusAfter: "#btn-pause-project",
+      },
+    );
+    return;
+  }
+
+  if (action === "pause-job") {
+    const jobId = target.dataset.jobId;
+    const verRaw = target.dataset.controlVersion;
+    if (jobId && verRaw) {
+      const expectedVersion = Number.parseInt(verRaw, 10);
+      void callServerToolSafe(
+        "hub_control",
+        {
+          action: "pause_job",
+          source: "panel",
+          jobId,
+          expectedVersion,
+          commandId: `panel-pause-job-${jobId}-v${expectedVersion}`,
+          reason: "用户在右侧栏任务页暂停后续步骤派发",
+        },
+        {
+          liveMessage: `已暂停任务 ${jobId} 的后续步骤派发（已在途步骤将继续监管与结算）。`,
+          focusAfter: `[data-testid="btn-resume-job-${CSS.escape(jobId)}"]`,
+        },
+      );
+    }
+    return;
+  }
+
+  if (action === "resume-job") {
+    const jobId = target.dataset.jobId;
+    const verRaw = target.dataset.controlVersion;
+    if (jobId && verRaw) {
+      const expectedVersion = Number.parseInt(verRaw, 10);
+      void callServerToolSafe(
+        "hub_control",
+        {
+          action: "resume_job",
+          source: "panel",
+          jobId,
+          expectedVersion,
+          commandId: `panel-resume-job-${jobId}-v${expectedVersion}`,
+          reason: "用户在右侧栏任务页恢复任务并触发恢复前完整核验",
+        },
+        {
+          liveMessage: `已触发任务 ${jobId} 恢复前完整核验。`,
+          focusAfter: "#tab-tasks",
+        },
+      );
+    }
+    return;
+  }
+
+  if (action === "cancel-job") {
+    const jobId = target.dataset.jobId;
+    const verRaw = target.dataset.controlVersion;
+    if (jobId && verRaw) {
+      const expectedVersion = Number.parseInt(verRaw, 10);
+      void callServerToolSafe(
+        "hub_control",
+        {
+          action: "cancel_job",
+          source: "panel",
+          jobId,
+          expectedVersion,
+          commandId: `panel-cancel-job-${jobId}-v${expectedVersion}`,
+          reason: "用户在右侧栏任务页取消任务",
+        },
+        {
+          liveMessage: `已向任务 ${jobId} 发起取消指令。`,
+          focusAfter: "#tab-tasks",
+        },
+      );
+    }
+    return;
+  }
+
+  if (action === "open-early-stop") {
+    const runtimeId = target.dataset.runtimeId;
+    if (runtimeId) {
+      state.earlyStopTargetRuntimeId = runtimeId;
+      state.earlyStopAckChecked = false;
+      state.liveMessage = `请核对目标自建实例 ${runtimeId} 与未保存文件风险后再确认提前停止。`;
+      render(`#ack-early-stop-${CSS.escape(runtimeId)}`);
+    }
+    return;
+  }
+
+  if (action === "cancel-early-stop") {
+    state.earlyStopTargetRuntimeId = null;
+    state.earlyStopAckChecked = false;
+    state.liveMessage = "已取消提前停止自建实例。";
+    render("#tab-tasks");
+    return;
+  }
+
+  if (action === "confirm-early-stop") {
+    const jobId = target.dataset.jobId;
+    const runtimeId = target.dataset.runtimeId;
+    const verRaw = target.dataset.controlVersion;
+    if (jobId && runtimeId && verRaw && state.earlyStopAckChecked) {
+      const expectedVersion = Number.parseInt(verRaw, 10);
+      state.earlyStopTargetRuntimeId = null;
+      state.earlyStopAckChecked = false;
+      void callServerToolSafe(
+        "hub_control",
+        {
+          action: "early_stop_runtime",
+          source: "panel",
+          jobId,
+          runtimeId,
+          expectedVersion,
+          confirmedTargetRuntimeId: runtimeId,
+          confirmUnsavedDataLoss: true,
+          commandId: `panel-early-stop-${runtimeId}-v${expectedVersion}`,
+          reason: "用户在右侧栏核对目标与未保存文件风险后确认手动提前停止自建实例",
+        },
+        {
+          liveMessage: `已确认并执行手动提前停止自建实例 ${runtimeId}。`,
+          focusAfter: "#tab-tasks",
+        },
+      );
+    }
+    return;
+  }
+
   if (action === "submit-plan") {
     const planId = target.dataset.planId;
     const policyVersionRaw = target.dataset.policyVersion;
@@ -865,6 +1049,12 @@ rootEl.addEventListener("input", (event) => {
 rootEl.addEventListener("change", (event) => {
   const target = event.target as HTMLInputElement | null;
   if (!target || target.type !== "checkbox") {
+    return;
+  }
+  if (target.dataset.action === "toggle-early-stop-ack") {
+    state.earlyStopAckChecked = target.checked;
+    const runtimeId = target.dataset.runtimeId;
+    render(runtimeId ? `#ack-early-stop-${CSS.escape(runtimeId)}` : null);
     return;
   }
   const field = target.dataset.policyField as keyof PolicyFormDraft | undefined;

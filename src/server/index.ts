@@ -105,11 +105,17 @@ async function main(): Promise<void> {
   );
 
   let closing = false;
-  const shutdown = async (): Promise<void> => {
+  const shutdown = async (exitReason = "宿主连接断开或进程退出信号"): Promise<void> => {
     if (closing) {
       return;
     }
     closing = true;
+    try {
+      // Immediately halt all new step dispatch and give in-flight supervision a bounded grace window to reclaim & settle
+      await service.handleHostExiting(exitReason, 4000);
+    } catch {
+      // Best-effort host exit supervision cleanup before transport close
+    }
     try {
       await handle.close();
     } finally {
@@ -120,13 +126,13 @@ async function main(): Promise<void> {
   };
 
   process.once("SIGINT", () => {
-    void shutdown().finally(() => process.exit(0));
+    void shutdown("收到 SIGINT 退出信号").finally(() => process.exit(0));
   });
   process.once("SIGTERM", () => {
-    void shutdown().finally(() => process.exit(0));
+    void shutdown("收到 SIGTERM 退出信号").finally(() => process.exit(0));
   });
   process.stdin.once("end", () => {
-    void shutdown();
+    void shutdown("宿主 stdio 连接已断开（EOF）").finally(() => process.exit(0));
   });
 }
 

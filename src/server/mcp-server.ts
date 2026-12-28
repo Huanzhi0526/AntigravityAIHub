@@ -13,6 +13,7 @@ import {
 } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
 import {
+  HUB_CONTROL_ACTIONS,
   sanitizeDisplayText,
   type HostDiagnostics,
   type HubSnapshot,
@@ -28,6 +29,7 @@ import {
   formatAiStudioHandoffAsText,
   formatArtifactsResultAsText,
   formatConfirmPolicyResultAsText,
+  formatControlResultAsText,
   formatJobsResultAsText,
   formatPlanPreviewAsText,
   formatPolicyResultAsText,
@@ -172,6 +174,12 @@ const HUB_PLAN_INPUT_SCHEMA = z
   })
   .strict();
 
+const RUNTIME_OWNERSHIP_ENUM = z.enum([
+  "hub_owned",
+  "external_owned",
+  "ownership_unknown",
+]);
+
 const STEP_SIMULATION_OVERRIDE_SCHEMA = z
   .object({
     liveFlowCreditsPerItem: z.number().min(0).max(1_000_000).optional(),
@@ -181,8 +189,18 @@ const STEP_SIMULATION_OVERRIDE_SCHEMA = z
     livePlatformVerifiedAvailable: z.number().min(0).max(1_000_000_000).optional(),
     outcome: z.enum(["succeed", "fail_before_submit", "unknown_submission"]).optional(),
     actualCostMultiplier: z.number().min(0).max(1).optional(),
-    delayMs: z.number().int().min(0).max(2000).optional(),
+    delayMs: z.number().int().min(0).max(60_000).optional(),
+    beforeSubmitDelayMs: z.number().int().min(0).max(30_000).optional(),
     failureReason: z.string().min(1).max(200).optional(),
+    cancellable: z.boolean().optional(),
+    cancelConfirmed: z.boolean().optional(),
+    cancelActualCostMultiplier: z.number().min(0).max(1).optional(),
+    spawnsRuntime: z.boolean().optional(),
+    runtimeOwnership: RUNTIME_OWNERSHIP_ENUM.optional(),
+    runtimeSessionName: z.string().min(1).max(64).optional(),
+    unsavedFiles: z.array(z.string().min(1).max(80)).max(20).optional(),
+    checkpointNote: z.string().min(1).max(180).optional(),
+    stopConfirmed: z.boolean().optional(),
   })
   .strict();
 
@@ -193,6 +211,34 @@ const HUB_SUBMIT_INPUT_SCHEMA = z
     planId: z.string().min(1).max(64),
     policyVersion: z.number().int().min(0).optional(),
     requestKey: z.string().min(1).max(128),
+    dispatchMode: z.enum(["sync", "async"]).optional(),
+    unattendedLongTask: z.boolean().optional(),
+    simulation: z
+      .object({
+        stepOverrides: z.record(z.string().min(1).max(64), STEP_SIMULATION_OVERRIDE_SCHEMA).optional(),
+      })
+      .strict()
+      .optional(),
+  })
+  .strict();
+
+const HUB_CONTROL_INPUT_SCHEMA = z
+  .object({
+    action: z.enum(HUB_CONTROL_ACTIONS),
+    projectId: z.string().min(1).max(64).optional(),
+    sessionId: z.string().min(1).max(64).optional(),
+    jobId: z.string().min(1).max(64).optional(),
+    stepId: z.string().min(1).max(64).optional(),
+    runtimeId: z.string().min(1).max(64).optional(),
+    artifactId: z.string().min(1).max(64).optional(),
+    expectedVersion: z.number().int().min(1).optional(),
+    expectedJobVersion: z.number().int().min(1).optional(),
+    commandId: z.string().min(1).max(128).optional(),
+    reason: z.string().min(1).max(240).optional(),
+    confirmedTargetRuntimeId: z.string().min(1).max(64).optional(),
+    confirmUnsavedDataLoss: z.boolean().optional(),
+    dispatchMode: z.enum(["sync", "async"]).optional(),
+    source: z.enum(["agent", "panel"]).optional(),
     simulation: z
       .object({
         stepOverrides: z.record(z.string().min(1).max(64), STEP_SIMULATION_OVERRIDE_SCHEMA).optional(),
@@ -488,7 +534,7 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
         tools: {},
       },
       instructions:
-        "Antigravity AI Hub 共享任务与状态接口。请通过 hub_open 打开或更新右侧栏，通过 hub_status 查询只读状态，通过 hub_handoff 核验 AI Studio 计费风险与管理项目内本地草稿，通过 hub_policy 查询/收紧/撤销授权或提出变更提案，通过 hub_plan 执行零消费任务预检，通过 hub_submit 提交已预检计划并在预算内自主执行模拟任务（须传入 planId 与 requestKey 幂等防重），通过 hub_jobs 与 hub_artifacts 查询任务进度、账本流水与模拟产物清单。提额、换号、放宽权限或新增授权目录/脚本必须由本人在右侧栏确认，模型无权直接生效；严禁绕开 Hub 操作数据库、虚构平台余额或自动回退付费 API。",
+        "Antigravity AI Hub 共享任务与状态接口。请通过 hub_open 打开或更新右侧栏，通过 hub_status 查询只读状态，通过 hub_handoff 核验 AI Studio 计费风险与管理项目内本地草稿，通过 hub_policy 查询/收紧/撤销授权或提出变更提案，通过 hub_plan 执行零消费任务预检，通过 hub_submit 提交已预检计划并在预算内自主执行模拟任务（支持 dispatchMode='async' 与 unattendedLongTask 监管核验），通过 hub_control 从对话或右侧栏统一执行暂停项目/暂停任务/恢复/取消任务/手动提前停止本任务自建实例（须传入最新 expectedVersion 拒绝过期指令，提前停机须核对目标实例与未保存数据丢失风险且严禁停止非自建实例），通过 hub_jobs 与 hub_artifacts 查询任务进度、步骤日志、实例状态、账本流水与模拟产物清单。提额、换号、放宽权限或新增授权目录/脚本必须由本人在右侧栏确认，模型无权直接生效；严禁绕开 Hub 操作数据库、虚构平台余额或自动回退付费 API。",
     },
   );
 
@@ -733,6 +779,43 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
         content: [{ type: "text", text: formatSubmitResultAsText(outcome) }],
         structuredContent: {
           ...(outcome.result ? { result: outcome.result, job: outcome.result.job } : {}),
+          ...(outcome.error ? { error: outcome.error } : {}),
+          snapshot: modelSafeSnapshot,
+        },
+      };
+    },
+  );
+
+  server.registerTool(
+    "hub_control",
+    {
+      title: "暂停、恢复、取消任务与受控提前停止自建实例",
+      description:
+        "对话与右侧栏共享的控制接口：支持 pause_project / resume_project / pause_job / resume_job / cancel_job / early_stop_runtime（并为 T08 预留 reconcile / retry_unsubmitted / redownload_artifact）。暂停仅阻止新派发，已在途步骤继续监管与结算；恢复前强制重核授权、账号、最新报价与预算；取消阻止下游并尝试终止可取消步骤，不可中断步骤明确提示可能扣用；手动提前停机仅限本任务自建实例（hub_owned）且须确认目标实例与未保存数据丢失风险；强制校验 expectedVersion 拒绝过期指令并幂等处理重复点击。",
+      inputSchema: HUB_CONTROL_INPUT_SCHEMA,
+      annotations: {
+        readOnlyHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: {
+          visibility: ["model", "app"],
+        },
+      },
+    },
+    async (args, ctx): Promise<CallToolResult> => {
+      const host = extractHostDiagnostics(server, ctx);
+      const actor = args.source === "panel" ? "panel" : "agent";
+      const outcome = await service.controlJobOrProject(args, actor, host);
+      const modelSafeSnapshot = redactSnapshotForModel(outcome.snapshot);
+      return {
+        isError: outcome.isError,
+        content: [{ type: "text", text: formatControlResultAsText(outcome) }],
+        structuredContent: {
+          ...(outcome.result ? { result: outcome.result } : {}),
+          ...(outcome.result?.job ? { job: outcome.result.job } : {}),
+          ...(outcome.result?.runtime ? { runtime: outcome.result.runtime } : {}),
           ...(outcome.error ? { error: outcome.error } : {}),
           snapshot: modelSafeSnapshot,
         },

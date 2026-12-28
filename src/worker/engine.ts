@@ -26,6 +26,7 @@ import {
   type BudgetLedgerBasis,
   type BudgetLedgerEntryType,
   type BudgetLedgerEntryView,
+  type HubControlResult,
   type HubErrorCode,
   type JobArtifactKind,
   type JobArtifactView,
@@ -36,17 +37,30 @@ import {
   type PlanAction,
   type PlatformId,
   type ProjectAuditEvent,
+  type ProjectDispatchControlView,
   type StepAttemptStatus,
   type StepAttemptView,
   type StepUnitCostView,
   type SubmissionState,
+  type SupervisionStatusSummary,
   type TaskOverviewSummary,
 } from "../shared/index.js";
 import type { HubDatabase } from "../storage/index.js";
+import {
+  JobControlController,
+  SupervisionGuard,
+  buildJobInFlightWarning,
+  createDefaultProjectControlView,
+  type ActiveStepAbortHandle,
+} from "./control.js";
 import { SimulatedStepDriver } from "./simulated-driver.js";
 import type {
+  DispatchMode,
+  HostExitRecoverySummary,
   HubArtifactsQueryInput,
   HubArtifactsQueryResult,
+  HubControlActor,
+  HubControlInput,
   HubJobsQueryInput,
   HubJobsQueryResult,
   HubSubmitInput,
@@ -58,6 +72,8 @@ import type {
   StepExecutionDriver,
   StepLiveQuote,
   StepSimulationOverride,
+  SubmitSimulationOptions,
+  SupervisionConfig,
   WorkerStatusProvider,
 } from "./types.js";
 
@@ -93,10 +109,18 @@ interface StoredJobRow {
   account_alias: string;
   submitted_policy_version: number;
   effective_policy_version: number;
+  control_version: number;
   goal: string;
   output_dir: string;
   status: JobStatus;
   execution_mode: "simulated" | "real";
+  pause_requested_at: string | null;
+  pause_source: "job" | "project" | "host_exiting" | null;
+  pause_reason: string | null;
+  cancel_requested_at: string | null;
+  cancel_reason: string | null;
+  unattended_long_task: number;
+  simulation_options_json: string | null;
   blocked_code: HubErrorCode | null;
   blocked_reason: string | null;
   blocked_step_id: string | null;
@@ -229,6 +253,10 @@ function computeSubmissionFingerprint(input: HubSubmitInput): string {
     projectId: input.projectId,
     planId: input.planId.trim(),
     policyVersion: input.policyVersion ?? null,
+    ...(input.dispatchMode !== undefined ? { dispatchMode: input.dispatchMode } : {}),
+    ...(input.unattendedLongTask !== undefined
+      ? { unattendedLongTask: input.unattendedLongTask }
+      : {}),
     simulation: input.simulation ?? null,
   });
   return crypto.createHash("sha256").update(JSON.stringify(normalized)).digest("hex");
@@ -284,6 +312,7 @@ export interface WorkerEngineOptions {
   policyEngine: PolicyEngine;
   driver?: StepExecutionDriver;
   clock?: () => Date;
+  supervisionConfig?: Partial<SupervisionConfig>;
 }
 
 export class WorkerEngine implements WorkerStatusProvider {
@@ -291,12 +320,84 @@ export class WorkerEngine implements WorkerStatusProvider {
   private readonly policyEngine: PolicyEngine;
   readonly driver: StepExecutionDriver;
   private readonly clock: () => Date;
+  readonly supervision: SupervisionGuard;
+  readonly control: JobControlController;
+  private readonly activeJobLoops = new Map<string, Promise<void>>();
+  private readonly activeStepHandles = new Map<string, ActiveStepAbortHandle>();
 
   constructor(options: WorkerEngineOptions) {
     this.db = options.db;
     this.policyEngine = options.policyEngine;
     this.driver = options.driver ?? new SimulatedStepDriver();
     this.clock = options.clock ?? policyEngineClockFallback(options.policyEngine);
+    this.supervision = new SupervisionGuard(options.supervisionConfig);
+    this.control = new JobControlController({
+      db: this.db,
+      driver: this.driver,
+      clock: this.clock,
+      supervision: this.supervision,
+      callbacks: {
+        loadJobDetail: (projectId, jobId) => this.loadJobDetail(projectId, jobId),
+        releaseUnsubmittedAttempt: (params) => {
+          this.releaseAttemptReservation(params);
+        },
+        settleAttemptOnce: (params) => {
+          this.settleAttemptOnce(params);
+        },
+        startOrResumeJobLoop: (jobId, mode) => this.startOrResumeJobLoop(jobId, mode),
+        hasActiveJobLoop: (jobId) => this.activeJobLoops.has(jobId),
+        getActiveStepHandle: (jobId) => this.activeStepHandles.get(jobId),
+        awaitAllActiveLoops: (graceTimeoutMs) => this.awaitAllActiveLoops(graceTimeoutMs),
+      },
+    });
+  }
+
+  async handleControl(
+    input: HubControlInput,
+    actor: HubControlActor,
+  ): Promise<HubControlResult> {
+    return await this.control.executeControl(input, actor);
+  }
+
+  async handleHostExiting(
+    reason?: string,
+    graceTimeoutMs = 5000,
+  ): Promise<HostExitRecoverySummary> {
+    return await this.control.handleHostExiting(reason, graceTimeoutMs);
+  }
+
+  getSupervisionStatus(): SupervisionStatusSummary {
+    return this.supervision.getStatus();
+  }
+
+  setSupervisionConfig(partial: Partial<SupervisionConfig>): void {
+    this.supervision.setConfig(partial);
+  }
+
+  getProjectControl(projectId: string | null): ProjectDispatchControlView {
+    return this.control.getProjectControl(projectId);
+  }
+
+  async awaitJobIdle(jobId: string, timeoutMs = 10_000): Promise<void> {
+    const loop = this.activeJobLoops.get(jobId);
+    if (!loop) {
+      return;
+    }
+    await Promise.race([
+      loop.catch(() => undefined),
+      new Promise<void>((resolve) => setTimeout(resolve, timeoutMs)),
+    ]);
+  }
+
+  async awaitAllActiveLoops(graceTimeoutMs = 5000): Promise<void> {
+    const pending = [...this.activeJobLoops.values()].map((p) => p.catch(() => undefined));
+    if (pending.length === 0) {
+      return;
+    }
+    await Promise.race([
+      Promise.allSettled(pending).then(() => undefined),
+      new Promise<void>((resolve) => setTimeout(resolve, graceTimeoutMs)),
+    ]);
   }
 
   async submitPlan(rawInput: HubSubmitInput): Promise<HubSubmitResult> {
@@ -329,22 +430,20 @@ export class WorkerEngine implements WorkerStatusProvider {
       planId,
       ...(rawInput.policyVersion !== undefined ? { policyVersion: rawInput.policyVersion } : {}),
       requestKey,
+      ...(rawInput.dispatchMode !== undefined ? { dispatchMode: rawInput.dispatchMode } : {}),
+      ...(rawInput.unattendedLongTask !== undefined
+        ? { unattendedLongTask: rawInput.unattendedLongTask }
+        : {}),
       ...(rawInput.simulation ? { simulation: rawInput.simulation } : {}),
     };
     const payloadFingerprint = computeSubmissionFingerprint(normalizedInput);
 
-    // Phase 1: Atomic idempotency check + job creation in BEGIN IMMEDIATE transaction
+    // Phase 1: Atomic idempotency check + supervision/pause checks + job creation in BEGIN IMMEDIATE transaction
     const initOutcome = this.db.runInTransaction<{
-      kind: "idempotent_replay" | "created_blocked" | "created_running";
+      kind: "idempotent_replay" | "created_blocked" | "created_paused" | "created_running";
       jobId: string;
       accountAlias: string;
       outputDir: string;
-      stepsToRun: Array<{
-        stepId: string;
-        stepOrder: number;
-        spec: PlanStepInput;
-        plannedCosts: StepUnitCostView[];
-      }>;
     }>((conn) => {
       const existing = conn
         .prepare(
@@ -376,7 +475,6 @@ export class WorkerEngine implements WorkerStatusProvider {
           jobId: existing.job_id,
           accountAlias: existing.account_alias,
           outputDir: existing.output_dir,
-          stepsToRun: [],
         };
       }
 
@@ -422,6 +520,17 @@ export class WorkerEngine implements WorkerStatusProvider {
         });
       }
 
+      // Reliable supervision & host-exiting gate BEFORE creating/starting any task
+      const isUnattendedLongTask = this.supervision.isUnattendedLongTask(
+        planInput.steps,
+        normalizedInput.unattendedLongTask,
+      );
+      this.supervision.assertCanDispatch({
+        steps: planInput.steps,
+        explicitUnattendedLongTask: isUnattendedLongTask,
+        actionLabel: "启动任务",
+      });
+
       const stepSpecMap = new Map<string, PlanStepInput>();
       for (const s of planInput.steps) {
         stepSpecMap.set(s.stepId.trim(), s);
@@ -430,9 +539,11 @@ export class WorkerEngine implements WorkerStatusProvider {
       const previewStepMap = new Map(preview.steps.map((s) => [s.stepId, s]));
       const jobId = `job_${crypto.randomBytes(6).toString("hex")}`;
       const accountAlias = currentPolicy.accountAlias ?? "未绑定";
+      const simJson = normalizedInput.simulation
+        ? JSON.stringify(normalizedInput.simulation)
+        : null;
 
-      // If the plan itself failed preflight (e.g. unset budget / COST_UNKNOWN / PATH_FORBIDDEN / SCRIPT_CHANGED),
-      // persist a zero-spend blocked job so both Agent and side panel can see the explicit block reason.
+      // If the plan itself failed preflight, persist a zero-spend blocked job
       if (!preview.canDispatch) {
         const firstBlocker = preview.blockers[0];
         const blockedCode: HubErrorCode = firstBlocker?.code ?? HUB_ERROR_CODES.BUDGET_BLOCKED;
@@ -450,12 +561,13 @@ export class WorkerEngine implements WorkerStatusProvider {
           .prepare(
             `INSERT INTO jobs (
               job_id, project_id, plan_id, request_key, payload_fingerprint, account_alias,
-              submitted_policy_version, effective_policy_version, goal, output_dir, status,
-              execution_mode, blocked_code, blocked_reason, blocked_step_id, next_action,
+              submitted_policy_version, effective_policy_version, control_version, goal, output_dir, status,
+              execution_mode, unattended_long_task, simulation_options_json,
+              blocked_code, blocked_reason, blocked_step_id, next_action,
               total_steps, completed_steps, blocked_steps, failed_steps,
               external_real_calls, paid_api_fallbacks, auto_topups, unauthorized_pool_charges,
               created_at, started_at, finished_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'blocked', ?, ?, ?, ?, ?, ?, 0, 1, 0, 0, 0, 0, 0, ?, ?, ?, ?)`,
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, 'blocked', ?, ?, ?, ?, ?, ?, ?, ?, 0, 1, 0, 0, 0, 0, 0, ?, ?, ?, ?)`,
           )
           .run(
             jobId,
@@ -469,6 +581,8 @@ export class WorkerEngine implements WorkerStatusProvider {
             preview.goal,
             preview.outputDir,
             this.driver.mode,
+            isUnattendedLongTask ? 1 : 0,
+            simJson,
             blockedCode,
             blockedReason,
             blockedStepId,
@@ -522,6 +636,15 @@ export class WorkerEngine implements WorkerStatusProvider {
           );
         });
 
+        this.control.appendJobLogInTx(conn, {
+          jobId,
+          projectId,
+          stepId: blockedStepId,
+          level: "warn",
+          category: "lifecycle",
+          message: `提交预检阶段拦截 [${blockedCode}]：${blockedReason}`,
+          createdAt: nowIso,
+        });
         this.db.appendProjectEventInTx(
           projectId,
           "job_blocked",
@@ -535,21 +658,25 @@ export class WorkerEngine implements WorkerStatusProvider {
           jobId,
           accountAlias,
           outputDir: preview.outputDir,
-          stepsToRun: [],
         };
       }
 
-      // Create active running job & queued steps
+      // Check project-level dispatch pause: if paused, persist job as paused with ZERO steps dispatched!
+      const projectCtrl = this.control.ensureProjectControlRowInTx(conn, projectId, nowIso);
+      const isProjectPaused = Boolean(projectCtrl.dispatch_paused);
+
       conn
         .prepare(
           `INSERT INTO jobs (
             job_id, project_id, plan_id, request_key, payload_fingerprint, account_alias,
-            submitted_policy_version, effective_policy_version, goal, output_dir, status,
-            execution_mode, blocked_code, blocked_reason, blocked_step_id, next_action,
+            submitted_policy_version, effective_policy_version, control_version, goal, output_dir, status,
+            execution_mode, pause_requested_at, pause_source, pause_reason,
+            unattended_long_task, simulation_options_json,
+            blocked_code, blocked_reason, blocked_step_id, next_action,
             total_steps, completed_steps, blocked_steps, failed_steps,
             external_real_calls, paid_api_fallbacks, auto_topups, unauthorized_pool_charges,
             created_at, started_at, finished_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, NULL, NULL, NULL, NULL, ?, 0, 0, 0, 0, 0, 0, 0, ?, ?, NULL, ?)`,
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, ?, 0, 0, 0, 0, 0, 0, 0, ?, ?, NULL, ?)`,
         )
         .run(
           jobId,
@@ -562,10 +689,18 @@ export class WorkerEngine implements WorkerStatusProvider {
           currentPolicy.policyVersion,
           preview.goal,
           preview.outputDir,
+          isProjectPaused ? "paused" : "running",
           this.driver.mode,
+          isProjectPaused ? nowIso : null,
+          isProjectPaused ? "project" : null,
+          isProjectPaused
+            ? (projectCtrl.pause_reason ?? "当前项目已暂停新派发，待恢复并重核后派发。")
+            : null,
+          isUnattendedLongTask ? 1 : 0,
+          simJson,
           preview.topologicalOrder.length,
           nowIso,
-          nowIso,
+          isProjectPaused ? null : nowIso,
           nowIso,
         );
 
@@ -575,15 +710,8 @@ export class WorkerEngine implements WorkerStatusProvider {
           step_spec_json, planned_costs_json, latest_quoted_costs_json, actual_costs_json,
           status, attempt_count, remote_ref, blocked_code, blocked_reason, next_action,
           started_at, finished_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', '[]', 'queued', 0, NULL, NULL, NULL, NULL, NULL, NULL, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', '[]', ?, 0, NULL, NULL, ?, NULL, NULL, NULL, ?)`,
       );
-
-      const stepsToRun: Array<{
-        stepId: string;
-        stepOrder: number;
-        spec: PlanStepInput;
-        plannedCosts: StepUnitCostView[];
-      }> = [];
 
       preview.topologicalOrder.forEach((stepId, idx) => {
         const spec = stepSpecMap.get(stepId)!;
@@ -608,31 +736,42 @@ export class WorkerEngine implements WorkerStatusProvider {
           JSON.stringify(spec.dependsOn ?? []),
           JSON.stringify(spec),
           JSON.stringify(plannedCosts),
+          isProjectPaused ? "paused" : "queued",
+          isProjectPaused ? "当前项目处于暂停新派发状态，未派发该步骤。" : null,
           nowIso,
         );
+      });
 
-        stepsToRun.push({
-          stepId,
-          stepOrder: idx,
-          spec,
-          plannedCosts,
-        });
+      this.control.appendJobLogInTx(conn, {
+        jobId,
+        projectId,
+        level: isProjectPaused ? "warn" : "info",
+        category: "lifecycle",
+        message: isProjectPaused
+          ? `已登记任务 ${jobId}，但因当前项目处于「暂停新派发」状态未提交任何步骤（预留 0，外部调用 0）；恢复项目派发后将重新核验授权、报价与预算。`
+          : `已创建受监管模拟任务 ${jobId}（共 ${preview.topologicalOrder.length} 步 · 策略 v${
+              currentPolicy.policyVersion
+            } · 模式 ${normalizedInput.dispatchMode ?? "sync"}${
+              isUnattendedLongTask ? " · 无人值守长任务监管已核验" : ""
+            }）。`,
+        createdAt: nowIso,
       });
 
       this.db.appendProjectEventInTx(
         projectId,
-        "job_submitted",
-        `已提交模拟任务 ${jobId}（共 ${stepsToRun.length} 步 · 策略 v${currentPolicy.policyVersion} · 账号 ${accountAlias}）。`,
+        isProjectPaused ? "job_queued_paused" : "job_submitted",
+        isProjectPaused
+          ? `任务 ${jobId} 已登记为暂停状态（当前项目已暂停新派发，未提交任何步骤）。`
+          : `已提交模拟任务 ${jobId}（共 ${preview.topologicalOrder.length} 步 · 策略 v${currentPolicy.policyVersion} · 账号 ${accountAlias}）。`,
         nowIso,
       );
       this.db.bumpStateVersionInTx();
 
       return {
-        kind: "created_running",
+        kind: isProjectPaused ? "created_paused" : "created_running",
         jobId,
         accountAlias,
         outputDir: preview.outputDir,
-        stepsToRun,
       };
     });
 
@@ -660,118 +799,365 @@ export class WorkerEngine implements WorkerStatusProvider {
       };
     }
 
-    // Phase 2: Autonomous step-by-step execution loop (no per-step confirmation prompts!)
-    const completedStepIds = new Set<string>();
+    if (initOutcome.kind === "created_paused") {
+      const pausedJob = this.loadJobDetail(projectId, initOutcome.jobId)!;
+      const budgetSummary = this.policyEngine.getOverview(projectId).budgets;
+      return {
+        job: pausedJob,
+        idempotentReplay: false,
+        blocked: false,
+        message: `当前项目已暂停新派发：任务 ${pausedJob.jobId} 已持久化为「已暂停」状态，未提交任何步骤（预留 0，外部调用 0）；恢复派发后将重新核验授权、报价与预算。`,
+        budgetSummary,
+      };
+    }
+
+    // Phase 2: Run unified supervised execution loop (sync awaits completion; async returns immediately with jobId)
+    const dispatchMode: DispatchMode = normalizedInput.dispatchMode ?? "sync";
+    await this.startOrResumeJobLoop(initOutcome.jobId, dispatchMode);
+
+    const finalJob = this.loadJobDetail(projectId, initOutcome.jobId)!;
+    const budgetSummary = this.policyEngine.getOverview(projectId).budgets;
+    const message =
+      dispatchMode === "async" && finalJob.status === "running"
+        ? `已启动受监管异步模拟任务 ${finalJob.jobId}（共 ${finalJob.totalSteps} 步 · 控制版本 v${finalJob.controlVersion}），可通过对话 hub_control 或右侧栏随时暂停、恢复或取消；关闭侧栏不会取消任务。`
+        : finalJob.status === "completed"
+          ? `模拟任务 ${finalJob.jobId} 已在授权预算内自动完成全部 ${finalJob.completedSteps}/${finalJob.totalSteps} 个步骤（产出 ${finalJob.artifacts.length} 项模拟产物；真实外部调用 0、付费 API 回退 0）。`
+          : finalJob.status === "paused"
+            ? `模拟任务 ${finalJob.jobId} 已进入暂停状态（控制 v${finalJob.controlVersion}），已完成 ${finalJob.completedSteps}/${finalJob.totalSteps} 步，未派发后续步骤。`
+            : finalJob.status === "cancelled"
+              ? `模拟任务 ${finalJob.jobId} 已取消（控制 v${finalJob.controlVersion}），已阻止后续步骤并保留此前完成的 ${finalJob.completedSteps} 步成果。`
+              : `模拟任务 ${finalJob.jobId} 在步骤 ${finalJob.blockedStepId ?? ""} 处停止（${finalJob.statusLabel}${
+                  finalJob.blockedCode ? ` · ${finalJob.blockedCode}` : ""
+                }）：${finalJob.blockedReason ?? ""}。已保留前序完成的 ${finalJob.completedSteps} 个步骤成果。`;
+
+    return {
+      job: finalJob,
+      idempotentReplay: false,
+      blocked: finalJob.status === "blocked",
+      message,
+      budgetSummary,
+    };
+  }
+
+  private async startOrResumeJobLoop(jobId: string, dispatchMode: DispatchMode): Promise<void> {
+    let loopPromise = this.activeJobLoops.get(jobId);
+    if (!loopPromise) {
+      loopPromise = this.runJobLoop(jobId).finally(() => {
+        if (this.activeJobLoops.get(jobId) === loopPromise) {
+          this.activeJobLoops.delete(jobId);
+        }
+      });
+      this.activeJobLoops.set(jobId, loopPromise);
+    }
+
+    if (dispatchMode === "sync") {
+      await loopPromise;
+    } else {
+      // Yield once so step 1 transitions into active execution / reservation promptly if fast
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+  }
+
+  private async runJobLoop(jobId: string): Promise<void> {
+    const conn = this.db.getConnection();
+    const initialJob = conn
+      .prepare("SELECT * FROM jobs WHERE job_id = ?")
+      .get(jobId) as StoredJobRow | undefined;
+    if (!initialJob) {
+      return;
+    }
+
+    const projectId = initialJob.project_id;
+    const accountAlias = initialJob.account_alias;
+    const outputDir = initialJob.output_dir;
+
+    const storedSteps = conn
+      .prepare("SELECT * FROM job_steps WHERE job_id = ? ORDER BY step_order ASC")
+      .all(jobId) as unknown as StoredStepRow[];
+
+    const completedStepIds = new Set<string>(
+      storedSteps.filter((s) => s.status === "completed").map((s) => s.step_id),
+    );
+
     let halted = false;
+    let pausedOut = false;
     let haltStatus: JobStatus = "completed";
     let haltCode: HubErrorCode | null = null;
     let haltReason: string | null = null;
     let haltStepId: string | null = null;
     let haltNextAction: string | null = null;
 
-    for (const stepEntry of initOutcome.stepsToRun) {
-      const deps = stepEntry.spec.dependsOn ?? [];
+    for (const storedStep of storedSteps) {
+      if (storedStep.status === "completed") {
+        continue;
+      }
+
+      // Refresh live control flags from SQLite before every step!
+      const liveControl = this.readJobLiveControlFlags(projectId, jobId);
+      if (liveControl.cancelRequested) {
+        const nowIso = this.clock().toISOString();
+        this.db.runInTransaction((tx) => {
+          tx.prepare(
+            `UPDATE job_steps
+             SET status = 'cancelled',
+                 blocked_reason = COALESCE(blocked_reason, ?),
+                 finished_at = COALESCE(finished_at, ?),
+                 updated_at = ?
+             WHERE job_id = ? AND status IN ('queued', 'paused')`,
+          ).run(
+            `任务已取消，未派发后续步骤 ${storedStep.step_id}。`,
+            nowIso,
+            nowIso,
+            jobId,
+          );
+          this.db.bumpStateVersionInTx();
+        });
+        halted = true;
+        haltStatus = "cancelled";
+        haltReason = liveControl.cancelReason ?? "任务已取消。";
+        haltStepId = storedStep.step_id;
+        break;
+      }
+
+      if (liveControl.pauseRequested || liveControl.projectPaused || this.supervision.isHostExiting()) {
+        const nowIso = this.clock().toISOString();
+        const pauseSource = this.supervision.isHostExiting()
+          ? "host_exiting"
+          : liveControl.pauseSource ?? (liveControl.projectPaused ? "project" : "job");
+        const pauseReason = this.supervision.isHostExiting()
+          ? `宿主退出保护：${this.supervision.getHostExitReason() ?? "宿主正在退出，已立即停止新步骤派发"}`
+          : liveControl.pauseReason ??
+            (liveControl.projectPaused ? "项目已暂停新派发。" : "任务已暂停后续步骤派发。");
+
+        this.db.runInTransaction((tx) => {
+          tx.prepare(
+            `UPDATE job_steps
+             SET status = 'paused',
+                 blocked_reason = ?,
+                 updated_at = ?
+             WHERE job_id = ? AND status = 'queued'`,
+          ).run(`已暂停派发：${pauseReason}`, nowIso, jobId);
+          tx.prepare(
+            `UPDATE jobs
+             SET status = 'paused',
+                 pause_requested_at = COALESCE(pause_requested_at, ?),
+                 pause_source = COALESCE(pause_source, ?),
+                 pause_reason = COALESCE(pause_reason, ?),
+                 completed_steps = ?,
+                 updated_at = ?
+             WHERE job_id = ?`,
+          ).run(
+            nowIso,
+            pauseSource,
+            sanitizeDisplayText(pauseReason, 220),
+            completedStepIds.size,
+            nowIso,
+            jobId,
+          );
+          this.control.appendJobLogInTx(tx, {
+            jobId,
+            projectId,
+            stepId: storedStep.step_id,
+            level: "warn",
+            category: this.supervision.isHostExiting() ? "supervision" : "control",
+            message: `在派发步骤「${storedStep.title}」前检测到暂停/停派标志，已阻止新步骤派发（已完成 ${completedStepIds.size} 步）。`,
+            createdAt: nowIso,
+          });
+          this.db.bumpStateVersionInTx();
+        });
+        pausedOut = true;
+        break;
+      }
+
+      const spec = safeJsonParse<PlanStepInput>(storedStep.step_spec_json, {
+        stepId: storedStep.step_id,
+        title: storedStep.title,
+        platform: storedStep.platform,
+        action: storedStep.action,
+      });
+      const plannedCosts = safeJsonParse<StepUnitCostView[]>(storedStep.planned_costs_json, []);
+      const deps = spec.dependsOn ?? [];
       const depsReady = deps.every((dep) => completedStepIds.has(dep));
 
       if (halted || !depsReady) {
         const nowIso = this.clock().toISOString();
-        this.db.runInTransaction((conn) => {
-          conn
-            .prepare(
-              `UPDATE job_steps
-               SET status = 'skipped_upstream',
-                   blocked_reason = ?,
-                   finished_at = ?,
-                   updated_at = ?
-               WHERE job_id = ? AND step_id = ?`,
-            )
-            .run(
-              halted
-                ? `前置步骤 ${haltStepId ?? ""} 未完成（${haltCode ?? "BLOCKED"}），已停止后续派发。`
-                : "上游依赖步骤未完成，已跳过派发。",
-              nowIso,
-              nowIso,
-              initOutcome.jobId,
-              stepEntry.stepId,
-            );
+        this.db.runInTransaction((tx) => {
+          tx.prepare(
+            `UPDATE job_steps
+             SET status = 'skipped_upstream',
+                 blocked_reason = ?,
+                 finished_at = ?,
+                 updated_at = ?
+             WHERE job_id = ? AND step_id = ?`,
+          ).run(
+            halted
+              ? `前置步骤 ${haltStepId ?? ""} 未完成（${haltCode ?? "BLOCKED"}），已停止后续派发。`
+              : "上游依赖步骤未完成，已跳过派发。",
+            nowIso,
+            nowIso,
+            jobId,
+            storedStep.step_id,
+          );
           this.db.bumpStateVersionInTx();
         });
         continue;
       }
 
+      const simOptions = liveControl.simulationOptions;
       const stepOverride: StepSimulationOverride | undefined =
-        normalizedInput.simulation?.stepOverrides?.[stepEntry.stepId];
+        simOptions?.stepOverrides?.[storedStep.step_id];
 
       // 2a. Pre-dispatch live quote lookup (read-only, zero side effects)
       const currentPolicyForQuote = this.policyEngine.getStoredPolicyState(projectId, this.clock());
       const liveQuote = await this.driver.quoteStep({
-        jobId: initOutcome.jobId,
+        jobId,
         projectId,
-        stepId: stepEntry.stepId,
-        stepOrder: stepEntry.stepOrder,
-        step: stepEntry.spec,
+        stepId: storedStep.step_id,
+        stepOrder: Number(storedStep.step_order),
+        step: spec,
         policyVersion: currentPolicyForQuote.policyVersion,
-        accountAlias: initOutcome.accountAlias,
+        accountAlias,
         simulationOverride: stepOverride,
       });
 
-      const quoteEval = this.evaluateStepNeeds(
-        stepEntry.spec,
-        liveQuote,
-        currentPolicyForQuote,
-      );
+      const quoteEval = this.evaluateStepNeeds(spec, liveQuote, currentPolicyForQuote);
 
-      // 2b. Atomic pre-dispatch recheck + atomic budget reservation in a SINGLE BEGIN IMMEDIATE transaction!
+      // 2b. Atomic pre-dispatch recheck (incl. pause/cancel/host-exit TOCTOU guard!) + atomic budget reservation
       const reserveDecision = this.recheckAndReserveStepAtomic({
-        jobId: initOutcome.jobId,
+        jobId,
         projectId,
-        expectedAccountAlias: initOutcome.accountAlias,
-        outputDir: initOutcome.outputDir,
-        step: stepEntry.spec,
-        plannedCosts: stepEntry.plannedCosts,
+        expectedAccountAlias: accountAlias,
+        outputDir,
+        step: spec,
+        plannedCosts,
         quoteEval,
       });
 
       if (!reserveDecision.allowed) {
+        if (reserveDecision.controlInterrupted === "paused") {
+          pausedOut = true;
+          break;
+        }
+        if (reserveDecision.controlInterrupted === "cancelled") {
+          halted = true;
+          haltStatus = "cancelled";
+          haltReason = reserveDecision.reason;
+          haltStepId = storedStep.step_id;
+          break;
+        }
         halted = true;
         haltStatus = "blocked";
         haltCode = reserveDecision.code;
         haltReason = reserveDecision.reason;
-        haltStepId = stepEntry.stepId;
+        haltStepId = storedStep.step_id;
         haltNextAction = reserveDecision.nextAction;
         continue;
       }
 
-      // 2c. Mark step & attempt running before invoking driver (submission_state stays 'not_submitted' until driver confirms)
+      // 2c. Mark step & attempt running before invoking driver (submission_state stays 'not_submitted' until onSubmitted!)
       const runStartIso = this.clock().toISOString();
-      this.db.runInTransaction((conn) => {
-        conn
-          .prepare(
-            `UPDATE job_steps SET status = 'running', started_at = COALESCE(started_at, ?), updated_at = ? WHERE job_id = ? AND step_id = ?`,
-          )
-          .run(runStartIso, runStartIso, initOutcome.jobId, stepEntry.stepId);
-        conn
-          .prepare(`UPDATE step_attempts SET status = 'running' WHERE attempt_id = ?`)
-          .run(reserveDecision.attemptId);
+      this.db.runInTransaction((tx) => {
+        tx.prepare(
+          `UPDATE job_steps SET status = 'running', started_at = COALESCE(started_at, ?), updated_at = ? WHERE job_id = ? AND step_id = ?`,
+        ).run(runStartIso, runStartIso, jobId, storedStep.step_id);
+        tx.prepare(`UPDATE step_attempts SET status = 'running' WHERE attempt_id = ?`).run(
+          reserveDecision.attemptId,
+        );
+        this.control.appendJobLogInTx(tx, {
+          jobId,
+          projectId,
+          stepId: storedStep.step_id,
+          level: "info",
+          category: "step",
+          message: `步骤「${spec.title}」已通过派发前核验与原子预留，开始受监管模拟执行（尝试 #${reserveDecision.attemptNo}）。`,
+          createdAt: runStartIso,
+        });
         this.db.bumpStateVersionInTx();
       });
 
-      // 2d. Execute simulated step
-      const execOutcome = await this.driver.executeStep({
-        jobId: initOutcome.jobId,
-        projectId,
-        stepId: stepEntry.stepId,
+      const stepAbortController = new AbortController();
+      const abortHandle: ActiveStepAbortHandle = {
+        jobId,
+        stepId: storedStep.step_id,
         attemptId: reserveDecision.attemptId,
-        attemptNo: reserveDecision.attemptNo,
-        idempotencyToken: reserveDecision.idempotencyToken,
-        step: stepEntry.spec,
-        accountAlias: initOutcome.accountAlias,
-        outputDir: initOutcome.outputDir,
-        reservedCosts: reserveDecision.reservedCosts,
-        simulationOverride: stepOverride,
-      });
+        controller: stepAbortController,
+      };
+      this.activeStepHandles.set(jobId, abortHandle);
+
+      let execOutcome;
+      try {
+        // 2d. Execute simulated step with live submission hook & abort support
+        execOutcome = await this.driver.executeStep({
+          jobId,
+          projectId,
+          stepId: storedStep.step_id,
+          attemptId: reserveDecision.attemptId,
+          attemptNo: reserveDecision.attemptNo,
+          idempotencyToken: reserveDecision.idempotencyToken,
+          step: spec,
+          accountAlias,
+          outputDir,
+          reservedCosts: reserveDecision.reservedCosts,
+          simulationOverride: stepOverride,
+          signal: stepAbortController.signal,
+          onSubmitted: ({ remoteRef, runtime }) => {
+            const subIso = this.clock().toISOString();
+            this.db.runInTransaction((tx) => {
+              tx.prepare(
+                `UPDATE step_attempts
+                 SET submission_state = 'submitted', remote_ref = COALESCE(?, remote_ref)
+                 WHERE attempt_id = ?`,
+              ).run(remoteRef, reserveDecision.attemptId);
+              tx.prepare(
+                `UPDATE job_steps
+                 SET remote_ref = COALESCE(?, remote_ref), updated_at = ?
+                 WHERE job_id = ? AND step_id = ?`,
+              ).run(remoteRef, subIso, jobId, storedStep.step_id);
+              this.control.appendJobLogInTx(tx, {
+                jobId,
+                projectId,
+                stepId: storedStep.step_id,
+                level: "info",
+                category: "step",
+                message: `步骤「${spec.title}」已提交进入在途运行监管（远端引用：${remoteRef}）。`,
+                createdAt: subIso,
+              });
+              if (runtime) {
+                const registered = this.control.registerJobRuntimeInTx(tx, {
+                  jobId,
+                  projectId,
+                  stepId: storedStep.step_id,
+                  attemptId: reserveDecision.attemptId,
+                  platform: spec.platform,
+                  info: runtime,
+                  nowIso: subIso,
+                });
+                abortHandle.runtimeId = registered.runtimeId;
+              }
+              this.db.bumpStateVersionInTx();
+            });
+          },
+        });
+      } finally {
+        if (this.activeStepHandles.get(jobId) === abortHandle) {
+          this.activeStepHandles.delete(jobId);
+        }
+      }
 
       if (execOutcome.outcome === "succeeded") {
+        // Scheduled auto-stop for any hub_owned simulated runtime created by this step (no manual confirmation needed!)
+        await this.control.completeScheduledRuntimeStop({
+          jobId,
+          projectId,
+          stepId: storedStep.step_id,
+          attemptId: reserveDecision.attemptId,
+          mode: this.supervision.isHostExiting() ? "host_exiting" : "scheduled",
+          reason: this.supervision.isHostExiting()
+            ? "宿主退出优先完成在途步骤回收与停机确认。"
+            : "步骤模拟执行完成，按计划自动到期回收自建实例（无需人工二次确认）。",
+          simulationOverride: stepOverride,
+        });
+
         this.settleAttemptOnce({
           attemptId: reserveDecision.attemptId,
           actualCosts: execOutcome.actualCosts,
@@ -779,69 +1165,128 @@ export class WorkerEngine implements WorkerStatusProvider {
           remoteRef: execOutcome.remoteRef,
           summary: execOutcome.summary,
         });
-        completedStepIds.add(stepEntry.stepId);
+
+        this.db.runInTransaction((tx) => {
+          this.control.appendJobLogInTx(tx, {
+            jobId,
+            projectId,
+            stepId: storedStep.step_id,
+            level: "info",
+            category: "step",
+            message: execOutcome.summary,
+          });
+          tx.prepare(
+            `UPDATE jobs SET completed_steps = ?, updated_at = ? WHERE job_id = ?`,
+          ).run(completedStepIds.size + 1, this.clock().toISOString(), jobId);
+          this.db.bumpStateVersionInTx();
+        });
+        completedStepIds.add(storedStep.step_id);
+      } else if (execOutcome.outcome === "cancelled") {
+        // Ensure idempotent settlement if driver reported actual partial cost and cancel/early_stop hasn't settled yet
+        if (execOutcome.actualCosts && execOutcome.actualCosts.length > 0) {
+          try {
+            this.settleAttemptOnce({
+              attemptId: reserveDecision.attemptId,
+              actualCosts: execOutcome.actualCosts,
+              remoteRef: execOutcome.remoteRef,
+              summary: execOutcome.reason,
+              markStepStatus: "cancelled",
+              markAttemptStatus: "failed_after_submit",
+              errorCode: execOutcome.confirmed ? null : HUB_ERROR_CODES.RELEASE_PENDING,
+              errorMessage: execOutcome.reason,
+            });
+          } catch {
+            // Already settled idempotently by cancel_job / early_stop_runtime.
+          }
+        }
+        halted = true;
+        haltStatus = "cancelled";
+        haltReason = execOutcome.reason;
+        haltStepId = storedStep.step_id;
       } else if (execOutcome.outcome === "failed_before_submit") {
         // Confirmed NOT submitted -> safely release reservation!
-        this.releaseAttemptReservation({
-          attemptId: reserveDecision.attemptId,
-          reason: execOutcome.reason,
-          errorCode: execOutcome.code,
-          nextAction: execOutcome.nextAction,
-        });
-        halted = true;
-        haltStatus = "blocked";
-        haltCode = execOutcome.code;
-        haltReason = execOutcome.reason;
-        haltStepId = stepEntry.stepId;
-        haltNextAction = execOutcome.nextAction;
+        try {
+          this.releaseAttemptReservation({
+            attemptId: reserveDecision.attemptId,
+            reason: execOutcome.reason,
+            errorCode: execOutcome.code,
+            nextAction: execOutcome.nextAction,
+          });
+        } catch {
+          // Already released idempotently.
+        }
+        const postFailControl = this.readJobLiveControlFlags(projectId, jobId);
+        if (postFailControl.cancelRequested) {
+          this.db.runInTransaction((tx) => {
+            tx.prepare(
+              `UPDATE job_steps SET status = 'cancelled', updated_at = ? WHERE job_id = ? AND step_id = ?`,
+            ).run(this.clock().toISOString(), jobId, storedStep.step_id);
+            this.db.bumpStateVersionInTx();
+          });
+          halted = true;
+          haltStatus = "cancelled";
+          haltReason = postFailControl.cancelReason ?? execOutcome.reason;
+          haltStepId = storedStep.step_id;
+        } else {
+          halted = true;
+          haltStatus = "blocked";
+          haltCode = execOutcome.code;
+          haltReason = execOutcome.reason;
+          haltStepId = storedStep.step_id;
+          haltNextAction = execOutcome.nextAction;
+        }
       } else if (execOutcome.outcome === "unknown_submission") {
-        // Submission state UNKNOWN -> KEEP reservation frozen, move to reconciling!
         const nowIso = this.clock().toISOString();
-        this.db.runInTransaction((conn) => {
-          conn
-            .prepare(
-              `UPDATE step_attempts
-               SET status = 'unknown_submission',
-                   submission_state = 'unknown',
-                   remote_ref = COALESCE(?, remote_ref),
-                   error_code = ?,
-                   error_message = ?,
-                   finished_at = ?
-               WHERE attempt_id = ?`,
-            )
-            .run(
-              execOutcome.remoteRef ?? null,
-              execOutcome.code,
-              sanitizeDisplayText(execOutcome.reason, 220),
-              nowIso,
-              reserveDecision.attemptId,
-            );
-          conn
-            .prepare(
-              `UPDATE job_steps
-               SET status = 'reconciling',
-                   remote_ref = COALESCE(?, remote_ref),
-                   blocked_code = ?,
-                   blocked_reason = ?,
-                   next_action = ?,
-                   finished_at = ?,
-                   updated_at = ?
-               WHERE job_id = ? AND step_id = ?`,
-            )
-            .run(
-              execOutcome.remoteRef ?? null,
-              execOutcome.code,
-              sanitizeDisplayText(execOutcome.reason, 220),
-              sanitizeDisplayText(execOutcome.nextAction, 200),
-              nowIso,
-              nowIso,
-              initOutcome.jobId,
-              stepEntry.stepId,
-            );
+        this.db.runInTransaction((tx) => {
+          tx.prepare(
+            `UPDATE step_attempts
+             SET status = 'unknown_submission',
+                 submission_state = 'unknown',
+                 remote_ref = COALESCE(?, remote_ref),
+                 error_code = ?,
+                 error_message = ?,
+                 finished_at = ?
+             WHERE attempt_id = ?`,
+          ).run(
+            execOutcome.remoteRef ?? null,
+            execOutcome.code,
+            sanitizeDisplayText(execOutcome.reason, 220),
+            nowIso,
+            reserveDecision.attemptId,
+          );
+          tx.prepare(
+            `UPDATE job_steps
+             SET status = 'reconciling',
+                 remote_ref = COALESCE(?, remote_ref),
+                 blocked_code = ?,
+                 blocked_reason = ?,
+                 next_action = ?,
+                 finished_at = ?,
+                 updated_at = ?
+             WHERE job_id = ? AND step_id = ?`,
+          ).run(
+            execOutcome.remoteRef ?? null,
+            execOutcome.code,
+            sanitizeDisplayText(execOutcome.reason, 220),
+            sanitizeDisplayText(execOutcome.nextAction, 200),
+            nowIso,
+            nowIso,
+            jobId,
+            storedStep.step_id,
+          );
+          this.control.appendJobLogInTx(tx, {
+            jobId,
+            projectId,
+            stepId: storedStep.step_id,
+            level: "warn",
+            category: "step",
+            message: `步骤「${spec.title}」进入待对账 [${execOutcome.code}]：${execOutcome.reason}`,
+            createdAt: nowIso,
+          });
           this.db.appendProjectEventInTx(
             projectId,
             "step_reconciling",
-            `任务 ${initOutcome.jobId} 步骤「${stepEntry.spec.title}」进入待对账 [${execOutcome.code}]，保留在途预留等待核清。`,
+            `任务 ${jobId} 步骤「${spec.title}」进入待对账 [${execOutcome.code}]，保留在途预留等待核清。`,
             nowIso,
           );
           this.db.bumpStateVersionInTx();
@@ -850,7 +1295,7 @@ export class WorkerEngine implements WorkerStatusProvider {
         haltStatus = "reconciling";
         haltCode = execOutcome.code;
         haltReason = execOutcome.reason;
-        haltStepId = stepEntry.stepId;
+        haltStepId = storedStep.step_id;
         haltNextAction = execOutcome.nextAction;
       } else {
         // failed_after_submit -> NEVER auto-release; settle if actual known, else hold conservative reserve
@@ -869,47 +1314,43 @@ export class WorkerEngine implements WorkerStatusProvider {
             nextAction: execOutcome.nextAction,
           });
         } else {
-          this.db.runInTransaction((conn) => {
-            conn
-              .prepare(
-                `UPDATE step_attempts
-                 SET status = 'failed_after_submit',
-                     submission_state = 'submitted',
-                     remote_ref = COALESCE(?, remote_ref),
-                     error_code = ?,
-                     error_message = ?,
-                     finished_at = ?
-                 WHERE attempt_id = ?`,
-              )
-              .run(
-                execOutcome.remoteRef ?? null,
-                execOutcome.code,
-                sanitizeDisplayText(execOutcome.reason, 220),
-                nowIso,
-                reserveDecision.attemptId,
-              );
-            conn
-              .prepare(
-                `UPDATE job_steps
-                 SET status = 'failed',
-                     remote_ref = COALESCE(?, remote_ref),
-                     blocked_code = ?,
-                     blocked_reason = ?,
-                     next_action = ?,
-                     finished_at = ?,
-                     updated_at = ?
-                 WHERE job_id = ? AND step_id = ?`,
-              )
-              .run(
-                execOutcome.remoteRef ?? null,
-                execOutcome.code,
-                sanitizeDisplayText(execOutcome.reason, 220),
-                sanitizeDisplayText(execOutcome.nextAction, 200),
-                nowIso,
-                nowIso,
-                initOutcome.jobId,
-                stepEntry.stepId,
-              );
+          this.db.runInTransaction((tx) => {
+            tx.prepare(
+              `UPDATE step_attempts
+               SET status = 'failed_after_submit',
+                   submission_state = 'submitted',
+                   remote_ref = COALESCE(?, remote_ref),
+                   error_code = ?,
+                   error_message = ?,
+                   finished_at = ?
+               WHERE attempt_id = ?`,
+            ).run(
+              execOutcome.remoteRef ?? null,
+              execOutcome.code,
+              sanitizeDisplayText(execOutcome.reason, 220),
+              nowIso,
+              reserveDecision.attemptId,
+            );
+            tx.prepare(
+              `UPDATE job_steps
+               SET status = 'failed',
+                   remote_ref = COALESCE(?, remote_ref),
+                   blocked_code = ?,
+                   blocked_reason = ?,
+                   next_action = ?,
+                   finished_at = ?,
+                   updated_at = ?
+               WHERE job_id = ? AND step_id = ?`,
+            ).run(
+              execOutcome.remoteRef ?? null,
+              execOutcome.code,
+              sanitizeDisplayText(execOutcome.reason, 220),
+              sanitizeDisplayText(execOutcome.nextAction, 200),
+              nowIso,
+              nowIso,
+              jobId,
+              storedStep.step_id,
+            );
             this.db.bumpStateVersionInTx();
           });
         }
@@ -917,56 +1358,79 @@ export class WorkerEngine implements WorkerStatusProvider {
         haltStatus = "failed";
         haltCode = execOutcome.code;
         haltReason = execOutcome.reason;
-        haltStepId = stepEntry.stepId;
+        haltStepId = storedStep.step_id;
         haltNextAction = execOutcome.nextAction;
       }
     }
 
+    if (pausedOut) {
+      return;
+    }
+
     // Phase 3: Finalize job summary atomically
     const finalNowIso = this.clock().toISOString();
-    this.db.runInTransaction((conn) => {
-      const stepRows = conn
+    const postLoopControl = this.readJobLiveControlFlags(projectId, jobId);
+
+    this.db.runInTransaction((tx) => {
+      const stepRows = tx
         .prepare("SELECT status FROM job_steps WHERE job_id = ?")
-        .all(initOutcome.jobId) as Array<{ status: JobStepStatus }>;
+        .all(jobId) as Array<{ status: JobStepStatus }>;
 
       const completedCount = stepRows.filter((r) => r.status === "completed").length;
       const blockedCount = stepRows.filter((r) => r.status === "blocked").length;
       const failedCount = stepRows.filter((r) => r.status === "failed").length;
-      const finalStatus: JobStatus = halted ? haltStatus : "completed";
 
-      conn
-        .prepare(
-          `UPDATE jobs
-           SET status = ?,
-               blocked_code = ?,
-               blocked_reason = ?,
-               blocked_step_id = ?,
-               next_action = ?,
-               completed_steps = ?,
-               blocked_steps = ?,
-               failed_steps = ?,
-               finished_at = ?,
-               updated_at = ?
-           WHERE job_id = ?`,
-        )
-        .run(
-          finalStatus,
-          haltCode,
-          haltReason ? sanitizeDisplayText(haltReason, 240) : null,
-          haltStepId,
-          haltNextAction ? sanitizeDisplayText(haltNextAction, 200) : null,
-          completedCount,
-          blockedCount,
-          failedCount,
-          finalStatus === "reconciling" ? null : finalNowIso,
-          finalNowIso,
-          initOutcome.jobId,
-        );
+      let finalStatus: JobStatus = halted ? haltStatus : "completed";
+      if (postLoopControl.cancelRequested) {
+        finalStatus = "cancelled";
+      }
+
+      tx.prepare(
+        `UPDATE jobs
+         SET status = ?,
+             blocked_code = CASE WHEN ? = 'completed' THEN NULL ELSE COALESCE(?, blocked_code) END,
+             blocked_reason = CASE WHEN ? = 'completed' THEN NULL ELSE COALESCE(?, blocked_reason) END,
+             blocked_step_id = CASE WHEN ? = 'completed' THEN NULL ELSE COALESCE(?, blocked_step_id) END,
+             next_action = CASE WHEN ? = 'completed' THEN NULL ELSE COALESCE(?, next_action) END,
+             completed_steps = ?,
+             blocked_steps = ?,
+             failed_steps = ?,
+             finished_at = ?,
+             updated_at = ?
+         WHERE job_id = ?`,
+      ).run(
+        finalStatus,
+        finalStatus,
+        haltCode,
+        finalStatus,
+        haltReason ? sanitizeDisplayText(haltReason, 240) : null,
+        finalStatus,
+        haltStepId,
+        finalStatus,
+        haltNextAction ? sanitizeDisplayText(haltNextAction, 200) : null,
+        completedCount,
+        blockedCount,
+        failedCount,
+        finalStatus === "reconciling" ? null : finalNowIso,
+        finalNowIso,
+        jobId,
+      );
+
+      if (postLoopControl.cancelRequested && !halted) {
+        this.control.appendJobLogInTx(tx, {
+          jobId,
+          projectId,
+          level: "warn",
+          category: "control",
+          message: `在途已提交步骤已完成监管与结算（共完成 ${completedCount} 步），下游步骤均已阻止，任务最终归档为「已取消」。`,
+          createdAt: finalNowIso,
+        });
+      }
 
       const eventSummary =
         finalStatus === "completed"
-          ? `模拟任务 ${initOutcome.jobId} 已在预算内自主完成全部 ${completedCount} 个步骤（真实外部调用 0）。`
-          : `模拟任务 ${initOutcome.jobId} 在步骤 ${haltStepId ?? ""} 停止（状态：${JOB_STATUS_LABELS[finalStatus]}${
+          ? `模拟任务 ${jobId} 已在预算内自主完成全部 ${completedCount} 个步骤（真实外部调用 0）。`
+          : `模拟任务 ${jobId} 在步骤 ${haltStepId ?? ""} 停止（状态：${JOB_STATUS_LABELS[finalStatus]}${
               haltCode ? ` · ${haltCode}` : ""
             }），已保留前序完成的 ${completedCount} 个步骤成果。`;
       this.db.appendProjectEventInTx(
@@ -977,22 +1441,53 @@ export class WorkerEngine implements WorkerStatusProvider {
       );
       this.db.bumpStateVersionInTx();
     });
+  }
 
-    const finalJob = this.loadJobDetail(projectId, initOutcome.jobId)!;
-    const budgetSummary = this.policyEngine.getOverview(projectId).budgets;
-    const message =
-      finalJob.status === "completed"
-        ? `模拟任务 ${finalJob.jobId} 已在授权预算内自动完成全部 ${finalJob.completedSteps}/${finalJob.totalSteps} 个步骤（产出 ${finalJob.artifacts.length} 项模拟产物；真实外部调用 0、付费 API 回退 0）。`
-        : `模拟任务 ${finalJob.jobId} 在步骤 ${finalJob.blockedStepId ?? ""} 处停止（${finalJob.statusLabel}${
-            finalJob.blockedCode ? ` · ${finalJob.blockedCode}` : ""
-          }）：${finalJob.blockedReason ?? ""}。已保留前序完成的 ${finalJob.completedSteps} 个步骤成果。`;
+  private readJobLiveControlFlags(
+    projectId: string,
+    jobId: string,
+  ): {
+    pauseRequested: boolean;
+    pauseSource: "job" | "project" | "host_exiting" | null;
+    pauseReason: string | null;
+    cancelRequested: boolean;
+    cancelReason: string | null;
+    projectPaused: boolean;
+    simulationOptions?: SubmitSimulationOptions;
+  } {
+    const conn = this.db.getConnection();
+    const job = conn
+      .prepare(
+        `SELECT pause_requested_at, pause_source, pause_reason,
+                cancel_requested_at, cancel_reason, simulation_options_json
+         FROM jobs WHERE job_id = ?`,
+      )
+      .get(jobId) as
+      | {
+          pause_requested_at: string | null;
+          pause_source: "job" | "project" | "host_exiting" | null;
+          pause_reason: string | null;
+          cancel_requested_at: string | null;
+          cancel_reason: string | null;
+          simulation_options_json: string | null;
+        }
+      | undefined;
+
+    const proj = conn
+      .prepare("SELECT dispatch_paused FROM project_dispatch_controls WHERE project_id = ?")
+      .get(projectId) as { dispatch_paused: number } | undefined;
 
     return {
-      job: finalJob,
-      idempotentReplay: false,
-      blocked: finalJob.status === "blocked",
-      message,
-      budgetSummary,
+      pauseRequested: Boolean(job?.pause_requested_at),
+      pauseSource: job?.pause_source ?? null,
+      pauseReason: job?.pause_reason ?? null,
+      cancelRequested: Boolean(job?.cancel_requested_at),
+      cancelReason: job?.cancel_reason ?? null,
+      projectPaused: Boolean(proj?.dispatch_paused),
+      simulationOptions: safeJsonParse<SubmitSimulationOptions | undefined>(
+        job?.simulation_options_json ?? "",
+        undefined,
+      ),
     };
   }
 
@@ -1633,6 +2128,7 @@ export class WorkerEngine implements WorkerStatusProvider {
         nextCursor: null,
         totalCount: 1,
         budgetSummary,
+        supervision: this.supervision.getStatus(),
       };
     }
 
@@ -1671,6 +2167,7 @@ export class WorkerEngine implements WorkerStatusProvider {
       nextCursor,
       totalCount,
       budgetSummary,
+      supervision: this.supervision.getStatus(),
     };
   }
 
@@ -1740,15 +2237,21 @@ export class WorkerEngine implements WorkerStatusProvider {
   }
 
   getOverview(projectId: string | null, recentEvents: ProjectAuditEvent[]): TaskOverviewSummary {
+    const supervision = this.supervision.getStatus();
     if (!projectId) {
       return {
         activeCount: 0,
+        pausedCount: 0,
+        cancelledCount: 0,
         completedCount: 0,
         blockedCount: 0,
         waitingHandoffCount: 0,
         reconcilingCount: 0,
+        inFlightStepCount: 0,
         externalSubmissionCount: 0,
         simulatedStepExecutionCount: 0,
+        projectControl: createDefaultProjectControlView(null),
+        supervision,
         notice:
           "尚未确认当前项目。为防止跨项目数据泄露，选择具体项目前不会加载或展示任何项目的任务、账本流水或产物。",
         recentJobs: [],
@@ -1758,6 +2261,7 @@ export class WorkerEngine implements WorkerStatusProvider {
 
     const validProjectId = validateProjectId(projectId);
     const conn = this.db.getConnection();
+    const projectControl = this.control.getProjectControl(validProjectId);
 
     const statusRows = conn
       .prepare(
@@ -1769,6 +2273,8 @@ export class WorkerEngine implements WorkerStatusProvider {
       .all(validProjectId) as Array<{ status: JobStatus; cnt: number; real_calls: number }>;
 
     let activeCount = 0;
+    let pausedCount = 0;
+    let cancelledCount = 0;
     let completedCount = 0;
     let blockedCount = 0;
     let reconcilingCount = 0;
@@ -1779,6 +2285,10 @@ export class WorkerEngine implements WorkerStatusProvider {
       externalSubmissionCount += Number(r.real_calls);
       if (r.status === "running" || r.status === "queued") {
         activeCount += cnt;
+      } else if (r.status === "paused") {
+        pausedCount += cnt;
+      } else if (r.status === "cancelled") {
+        cancelledCount += cnt;
       } else if (r.status === "completed") {
         completedCount += cnt;
       } else if (r.status === "blocked") {
@@ -1787,6 +2297,16 @@ export class WorkerEngine implements WorkerStatusProvider {
         reconcilingCount += cnt;
       }
     }
+
+    const inFlightRow = conn
+      .prepare(
+        `SELECT COUNT(*) AS cnt
+         FROM job_steps js
+         JOIN jobs j ON j.job_id = js.job_id
+         WHERE j.project_id = ? AND js.status IN ('submitting', 'running')`,
+      )
+      .get(validProjectId) as { cnt: number };
+    const inFlightStepCount = Number(inFlightRow.cnt);
 
     const simStepRow = conn
       .prepare(
@@ -1812,21 +2332,30 @@ export class WorkerEngine implements WorkerStatusProvider {
       }
     }
 
+    const pausePrefix = projectControl.dispatchPaused
+      ? "【本项目已暂停新派发；已在途步骤仍可能产生消耗并继续受监管回收】"
+      : "";
+
     const notice =
       recentJobs.length === 0
-        ? "已就绪（受控模拟执行模式）：可通过 hub_plan 零消费预检后调用 hub_submit 在预算内自主执行模拟任务；真实外部提交次数为 0。"
+        ? `${pausePrefix}已就绪（受控模拟执行模式）：可通过 hub_plan 零消费预检后调用 hub_submit 在预算内自主执行模拟任务，并通过 hub_control 暂停、恢复或取消；真实外部提交次数为 0。`
         : blockedCount > 0
-          ? `当前项目有 ${blockedCount} 项任务被预算/报价/撤权拦截，${completedCount} 项模拟任务已完成（真实外部提交次数：${externalSubmissionCount}）。`
-          : `当前项目已完成 ${completedCount} 项模拟任务、执行中 ${activeCount} 项、待对账 ${reconcilingCount} 项（真实外部提交次数：${externalSubmissionCount}）。`;
+          ? `${pausePrefix}当前项目有 ${blockedCount} 项任务被预算/报价/撤权拦截，${pausedCount} 项已暂停，${completedCount} 项模拟任务已完成（真实外部提交次数：${externalSubmissionCount}）。`
+          : `${pausePrefix}当前项目执行中 ${activeCount} 项（在途步骤 ${inFlightStepCount}）、已暂停 ${pausedCount} 项、已取消 ${cancelledCount} 项、已完成 ${completedCount} 项、待对账 ${reconcilingCount} 项（真实外部提交次数：${externalSubmissionCount}）。`;
 
     return {
       activeCount,
+      pausedCount,
+      cancelledCount,
       completedCount,
       blockedCount,
       waitingHandoffCount: 0,
       reconcilingCount,
+      inFlightStepCount,
       externalSubmissionCount,
       simulatedStepExecutionCount: Number(simStepRow.cnt),
+      projectControl,
+      supervision,
       notice,
       recentJobs,
       recentEvents,
@@ -2100,6 +2629,7 @@ export class WorkerEngine implements WorkerStatusProvider {
       }
     | {
         allowed: false;
+        controlInterrupted?: "paused" | "cancelled";
         code: HubErrorCode;
         reason: string;
         nextAction: string;
@@ -2118,6 +2648,97 @@ export class WorkerEngine implements WorkerStatusProvider {
     }));
 
     return this.db.runInTransaction((conn) => {
+      // 0. Atomic TOCTOU guard: recheck cancel / pause / project pause / hostExiting inside BEGIN IMMEDIATE before reserving!
+      const jobCtrl = conn
+        .prepare(
+          `SELECT pause_requested_at, pause_source, pause_reason, cancel_requested_at, cancel_reason
+           FROM jobs WHERE job_id = ?`,
+        )
+        .get(params.jobId) as
+        | {
+            pause_requested_at: string | null;
+            pause_source: "job" | "project" | "host_exiting" | null;
+            pause_reason: string | null;
+            cancel_requested_at: string | null;
+            cancel_reason: string | null;
+          }
+        | undefined;
+      const projCtrl = conn
+        .prepare("SELECT dispatch_paused, pause_reason FROM project_dispatch_controls WHERE project_id = ?")
+        .get(params.projectId) as { dispatch_paused: number; pause_reason: string | null } | undefined;
+
+      if (jobCtrl?.cancel_requested_at) {
+        const cancelMsg = sanitizeDisplayText(
+          jobCtrl.cancel_reason ?? "任务已取消，派发前事务已阻止预留与提交。",
+          220,
+        );
+        conn
+          .prepare(
+            `UPDATE job_steps
+             SET status = 'cancelled', blocked_reason = ?, finished_at = ?, updated_at = ?
+             WHERE job_id = ? AND step_id = ?`,
+          )
+          .run(cancelMsg, nowIso, nowIso, params.jobId, params.step.stepId);
+        this.db.bumpStateVersionInTx();
+        return {
+          allowed: false,
+          controlInterrupted: "cancelled" as const,
+          code: HUB_ERROR_CODES.POLICY_CONFLICT,
+          reason: cancelMsg,
+          nextAction: "任务已取消，未预留或派发该步骤。",
+        };
+      }
+
+      if (
+        jobCtrl?.pause_requested_at ||
+        Boolean(projCtrl?.dispatch_paused) ||
+        this.supervision.isHostExiting()
+      ) {
+        const pauseSource = this.supervision.isHostExiting()
+          ? "host_exiting"
+          : jobCtrl?.pause_source ?? (projCtrl?.dispatch_paused ? "project" : "job");
+        const pauseMsg = sanitizeDisplayText(
+          this.supervision.isHostExiting()
+            ? `宿主退出保护：${this.supervision.getHostExitReason() ?? "已停止新步骤派发"}`
+            : jobCtrl?.pause_reason ?? projCtrl?.pause_reason ?? "已暂停新派发。",
+          220,
+        );
+        conn
+          .prepare(
+            `UPDATE job_steps SET status = 'paused', blocked_reason = ?, updated_at = ?
+             WHERE job_id = ? AND status = 'queued'`,
+          )
+          .run(pauseMsg, nowIso, params.jobId);
+        conn
+          .prepare(
+            `UPDATE jobs
+             SET status = 'paused',
+                 pause_requested_at = COALESCE(pause_requested_at, ?),
+                 pause_source = COALESCE(pause_source, ?),
+                 pause_reason = COALESCE(pause_reason, ?),
+                 updated_at = ?
+             WHERE job_id = ?`,
+          )
+          .run(nowIso, pauseSource, pauseMsg, nowIso, params.jobId);
+        this.control.appendJobLogInTx(conn, {
+          jobId: params.jobId,
+          projectId: params.projectId,
+          stepId: params.step.stepId,
+          level: "warn",
+          category: "control",
+          message: `派发前原子事务检测到暂停/停派信号，未对步骤「${params.step.title}」执行预留或派发。`,
+          createdAt: nowIso,
+        });
+        this.db.bumpStateVersionInTx();
+        return {
+          allowed: false,
+          controlInterrupted: "paused" as const,
+          code: HUB_ERROR_CODES.POLICY_CONFLICT,
+          reason: pauseMsg,
+          nextAction: "解除暂停并通过完整重核后可继续执行。",
+        };
+      }
+
       const latestPolicy = this.policyEngine.getStoredPolicyState(params.projectId, now);
       const workspaceRealPath = this.db.getProjectWorkspaceRealPath(params.projectId);
 
@@ -2157,6 +2778,15 @@ export class WorkerEngine implements WorkerStatusProvider {
           )
           .run(latestPolicy.policyVersion, nowIso, params.jobId);
 
+        this.control.appendJobLogInTx(conn, {
+          jobId: params.jobId,
+          projectId: params.projectId,
+          stepId: params.step.stepId,
+          level: "warn",
+          category: "step",
+          message: `派发前复核拦截 [${code}]：${safeReason}`,
+          createdAt: nowIso,
+        });
         this.db.appendProjectEventInTx(
           params.projectId,
           "step_blocked",
@@ -2845,6 +3475,20 @@ export class WorkerEngine implements WorkerStatusProvider {
       )
       .all(jobId) as unknown as StoredArtifactRow[];
 
+    const logs = this.control.loadJobLogs(jobId);
+    const runtimes = this.control.loadJobRuntimes(jobId);
+    const inFlightStepIds = steps
+      .filter((s) => s.status === "running" || s.status === "submitting")
+      .map((s) => s.stepId);
+    const pauseRequested = Boolean(jobRow.pause_requested_at);
+    const cancelRequested = Boolean(jobRow.cancel_requested_at);
+    const inFlightWarning = buildJobInFlightWarning({
+      pauseRequested,
+      cancelRequested,
+      inFlightStepIds,
+      runtimes,
+    });
+
     return {
       jobId: jobRow.job_id,
       projectId: jobRow.project_id,
@@ -2854,10 +3498,19 @@ export class WorkerEngine implements WorkerStatusProvider {
       accountAlias: jobRow.account_alias,
       submittedPolicyVersion: Number(jobRow.submitted_policy_version),
       effectivePolicyVersion: Number(jobRow.effective_policy_version),
+      controlVersion: Number(jobRow.control_version ?? 1),
       goal: jobRow.goal,
       outputDir: jobRow.output_dir,
       status: jobRow.status,
       statusLabel: JOB_STATUS_LABELS[jobRow.status],
+      pauseRequested,
+      pauseSource: jobRow.pause_source ?? null,
+      pauseReason: jobRow.pause_reason ?? null,
+      cancelRequested,
+      cancelReason: jobRow.cancel_reason ?? null,
+      unattendedLongTask: Boolean(jobRow.unattended_long_task),
+      inFlightStepCount: inFlightStepIds.length,
+      inFlightWarning,
       blockedCode: jobRow.blocked_code,
       blockedReason: jobRow.blocked_reason,
       blockedStepId: jobRow.blocked_step_id,
@@ -2878,6 +3531,8 @@ export class WorkerEngine implements WorkerStatusProvider {
       finishedAt: jobRow.finished_at,
       updatedAt: jobRow.updated_at,
       steps,
+      logs,
+      runtimes,
       ledgerEntries,
       artifacts: artifactRows.map(mapArtifactRow),
     };

@@ -10,7 +10,8 @@ description: 当用户需要打开 Antigravity AI Hub 原生右侧栏、核对�
    - 核验普通 Google AI Studio Playground 的账号、模型与计费风险，或在当前项目内保存/关闭/找回本地分析草稿及预检拟外发本地附件清单时，统一调用 `hub_handoff`（支持 `sync_observation`、`save_draft`、`list_drafts`、`get_draft`、`close_draft`、`inspect_attachments`、`get_playground_entry`、`export_diagnostics`）。
    - 读取授权范围、四级分单位预算与变更历史，或发起收紧/撤销/变更提案时调用 `hub_policy`。
    - 对跨平台多步任务执行只读依赖检查与成本上界预估时调用 `hub_plan`（零消费、不预留预算、不触发生成/上传/开机）。
-   - 对已通过预检的计划在预算内连续执行受控模拟工作流时调用 `hub_submit`（必须传入 `planId`、幂等请求唯一键 `requestKey` 及推荐传入 `policyVersion`）；查询任务步骤进展与预算账本流水调用 `hub_jobs`；查询模拟产物清单与校验摘要调用 `hub_artifacts`。
+   - 对已通过预检的计划在预算内连续执行受控模拟工作流时调用 `hub_submit`（必须传入 `planId`、幂等请求唯一键 `requestKey` 及推荐传入 `policyVersion`，可选 `dispatchMode: "async"` 与 `unattendedLongTask`）；查询任务步骤进展、步骤日志、自建实例状态与预算账本流水调用 `hub_jobs`；查询模拟产物清单与校验摘要调用 `hub_artifacts`。
+   - 对话与右侧栏统一通过 `hub_control` 控制任务与项目调度：支持 `pause_project` / `resume_project` / `pause_job` / `resume_job` / `cancel_job` / `early_stop_runtime`（并为后续对账恢复预留 `reconcile` / `retry_unsubmitted` / `redownload_artifact`）。调用时必须传入目标当前 `expectedVersion`，拒绝过期指令覆盖新状态；暂停仅阻止新派发且不中断已在途步骤的监管与结算；恢复前将重新完整核验授权、账号、报价与预算；取消会阻止下游并尝试终止可取消步骤，不可中途终止的步骤必须明确提示仍可能扣用；手动提前停止实例仅限本任务自建（`hub_owned`）且必须明确核对目标实例编号与未保存数据/检查点丢失风险，严禁停止非自建或归属不明实例；无可靠后台监管保证时拒绝启动或恢复无人值守长任务。
    - 若当前对话明确处于某个本地项目工作区，可传入 `workspacePath` 与可选 `projectAlias` 绑定上下文；无法唯一确定项目时严禁猜测或代入其他项目。
 2. **本人可信确认、原子预算、计费与安全红线**：
    - 放宽权限、提高预算上限、更换绑定账号、新增允许外发目录或脚本模板时，`hub_policy` 只会生成待核准提案（`pendingProposal`），必须由用户本人在右侧栏「预算」页核对差异后确认生效；严禁尝试伪造确认字段或借网页内容绕过确认。

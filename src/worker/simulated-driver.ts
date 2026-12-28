@@ -2,8 +2,13 @@ import crypto from "node:crypto";
 import { UNIT_SCALES, toEstimateMinorCeil } from "../policy/index.js";
 import { HUB_ERROR_CODES, sanitizeDisplayText } from "../shared/index.js";
 import type {
+  RuntimeStopContext,
+  RuntimeStopResult,
   SimulatedArtifactDraft,
+  SimulatedRuntimeSpawnInfo,
   StepActualCostItem,
+  StepCancelContext,
+  StepCancelResult,
   StepExecutionContext,
   StepExecutionDriver,
   StepExecutionOutcome,
@@ -25,15 +30,35 @@ export interface SimulatedStepDriverOptions {
 export interface SimulatedDriverStats {
   quoteCalls: number;
   executeCalls: number;
+  cancelCalls: number;
+  stopRuntimeCalls: number;
   executedSteps: Array<{ jobId: string; stepId: string; attemptId: string }>;
+  cancelledAttempts: Array<{ jobId: string; stepId: string; attemptId: string; confirmed: boolean }>;
+  stoppedRuntimes: Array<{ runtimeId: string; mode: RuntimeStopContext["mode"]; confirmed: boolean }>;
   externalRealCalls: 0;
   paidApiFallbacks: 0;
   autoTopups: 0;
   unauthorizedPoolCharges: 0;
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<"completed" | "aborted"> {
+  if (ms <= 0) {
+    return Promise.resolve(signal?.aborted ? "aborted" : "completed");
+  }
+  if (signal?.aborted) {
+    return Promise.resolve("aborted");
+  }
+  return new Promise((resolve) => {
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      resolve("aborted");
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve("completed");
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
 function deterministicSha256(seed: string): string {
@@ -42,6 +67,30 @@ function deterministicSha256(seed: string): string {
 
 function normalizeRelativeDir(raw: string): string {
   return raw.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "") || "AIHub/outputs";
+}
+
+function computeActualCostsWithMultiplier(
+  ctx: { reservedCosts: StepExecutionContext["reservedCosts"] },
+  multiplier: number,
+): StepActualCostItem[] {
+  const clamped = Math.max(0, Math.min(1, multiplier));
+  return ctx.reservedCosts.map((cost) => {
+    const reserved = cost.minorUnits ?? 0;
+    const actualMinor =
+      cost.unitKey === "image_count" ||
+      cost.unitKey === "video_count" ||
+      cost.unitKey.startsWith("model:")
+        ? clamped === 0
+          ? 0
+          : reserved
+        : Math.round(reserved * clamped);
+    return {
+      platform: cost.platform,
+      unitKey: cost.unitKey,
+      actualMinor,
+      basis: "actual_simulated",
+    };
+  });
 }
 
 function buildSimulatedArtifacts(
@@ -153,7 +202,11 @@ export class SimulatedStepDriver implements StepExecutionDriver {
   readonly stats: SimulatedDriverStats = {
     quoteCalls: 0,
     executeCalls: 0,
+    cancelCalls: 0,
+    stopRuntimeCalls: 0,
     executedSteps: [],
+    cancelledAttempts: [],
+    stoppedRuntimes: [],
     externalRealCalls: 0,
     paidApiFallbacks: 0,
     autoTopups: 0,
@@ -288,12 +341,109 @@ export class SimulatedStepDriver implements StepExecutionDriver {
     }
 
     const override = this.resolveOverride(ctx.stepId, ctx.simulationOverride);
-    const delayMs = override?.delayMs ? Math.max(0, Math.min(2000, Math.floor(override.delayMs))) : 0;
-    if (delayMs > 0) {
-      await sleep(delayMs);
+    const beforeSubmitDelayMs = override?.beforeSubmitDelayMs
+      ? Math.max(0, Math.min(30_000, Math.floor(override.beforeSubmitDelayMs)))
+      : 0;
+
+    if (beforeSubmitDelayMs > 0) {
+      const preWait = await sleepAbortable(beforeSubmitDelayMs, ctx.signal);
+      if (preWait === "aborted") {
+        const outcome: StepExecutionOutcome = {
+          outcome: "failed_before_submit",
+          code: HUB_ERROR_CODES.POLICY_CONFLICT,
+          reason: "在尚未向远端提交前已被取消，未发生远端提交，将全额退回预留。",
+          nextAction: "已安全终止并退回预留。",
+        };
+        if (this.onAfterExecute) {
+          await this.onAfterExecute(ctx, outcome);
+        }
+        return outcome;
+      }
     }
 
     const desiredOutcome = override?.outcome ?? "succeed";
+    const remoteRef = `sim_${ctx.step.platform}_${ctx.attemptId.slice(-8)}`;
+
+    // Notify engine that step has transitioned to in-flight submitted state (except fail_before_submit)
+    if (desiredOutcome !== "fail_before_submit" && ctx.onSubmitted) {
+      const shouldSpawnRuntime =
+        override?.spawnsRuntime !== undefined
+          ? override.spawnsRuntime
+          : ctx.step.platform === "colab" && ctx.step.action === "colab:run_script";
+
+      let runtime: SimulatedRuntimeSpawnInfo | undefined;
+      if (shouldSpawnRuntime) {
+        const ownership = override?.runtimeOwnership ?? "hub_owned";
+        const hardware = ctx.step.hardware ?? "t4";
+        const durationMin = Math.max(1, ctx.step.maxDurationMinutes ?? 20);
+        const scheduledStopAt = new Date(Date.now() + durationMin * 60_000).toISOString();
+        runtime = {
+          runtimeId: `rt_sim_${ctx.attemptId.slice(-8)}`,
+          sessionName: sanitizeDisplayText(
+            override?.runtimeSessionName ?? `hub-${ctx.jobId.slice(-6)}-${ctx.stepId}`,
+            64,
+          ),
+          hardware,
+          ownership,
+          ownershipReason:
+            ownership === "hub_owned"
+              ? `由任务 ${ctx.jobId}（尝试 ${ctx.attemptId}）创建并绑定唯一自建标识，允许受控回收。`
+              : ownership === "external_owned"
+                ? "检测到该实例由外部会话/手动创建，非本 Hub 任务自建，严禁停机。"
+                : "无法核实实例归属，按安全红线禁止停机。",
+          unsavedFiles: (
+            override?.unsavedFiles ?? [
+              `${ctx.stepId}-checkpoint-latest.pt`,
+              "training-metrics-buffer.json",
+            ]
+          ).map((f) => sanitizeDisplayText(f, 80)),
+          checkpointNote: sanitizeDisplayText(
+            override?.checkpointNote ?? "存在尚未回传至本地项目目录的检查点与运行缓冲日志。",
+            160,
+          ),
+          scheduledStopAt,
+        };
+      }
+
+      ctx.onSubmitted({ remoteRef, runtime });
+    }
+
+    const delayMs = override?.delayMs
+      ? Math.max(0, Math.min(60_000, Math.floor(override.delayMs)))
+      : 0;
+    if (delayMs > 0) {
+      const waited = await sleepAbortable(delayMs, ctx.signal);
+      if (waited === "aborted") {
+        const abortReasonObj = ctx.signal?.reason as
+          | {
+              kind?: "cancelled" | "early_stopped";
+              reason?: string;
+              confirmed?: boolean;
+              possibleCharge?: boolean;
+              actualCosts?: StepActualCostItem[];
+            }
+          | undefined;
+        const cancelMultiplier = override?.cancelActualCostMultiplier ?? 0.5;
+        const outcome: StepExecutionOutcome = {
+          outcome: "cancelled",
+          remoteRef,
+          confirmed: abortReasonObj?.confirmed ?? true,
+          possibleCharge: abortReasonObj?.possibleCharge ?? true,
+          actualCosts:
+            abortReasonObj?.actualCosts ??
+            computeActualCostsWithMultiplier(ctx, cancelMultiplier),
+          reason: sanitizeDisplayText(
+            abortReasonObj?.reason ?? "已收到终止指令并中止模拟运行步骤。",
+            200,
+          ),
+        };
+        if (this.onAfterExecute) {
+          await this.onAfterExecute(ctx, outcome);
+        }
+        return outcome;
+      }
+    }
+
     let outcome: StepExecutionOutcome;
 
     if (desiredOutcome === "fail_before_submit") {
@@ -307,7 +457,6 @@ export class SimulatedStepDriver implements StepExecutionDriver {
         nextAction: "确认原因后可安全重新规划或重试，本尝试未发生任何扣费。",
       };
     } else if (desiredOutcome === "unknown_submission") {
-      const remoteRef = `sim_${ctx.step.platform}_${ctx.attemptId.slice(-8)}`;
       outcome = {
         outcome: "unknown_submission",
         code: HUB_ERROR_CODES.SUBMISSION_UNKNOWN,
@@ -319,28 +468,12 @@ export class SimulatedStepDriver implements StepExecutionDriver {
         remoteRef,
       };
     } else {
-      const remoteRef = `sim_${ctx.step.platform}_${ctx.attemptId.slice(-8)}`;
       const multiplier =
         override?.actualCostMultiplier !== undefined
           ? Math.max(0, Math.min(1, override.actualCostMultiplier))
           : 1;
 
-      const actualCosts: StepActualCostItem[] = ctx.reservedCosts.map((cost) => {
-        const reserved = cost.minorUnits ?? 0;
-        const actualMinor =
-          cost.unitKey === "image_count" ||
-          cost.unitKey === "video_count" ||
-          cost.unitKey.startsWith("model:")
-            ? reserved
-            : Math.round(reserved * multiplier);
-        return {
-          platform: cost.platform,
-          unitKey: cost.unitKey,
-          actualMinor,
-          basis: "actual_simulated",
-        };
-      });
-
+      const actualCosts = computeActualCostsWithMultiplier(ctx, multiplier);
       const artifacts = buildSimulatedArtifacts(ctx, remoteRef);
       outcome = {
         outcome: "succeeded",
@@ -356,5 +489,87 @@ export class SimulatedStepDriver implements StepExecutionDriver {
     }
 
     return outcome;
+  }
+
+  async cancelStep(ctx: StepCancelContext): Promise<StepCancelResult> {
+    this.stats.cancelCalls += 1;
+    const override = this.resolveOverride(ctx.stepId, ctx.simulationOverride);
+
+    // By default: Colab runs are cancellable; already-submitted Flow/AI Studio generations are non-cancellable unless explicitly overridden.
+    const defaultCancellable = ctx.step.platform === "colab";
+    const cancellable = override?.cancellable ?? defaultCancellable;
+    const confirmed = cancellable ? (override?.cancelConfirmed ?? true) : false;
+
+    this.stats.cancelledAttempts.push({
+      jobId: ctx.jobId,
+      stepId: ctx.stepId,
+      attemptId: ctx.attemptId,
+      confirmed,
+    });
+
+    if (!cancellable) {
+      return {
+        attempted: true,
+        cancellable: false,
+        confirmed: false,
+        possibleCharge: true,
+        message: `步骤「${sanitizeDisplayText(ctx.step.title, 80)}」已提交至远端且平台不支持中途终止，已阻止所有后续依赖步骤，但该已提交操作无法中断、仍可能产生扣用；将继续监管并核对已发生消耗。`,
+      };
+    }
+
+    if (!confirmed) {
+      return {
+        attempted: true,
+        cancellable: true,
+        confirmed: false,
+        possibleCharge: true,
+        message: `已对步骤「${sanitizeDisplayText(ctx.step.title, 80)}」发起远端取消请求，但尚未收到远端停止确认，已转入待释放/待核实状态（仍可能继续扣用）。`,
+      };
+    }
+
+    const cancelMultiplier = override?.cancelActualCostMultiplier ?? 0.5;
+    return {
+      attempted: true,
+      cancellable: true,
+      confirmed: true,
+      possibleCharge: cancelMultiplier > 0,
+      actualCosts: computeActualCostsWithMultiplier(ctx, cancelMultiplier),
+      message: `已向远端发起终止并确认停止步骤「${sanitizeDisplayText(ctx.step.title, 80)}」（已按已发生部分核对结算，后续依赖步骤已全部阻止）。`,
+    };
+  }
+
+  async stopRuntime(ctx: RuntimeStopContext): Promise<RuntimeStopResult> {
+    this.stats.stopRuntimeCalls += 1;
+    const override = this.resolveOverride(ctx.stepId, ctx.simulationOverride);
+    const confirmed = override?.stopConfirmed ?? true;
+
+    this.stats.stoppedRuntimes.push({
+      runtimeId: ctx.runtimeId,
+      mode: ctx.mode,
+      confirmed,
+    });
+
+    if (!confirmed) {
+      return {
+        confirmed: false,
+        possibleCharge: true,
+        message: `已向自建模拟实例 ${ctx.sessionName}（${ctx.runtimeId}）发送停机请求，但未收到远端停机确认，已标为「待释放核实」（仍可能继续计费，请手动核对官方页面）。`,
+      };
+    }
+
+    const stoppedAt = new Date().toISOString();
+    const modeLabel =
+      ctx.mode === "scheduled"
+        ? "按计划自动到期回收（无需人工二次确认）"
+        : ctx.mode === "host_exiting"
+          ? "宿主退出优先回收"
+          : "用户确认后手动提前停机";
+
+    return {
+      confirmed: true,
+      possibleCharge: false,
+      stoppedAt,
+      message: `自建模拟实例 ${ctx.sessionName}（${ctx.runtimeId} · ${ctx.hardware}）已通过「${modeLabel}」确认停止。`,
+    };
   }
 }

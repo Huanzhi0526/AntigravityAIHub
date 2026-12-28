@@ -9,6 +9,8 @@ import {
   type HubSnapshot,
   type HubTabId,
   type JobDetailView,
+  type JobLogCategory,
+  type JobRuntimeView,
   type PlanPreviewResult,
   type PlatformGuardState,
   type PlatformId,
@@ -50,6 +52,9 @@ export interface PanelViewState {
   showProjectSwitcher: boolean;
   showPolicyForm: boolean;
   expandedJobId: string | null;
+  expandedLogsJobId: string | null;
+  earlyStopTargetRuntimeId: string | null;
+  earlyStopAckChecked: boolean;
   busy: boolean;
   liveMessage: string;
   connectionError: string | null;
@@ -97,6 +102,14 @@ const LEDGER_TYPE_LABELS: Record<BudgetLedgerEntryType, string> = {
   settle: "结算扣用",
 };
 
+const LOG_CATEGORY_LABELS: Record<JobLogCategory, string> = {
+  lifecycle: "周期",
+  step: "步骤",
+  control: "控制",
+  runtime: "实例",
+  supervision: "监管",
+};
+
 export function createInitialPolicyFormDraft(): PolicyFormDraft {
   return {
     accountAlias: "",
@@ -132,6 +145,9 @@ export function createInitialViewState(): PanelViewState {
     showProjectSwitcher: false,
     showPolicyForm: false,
     expandedJobId: null,
+    expandedLogsJobId: null,
+    earlyStopTargetRuntimeId: null,
+    earlyStopAckChecked: false,
     busy: false,
     liveMessage: "",
     connectionError: null,
@@ -540,13 +556,76 @@ function renderOverviewPanel(state: PanelViewState, snapshot: HubSnapshot): stri
     : "";
 
   const configuredBudgets = snapshot.policy.budgets.filter((b) => b.configured);
+  const projCtrl = snapshot.tasks.projectControl;
+  const supervision = snapshot.tasks.supervision;
+
+  const projectControlCardHtml = snapshot.activeProject
+    ? `
+      <section class="card" data-testid="overview-dispatch-control" aria-label="本项目任务派发与监管控制">
+        <div class="card-head">
+          <h2 class="card-title">项目派发与监管控制</h2>
+          <div class="badge-group">
+            <span class="badge ${projCtrl.dispatchPaused ? "badge-warn" : "badge-ok"}" data-testid="overview-dispatch-status">
+              ${projCtrl.dispatchPaused ? "已暂停新派发" : "正常派发"}
+            </span>
+            <span class="badge badge-neutral" data-testid="overview-control-version">控制 v${projCtrl.controlVersion}</span>
+            ${
+              !supervision.reliableSupervisionAvailable
+                ? `<span class="badge badge-danger" data-testid="overview-supervision-warn">无可靠后台监管</span>`
+                : ""
+            }
+          </div>
+        </div>
+        ${
+          projCtrl.dispatchPaused
+            ? `<div class="card-callout card-callout-warn" role="status" data-testid="overview-pause-notice">
+                已停止新派发；已在途步骤（当前 ${snapshot.tasks.inFlightStepCount} 个）仍可能产生消耗并继续受监管回收与结算。恢复前将重新完整核验授权、账号、最新报价与剩余预算。
+              </div>`
+            : `<p class="sub-text">关闭侧栏不会取消已启动任务；需要人工干预时可一键暂停本项目新派发（已在途步骤继续监管与结算）。</p>`
+        }
+        ${
+          !supervision.reliableSupervisionAvailable
+            ? `<div class="card-callout card-callout-danger" role="status">${escapeHtml(supervision.supervisionReason)}</div>`
+            : ""
+        }
+        ${
+          state.canCallServerTools
+            ? `<div class="header-actions">
+                ${
+                  projCtrl.dispatchPaused
+                    ? `<button
+                        type="button"
+                        id="btn-resume-project"
+                        class="btn-primary"
+                        data-testid="btn-resume-project"
+                        data-action="resume-project"
+                        data-control-version="${projCtrl.controlVersion}"
+                        ${state.busy || supervision.hostExiting ? "disabled" : ""}
+                      >恢复派发</button>`
+                    : `<button
+                        type="button"
+                        id="btn-pause-project"
+                        class="btn-subtle"
+                        data-testid="btn-pause-project"
+                        data-action="pause-project"
+                        data-control-version="${projCtrl.controlVersion}"
+                        ${state.busy ? "disabled" : ""}
+                      >暂停本项目新派发</button>`
+                }
+              </div>`
+            : ""
+        }
+      </section>
+    `
+    : "";
+
   const overviewLinkageHtml =
     snapshot.activeProject && (configuredBudgets.length > 0 || snapshot.tasks.recentJobs.length > 0)
       ? `
         <section class="card" data-testid="overview-budget-linkage" aria-label="实时任务与预算联动">
           <div class="card-head">
             <h2 class="card-title">当前任务与预算联动</h2>
-            <span class="badge badge-neutral">完成 ${snapshot.tasks.completedCount} · 拦截 ${snapshot.tasks.blockedCount} · 真实外部调用 ${snapshot.tasks.externalSubmissionCount}</span>
+            <span class="badge badge-neutral">执行中 ${snapshot.tasks.activeCount} · 暂停 ${snapshot.tasks.pausedCount} · 完成 ${snapshot.tasks.completedCount} · 拦截 ${snapshot.tasks.blockedCount} · 真实外部调用 ${snapshot.tasks.externalSubmissionCount}</span>
           </div>
           ${
             configuredBudgets.length > 0
@@ -583,6 +662,7 @@ function renderOverviewPanel(state: PanelViewState, snapshot: HubSnapshot): stri
       ${hostBanner}
       ${pendingAlert}
       ${blockedAlert}
+      ${projectControlCardHtml}
       ${overviewLinkageHtml}
       <div class="platform-grid">${cardsHtml}</div>
     </section>
@@ -1210,7 +1290,11 @@ function renderTasksPanel(state: PanelViewState, snapshot: HubSnapshot): string 
         <div class="stat-strip">
           <div class="metric-box">
             <div class="metric-label">执行中</div>
-            <div class="metric-value">${snapshot.tasks.activeCount}</div>
+            <div class="metric-value" data-testid="tasks-active-count">${snapshot.tasks.activeCount}</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-label">已暂停</div>
+            <div class="metric-value" data-testid="tasks-paused-count">${snapshot.tasks.pausedCount}</div>
           </div>
           <div class="metric-box">
             <div class="metric-label">已完成</div>
@@ -1221,8 +1305,8 @@ function renderTasksPanel(state: PanelViewState, snapshot: HubSnapshot): string 
             <div class="metric-value" data-testid="tasks-blocked-count">${snapshot.tasks.blockedCount}</div>
           </div>
           <div class="metric-box">
-            <div class="metric-label">待对账</div>
-            <div class="metric-value">${snapshot.tasks.reconcilingCount}</div>
+            <div class="metric-label">已取消 / 待对账</div>
+            <div class="metric-value">${snapshot.tasks.cancelledCount} / ${snapshot.tasks.reconcilingCount}</div>
           </div>
           <div class="metric-box">
             <div class="metric-label">真实外部提交</div>
@@ -1251,13 +1335,157 @@ function renderTasksPanel(state: PanelViewState, snapshot: HubSnapshot): string 
   `;
 }
 
+function renderJobRuntimeSection(state: PanelViewState, job: JobDetailView): string {
+  if (job.runtimes.length === 0) {
+    return "";
+  }
+
+  const itemsHtml = job.runtimes
+    .map((rt: JobRuntimeView) => {
+      const ownerBadgeClass =
+        rt.ownership === "hub_owned"
+          ? "badge-ok"
+          : rt.ownership === "external_owned"
+            ? "badge-neutral"
+            : "badge-warn";
+      const rtStatusBadgeClass =
+        rt.status === "running"
+          ? "badge-warn"
+          : rt.status === "release_pending"
+            ? "badge-danger"
+            : "badge-ok";
+      const isConfirmOpen = state.earlyStopTargetRuntimeId === rt.runtimeId;
+      const unsavedHtml =
+        rt.unsavedFiles.length > 0
+          ? `<div class="sub-text">未保存文件风险：${escapeHtml(rt.unsavedFiles.join("、"))}</div>`
+          : "";
+
+      const confirmBoxHtml =
+        isConfirmOpen && rt.canManualEarlyStop
+          ? `
+          <div class="early-stop-confirm" role="region" aria-label="提前停止自建实例风险确认" data-testid="early-stop-confirm-${escapeHtml(
+            rt.runtimeId,
+          )}">
+            <div class="card-callout card-callout-danger">
+              <strong>确认提前停止目标实例：${escapeHtml(rt.sessionName)}（${escapeHtml(
+                rt.runtimeId,
+              )} · ${escapeHtml(rt.hardware)}）</strong>
+              <div class="sub-text">归属核验：${escapeHtml(rt.ownershipLabel)}（绝不影响其他来源实例）</div>
+              <div class="sub-text">未保存文件与检查点风险：${escapeHtml(
+                rt.unsavedFiles.length > 0 ? rt.unsavedFiles.join("、") : "未落盘检查点与缓冲数据",
+              )} — ${escapeHtml(rt.checkpointNote)}</div>
+              <div class="sub-text">预计影响：提前停止将立即中断运行并可能丢失未保存结果，已发生算力将核对结算；按计划自动到期回收则无需再次人工确认。</div>
+            </div>
+            <label class="check-item">
+              <input
+                type="checkbox"
+                id="ack-early-stop-${escapeHtml(rt.runtimeId)}"
+                data-action="toggle-early-stop-ack"
+                data-runtime-id="${escapeHtml(rt.runtimeId)}"
+                ${state.earlyStopAckChecked ? "checked" : ""}
+                ${state.busy ? "disabled" : ""}
+              >
+              <span>我已核对目标实例 ${escapeHtml(rt.runtimeId)} 并确认承担未保存数据丢失风险</span>
+            </label>
+            <div class="header-actions">
+              <button
+                type="button"
+                class="btn-danger"
+                data-testid="btn-confirm-early-stop-${escapeHtml(rt.runtimeId)}"
+                data-action="confirm-early-stop"
+                data-job-id="${escapeHtml(job.jobId)}"
+                data-runtime-id="${escapeHtml(rt.runtimeId)}"
+                data-control-version="${rt.controlVersion}"
+                ${state.busy || !state.earlyStopAckChecked ? "disabled" : ""}
+              >确认提前停止实例</button>
+              <button
+                type="button"
+                class="btn-subtle"
+                data-action="cancel-early-stop"
+                ${state.busy ? "disabled" : ""}
+              >放弃</button>
+            </div>
+          </div>
+        `
+          : "";
+
+      const actionHtml =
+        rt.status === "running"
+          ? rt.canManualEarlyStop && state.canCallServerTools
+            ? isConfirmOpen
+              ? ""
+              : `<div class="header-actions">
+                  <button
+                    type="button"
+                    class="btn-danger"
+                    data-testid="btn-early-stop-${escapeHtml(rt.runtimeId)}"
+                    data-action="open-early-stop"
+                    data-job-id="${escapeHtml(job.jobId)}"
+                    data-runtime-id="${escapeHtml(rt.runtimeId)}"
+                    ${state.busy ? "disabled" : ""}
+                  >提前停止实例</button>
+                </div>`
+            : rt.ownership !== "hub_owned"
+              ? `<div class="sub-text" data-testid="runtime-stop-forbidden-${escapeHtml(
+                  rt.runtimeId,
+                )}"><strong>安全拦截：</strong>非本任务自建实例或归属未知，严禁由 Hub 停机。</div>`
+              : ""
+          : "";
+
+      return `
+        <li class="runtime-item" data-testid="job-runtime-${escapeHtml(rt.runtimeId)}" data-ownership="${escapeHtml(
+          rt.ownership,
+        )}">
+          <div class="runtime-head">
+            <strong class="runtime-name">[${escapeHtml(rt.sessionName)}] ${escapeHtml(rt.hardware)}</strong>
+            <div class="badge-group">
+              <span class="badge ${ownerBadgeClass}">${escapeHtml(rt.ownershipLabel)}</span>
+              <span class="badge ${rtStatusBadgeClass}">${escapeHtml(rt.statusLabel)}</span>
+              <span class="badge badge-neutral">v${rt.controlVersion}</span>
+            </div>
+          </div>
+          <div class="sub-text">标识 ${escapeHtml(rt.runtimeId)} · 步骤 ${escapeHtml(rt.stepId)}${
+            rt.scheduledStopAt ? ` · 计划回收 ${escapeHtml(formatShortTime(rt.scheduledStopAt))}` : ""
+          }</div>
+          <div class="sub-text">${escapeHtml(rt.ownershipReason)}</div>
+          ${unsavedHtml}
+          ${actionHtml}
+          ${confirmBoxHtml}
+        </li>
+      `;
+    })
+    .join("");
+
+  return `
+    <div class="sub-section-label">关联模拟运行实例（${job.runtimes.length}）</div>
+    <ul class="runtime-list" data-testid="job-runtimes-${escapeHtml(job.jobId)}">${itemsHtml}</ul>
+  `;
+}
+
 function renderJobCard(state: PanelViewState, job: JobDetailView): string {
   const statusBadgeClass =
     job.status === "completed"
       ? "badge-ok"
-      : job.status === "blocked" || job.status === "failed"
+      : job.status === "blocked" || job.status === "failed" || job.status === "cancelled"
         ? "badge-danger"
         : "badge-warn";
+
+  const pausePendingBadge =
+    job.pauseRequested && job.inFlightStepCount > 0
+      ? `<span class="badge badge-warn">暂停中（等待在途回收）</span>`
+      : "";
+
+  const inFlightBanner = job.inFlightWarning
+    ? `<div class="banner banner-warn" role="status" data-testid="job-inflight-warning">${escapeHtml(
+        job.inFlightWarning,
+      )}</div>`
+    : job.status === "paused"
+      ? `<div class="banner banner-warn" role="status" data-testid="job-paused-notice">
+          <strong>已暂停后续步骤派发：</strong>${escapeHtml(
+            job.pauseReason ?? "已停止新派发；恢复前将重新完整核验授权、账号、最新报价与剩余预算。",
+          )}
+        </div>`
+      : "";
 
   const blockedBanner = job.blockedCode
     ? `<div class="banner ${job.status === "reconciling" ? "banner-warn" : "banner-danger"}" data-testid="job-blocked-reason">
@@ -1266,14 +1494,19 @@ function renderJobCard(state: PanelViewState, job: JobDetailView): string {
         }：</strong>${escapeHtml(job.blockedReason ?? "已停止派发。")}
         ${job.nextAction ? `<div class="sub-text">建议：${escapeHtml(job.nextAction)}</div>` : ""}
       </div>`
-    : "";
+    : job.status === "cancelled" && job.blockedReason
+      ? `<div class="banner banner-danger" data-testid="job-cancelled-reason">
+          <strong>已取消说明：</strong>${escapeHtml(job.blockedReason)}
+          ${job.nextAction ? `<div class="sub-text">提示：${escapeHtml(job.nextAction)}</div>` : ""}
+        </div>`
+      : "";
 
   const stepsHtml = `<ul class="step-list" data-testid="job-steps-${escapeHtml(job.jobId)}">${job.steps
     .map((step) => {
       const stepBadge =
         step.status === "completed"
           ? "badge-ok"
-          : step.status === "blocked" || step.status === "failed"
+          : step.status === "blocked" || step.status === "failed" || step.status === "cancelled"
             ? "badge-danger"
             : "badge-warn";
       const costText =
@@ -1298,7 +1531,7 @@ function renderJobCard(state: PanelViewState, job: JobDetailView): string {
           ${
             step.blockedReason
               ? `<div class="sub-text"><strong>[${escapeHtml(
-                  step.blockedCode ?? "BLOCKED",
+                  step.blockedCode ?? step.statusLabel,
                 )}]</strong> ${escapeHtml(step.blockedReason)}</div>`
               : ""
           }
@@ -1306,6 +1539,8 @@ function renderJobCard(state: PanelViewState, job: JobDetailView): string {
       `;
     })
     .join("")}</ul>`;
+
+  const runtimesHtml = renderJobRuntimeSection(state, job);
 
   const artifactsHtml =
     job.artifacts.length > 0
@@ -1330,6 +1565,32 @@ function renderJobCard(state: PanelViewState, job: JobDetailView): string {
         </ul>
       `
       : "";
+
+  const isLogsExpanded = state.expandedLogsJobId === job.jobId;
+  const logsHtml = isLogsExpanded
+    ? job.logs.length > 0
+      ? `
+        <div class="sub-section-label">步骤与监管日志（${job.logs.length} 条）</div>
+        <ul class="log-list" data-testid="job-logs-${escapeHtml(job.jobId)}">
+          ${job.logs
+            .map(
+              (log) => `
+              <li class="log-item log-level-${escapeHtml(log.level)}">
+                <div class="card-head">
+                  <span class="badge badge-neutral">${escapeHtml(LOG_CATEGORY_LABELS[log.category])}${
+                    log.stepId ? ` · ${escapeHtml(log.stepId)}` : ""
+                  }</span>
+                  <span class="sub-text">${escapeHtml(formatShortTime(log.createdAt))}</span>
+                </div>
+                <div>${escapeHtml(log.message)}</div>
+              </li>
+            `,
+            )
+            .join("")}
+        </ul>
+      `
+      : `<div class="sub-text" data-testid="job-logs-${escapeHtml(job.jobId)}">该任务暂无步骤日志。</div>`
+    : "";
 
   const isExpanded = state.expandedJobId === job.jobId;
   const ledgerHtml =
@@ -1357,27 +1618,96 @@ function renderJobCard(state: PanelViewState, job: JobDetailView): string {
         ? `<div class="sub-text">该任务未产生任何预留或结算流水（预留 0）。</div>`
         : "";
 
+  const canPauseJob =
+    state.canCallServerTools &&
+    (job.status === "running" || job.status === "queued") &&
+    !job.pauseRequested &&
+    !job.cancelRequested;
+  const canResumeJob =
+    state.canCallServerTools &&
+    (job.status === "paused" || (job.status === "running" && job.pauseRequested)) &&
+    !job.cancelRequested;
+  const canCancelJob =
+    state.canCallServerTools &&
+    (job.status === "running" || job.status === "queued" || job.status === "paused") &&
+    !job.cancelRequested;
+
   return `
     <article class="budget-slot" data-testid="job-card-${escapeHtml(job.jobId)}">
       <div class="card-head">
         <strong>${escapeHtml(job.jobId)}</strong>
         <div class="badge-group">
-          <span class="badge ${statusBadgeClass}">${escapeHtml(job.statusLabel)}</span>
+          <span class="badge ${statusBadgeClass}" data-testid="job-status-${escapeHtml(job.jobId)}">${escapeHtml(
+            job.statusLabel,
+          )}</span>
+          ${pausePendingBadge}
+          <span class="badge badge-neutral">控制 v${job.controlVersion}</span>
           <span class="badge badge-neutral">进度 ${job.completedSteps}/${job.totalSteps}</span>
           <span class="badge badge-neutral">策略 v${job.effectivePolicyVersion}</span>
         </div>
       </div>
       <div class="sub-text">目标：${escapeHtml(job.goal)}</div>
       <div class="sub-text">
-        账号 ${escapeHtml(job.accountAlias)} · 请求键 ${escapeHtml(job.requestKey)} · 真实外部调用 ${
-          job.safetyAudit.externalRealCalls
-        } · 付费回退 ${job.safetyAudit.paidApiFallbacks}
+        账号 ${escapeHtml(job.accountAlias)} · 请求键 ${escapeHtml(job.requestKey)} · 在途 ${
+          job.inFlightStepCount
+        } · 真实外部调用 ${job.safetyAudit.externalRealCalls} · 付费回退 ${
+          job.safetyAudit.paidApiFallbacks
+        }
       </div>
+      ${inFlightBanner}
       ${blockedBanner}
       ${stepsHtml}
+      ${runtimesHtml}
       ${artifactsHtml}
+      ${logsHtml}
       ${ledgerHtml}
       <div class="header-actions">
+        ${
+          canPauseJob
+            ? `<button
+                type="button"
+                class="btn-subtle"
+                data-testid="btn-pause-job-${escapeHtml(job.jobId)}"
+                data-action="pause-job"
+                data-job-id="${escapeHtml(job.jobId)}"
+                data-control-version="${job.controlVersion}"
+                ${state.busy ? "disabled" : ""}
+              >暂停后续步骤</button>`
+            : ""
+        }
+        ${
+          canResumeJob
+            ? `<button
+                type="button"
+                class="btn-primary"
+                data-testid="btn-resume-job-${escapeHtml(job.jobId)}"
+                data-action="resume-job"
+                data-job-id="${escapeHtml(job.jobId)}"
+                data-control-version="${job.controlVersion}"
+                ${state.busy ? "disabled" : ""}
+              >恢复</button>`
+            : ""
+        }
+        ${
+          canCancelJob
+            ? `<button
+                type="button"
+                class="btn-danger"
+                data-testid="btn-cancel-job-${escapeHtml(job.jobId)}"
+                data-action="cancel-job"
+                data-job-id="${escapeHtml(job.jobId)}"
+                data-control-version="${job.controlVersion}"
+                ${state.busy ? "disabled" : ""}
+              >取消任务</button>`
+            : ""
+        }
+        <button
+          type="button"
+          class="btn-subtle"
+          data-testid="btn-toggle-logs-${escapeHtml(job.jobId)}"
+          data-action="toggle-job-logs"
+          data-job-id="${escapeHtml(job.jobId)}"
+        >${isLogsExpanded ? "收起步骤日志" : `查看步骤日志 (${job.logs.length})`}</button>
         <button
           type="button"
           class="btn-subtle"

@@ -23,7 +23,7 @@ describe("HubDatabase storage, migrations, monotonic versioning, and project iso
     const dir = createTempDir("ai-hub-unit-db-");
     try {
       const db1 = new HubDatabase(dir);
-      assert.equal(db1.schemaVersion, 3);
+      assert.equal(db1.schemaVersion, 4);
       const v0 = db1.getStateVersion();
       assert.equal(v0, 1);
 
@@ -59,7 +59,7 @@ describe("HubDatabase storage, migrations, monotonic versioning, and project iso
 
       // Reopen the same SQLite directory to verify idempotent migrations & state retention
       const db2 = new HubDatabase(dir);
-      assert.equal(db2.schemaVersion, 3);
+      assert.equal(db2.schemaVersion, 4);
       assert.equal(db2.getStateVersion(), lastVersionBeforeClose);
       const restoredSession = db2.getSession("sess-1");
       assert.ok(restoredSession);
@@ -109,7 +109,7 @@ describe("HubDatabase storage, migrations, monotonic versioning, and project iso
     }
   });
 
-  it("upgrades an existing v1 SQLite database cleanly through v2 to v3 (003_worker_jobs_reservations_and_settlements) preserving projects and sessions", () => {
+  it("upgrades an existing v1 SQLite database cleanly through v2, v3 to v4 (004_job_control_and_supervision) preserving projects and sessions", () => {
     const dir = createTempDir("ai-hub-unit-v1-upgrade-");
     try {
       // Seed a pure v1 database using only migration 1
@@ -141,9 +141,9 @@ describe("HubDatabase storage, migrations, monotonic versioning, and project iso
         );
       raw.close();
 
-      // Open with HubDatabase -> must run migrations 2 & 3 cleanly without losing v1 project!
+      // Open with HubDatabase -> must run migrations 2, 3 & 4 cleanly without losing v1 project!
       const upgraded = new HubDatabase(dir);
-      assert.equal(upgraded.schemaVersion, 3);
+      assert.equal(upgraded.schemaVersion, 4);
       const restored = upgraded.getProjectById("proj_0123456789ab");
       assert.equal(restored?.alias, "旧版项目");
 
@@ -158,8 +158,12 @@ describe("HubDatabase storage, migrations, monotonic versioning, and project iso
         "step_attempts",
         "budget_ledger_entries",
         "job_artifacts",
+        "project_dispatch_controls",
+        "job_logs",
+        "job_runtimes",
+        "control_commands",
       ]) {
-        assert.ok(tableNames.has(requiredTable), `Missing migrated v3 table: ${requiredTable}`);
+        assert.ok(tableNames.has(requiredTable), `Missing migrated v4 table: ${requiredTable}`);
       }
 
       const engine = new PolicyEngine({ db: upgraded });

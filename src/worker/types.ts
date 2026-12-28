@@ -3,6 +3,8 @@ import type {
   AiStudioBillingStatus,
   BudgetLedgerEntryView,
   FlowCreditPool,
+  HubControlAction,
+  HubControlResult,
   HubErrorCode,
   JobArtifactKind,
   JobArtifactView,
@@ -11,7 +13,9 @@ import type {
   PlatformId,
   PolicyUnitBudgetView,
   ProjectAuditEvent,
+  RuntimeOwnership,
   StepUnitCostView,
+  SupervisionStatusSummary,
   TaskOverviewSummary,
 } from "../shared/index.js";
 
@@ -28,7 +32,17 @@ export interface StepSimulationOverride {
   outcome?: "succeed" | "fail_before_submit" | "unknown_submission";
   actualCostMultiplier?: number;
   delayMs?: number;
+  beforeSubmitDelayMs?: number;
   failureReason?: string;
+  cancellable?: boolean;
+  cancelConfirmed?: boolean;
+  cancelActualCostMultiplier?: number;
+  spawnsRuntime?: boolean;
+  runtimeOwnership?: RuntimeOwnership;
+  runtimeSessionName?: string;
+  unsavedFiles?: string[];
+  checkpointNote?: string;
+  stopConfirmed?: boolean;
 }
 
 export interface SubmitSimulationOptions {
@@ -56,6 +70,17 @@ export interface StepLiveQuote {
   note: string;
 }
 
+export interface SimulatedRuntimeSpawnInfo {
+  runtimeId: string;
+  sessionName: string;
+  hardware: string;
+  ownership: RuntimeOwnership;
+  ownershipReason: string;
+  unsavedFiles: string[];
+  checkpointNote: string;
+  scheduledStopAt: string;
+}
+
 export interface StepExecutionContext {
   jobId: string;
   projectId: string;
@@ -68,6 +93,52 @@ export interface StepExecutionContext {
   outputDir: string;
   reservedCosts: StepUnitCostView[];
   simulationOverride?: StepSimulationOverride;
+  signal?: AbortSignal;
+  onSubmitted?: (info: {
+    remoteRef: string;
+    runtime?: SimulatedRuntimeSpawnInfo;
+  }) => void;
+}
+
+export interface StepCancelContext {
+  jobId: string;
+  projectId: string;
+  stepId: string;
+  attemptId: string;
+  remoteRef: string | null;
+  step: PlanStepInput;
+  reservedCosts: StepUnitCostView[];
+  reason: string;
+  simulationOverride?: StepSimulationOverride;
+}
+
+export interface StepCancelResult {
+  attempted: boolean;
+  cancellable: boolean;
+  confirmed: boolean;
+  possibleCharge: boolean;
+  message: string;
+  actualCosts?: StepActualCostItem[];
+}
+
+export interface RuntimeStopContext {
+  jobId: string;
+  projectId: string;
+  stepId: string;
+  attemptId: string;
+  runtimeId: string;
+  sessionName: string;
+  hardware: string;
+  reason: string;
+  mode: "scheduled" | "manual_early_stop" | "host_exiting";
+  simulationOverride?: StepSimulationOverride;
+}
+
+export interface RuntimeStopResult {
+  confirmed: boolean;
+  possibleCharge: boolean;
+  message: string;
+  stoppedAt?: string;
 }
 
 export interface SimulatedArtifactDraft {
@@ -99,6 +170,14 @@ export type StepExecutionOutcome =
       summary: string;
     }
   | {
+      outcome: "cancelled";
+      remoteRef: string | null;
+      confirmed: boolean;
+      possibleCharge: boolean;
+      actualCosts?: StepActualCostItem[];
+      reason: string;
+    }
+  | {
       outcome: "failed_before_submit";
       code: HubErrorCode;
       reason: string;
@@ -124,6 +203,26 @@ export interface StepExecutionDriver {
   readonly mode: "simulated" | "real";
   quoteStep(ctx: StepQuoteContext): Promise<StepLiveQuote>;
   executeStep(ctx: StepExecutionContext): Promise<StepExecutionOutcome>;
+  cancelStep?(ctx: StepCancelContext): Promise<StepCancelResult>;
+  stopRuntime?(ctx: RuntimeStopContext): Promise<RuntimeStopResult>;
+}
+
+export type DispatchMode = "sync" | "async";
+
+export interface SupervisionConfig {
+  reliableSupervisionAvailable: boolean;
+  supervisionReason?: string;
+  longTaskDurationThresholdMinutes: number;
+}
+
+export interface HostExitRecoverySummary {
+  hostExiting: boolean;
+  newDispatchBlocked: boolean;
+  reason: string;
+  reclaimedInFlightSteps: number;
+  stoppedRuntimes: number;
+  pausedJobIds: string[];
+  pendingReleaseRuntimeIds: string[];
 }
 
 export interface HubSubmitInput {
@@ -131,6 +230,8 @@ export interface HubSubmitInput {
   planId: string;
   policyVersion?: number;
   requestKey: string;
+  dispatchMode?: DispatchMode;
+  unattendedLongTask?: boolean;
   simulation?: SubmitSimulationOptions;
 }
 
@@ -141,6 +242,30 @@ export interface HubSubmitResult {
   message: string;
   budgetSummary: PolicyUnitBudgetView[];
 }
+
+export interface HubControlInput {
+  action: HubControlAction;
+  projectId: string;
+  jobId?: string;
+  stepId?: string;
+  runtimeId?: string;
+  artifactId?: string;
+  expectedVersion?: number;
+  expectedJobVersion?: number;
+  commandId?: string;
+  reason?: string;
+  confirmedTargetRuntimeId?: string;
+  confirmUnsavedDataLoss?: boolean;
+  dispatchMode?: DispatchMode;
+  simulation?: SubmitSimulationOptions;
+}
+
+export type HubControlActor = "agent" | "panel" | "host";
+
+export type ReservedControlActionHandler = (
+  input: HubControlInput,
+  actor: HubControlActor,
+) => Promise<HubControlResult>;
 
 export interface HubJobsQueryInput {
   projectId: string;
@@ -158,6 +283,7 @@ export interface HubJobsQueryResult {
   nextCursor: string | null;
   totalCount: number;
   budgetSummary: PolicyUnitBudgetView[];
+  supervision?: SupervisionStatusSummary;
 }
 
 export interface HubArtifactsQueryInput {

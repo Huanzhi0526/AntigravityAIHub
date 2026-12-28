@@ -613,6 +613,115 @@ export interface JobSafetyAudit {
   unauthorizedPoolCharges: number;
 }
 
+export type JobLogLevel = "info" | "warn" | "error";
+
+export type JobLogCategory = "lifecycle" | "step" | "control" | "runtime" | "supervision";
+
+export interface JobLogEntryView {
+  id: number;
+  jobId: string;
+  stepId: string | null;
+  level: JobLogLevel;
+  category: JobLogCategory;
+  message: string;
+  createdAt: string;
+}
+
+export type JobRuntimeStatus =
+  | "running"
+  | "stopping"
+  | "stopped_scheduled"
+  | "stopped_early"
+  | "release_pending";
+
+export const JOB_RUNTIME_STATUS_LABELS: Record<JobRuntimeStatus, string> = {
+  running: "运行中",
+  stopping: "停止中",
+  stopped_scheduled: "已按计划自动回收",
+  stopped_early: "已手动提前停止",
+  release_pending: "待释放核实",
+};
+
+export interface JobRuntimeView {
+  runtimeId: string;
+  jobId: string;
+  stepId: string;
+  attemptId: string;
+  platform: PlatformId;
+  sessionName: string;
+  hardware: string;
+  ownership: RuntimeOwnership;
+  ownershipLabel: string;
+  ownershipReason: string;
+  status: JobRuntimeStatus;
+  statusLabel: string;
+  controlVersion: number;
+  canManualEarlyStop: boolean;
+  unsavedFiles: string[];
+  checkpointNote: string;
+  scheduledStopAt: string | null;
+  stoppedAt: string | null;
+  stopReason: string | null;
+  stopConfirmed: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProjectDispatchControlView {
+  projectId: string | null;
+  controlVersion: number;
+  dispatchPaused: boolean;
+  pauseReason: string | null;
+  pausedBy: string | null;
+  pausedAt: string | null;
+  resumedAt: string | null;
+  updatedAt: string | null;
+}
+
+export interface SupervisionStatusSummary {
+  reliableSupervisionAvailable: boolean;
+  supervisionReason: string;
+  hostExiting: boolean;
+  longTaskDurationThresholdMinutes: number;
+}
+
+export const HUB_CONTROL_ACTIONS = [
+  "pause_project",
+  "resume_project",
+  "pause_job",
+  "resume_job",
+  "cancel_job",
+  "early_stop_runtime",
+  // Reserved for T08 (#9) reconciliation & recovery integration
+  "reconcile",
+  "retry_unsubmitted",
+  "redownload_artifact",
+] as const;
+
+export type HubControlAction = (typeof HUB_CONTROL_ACTIONS)[number];
+
+export interface EarlyStopConfirmationDetails {
+  runtimeId: string;
+  jobId: string;
+  stepId: string;
+  sessionName: string;
+  hardware: string;
+  ownership: RuntimeOwnership;
+  unsavedFiles: string[];
+  checkpointNote: string;
+  estimatedImpact: string;
+  confirmationPrompt: string;
+}
+
+export interface InFlightControlNotice {
+  hasInFlightSteps: boolean;
+  inFlightStepIds: string[];
+  possibleCharge: boolean;
+  nonCancellableStepIds: string[];
+  unconfirmedCancelStepIds: string[];
+  warningMessage: string;
+}
+
 export interface JobDetailView {
   jobId: string;
   projectId: string;
@@ -622,10 +731,19 @@ export interface JobDetailView {
   accountAlias: string;
   submittedPolicyVersion: number;
   effectivePolicyVersion: number;
+  controlVersion: number;
   goal: string;
   outputDir: string;
   status: JobStatus;
   statusLabel: string;
+  pauseRequested: boolean;
+  pauseSource: "job" | "project" | "host_exiting" | null;
+  pauseReason: string | null;
+  cancelRequested: boolean;
+  cancelReason: string | null;
+  unattendedLongTask: boolean;
+  inFlightStepCount: number;
+  inFlightWarning: string | null;
   blockedCode: HubErrorCode | null;
   blockedReason: string | null;
   blockedStepId: string | null;
@@ -640,18 +758,46 @@ export interface JobDetailView {
   finishedAt: string | null;
   updatedAt: string;
   steps: JobStepView[];
+  logs: JobLogEntryView[];
+  runtimes: JobRuntimeView[];
   ledgerEntries: BudgetLedgerEntryView[];
   artifacts: JobArtifactView[];
 }
 
+export interface HubControlResult {
+  action: HubControlAction;
+  targetType: "project" | "job" | "runtime";
+  targetId: string;
+  projectId: string;
+  projectAlias: string;
+  applied: boolean;
+  idempotent: boolean;
+  previousVersion: number;
+  currentVersion: number;
+  message: string;
+  possibleCharge: boolean;
+  inFlightNotice?: InFlightControlNotice;
+  earlyStopConfirmation?: EarlyStopConfirmationDetails;
+  projectControl: ProjectDispatchControlView;
+  job?: JobDetailView;
+  runtime?: JobRuntimeView;
+  resumedJobIds?: string[];
+  blockedOnResumeJobIds?: string[];
+}
+
 export interface TaskOverviewSummary {
   activeCount: number;
+  pausedCount: number;
+  cancelledCount: number;
   completedCount: number;
   blockedCount: number;
   waitingHandoffCount: number;
   reconcilingCount: number;
+  inFlightStepCount: number;
   externalSubmissionCount: number;
   simulatedStepExecutionCount: number;
+  projectControl: ProjectDispatchControlView;
+  supervision: SupervisionStatusSummary;
   notice: string;
   recentJobs: JobDetailView[];
   recentEvents: ProjectAuditEvent[];
