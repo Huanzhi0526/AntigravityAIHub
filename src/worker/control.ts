@@ -157,7 +157,7 @@ export interface JobControlEngineCallbacks {
       platform: PlatformId;
       unitKey: string;
       actualMinor: number | null;
-      basis?: "actual_simulated" | "actual_verified";
+      basis?: "actual_simulated" | "actual_verified" | "estimated_conservative_settle";
     }>;
     remoteRef?: string | null;
     summary?: string;

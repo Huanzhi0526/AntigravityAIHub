@@ -9,8 +9,22 @@ import {
   createFlowAdapter,
 } from "../adapters/index.js";
 import { HubDatabase } from "../storage/index.js";
+import { SimulatedStepDriver } from "../worker/index.js";
 import { createHubMcpServer } from "./mcp-server.js";
 import { HUB_VERSION, HubService } from "./snapshot.js";
+
+function resolveServiceClock(): (() => Date) | undefined {
+  const rawIso = process.env.AI_HUB_TEST_CLOCK_ISO?.trim();
+  if (!rawIso) {
+    return undefined;
+  }
+  const parsedMs = Date.parse(rawIso);
+  if (!Number.isFinite(parsedMs)) {
+    return undefined;
+  }
+  const startedRealMs = Date.now();
+  return () => new Date(parsedMs + (Date.now() - startedRealMs));
+}
 
 export interface CliConfig {
   dataDir: string;
@@ -83,12 +97,20 @@ async function main(): Promise<void> {
     createFlowAdapter(),
     aiStudioAdapter,
   ]);
+  const stepDriver = new SimulatedStepDriver({
+    remoteStorePath: path.join(config.dataDir, "simulated-remote-ledger.json"),
+  });
   const service = new HubService({
     db,
     adapters,
     aiStudio: aiStudioAdapter,
+    stepDriver,
+    clock: resolveServiceClock(),
     trustedWorkspaceEnv: process.env.AI_HUB_TRUSTED_WORKSPACE,
   });
+
+  // Startup reconciliation hook MUST execute BEFORE serving/scheduling new tasks!
+  await service.reconcileOnStartup();
 
   const handle = serveStdio(
     () =>

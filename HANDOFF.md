@@ -176,7 +176,7 @@
 - 待并行工单 **T06（Issue #7：任务状态机、事务性预算预留与并发控制）** 验收完成后合入 `main`，进入 Wave 3 任务调度与执行阶段。本次无遗留后台进程。
 
 
-## 2026-12-28 22:40 +08:00 · 当前交接 · T06（Issue #7）主干合入与全量联合回归完成（解锁 #8 与 #9）
+## 2026-12-28 22:40 +08:00 · T06（Issue #7）主干合入与全量联合回归完成（解锁 #8 与 #9）
 
 在 Wave 2 全量主干（`be1f45e`）基础上，已将 **`feat/issue-7-t06`（commit `7280ddf`，T06 / GitHub Issue #7：在预算内自主执行模拟任务并阻止超额）** 干净合入根目录 `main` 分支，并完成 T01–T06 全量联合构建、严格校验与自动化回归测试，正式解锁 **T07（Issue #8）** 与 **T08（Issue #9）**。
 
@@ -216,3 +216,45 @@
 ### 下一步衔接
 
 - 已解锁 **T07（Issue #8：手动暂停、恢复、取消与提前停机控制）** 与 **T08（Issue #9：重启自动对账与中断恢复）**，可在隔离工作树推进。本次无遗留后台进程。
+
+
+## 2026-12-28 23:20 +08:00 · 当前交接 · Wave 3 全量主干闭环完成（T06/#7 + T07/#8 + T08/#9）
+
+在 T06 主干（`6aab747`）基础上，已依次将 **`feat/issue-8-t07`（commit `3ec29db`，T07 / Issue #8：从对话和右侧栏暂停、恢复及取消任务）** 与 **`feat/issue-9-t08`（commit `0ef4c35`，T08 / Issue #9：提交失联后找回原任务并核对用量）** 干净合入根目录 `main` 分支，实现 **T01–T08（Issues #2–#9）全量主干闭环与联合回归**，正式解锁第 4 波三平台执行模块（#10、#12、#14）以及 #17、#19。
+
+全程严守隔离与安全红线：未触碰 `.worktrees/issue-17-t16` 等并行工作树，未执行 `git worktree remove` 或 `git push`，未修改用户日常主配置目录，未发起账号登录、外发素材或真实外部平台调用；保留全部七份逐票脱敏验收记录（`docs/tickets/T02-issue-3.md` 至 `T08-issue-9.md`）。
+
+### 本次 Wave 3B 融合整合要点（T07 + T08 深度协同）
+
+- **零冲突数据库架构并存（`src/storage/migrations.ts`、`src/worker/reconcile.ts`）**：T07 SQLite Migration v4（`004_job_control_and_supervision`：`project_dispatch_controls`、`job_logs`、`job_runtimes`、`control_commands` 与 `jobs` 控制列）与 T08 幂等自举 `ensureReconcileSchema(db)`（`reconcile_attempt_records`、`reconcile_remote_artifacts`、`reconcile_audit_log`）零冲突并存，`schemaVersion === 4`。
+- **`WorkerEngine` 与 `SimulatedStepDriver` 双向融合（`src/worker/`）**：
+  - 统一 `hub_control` 全部 9 项动作路由：在 `WorkerEngine` 构造时通过 `JobControlController.registerReservedActionHandler` 默认挂接 T08 的 `reconcile`、`retry_unsubmitted`、`redownload_artifact` 处理器，同时完整保留 T07 的 `pause_project`、`resume_project`、`pause_job`、`resume_job`、`cancel_job`、`early_stop_runtime`，并兼容 `expectedVersion`/`expectedJobVersion`/`expectedStateVersion` 乐观并发校验。
+  - 修复并加固两项深度集成边界：① `SimulatedStepDriver` 对 `unknown_submission`（模拟提交失联）严禁触发 `onSubmitted`，确保落库保持 `status='submitting'` / `submission_state='unknown'` 供真实杀进程重启对账；② **暂停与对账联动守卫**：当项目或任务处于暂停/取消/宿主退出状态时，`reconcile` 或 `redownload_artifact` 核清原步骤后严禁自动推进下游等待步骤，且 `refreshJobSummaryInTx` 正确标注 `pause_source='project'`，确保后续 `resume_project` 重核条件后可平滑恢复下游步骤（并新增专项联动单测覆盖）。
+- **服务端全生命周期与单文件右侧栏三页整合（`src/server/`、`src/panel/`）**：
+  - `src/server/index.ts` 启动服务前先执行 `await service.reconcileOnStartup()`，退出/stdio EOF 时先执行 `await service.handleHostExiting()` 停派并回收在途步骤再关闭句柄与数据库；服务端统一暴露 **9 个公开工具**与 **5 个 app-only 工具**及全部同源中文格式化器。
+  - 「总览」页并列展示项目级暂停/恢复控制卡片、三平台完整只读/计费草稿卡片与预算预警；「任务」页完整整合暂停/恢复/取消、自建实例提前停机内联风险二次确认、步骤/监管日志展开、以及待对账原因、官方核对入口、结算来源徽章（`平台实测凭证` vs `保守估计`）、外部设备消费隔离说明与「核对原任务 / 重试已证实未提交项 / 补下载原产物」按钮。
+
+### 构建产物与复现命令
+
+- 构建产物（均已 `.gitignore`，可通过 `npm run build` 确定性复现）：
+  - 独立插件目录：`build/plugin/`（`bin/ai-hub-server.mjs` 1740.7 KiB、单文件 `bin/panel.html` 342.6 KiB，零外部 `node_modules`）
+  - 版本化压缩包：`dist/ai-hub-0.1.0.zip`（447.0 KiB，7 个白名单文件，零源码/测试/敏感信息）
+- 复现命令：`npm run typecheck` → `npm run build` → `npm run validate:plugin` → `npm test`
+
+### T01–T08 全量联合验收证据（严格分级）
+
+1. **本机只读 / 严格校验实测（PASS）**：
+   - `npm run typecheck`：退出码 `0`（0 错误）。
+   - `agy plugin validate build/plugin --strict --json`：退出码 `0`（`errors=0, warnings=0, notes=0`）。
+   - `agy plugin validate dist/ai-hub-0.1.0.zip --strict --json`：退出码 `0`（`errors=0, warnings=0, notes=0`）。
+   - 脱敏静态扫描：全仓源码、测试、插件文档与交接增量零个人路径、邮箱、凭据、Token 或真实余额泄露。
+2. **模拟 / 自动化测试验证（PASS — 74/74 通过，31 套件，0 失败，0 跳过）**：
+   - 涵盖 T01–T08 全部单元测试（52 项，含 T07+T08 暂停与对账联动用例、SQLite v1→v4 升级及幂等对账表验证）、独立打包服务端 stdio MCP 集成测试（12 项，含真实杀进程重启对账、跨日单次结算、真实 stdio EOF 宿主退出回收与双进程并发抢占预算）、本机无头 Chromium + 严格默认 CSP + SEP-1865 桥接 UI 测试（8 项：`panel-bridge`、`colab-card-ui`、`flow-panel-bridge`、`aistudio-panel`、`policy-panel-bridge`、`worker-panel-bridge`、`control-panel-bridge`、`reconcile-panel-bridge`，全部验证 `320px`/`375px`/`860px` 全标签页零水平溢出与零控制台/CSP 报错）及插件包卫生与严格校验测试（2 项）。
+3. **待授权实测（NOT_RUN）**：
+   - 真实 Antigravity 桌面主环境安装、`aux_pane` 渲染与人工交互：`NOT_RUN`。
+   - 隔离安装 `gflow-cli v0.124.0` 与官网读数对照、AI Studio 真账号登录页面 DOM 探查：`NOT_RUN`。
+   - 三平台真实算力创建、生成、外发素材与真实扣费闭环：`NOT_RUN`（当前全部任务由受控 `SimulatedStepDriver` 模拟，真实外部调用次数恒为 `0`）。
+
+### 下一步衔接
+
+- 已正式解锁第 4 波三平台执行模块（#10 Colab、#12 Flow、#14 AI Studio）以及 #17（进行中）与 #19。本次无遗留后台进程。

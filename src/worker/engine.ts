@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import type { DatabaseSync } from "node:sqlite";
 import {
   PLATFORM_LABELS,
   UNIT_SCALES,
@@ -9,7 +10,6 @@ import {
   toEstimateMinorCeil,
   validatePlanOutputDir,
   verifyApprovedScriptIntegrity,
-  type HubPlanInput,
   type PlanStepInput,
   type PolicyEngine,
   type StoredProjectPolicyState,
@@ -21,12 +21,13 @@ import {
   JOB_STATUS_LABELS,
   JOB_STEP_STATUS_LABELS,
   PLAN_ACTION_LABELS,
+  SETTLEMENT_SOURCE_LABELS,
   sanitizeDisplayText,
   validateProjectId,
   type BudgetLedgerBasis,
   type BudgetLedgerEntryType,
   type BudgetLedgerEntryView,
-  type HubControlResult,
+  type HubControlResult as SharedHubControlResult,
   type HubErrorCode,
   type JobArtifactKind,
   type JobArtifactView,
@@ -38,6 +39,7 @@ import {
   type PlatformId,
   type ProjectAuditEvent,
   type ProjectDispatchControlView,
+  type SettlementSource,
   type StepAttemptStatus,
   type StepAttemptView,
   type StepUnitCostView,
@@ -53,6 +55,16 @@ import {
   createDefaultProjectControlView,
   type ActiveStepAbortHandle,
 } from "./control.js";
+import {
+  PLATFORM_OFFICIAL_VERIFY_URLS,
+  ReconcileCoordinator,
+  computeAttemptRequestFingerprint,
+  deriveExpectedRemoteRef,
+  ensureReconcileSchema,
+  recordPreSendAttemptInTx,
+  updateReconcileAttemptStateInTx,
+  type WorkerReconcileHost,
+} from "./reconcile.js";
 import { SimulatedStepDriver } from "./simulated-driver.js";
 import type {
   DispatchMode,
@@ -61,6 +73,7 @@ import type {
   HubArtifactsQueryResult,
   HubControlActor,
   HubControlInput,
+  HubControlResult,
   HubJobsQueryInput,
   HubJobsQueryResult,
   HubSubmitInput,
@@ -68,6 +81,7 @@ import type {
   ReleaseAttemptResult,
   SettleAttemptResult,
   SimulatedArtifactDraft,
+  StartupReconcileSummary,
   StepActualCostItem,
   StepExecutionDriver,
   StepLiveQuote,
@@ -315,13 +329,14 @@ export interface WorkerEngineOptions {
   supervisionConfig?: Partial<SupervisionConfig>;
 }
 
-export class WorkerEngine implements WorkerStatusProvider {
-  private readonly db: HubDatabase;
-  private readonly policyEngine: PolicyEngine;
+export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
+  readonly db: HubDatabase;
+  readonly policyEngine: PolicyEngine;
   readonly driver: StepExecutionDriver;
-  private readonly clock: () => Date;
+  readonly clock: () => Date;
   readonly supervision: SupervisionGuard;
   readonly control: JobControlController;
+  readonly reconciler: ReconcileCoordinator;
   private readonly activeJobLoops = new Map<string, Promise<void>>();
   private readonly activeStepHandles = new Map<string, ActiveStepAbortHandle>();
 
@@ -350,13 +365,39 @@ export class WorkerEngine implements WorkerStatusProvider {
         awaitAllActiveLoops: (graceTimeoutMs) => this.awaitAllActiveLoops(graceTimeoutMs),
       },
     });
+    ensureReconcileSchema(this.db);
+    this.reconciler = new ReconcileCoordinator(this);
+    for (const action of ["reconcile", "retry_unsubmitted", "redownload_artifact"] as const) {
+      this.control.registerReservedActionHandler(action, (input) =>
+        this.reconciler.handleControl(input),
+      );
+    }
   }
 
+  /**
+   * Startup reconciliation hook (MUST be invoked before scheduling new work after restart).
+   */
+  async reconcileOnStartup(
+    options: { continueDownstream?: boolean } = {},
+  ): Promise<StartupReconcileSummary> {
+    return this.reconciler.reconcileOnStartup(options);
+  }
+
+  /**
+   * Unified control handler supporting all 9 `hub_control` actions (T07 + T08).
+   */
   async handleControl(
     input: HubControlInput,
     actor: HubControlActor,
-  ): Promise<HubControlResult> {
+  ): Promise<SharedHubControlResult> {
     return await this.control.executeControl(input, actor);
+  }
+
+  /**
+   * Direct T08 reconciliation control interface (`reconcile`, `retry_unsubmitted`, `redownload_artifact`).
+   */
+  async controlJob(input: HubControlInput): Promise<HubControlResult> {
+    return this.reconciler.handleControl(input);
   }
 
   async handleHostExiting(
@@ -981,23 +1022,44 @@ export class WorkerEngine implements WorkerStatusProvider {
 
       if (halted || !depsReady) {
         const nowIso = this.clock().toISOString();
+        const holdForReconcile = halted && haltStatus === "reconciling";
         this.db.runInTransaction((tx) => {
-          tx.prepare(
-            `UPDATE job_steps
-             SET status = 'skipped_upstream',
-                 blocked_reason = ?,
-                 finished_at = ?,
-                 updated_at = ?
-             WHERE job_id = ? AND step_id = ?`,
-          ).run(
-            halted
-              ? `前置步骤 ${haltStepId ?? ""} 未完成（${haltCode ?? "BLOCKED"}），已停止后续派发。`
-              : "上游依赖步骤未完成，已跳过派发。",
-            nowIso,
-            nowIso,
-            jobId,
-            storedStep.step_id,
-          );
+          if (holdForReconcile) {
+            // Keep downstream steps strictly queued (blocked from dispatch until reconciliation clears!)
+            tx.prepare(
+              `UPDATE job_steps
+               SET status = 'queued',
+                   blocked_code = ?,
+                   blocked_reason = ?,
+                   next_action = ?,
+                   updated_at = ?
+               WHERE job_id = ? AND step_id = ?`,
+            ).run(
+              haltCode ?? HUB_ERROR_CODES.SUBMISSION_UNKNOWN,
+              `前序步骤 ${haltStepId ?? ""} 处于待对账/待补取状态，核清前严禁派发下游步骤或申请算力。`,
+              "请先完成前序步骤对账核实或原产物补下载后再继续推进。",
+              nowIso,
+              jobId,
+              storedStep.step_id,
+            );
+          } else {
+            tx.prepare(
+              `UPDATE job_steps
+               SET status = 'skipped_upstream',
+                   blocked_reason = ?,
+                   finished_at = ?,
+                   updated_at = ?
+               WHERE job_id = ? AND step_id = ?`,
+            ).run(
+              halted
+                ? `前置步骤 ${haltStepId ?? ""} 未完成（${haltCode ?? "BLOCKED"}），已停止后续派发。`
+                : "上游依赖步骤未完成，已跳过派发。",
+              nowIso,
+              nowIso,
+              jobId,
+              storedStep.step_id,
+            );
+          }
           this.db.bumpStateVersionInTx();
         });
         continue;
@@ -1054,15 +1116,70 @@ export class WorkerEngine implements WorkerStatusProvider {
         continue;
       }
 
-      // 2c. Mark step & attempt running before invoking driver (submission_state stays 'not_submitted' until onSubmitted!)
-      const runStartIso = this.clock().toISOString();
+      // 2c. STRICT PRE-SEND PERSISTENCE before invoking driver.executeStep!
+      // Preserves T07 pre-submit cancel semantics when beforeSubmitDelayMs > 0 (submission_state stays 'not_submitted' until onSubmitted),
+      // while persisting full reconcile_attempt_records and marking submission_state='unknown' immediately when dispatching directly.
+      const preSendNow = this.clock();
+      const runStartIso = preSendNow.toISOString();
+      const policyForCycle = this.policyEngine.getStoredPolicyState(projectId, preSendNow);
+      const reserveCycleKey = computeBudgetCycleKey(
+        policyForCycle.timeZone,
+        policyForCycle.cycleType,
+        preSendNow,
+      );
+      const expectedRemoteRef = deriveExpectedRemoteRef(spec.platform, reserveDecision.attemptId);
+      const requestFingerprint = computeAttemptRequestFingerprint({
+        projectId,
+        jobId,
+        stepId: storedStep.step_id,
+        attemptId: reserveDecision.attemptId,
+        idempotencyToken: reserveDecision.idempotencyToken,
+        accountAlias,
+        step: spec,
+      });
+      const hasPreSubmitWindow = Boolean(
+        stepOverride?.beforeSubmitDelayMs && stepOverride.beforeSubmitDelayMs > 0,
+      );
+      const initialStepStatus: JobStepStatus = hasPreSubmitWindow ? "running" : "submitting";
+      const initialAttemptStatus: StepAttemptStatus = hasPreSubmitWindow ? "running" : "submitting";
+      const initialSubmissionState: SubmissionState = hasPreSubmitWindow ? "not_submitted" : "unknown";
+
       this.db.runInTransaction((tx) => {
         tx.prepare(
-          `UPDATE job_steps SET status = 'running', started_at = COALESCE(started_at, ?), updated_at = ? WHERE job_id = ? AND step_id = ?`,
-        ).run(runStartIso, runStartIso, jobId, storedStep.step_id);
-        tx.prepare(`UPDATE step_attempts SET status = 'running' WHERE attempt_id = ?`).run(
+          `UPDATE job_steps
+           SET status = ?,
+               blocked_code = NULL,
+               blocked_reason = NULL,
+               next_action = NULL,
+               started_at = COALESCE(started_at, ?),
+               updated_at = ?
+           WHERE job_id = ? AND step_id = ?`,
+        ).run(initialStepStatus, runStartIso, runStartIso, jobId, storedStep.step_id);
+        tx.prepare(
+          `UPDATE step_attempts
+           SET status = ?,
+               submission_state = ?,
+               remote_ref = COALESCE(remote_ref, ?)
+           WHERE attempt_id = ?`,
+        ).run(
+          initialAttemptStatus,
+          initialSubmissionState,
+          hasPreSubmitWindow ? null : expectedRemoteRef,
           reserveDecision.attemptId,
         );
+        recordPreSendAttemptInTx(tx, {
+          attemptId: reserveDecision.attemptId,
+          jobId,
+          stepId: storedStep.step_id,
+          projectId,
+          accountAlias,
+          platform: spec.platform,
+          idempotencyToken: reserveDecision.idempotencyToken,
+          requestFingerprint,
+          expectedRemoteRef,
+          submittedAt: runStartIso,
+          reserveCycleKey,
+        });
         this.control.appendJobLogInTx(tx, {
           jobId,
           projectId,
@@ -1086,7 +1203,7 @@ export class WorkerEngine implements WorkerStatusProvider {
 
       let execOutcome;
       try {
-        // 2d. Execute simulated step with live submission hook & abort support
+        // 2d. Execute simulated step with live submission hook, pre-send identifiers, & abort support
         execOutcome = await this.driver.executeStep({
           jobId,
           projectId,
@@ -1094,6 +1211,9 @@ export class WorkerEngine implements WorkerStatusProvider {
           attemptId: reserveDecision.attemptId,
           attemptNo: reserveDecision.attemptNo,
           idempotencyToken: reserveDecision.idempotencyToken,
+          requestFingerprint,
+          expectedRemoteRef,
+          submittedAt: runStartIso,
           step: spec,
           accountAlias,
           outputDir,
@@ -1105,12 +1225,16 @@ export class WorkerEngine implements WorkerStatusProvider {
             this.db.runInTransaction((tx) => {
               tx.prepare(
                 `UPDATE step_attempts
-                 SET submission_state = 'submitted', remote_ref = COALESCE(?, remote_ref)
+                 SET status = 'running',
+                     submission_state = 'submitted',
+                     remote_ref = COALESCE(?, remote_ref)
                  WHERE attempt_id = ?`,
               ).run(remoteRef, reserveDecision.attemptId);
               tx.prepare(
                 `UPDATE job_steps
-                 SET remote_ref = COALESCE(?, remote_ref), updated_at = ?
+                 SET status = 'running',
+                     remote_ref = COALESCE(?, remote_ref),
+                     updated_at = ?
                  WHERE job_id = ? AND step_id = ?`,
               ).run(remoteRef, subIso, jobId, storedStep.step_id);
               this.control.appendJobLogInTx(tx, {
@@ -1158,13 +1282,66 @@ export class WorkerEngine implements WorkerStatusProvider {
           simulationOverride: stepOverride,
         });
 
+        const artNowIso = this.clock().toISOString();
+        const artResult = this.reconciler.persistAndMaterializeStepArtifacts({
+          jobId,
+          stepId: storedStep.step_id,
+          attemptId: reserveDecision.attemptId,
+          projectId,
+          platform: spec.platform,
+          remoteRef: execOutcome.remoteRef,
+          artifacts: execOutcome.artifacts,
+          writeFailureMode: execOutcome.artifactWriteFailure,
+          nowIso: artNowIso,
+        });
+
+        const stepStatusAfterSettle: JobStepStatus = artResult.allVerified
+          ? "completed"
+          : "reconciling";
+        const settleSummary = artResult.allVerified
+          ? execOutcome.summary
+          : `步骤「${spec.title}」远端已完成（${execOutcome.remoteRef}）并单次结算，但本地产物落盘/校验失败：${
+              artResult.firstError ?? "请仅补下载原产物"
+            }`;
+
         this.settleAttemptOnce({
           attemptId: reserveDecision.attemptId,
           actualCosts: execOutcome.actualCosts,
-          artifacts: execOutcome.artifacts,
           remoteRef: execOutcome.remoteRef,
-          summary: execOutcome.summary,
+          summary: settleSummary,
+          settlementSource: execOutcome.settlementSource ?? "platform_verified",
+          externalBalanceNote: execOutcome.externalBalanceNote ?? null,
+          markStepStatus: stepStatusAfterSettle,
+          markAttemptStatus: "succeeded",
+          errorCode: artResult.allVerified ? null : HUB_ERROR_CODES.ADAPTER_UNAVAILABLE,
+          errorMessage: artResult.allVerified ? null : artResult.firstError,
+          nextAction: artResult.allVerified
+            ? null
+            : "已保留原远端产物引用，请调用补下载（redownload_artifact）仅补取原产物，绝不重新生成。",
+          skipArtifactInsert: true,
         });
+
+        if (!artResult.allVerified) {
+          this.db.runInTransaction((tx) => {
+            this.control.appendJobLogInTx(tx, {
+              jobId,
+              projectId,
+              stepId: storedStep.step_id,
+              level: "warn",
+              category: "step",
+              message: settleSummary,
+            });
+            this.db.bumpStateVersionInTx();
+          });
+          halted = true;
+          haltStatus = "reconciling";
+          haltCode = HUB_ERROR_CODES.ADAPTER_UNAVAILABLE;
+          haltReason = artResult.firstError ?? "本地产物落盘校验失败，已保留原远端引用等待补下载。";
+          haltStepId = storedStep.step_id;
+          haltNextAction =
+            "请调用 hub_control(action='redownload_artifact') 或点击面板「补下载原产物」，绝不重新生成。";
+          continue;
+        }
 
         this.db.runInTransaction((tx) => {
           this.control.appendJobLogInTx(tx, {
@@ -1204,7 +1381,20 @@ export class WorkerEngine implements WorkerStatusProvider {
         haltReason = execOutcome.reason;
         haltStepId = storedStep.step_id;
       } else if (execOutcome.outcome === "failed_before_submit") {
-        // Confirmed NOT submitted -> safely release reservation!
+        // Confirmed NOT submitted -> restore submission_state='not_submitted' and safely release reservation!
+        const failIso = this.clock().toISOString();
+        this.db.runInTransaction((tx) => {
+          tx.prepare("UPDATE step_attempts SET submission_state = 'not_submitted' WHERE attempt_id = ?").run(
+            reserveDecision.attemptId,
+          );
+          updateReconcileAttemptStateInTx(tx, {
+            attemptId: reserveDecision.attemptId,
+            settlementSource: "not_settled",
+            reconcileOutcome: "confirmed_not_submitted",
+            reconcileNote: execOutcome.reason,
+            nowIso: failIso,
+          });
+        });
         try {
           this.releaseAttemptReservation({
             attemptId: reserveDecision.attemptId,
@@ -1237,6 +1427,10 @@ export class WorkerEngine implements WorkerStatusProvider {
         }
       } else if (execOutcome.outcome === "unknown_submission") {
         const nowIso = this.clock().toISOString();
+        const verifyUrl = PLATFORM_OFFICIAL_VERIFY_URLS[spec.platform];
+        const nextActionWithUrl = execOutcome.nextAction.includes("http")
+          ? execOutcome.nextAction
+          : `${execOutcome.nextAction} 官方核对入口：${verifyUrl}`;
         this.db.runInTransaction((tx) => {
           tx.prepare(
             `UPDATE step_attempts
@@ -1248,7 +1442,7 @@ export class WorkerEngine implements WorkerStatusProvider {
                  finished_at = ?
              WHERE attempt_id = ?`,
           ).run(
-            execOutcome.remoteRef ?? null,
+            execOutcome.remoteRef ?? expectedRemoteRef,
             execOutcome.code,
             sanitizeDisplayText(execOutcome.reason, 220),
             nowIso,
@@ -1265,15 +1459,23 @@ export class WorkerEngine implements WorkerStatusProvider {
                  updated_at = ?
              WHERE job_id = ? AND step_id = ?`,
           ).run(
-            execOutcome.remoteRef ?? null,
+            execOutcome.remoteRef ?? expectedRemoteRef,
             execOutcome.code,
             sanitizeDisplayText(execOutcome.reason, 220),
-            sanitizeDisplayText(execOutcome.nextAction, 200),
+            sanitizeDisplayText(nextActionWithUrl, 200),
             nowIso,
             nowIso,
             jobId,
             storedStep.step_id,
           );
+          updateReconcileAttemptStateInTx(tx, {
+            attemptId: reserveDecision.attemptId,
+            settlementSource: "unknown",
+            reconcileOutcome: "still_unknown",
+            reconcileNote: execOutcome.reason,
+            expectedRemoteRef: execOutcome.remoteRef ?? expectedRemoteRef,
+            nowIso,
+          });
           this.control.appendJobLogInTx(tx, {
             jobId,
             projectId,
@@ -1286,7 +1488,7 @@ export class WorkerEngine implements WorkerStatusProvider {
           this.db.appendProjectEventInTx(
             projectId,
             "step_reconciling",
-            `任务 ${jobId} 步骤「${spec.title}」进入待对账 [${execOutcome.code}]，保留在途预留等待核清。`,
+            `任务 ${jobId} 步骤「${spec.title}」进入待对账 [${execOutcome.code}]，保留在途预留等待核清（官方核对入口：${verifyUrl}）。`,
             nowIso,
           );
           this.db.bumpStateVersionInTx();
@@ -1296,7 +1498,7 @@ export class WorkerEngine implements WorkerStatusProvider {
         haltCode = execOutcome.code;
         haltReason = execOutcome.reason;
         haltStepId = storedStep.step_id;
-        haltNextAction = execOutcome.nextAction;
+        haltNextAction = nextActionWithUrl;
       } else {
         // failed_after_submit -> NEVER auto-release; settle if actual known, else hold conservative reserve
         const nowIso = this.clock().toISOString();
@@ -1501,11 +1703,14 @@ export class WorkerEngine implements WorkerStatusProvider {
     artifacts?: SimulatedArtifactDraft[];
     remoteRef?: string | null;
     summary?: string;
+    settlementSource?: "platform_verified" | "estimated";
+    externalBalanceNote?: string | null;
     markStepStatus?: JobStepStatus;
     markAttemptStatus?: StepAttemptStatus;
     errorCode?: HubErrorCode | null;
     errorMessage?: string | null;
     nextAction?: string | null;
+    skipArtifactInsert?: boolean;
   }): SettleAttemptResult {
     const now = this.clock();
     const nowIso = now.toISOString();
@@ -1574,6 +1779,12 @@ export class WorkerEngine implements WorkerStatusProvider {
         .all(attempt.attempt_id) as Array<{ idempotency_key: string }>;
       const existingSettleKeys = new Set(existingSettleRows.map((r) => r.idempotency_key));
 
+      const inferredSource: SettlementSource =
+        params.settlementSource ??
+        (params.actualCosts.some((c) => c.basis === "estimated_conservative_settle")
+          ? "estimated"
+          : "platform_verified");
+
       if (
         (reserveRows.length > 0 && existingSettleKeys.size >= reserveRows.length) ||
         (reserveRows.length === 0 && attempt.status === "succeeded")
@@ -1582,6 +1793,7 @@ export class WorkerEngine implements WorkerStatusProvider {
           attemptId: attempt.attempt_id,
           alreadySettled: true,
           conservativeHold: false,
+          settlementSource: inferredSource,
           settledEntries: [],
         };
       }
@@ -1607,10 +1819,20 @@ export class WorkerEngine implements WorkerStatusProvider {
 
         const reservedMinor = Number(resRow.amount_minor);
         const actualItem = actualMap.get(unitMapKey);
-        const actualMinor = actualItem ? actualItem.actualMinor : reservedMinor;
+        const isEstimatedConservative =
+          params.settlementSource === "estimated" ||
+          actualItem?.basis === "estimated_conservative_settle";
+        const actualMinor =
+          actualItem && actualItem.actualMinor !== null
+            ? actualItem.actualMinor
+            : isEstimatedConservative
+              ? reservedMinor
+              : actualItem
+                ? actualItem.actualMinor
+                : reservedMinor;
 
         if (actualMinor === null) {
-          // Unknown actual cost -> MUST keep conservative reservation frozen!
+          // Unknown actual cost without confirmed conservative settlement -> keep conservative reservation frozen!
           conservativeHold = true;
           actualCostViews.push({
             platform: resRow.platform,
@@ -1624,19 +1846,30 @@ export class WorkerEngine implements WorkerStatusProvider {
               resRow.unit_label,
             )}）`,
             basis: "conservative_hold",
+            settlementSource: "unknown",
           });
           continue;
         }
 
         const safeActualMinor = Math.max(0, Math.round(actualMinor));
-        const basis: BudgetLedgerBasis = actualItem?.basis ?? "actual_simulated";
+        const unitSource: "platform_verified" | "estimated" = isEstimatedConservative
+          ? "estimated"
+          : "platform_verified";
+        const basis: BudgetLedgerBasis = isEstimatedConservative
+          ? "estimated_conservative_settle"
+          : actualItem?.basis ?? "actual_verified";
         const reservedConsumed = Math.min(reservedMinor, safeActualMinor);
         const excessMinor = Math.max(0, reservedMinor - safeActualMinor);
+        const crossCycleNote =
+          resRow.cycle_key !== currentCycleKey
+            ? `（跨周期核清：原预留周期 ${resRow.cycle_key} → 核清周期 ${currentCycleKey}，仅结算一次）`
+            : "";
+        const sourceTag = `【${SETTLEMENT_SOURCE_LABELS[unitSource]}】`;
 
         const settleEntryId = `led_${crypto.randomBytes(6).toString("hex")}`;
         const settleNote =
           excessMinor > 0
-            ? `步骤完成单次结算（实耗 ${formatMinorUnits(
+            ? `${sourceTag}步骤完成单次结算（实耗 ${formatMinorUnits(
                 safeActualMinor,
                 Number(resRow.scale),
                 resRow.unit_label,
@@ -1644,12 +1877,12 @@ export class WorkerEngine implements WorkerStatusProvider {
                 reservedMinor,
                 Number(resRow.scale),
                 resRow.unit_label,
-              )}，差额将安全退回）。`
-            : `步骤完成单次结算（${formatMinorUnits(
+              )}，差额将安全退回）${crossCycleNote}。`
+            : `${sourceTag}步骤完成单次结算（${formatMinorUnits(
                 safeActualMinor,
                 Number(resRow.scale),
                 resRow.unit_label,
-              )}）。`;
+              )}）${crossCycleNote}。`;
 
         conn
           .prepare(
@@ -1708,7 +1941,7 @@ export class WorkerEngine implements WorkerStatusProvider {
             excessMinor,
             Number(resRow.scale),
             resRow.unit_label,
-          )}。`;
+          )}${crossCycleNote}。`;
 
           conn
             .prepare(
@@ -1781,11 +2014,12 @@ export class WorkerEngine implements WorkerStatusProvider {
           minorUnits: safeActualMinor,
           displayValue: formatMinorUnits(safeActualMinor, Number(resRow.scale), resRow.unit_label),
           basis,
+          settlementSource: unitSource,
         });
       }
 
-      // Persist simulated artifacts (idempotent per attempt by checking existing count for job+step)
-      if (params.artifacts && params.artifacts.length > 0) {
+      // Persist simulated artifacts if not already handled by ReconcileCoordinator atomic materialization
+      if (!params.skipArtifactInsert && params.artifacts && params.artifacts.length > 0) {
         const existingArtCount = conn
           .prepare("SELECT COUNT(*) AS cnt FROM job_artifacts WHERE job_id = ? AND step_id = ?")
           .get(job.job_id, attempt.step_id) as { cnt: number };
@@ -1825,6 +2059,7 @@ export class WorkerEngine implements WorkerStatusProvider {
 
       const nextAttemptStatus: StepAttemptStatus = params.markAttemptStatus ?? "succeeded";
       const nextStepStatus: JobStepStatus = params.markStepStatus ?? "completed";
+      const finalSource: SettlementSource = conservativeHold ? "unknown" : inferredSource;
 
       conn
         .prepare(
@@ -1874,6 +2109,14 @@ export class WorkerEngine implements WorkerStatusProvider {
           attempt.step_id,
         );
 
+      updateReconcileAttemptStateInTx(conn, {
+        attemptId: attempt.attempt_id,
+        settlementSource: finalSource,
+        externalBalanceNote: params.externalBalanceNote ?? null,
+        expectedRemoteRef: params.remoteRef ?? null,
+        nowIso,
+      });
+
       if (params.summary) {
         this.db.appendProjectEventInTx(
           job.project_id,
@@ -1888,6 +2131,7 @@ export class WorkerEngine implements WorkerStatusProvider {
         attemptId: attempt.attempt_id,
         alreadySettled: false,
         conservativeHold,
+        settlementSource: finalSource,
         settledEntries,
       };
     });
@@ -2222,7 +2466,7 @@ export class WorkerEngine implements WorkerStatusProvider {
       )
       .all(...baseParams, limit, offset) as unknown as StoredArtifactRow[];
 
-    const artifacts = rows.map(mapArtifactRow);
+    const artifacts = this.reconciler.enrichArtifactViews(rows.map(mapArtifactRow));
     const nextCursor =
       offset + artifacts.length < totalCount ? encodeOffsetCursor(offset + artifacts.length) : null;
 
@@ -3377,7 +3621,7 @@ export class WorkerEngine implements WorkerStatusProvider {
     }
   }
 
-  private loadJobDetail(projectId: string, jobId: string): JobDetailView | null {
+  loadJobDetail(projectId: string, jobId: string): JobDetailView | null {
     const conn = this.db.getConnection();
     const jobRow = conn
       .prepare("SELECT * FROM jobs WHERE job_id = ? AND project_id = ?")
@@ -3489,7 +3733,7 @@ export class WorkerEngine implements WorkerStatusProvider {
       runtimes,
     });
 
-    return {
+    return this.reconciler.enrichJobDetailView({
       jobId: jobRow.job_id,
       projectId: jobRow.project_id,
       projectAlias: project?.alias ?? "未知项目",
@@ -3535,7 +3779,775 @@ export class WorkerEngine implements WorkerStatusProvider {
       runtimes,
       ledgerEntries,
       artifacts: artifactRows.map(mapArtifactRow),
+    });
+  }
+
+  /**
+   * Executes a single prepared step with pre-send persistence, atomic budget reservation,
+   * atomic artifact materialization (`.part -> verify -> rename`), and single settlement.
+   */
+  private async executeSinglePreparedStep(params: {
+    jobId: string;
+    projectId: string;
+    accountAlias: string;
+    outputDir: string;
+    stepId: string;
+    stepOrder: number;
+    spec: PlanStepInput;
+    plannedCosts: StepUnitCostView[];
+    stepOverride?: StepSimulationOverride;
+  }): Promise<{
+    stepCompleted: boolean;
+    haltedStatus?: "blocked" | "reconciling" | "failed";
+    haltedCode?: HubErrorCode;
+    haltedReason?: string;
+    haltedNextAction?: string;
+  }> {
+    // 1. Pre-dispatch live quote lookup (read-only, zero side effects)
+    const nowForQuote = this.clock();
+    const currentPolicyForQuote = this.policyEngine.getStoredPolicyState(
+      params.projectId,
+      nowForQuote,
+    );
+    const liveQuote = await this.driver.quoteStep({
+      jobId: params.jobId,
+      projectId: params.projectId,
+      stepId: params.stepId,
+      stepOrder: params.stepOrder,
+      step: params.spec,
+      policyVersion: currentPolicyForQuote.policyVersion,
+      accountAlias: params.accountAlias,
+      simulationOverride: params.stepOverride,
+    });
+
+    const quoteEval = this.evaluateStepNeeds(params.spec, liveQuote, currentPolicyForQuote);
+
+    // 2. Atomic pre-dispatch recheck + atomic budget reservation in a SINGLE BEGIN IMMEDIATE transaction
+    const reserveDecision = this.recheckAndReserveStepAtomic({
+      jobId: params.jobId,
+      projectId: params.projectId,
+      expectedAccountAlias: params.accountAlias,
+      outputDir: params.outputDir,
+      step: params.spec,
+      plannedCosts: params.plannedCosts,
+      quoteEval,
+    });
+
+    if (!reserveDecision.allowed) {
+      return {
+        stepCompleted: false,
+        haltedStatus: "blocked",
+        haltedCode: reserveDecision.code,
+        haltedReason: reserveDecision.reason,
+        haltedNextAction: reserveDecision.nextAction,
+      };
+    }
+
+    // 3. STRICT PRE-SEND PERSISTENCE before invoking driver.executeStep!
+    // Persist account, stepId, idempotencyToken, requestFingerprint, expectedRemoteRef, submittedAt,
+    // reserveCycleKey, and mark submission_state='unknown' so crash/kill mid-flight NEVER blindly resubmits!
+    const preSendNow = this.clock();
+    const runStartIso = preSendNow.toISOString();
+    const policyForCycle = this.policyEngine.getStoredPolicyState(params.projectId, preSendNow);
+    const reserveCycleKey = computeBudgetCycleKey(
+      policyForCycle.timeZone,
+      policyForCycle.cycleType,
+      preSendNow,
+    );
+    const expectedRemoteRef = deriveExpectedRemoteRef(
+      params.spec.platform,
+      reserveDecision.attemptId,
+    );
+    const requestFingerprint = computeAttemptRequestFingerprint({
+      projectId: params.projectId,
+      jobId: params.jobId,
+      stepId: params.stepId,
+      attemptId: reserveDecision.attemptId,
+      idempotencyToken: reserveDecision.idempotencyToken,
+      accountAlias: params.accountAlias,
+      step: params.spec,
+    });
+
+    this.db.runInTransaction((conn) => {
+      conn
+        .prepare(
+          `UPDATE job_steps
+           SET status = 'submitting',
+               blocked_code = NULL,
+               blocked_reason = NULL,
+               next_action = NULL,
+               started_at = COALESCE(started_at, ?),
+               updated_at = ?
+           WHERE job_id = ? AND step_id = ?`,
+        )
+        .run(runStartIso, runStartIso, params.jobId, params.stepId);
+      conn
+        .prepare(
+          `UPDATE step_attempts
+           SET status = 'submitting',
+               submission_state = 'unknown',
+               remote_ref = COALESCE(remote_ref, ?)
+           WHERE attempt_id = ?`,
+        )
+        .run(expectedRemoteRef, reserveDecision.attemptId);
+      recordPreSendAttemptInTx(conn, {
+        attemptId: reserveDecision.attemptId,
+        jobId: params.jobId,
+        stepId: params.stepId,
+        projectId: params.projectId,
+        accountAlias: params.accountAlias,
+        platform: params.spec.platform,
+        idempotencyToken: reserveDecision.idempotencyToken,
+        requestFingerprint,
+        expectedRemoteRef,
+        submittedAt: runStartIso,
+        reserveCycleKey,
+      });
+      this.db.bumpStateVersionInTx();
+    });
+
+    // 4. Execute step through driver
+    const execOutcome = await this.driver.executeStep({
+      jobId: params.jobId,
+      projectId: params.projectId,
+      stepId: params.stepId,
+      attemptId: reserveDecision.attemptId,
+      attemptNo: reserveDecision.attemptNo,
+      idempotencyToken: reserveDecision.idempotencyToken,
+      requestFingerprint,
+      expectedRemoteRef,
+      submittedAt: runStartIso,
+      step: params.spec,
+      accountAlias: params.accountAlias,
+      outputDir: params.outputDir,
+      reservedCosts: reserveDecision.reservedCosts,
+      simulationOverride: params.stepOverride,
+    });
+
+    if (execOutcome.outcome === "succeeded") {
+      const nowIso = this.clock().toISOString();
+      const artResult = this.reconciler.persistAndMaterializeStepArtifacts({
+        jobId: params.jobId,
+        stepId: params.stepId,
+        attemptId: reserveDecision.attemptId,
+        projectId: params.projectId,
+        platform: params.spec.platform,
+        remoteRef: execOutcome.remoteRef,
+        artifacts: execOutcome.artifacts,
+        writeFailureMode: execOutcome.artifactWriteFailure,
+        nowIso,
+      });
+
+      const stepStatusAfterSettle: JobStepStatus = artResult.allVerified
+        ? "completed"
+        : "reconciling";
+      const settleSummary = artResult.allVerified
+        ? execOutcome.summary
+        : `步骤「${params.spec.title}」远端已完成（${execOutcome.remoteRef}）并单次结算，但本地产物落盘/校验失败：${
+            artResult.firstError ?? "请仅补下载原产物"
+          }`;
+
+      this.settleAttemptOnce({
+        attemptId: reserveDecision.attemptId,
+        actualCosts: execOutcome.actualCosts,
+        remoteRef: execOutcome.remoteRef,
+        summary: settleSummary,
+        settlementSource: execOutcome.settlementSource ?? "platform_verified",
+        externalBalanceNote: execOutcome.externalBalanceNote ?? null,
+        markStepStatus: stepStatusAfterSettle,
+        markAttemptStatus: "succeeded",
+        errorCode: artResult.allVerified ? null : HUB_ERROR_CODES.ADAPTER_UNAVAILABLE,
+        errorMessage: artResult.allVerified ? null : artResult.firstError,
+        nextAction: artResult.allVerified
+          ? null
+          : "已保留原远端产物引用，请调用补下载（redownload_artifact）仅补取原产物，绝不重新生成。",
+        skipArtifactInsert: true,
+      });
+
+      if (!artResult.allVerified) {
+        return {
+          stepCompleted: false,
+          haltedStatus: "reconciling",
+          haltedCode: HUB_ERROR_CODES.ADAPTER_UNAVAILABLE,
+          haltedReason: artResult.firstError ?? "本地产物落盘校验失败，已保留原远端引用等待补下载。",
+          haltedNextAction: "请调用 hub_control(action='redownload_artifact') 或点击面板「补下载原产物」，绝不重新生成。",
+        };
+      }
+      return { stepCompleted: true };
+    }
+
+    if (execOutcome.outcome === "failed_before_submit") {
+      // Driver explicitly confirmed request NEVER left local host -> restore submission_state='not_submitted' and release!
+      const nowIso = this.clock().toISOString();
+      this.db.runInTransaction((conn) => {
+        conn
+          .prepare("UPDATE step_attempts SET submission_state = 'not_submitted' WHERE attempt_id = ?")
+          .run(reserveDecision.attemptId);
+        updateReconcileAttemptStateInTx(conn, {
+          attemptId: reserveDecision.attemptId,
+          settlementSource: "not_settled",
+          reconcileOutcome: "confirmed_not_submitted",
+          reconcileNote: execOutcome.reason,
+          nowIso,
+        });
+      });
+
+      this.releaseAttemptReservation({
+        attemptId: reserveDecision.attemptId,
+        reason: execOutcome.reason,
+        errorCode: execOutcome.code,
+        nextAction: execOutcome.nextAction,
+      });
+      return {
+        stepCompleted: false,
+        haltedStatus: "blocked",
+        haltedCode: execOutcome.code,
+        haltedReason: execOutcome.reason,
+        haltedNextAction: execOutcome.nextAction,
+      };
+    }
+
+    if (execOutcome.outcome === "unknown_submission") {
+      // Submission state UNKNOWN -> KEEP reservation frozen, move to reconciling, display official verify URL!
+      const nowIso = this.clock().toISOString();
+      const verifyUrl = PLATFORM_OFFICIAL_VERIFY_URLS[params.spec.platform];
+      const nextActionWithUrl = execOutcome.nextAction.includes("http")
+        ? execOutcome.nextAction
+        : `${execOutcome.nextAction} 官方核对入口：${verifyUrl}`;
+
+      this.db.runInTransaction((conn) => {
+        conn
+          .prepare(
+            `UPDATE step_attempts
+             SET status = 'unknown_submission',
+                 submission_state = 'unknown',
+                 remote_ref = COALESCE(?, remote_ref),
+                 error_code = ?,
+                 error_message = ?,
+                 finished_at = ?
+             WHERE attempt_id = ?`,
+          )
+          .run(
+            execOutcome.remoteRef ?? expectedRemoteRef,
+            execOutcome.code,
+            sanitizeDisplayText(execOutcome.reason, 220),
+            nowIso,
+            reserveDecision.attemptId,
+          );
+        conn
+          .prepare(
+            `UPDATE job_steps
+             SET status = 'reconciling',
+                 remote_ref = COALESCE(?, remote_ref),
+                 blocked_code = ?,
+                 blocked_reason = ?,
+                 next_action = ?,
+                 finished_at = ?,
+                 updated_at = ?
+             WHERE job_id = ? AND step_id = ?`,
+          )
+          .run(
+            execOutcome.remoteRef ?? expectedRemoteRef,
+            execOutcome.code,
+            sanitizeDisplayText(execOutcome.reason, 220),
+            sanitizeDisplayText(nextActionWithUrl, 200),
+            nowIso,
+            nowIso,
+            params.jobId,
+            params.stepId,
+          );
+        updateReconcileAttemptStateInTx(conn, {
+          attemptId: reserveDecision.attemptId,
+          settlementSource: "unknown",
+          reconcileOutcome: "still_unknown",
+          reconcileNote: execOutcome.reason,
+          expectedRemoteRef: execOutcome.remoteRef ?? expectedRemoteRef,
+          nowIso,
+        });
+        this.db.appendProjectEventInTx(
+          params.projectId,
+          "step_reconciling",
+          `任务 ${params.jobId} 步骤「${params.spec.title}」进入待对账 [${execOutcome.code}]，保留在途预留等待核清（官方核对入口：${verifyUrl}）。`,
+          nowIso,
+        );
+        this.db.bumpStateVersionInTx();
+      });
+      return {
+        stepCompleted: false,
+        haltedStatus: "reconciling",
+        haltedCode: execOutcome.code,
+        haltedReason: execOutcome.reason,
+        haltedNextAction: nextActionWithUrl,
+      };
+    }
+
+    if (execOutcome.outcome === "cancelled") {
+      if (execOutcome.actualCosts && execOutcome.actualCosts.length > 0) {
+        try {
+          this.settleAttemptOnce({
+            attemptId: reserveDecision.attemptId,
+            actualCosts: execOutcome.actualCosts,
+            remoteRef: execOutcome.remoteRef,
+            summary: execOutcome.reason,
+            markStepStatus: "cancelled",
+            markAttemptStatus: "failed_after_submit",
+            errorCode: execOutcome.confirmed ? null : HUB_ERROR_CODES.RELEASE_PENDING,
+            errorMessage: execOutcome.reason,
+          });
+        } catch {
+          // Already settled idempotently.
+        }
+      }
+      return {
+        stepCompleted: false,
+        haltedStatus: "failed",
+        haltedCode: execOutcome.confirmed ? HUB_ERROR_CODES.POLICY_CONFLICT : HUB_ERROR_CODES.RELEASE_PENDING,
+        haltedReason: execOutcome.reason,
+        haltedNextAction: "步骤已中止，请核对已发生消耗。",
+      };
+    }
+
+    // failed_after_submit -> NEVER auto-release; settle if actual known, else hold conservative reserve
+    const nowIso = this.clock().toISOString();
+    if (execOutcome.actualCosts && execOutcome.actualCosts.length > 0) {
+      this.settleAttemptOnce({
+        attemptId: reserveDecision.attemptId,
+        actualCosts: execOutcome.actualCosts,
+        artifacts: [],
+        remoteRef: execOutcome.remoteRef ?? null,
+        summary: execOutcome.reason,
+        markStepStatus: "failed",
+        markAttemptStatus: "failed_after_submit",
+        errorCode: execOutcome.code,
+        errorMessage: execOutcome.reason,
+        nextAction: execOutcome.nextAction,
+      });
+    } else {
+      this.db.runInTransaction((conn) => {
+        conn
+          .prepare(
+            `UPDATE step_attempts
+             SET status = 'failed_after_submit',
+                 submission_state = 'submitted',
+                 remote_ref = COALESCE(?, remote_ref),
+                 error_code = ?,
+                 error_message = ?,
+                 finished_at = ?
+             WHERE attempt_id = ?`,
+          )
+          .run(
+            execOutcome.remoteRef ?? null,
+            execOutcome.code,
+            sanitizeDisplayText(execOutcome.reason, 220),
+            nowIso,
+            reserveDecision.attemptId,
+          );
+        conn
+          .prepare(
+            `UPDATE job_steps
+             SET status = 'failed',
+                 remote_ref = COALESCE(?, remote_ref),
+                 blocked_code = ?,
+                 blocked_reason = ?,
+                 next_action = ?,
+                 finished_at = ?,
+                 updated_at = ?
+             WHERE job_id = ? AND step_id = ?`,
+          )
+          .run(
+            execOutcome.remoteRef ?? null,
+            execOutcome.code,
+            sanitizeDisplayText(execOutcome.reason, 220),
+            sanitizeDisplayText(execOutcome.nextAction, 200),
+            nowIso,
+            nowIso,
+            params.jobId,
+            params.stepId,
+          );
+        this.db.bumpStateVersionInTx();
+      });
+    }
+    return {
+      stepCompleted: false,
+      haltedStatus: "failed",
+      haltedCode: execOutcome.code,
+      haltedReason: execOutcome.reason,
+      haltedNextAction: execOutcome.nextAction,
     };
+  }
+
+  /**
+   * Host hook invoked by ReconcileCoordinator.handleRetryUnsubmittedAction
+   * ONLY after confirming the previous attempt was NOT submitted.
+   */
+  async executeStepAttemptForRecovery(params: {
+    jobId: string;
+    projectId: string;
+    stepId: string;
+    reason: string;
+  }): Promise<{
+    stepCompleted: boolean;
+    haltedStatus?: "blocked" | "reconciling" | "failed";
+    haltedCode?: HubErrorCode;
+    haltedReason?: string;
+    haltedNextAction?: string;
+  }> {
+    const conn = this.db.getConnection();
+    const jobRow = conn
+      .prepare("SELECT * FROM jobs WHERE job_id = ? AND project_id = ?")
+      .get(params.jobId, params.projectId) as StoredJobRow | undefined;
+    const stepRow = conn
+      .prepare("SELECT * FROM job_steps WHERE job_id = ? AND step_id = ?")
+      .get(params.jobId, params.stepId) as StoredStepRow | undefined;
+    if (!jobRow || !stepRow) {
+      throw new HubError({
+        code: HUB_ERROR_CODES.JOB_NOT_FOUND,
+        message: "目标任务或步骤不存在。",
+        retryable: false,
+        possibleCharge: false,
+        nextAction: "请刷新任务列表。",
+      });
+    }
+
+    const spec = safeJsonParse<PlanStepInput>(stepRow.step_spec_json, {
+      stepId: stepRow.step_id,
+      title: stepRow.title,
+      platform: stepRow.platform,
+      action: stepRow.action,
+    });
+    const plannedCosts = safeJsonParse<StepUnitCostView[]>(stepRow.planned_costs_json, []);
+    const nowIso = this.clock().toISOString();
+
+    this.db.runInTransaction((tx) => {
+      tx.prepare("UPDATE jobs SET status = 'running', finished_at = NULL, updated_at = ? WHERE job_id = ?").run(
+        nowIso,
+        params.jobId,
+      );
+      this.db.appendProjectEventInTx(
+        params.projectId,
+        "step_retry_unsubmitted",
+        `已开始安全重试远端证实未受理的步骤「${stepRow.title}」（原因：${params.reason}）。`,
+        nowIso,
+      );
+      this.db.bumpStateVersionInTx();
+    });
+
+    return this.executeSinglePreparedStep({
+      jobId: jobRow.job_id,
+      projectId: jobRow.project_id,
+      accountAlias: jobRow.account_alias,
+      outputDir: jobRow.output_dir,
+      stepId: stepRow.step_id,
+      stepOrder: Number(stepRow.step_order),
+      spec,
+      plannedCosts,
+    });
+  }
+
+  /**
+   * Advances downstream waiting steps (`queued` or `skipped_upstream`) in topological order
+   * once upstream reconciling/retryable steps have completed and verified their artifacts.
+   * Every downstream step strictly re-runs live quote & atomic pre-dispatch policy/budget recheck!
+   */
+  async resumeDownstreamSteps(jobId: string): Promise<void> {
+    const conn = this.db.getConnection();
+    const jobRow = conn.prepare("SELECT * FROM jobs WHERE job_id = ?").get(jobId) as
+      | StoredJobRow
+      | undefined;
+    if (!jobRow) {
+      return;
+    }
+
+    // CRITICAL T07 + T08 linkage guard: NEVER auto-dispatch downstream steps when
+    // host is exiting, project dispatch is paused, or this job is paused/cancelled!
+    const preGuard = this.readJobLiveControlFlags(jobRow.project_id, jobId);
+    if (
+      this.supervision.isHostExiting() ||
+      preGuard.projectPaused ||
+      preGuard.pauseRequested ||
+      preGuard.cancelRequested
+    ) {
+      const nowIso = this.clock().toISOString();
+      this.db.runInTransaction((tx) => {
+        this.refreshJobSummaryInTx(tx, jobId, nowIso);
+        this.db.bumpStateVersionInTx();
+      });
+      return;
+    }
+
+    const stepRows = conn
+      .prepare("SELECT * FROM job_steps WHERE job_id = ? ORDER BY step_order ASC")
+      .all(jobId) as unknown as StoredStepRow[];
+
+    const completedStepIds = new Set(
+      stepRows.filter((s) => s.status === "completed").map((s) => s.step_id),
+    );
+    const hasBlockingStep = stepRows.some(
+      (s) =>
+        s.status === "reconciling" ||
+        s.status === "blocked" ||
+        s.status === "failed" ||
+        s.status === "submitting" ||
+        s.status === "running",
+    );
+    if (hasBlockingStep) {
+      const nowIso = this.clock().toISOString();
+      this.db.runInTransaction((tx) => {
+        this.refreshJobSummaryInTx(tx, jobId, nowIso);
+        this.db.bumpStateVersionInTx();
+      });
+      return;
+    }
+
+    const runnableSteps = stepRows.filter(
+      (s) => s.status === "queued" || s.status === "skipped_upstream",
+    );
+    if (runnableSteps.length === 0) {
+      const nowIso = this.clock().toISOString();
+      this.db.runInTransaction((tx) => {
+        this.refreshJobSummaryInTx(tx, jobId, nowIso);
+        this.db.bumpStateVersionInTx();
+      });
+      return;
+    }
+
+    const startNowIso = this.clock().toISOString();
+    this.db.runInTransaction((tx) => {
+      tx.prepare("UPDATE jobs SET status = 'running', finished_at = NULL, updated_at = ? WHERE job_id = ?").run(
+        startNowIso,
+        jobId,
+      );
+      this.db.bumpStateVersionInTx();
+    });
+
+    let halted = false;
+    let haltStatus: "blocked" | "reconciling" | "failed" = "blocked";
+    let haltCode: HubErrorCode | null = null;
+    let haltStepId: string | null = null;
+
+    for (const s of runnableSteps) {
+      // Re-check T07 pause/cancel/host-exiting guard before EVERY downstream step!
+      const liveGuard = this.readJobLiveControlFlags(jobRow.project_id, jobId);
+      if (
+        this.supervision.isHostExiting() ||
+        liveGuard.projectPaused ||
+        liveGuard.pauseRequested ||
+        liveGuard.cancelRequested
+      ) {
+        break;
+      }
+
+      const spec = safeJsonParse<PlanStepInput>(s.step_spec_json, {
+        stepId: s.step_id,
+        title: s.title,
+        platform: s.platform,
+        action: s.action,
+      });
+      const deps = spec.dependsOn ?? [];
+      const depsReady = deps.every((d) => completedStepIds.has(d));
+
+      if (halted || !depsReady) {
+        const nowIso = this.clock().toISOString();
+        this.db.runInTransaction((tx) => {
+          if (halted && haltStatus === "reconciling") {
+            tx.prepare(
+              `UPDATE job_steps
+               SET status = 'queued',
+                   blocked_code = ?,
+                   blocked_reason = ?,
+                   next_action = ?,
+                   updated_at = ?
+               WHERE job_id = ? AND step_id = ?`,
+            ).run(
+              haltCode ?? HUB_ERROR_CODES.SUBMISSION_UNKNOWN,
+              `前序步骤 ${haltStepId ?? ""} 处于待对账/待补取状态，核清前严禁派发后续步骤。`,
+              "请先完成前序步骤对账核实或原产物补下载。",
+              nowIso,
+              jobId,
+              s.step_id,
+            );
+          } else {
+            tx.prepare(
+              `UPDATE job_steps
+               SET status = 'skipped_upstream',
+                   blocked_reason = ?,
+                   finished_at = ?,
+                   updated_at = ?
+               WHERE job_id = ? AND step_id = ?`,
+            ).run(
+              halted
+                ? `恢复推进期间前置步骤 ${haltStepId ?? ""} 未完成（${haltCode ?? "BLOCKED"}），已停止后续派发。`
+                : "上游依赖步骤未完成，已跳过派发。",
+              nowIso,
+              nowIso,
+              jobId,
+              s.step_id,
+            );
+          }
+          this.db.bumpStateVersionInTx();
+        });
+        continue;
+      }
+
+      const plannedCosts = safeJsonParse<StepUnitCostView[]>(s.planned_costs_json, []);
+      const res = await this.executeSinglePreparedStep({
+        jobId: jobRow.job_id,
+        projectId: jobRow.project_id,
+        accountAlias: jobRow.account_alias,
+        outputDir: jobRow.output_dir,
+        stepId: s.step_id,
+        stepOrder: Number(s.step_order),
+        spec,
+        plannedCosts,
+      });
+
+      if (res.stepCompleted) {
+        completedStepIds.add(s.step_id);
+      } else {
+        halted = true;
+        haltStatus = res.haltedStatus ?? "blocked";
+        haltCode = res.haltedCode ?? HUB_ERROR_CODES.BUDGET_BLOCKED;
+        haltStepId = s.step_id;
+      }
+    }
+
+    const finalNowIso = this.clock().toISOString();
+    this.db.runInTransaction((tx) => {
+      this.refreshJobSummaryInTx(tx, jobId, finalNowIso);
+      this.db.bumpStateVersionInTx();
+    });
+  }
+
+  /**
+   * Recomputes `jobs` summary status & counters atomically from current `job_steps` states.
+   */
+  refreshJobSummaryInTx(conn: DatabaseSync, jobId: string, nowIso: string): void {
+    const stepRows = conn
+      .prepare(
+        `SELECT step_id, status, blocked_code, blocked_reason, next_action
+         FROM job_steps
+         WHERE job_id = ?
+         ORDER BY step_order ASC`,
+      )
+      .all(jobId) as Array<{
+      step_id: string;
+      status: JobStepStatus;
+      blocked_code: HubErrorCode | null;
+      blocked_reason: string | null;
+      next_action: string | null;
+    }>;
+
+    const total = stepRows.length;
+    const completedCount = stepRows.filter((r) => r.status === "completed").length;
+    const blockedCount = stepRows.filter((r) => r.status === "blocked").length;
+    const failedCount = stepRows.filter((r) => r.status === "failed").length;
+
+    const reconcilingStep = stepRows.find((r) => r.status === "reconciling");
+    const blockedStep = stepRows.find((r) => r.status === "blocked");
+    const failedStep = stepRows.find((r) => r.status === "failed");
+    const activeStep = stepRows.find(
+      (r) => r.status === "submitting" || r.status === "running" || r.status === "reserved",
+    );
+
+    const jobMeta = conn
+      .prepare(
+        `SELECT project_id, pause_requested_at, pause_source, pause_reason, cancel_requested_at
+         FROM jobs WHERE job_id = ?`,
+      )
+      .get(jobId) as
+      | {
+          project_id: string;
+          pause_requested_at: string | null;
+          pause_source: "job" | "project" | "host_exiting" | null;
+          pause_reason: string | null;
+          cancel_requested_at: string | null;
+        }
+      | undefined;
+    const projectPausedRow = jobMeta
+      ? (conn
+          .prepare("SELECT dispatch_paused, pause_reason FROM project_dispatch_controls WHERE project_id = ?")
+          .get(jobMeta.project_id) as { dispatch_paused: number; pause_reason: string | null } | undefined)
+      : undefined;
+    const isCancelled = Boolean(jobMeta?.cancel_requested_at);
+    const isProjectPaused = Boolean(projectPausedRow && Number(projectPausedRow.dispatch_paused) === 1);
+    const isHostExiting = this.supervision.isHostExiting();
+    const isPaused = Boolean(jobMeta?.pause_requested_at) || isProjectPaused || isHostExiting;
+
+    let nextStatus: JobStatus = "completed";
+    let primaryIssue: typeof reconcilingStep = undefined;
+
+    if (reconcilingStep) {
+      nextStatus = "reconciling";
+      primaryIssue = reconcilingStep;
+    } else if (isCancelled && !activeStep) {
+      nextStatus = "cancelled";
+    } else if (failedStep) {
+      nextStatus = "failed";
+      primaryIssue = failedStep;
+    } else if (blockedStep) {
+      nextStatus = "blocked";
+      primaryIssue = blockedStep;
+    } else if (activeStep) {
+      nextStatus = "running";
+    } else if (completedCount < total) {
+      nextStatus = isPaused ? "paused" : "queued";
+    } else {
+      nextStatus = "completed";
+    }
+
+    const inferredPauseSource: "job" | "project" | "host_exiting" | null =
+      nextStatus === "paused"
+        ? jobMeta?.pause_source ?? (isHostExiting ? "host_exiting" : isProjectPaused ? "project" : "job")
+        : jobMeta?.pause_source ?? null;
+    const inferredPauseRequestedAt =
+      nextStatus === "paused" ? jobMeta?.pause_requested_at ?? nowIso : jobMeta?.pause_requested_at ?? null;
+    const inferredPauseReason =
+      nextStatus === "paused"
+        ? jobMeta?.pause_reason ??
+          (isHostExiting
+            ? "宿主正在退出，已停止新派发。"
+            : projectPausedRow?.pause_reason ?? "项目级新派发已暂停，对账核清后等待恢复。")
+        : jobMeta?.pause_reason ?? null;
+
+    conn
+      .prepare(
+        `UPDATE jobs
+         SET status = ?,
+             pause_requested_at = ?,
+             pause_source = ?,
+             pause_reason = ?,
+             blocked_code = ?,
+             blocked_reason = ?,
+             blocked_step_id = ?,
+             next_action = ?,
+             completed_steps = ?,
+             blocked_steps = ?,
+             failed_steps = ?,
+             finished_at = ?,
+             updated_at = ?
+         WHERE job_id = ?`,
+      )
+      .run(
+        nextStatus,
+        inferredPauseRequestedAt,
+        inferredPauseSource,
+        inferredPauseReason,
+        primaryIssue?.blocked_code ?? null,
+        primaryIssue?.blocked_reason ? sanitizeDisplayText(primaryIssue.blocked_reason, 240) : null,
+        primaryIssue?.step_id ?? null,
+        primaryIssue?.next_action ? sanitizeDisplayText(primaryIssue.next_action, 200) : null,
+        completedCount,
+        blockedCount,
+        failedCount,
+        nextStatus === "reconciling" ||
+          nextStatus === "running" ||
+          nextStatus === "queued" ||
+          nextStatus === "paused"
+          ? null
+          : nowIso,
+        nowIso,
+        jobId,
+      );
   }
 }
 

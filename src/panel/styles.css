@@ -940,6 +940,18 @@ textarea:focus-visible {
   overflow-wrap: anywhere;
 }
 
+.reconcile-summary-box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: var(--hub-surface);
+  border: 1px solid var(--hub-border);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .footer-bar {
   margin-top: auto;
   padding: 10px 12px;

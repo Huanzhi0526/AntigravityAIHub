@@ -180,6 +180,23 @@ const RUNTIME_OWNERSHIP_ENUM = z.enum([
   "ownership_unknown",
 ]);
 
+const EXTERNAL_DEVICE_SPEND_SCHEMA = z
+  .object({
+    unitKey: z.string().min(1).max(64),
+    deltaMinor: z.number().int().min(0).max(1_000_000_000),
+    observedBalanceMinor: z.number().int().min(0).max(1_000_000_000),
+    note: z.string().min(1).max(200).optional(),
+  })
+  .strict();
+
+const ARTIFACT_WRITE_FAILURE_ENUM = z.enum([
+  "none",
+  "disk_full",
+  "corrupt_hash",
+  "corrupt_length",
+  "write_error",
+]);
+
 const STEP_SIMULATION_OVERRIDE_SCHEMA = z
   .object({
     liveFlowCreditsPerItem: z.number().min(0).max(1_000_000).optional(),
@@ -201,6 +218,18 @@ const STEP_SIMULATION_OVERRIDE_SCHEMA = z
     unsavedFiles: z.array(z.string().min(1).max(80)).max(20).optional(),
     checkpointNote: z.string().min(1).max(180).optional(),
     stopConfirmed: z.boolean().optional(),
+    remoteStateAfterDisconnect: z
+      .enum([
+        "unknown",
+        "succeeded_verified",
+        "succeeded_estimated",
+        "running_then_succeeded",
+        "not_submitted",
+      ])
+      .optional(),
+    settlementSource: z.enum(["platform_verified", "estimated"]).optional(),
+    artifactWriteFailure: ARTIFACT_WRITE_FAILURE_ENUM.optional(),
+    externalDeviceSpend: EXTERNAL_DEVICE_SPEND_SCHEMA.optional(),
   })
   .strict();
 
@@ -233,6 +262,8 @@ const HUB_CONTROL_INPUT_SCHEMA = z
     artifactId: z.string().min(1).max(64).optional(),
     expectedVersion: z.number().int().min(1).optional(),
     expectedJobVersion: z.number().int().min(1).optional(),
+    expectedStateVersion: z.number().int().min(1).optional(),
+    continueDownstream: z.boolean().optional(),
     commandId: z.string().min(1).max(128).optional(),
     reason: z.string().min(1).max(240).optional(),
     confirmedTargetRuntimeId: z.string().min(1).max(64).optional(),
@@ -242,6 +273,12 @@ const HUB_CONTROL_INPUT_SCHEMA = z
     simulation: z
       .object({
         stepOverrides: z.record(z.string().min(1).max(64), STEP_SIMULATION_OVERRIDE_SCHEMA).optional(),
+        remoteState: z
+          .enum(["succeeded_verified", "succeeded_estimated", "running", "not_submitted", "unknown"])
+          .optional(),
+        actualCostMultiplier: z.number().min(0).max(1).optional(),
+        artifactWriteFailure: ARTIFACT_WRITE_FAILURE_ENUM.optional(),
+        externalDeviceSpend: EXTERNAL_DEVICE_SPEND_SCHEMA.optional(),
       })
       .strict()
       .optional(),
@@ -534,7 +571,7 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
         tools: {},
       },
       instructions:
-        "Antigravity AI Hub 共享任务与状态接口。请通过 hub_open 打开或更新右侧栏，通过 hub_status 查询只读状态，通过 hub_handoff 核验 AI Studio 计费风险与管理项目内本地草稿，通过 hub_policy 查询/收紧/撤销授权或提出变更提案，通过 hub_plan 执行零消费任务预检，通过 hub_submit 提交已预检计划并在预算内自主执行模拟任务（支持 dispatchMode='async' 与 unattendedLongTask 监管核验），通过 hub_control 从对话或右侧栏统一执行暂停项目/暂停任务/恢复/取消任务/手动提前停止本任务自建实例（须传入最新 expectedVersion 拒绝过期指令，提前停机须核对目标实例与未保存数据丢失风险且严禁停止非自建实例），通过 hub_jobs 与 hub_artifacts 查询任务进度、步骤日志、实例状态、账本流水与模拟产物清单。提额、换号、放宽权限或新增授权目录/脚本必须由本人在右侧栏确认，模型无权直接生效；严禁绕开 Hub 操作数据库、虚构平台余额或自动回退付费 API。",
+        "Antigravity AI Hub 共享任务与状态接口。请通过 hub_open 打开或更新右侧栏，通过 hub_status 查询只读状态，通过 hub_handoff 核验 AI Studio 计费风险与管理项目内本地草稿，通过 hub_policy 查询/收紧/撤销授权或提出变更提案，通过 hub_plan 执行零消费任务预检，通过 hub_submit 提交已预检计划并在预算内自主执行模拟任务（支持 dispatchMode='async'、unattendedLongTask 监管核验及 requestKey 幂等防重），通过 hub_control 统一执行暂停项目/暂停任务/恢复/取消任务/手动提前停止本任务自建实例（须核对 expectedVersion 与未保存数据丢失风险且严禁停止非自建实例）以及失联任务核对原任务（reconcile）、仅重试已证实未提交项（retry_unsubmitted）与零重生成原产物补下载（redownload_artifact），通过 hub_jobs 与 hub_artifacts 查询任务进度、步骤日志、实例状态、账本流水、结算来源与模拟产物清单。提额、换号、放宽权限或新增授权目录/脚本必须由本人在右侧栏确认，模型无权直接生效；严禁对未知提交盲目重投、绕开 Hub 操作数据库、虚构平台余额或自动回退付费 API。",
     },
   );
 
@@ -789,9 +826,9 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
   server.registerTool(
     "hub_control",
     {
-      title: "暂停、恢复、取消任务与受控提前停止自建实例",
+      title: "暂停、恢复、取消任务、提前停机与失联对账恢复",
       description:
-        "对话与右侧栏共享的控制接口：支持 pause_project / resume_project / pause_job / resume_job / cancel_job / early_stop_runtime（并为 T08 预留 reconcile / retry_unsubmitted / redownload_artifact）。暂停仅阻止新派发，已在途步骤继续监管与结算；恢复前强制重核授权、账号、最新报价与预算；取消阻止下游并尝试终止可取消步骤，不可中断步骤明确提示可能扣用；手动提前停机仅限本任务自建实例（hub_owned）且须确认目标实例与未保存数据丢失风险；强制校验 expectedVersion 拒绝过期指令并幂等处理重复点击。",
+        "对话与右侧栏共享的统一控制接口：支持 pause_project / resume_project / pause_job / resume_job / cancel_job / early_stop_runtime（暂停仅阻止新派发，恢复前重核授权/报价/预算，取消阻止下游并提示不可中断步骤可能扣用，提前停机仅限本任务自建实例且须风险确认）以及 reconcile（核对原远端任务与单次结算，绝不重投）、retry_unsubmitted（仅重试已证实未提交项）和 redownload_artifact（.part+长度/SHA-256 原子补下载原产物，重新生成次数 0）。",
       inputSchema: HUB_CONTROL_INPUT_SCHEMA,
       annotations: {
         readOnlyHint: false,

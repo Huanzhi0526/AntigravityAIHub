@@ -4,7 +4,7 @@ import type {
   BudgetLedgerEntryView,
   FlowCreditPool,
   HubControlAction,
-  HubControlResult,
+  HubControlResult as SharedHubControlResult,
   HubErrorCode,
   JobArtifactKind,
   JobArtifactView,
@@ -14,6 +14,7 @@ import type {
   PolicyUnitBudgetView,
   ProjectAuditEvent,
   RuntimeOwnership,
+  SettlementSource,
   StepUnitCostView,
   SupervisionStatusSummary,
   TaskOverviewSummary,
@@ -21,6 +22,27 @@ import type {
 
 export interface WorkerStatusProvider {
   getOverview(projectId: string | null, recentEvents: ProjectAuditEvent[]): TaskOverviewSummary;
+}
+
+export type SimulatedRemoteDisconnectState =
+  | "unknown"
+  | "succeeded_verified"
+  | "succeeded_estimated"
+  | "running_then_succeeded"
+  | "not_submitted";
+
+export type ArtifactWriteFailureMode =
+  | "none"
+  | "disk_full"
+  | "corrupt_hash"
+  | "corrupt_length"
+  | "write_error";
+
+export interface ExternalDeviceSpendSimulation {
+  unitKey: string;
+  deltaMinor: number;
+  observedBalanceMinor: number;
+  note?: string;
 }
 
 export interface StepSimulationOverride {
@@ -43,10 +65,25 @@ export interface StepSimulationOverride {
   unsavedFiles?: string[];
   checkpointNote?: string;
   stopConfirmed?: boolean;
+  /** T08: simulated remote state after disconnect/crash (defaults to "unknown" when outcome === "unknown_submission") */
+  remoteStateAfterDisconnect?: SimulatedRemoteDisconnectState;
+  /** T08: settlement source returned on succeed or remote recovery */
+  settlementSource?: "platform_verified" | "estimated";
+  /** T08: simulated local disk/integrity write failure after remote generation succeeds */
+  artifactWriteFailure?: ArtifactWriteFailureMode;
+  /** T08: simulated external-device spend observed on account balance (MUST NOT be attributed to this job) */
+  externalDeviceSpend?: ExternalDeviceSpendSimulation;
 }
 
 export interface SubmitSimulationOptions {
   stepOverrides?: Record<string, StepSimulationOverride>;
+}
+
+export interface ReconcileControlSimulation {
+  remoteState?: "succeeded_verified" | "succeeded_estimated" | "running" | "not_submitted" | "unknown";
+  actualCostMultiplier?: number;
+  artifactWriteFailure?: ArtifactWriteFailureMode;
+  externalDeviceSpend?: ExternalDeviceSpendSimulation;
 }
 
 export interface StepQuoteContext {
@@ -88,6 +125,9 @@ export interface StepExecutionContext {
   attemptId: string;
   attemptNo: number;
   idempotencyToken: string;
+  requestFingerprint?: string;
+  expectedRemoteRef?: string;
+  submittedAt?: string;
   step: PlanStepInput;
   accountAlias: string;
   outputDir: string;
@@ -151,6 +191,8 @@ export interface SimulatedArtifactDraft {
   verificationStatus: "verified" | "simulated_verified" | "failed";
   verificationNote: string;
   remoteRef?: string | null;
+  remoteArtifactRef?: string | null;
+  contentBytes?: Uint8Array;
   isSimulated: boolean;
 }
 
@@ -158,7 +200,7 @@ export interface StepActualCostItem {
   platform: PlatformId;
   unitKey: string;
   actualMinor: number | null;
-  basis?: "actual_simulated" | "actual_verified";
+  basis?: "actual_simulated" | "actual_verified" | "estimated_conservative_settle";
 }
 
 export type StepExecutionOutcome =
@@ -168,6 +210,9 @@ export type StepExecutionOutcome =
       actualCosts: StepActualCostItem[];
       artifacts: SimulatedArtifactDraft[];
       summary: string;
+      settlementSource?: "platform_verified" | "estimated";
+      artifactWriteFailure?: ArtifactWriteFailureMode;
+      externalBalanceNote?: string | null;
     }
   | {
       outcome: "cancelled";
@@ -199,12 +244,101 @@ export type StepExecutionOutcome =
       remoteRef?: string;
     };
 
+export interface RemoteAttemptLookupContext {
+  jobId: string;
+  projectId: string;
+  stepId: string;
+  attemptId: string;
+  attemptNo: number;
+  accountAlias: string;
+  platform: PlatformId;
+  idempotencyToken: string;
+  requestFingerprint: string;
+  remoteRef: string | null;
+  expectedRemoteRef: string | null;
+  submittedAt: string;
+  windowStartAt: string;
+  windowEndAt: string;
+  step: PlanStepInput;
+  outputDir: string;
+  reservedCosts: StepUnitCostView[];
+  simulation?: ReconcileControlSimulation;
+}
+
+export interface ExternalBalanceObservation {
+  unitKey: string;
+  deltaMinor: number;
+  observedBalanceMinor: number;
+  note: string;
+}
+
+export type RemoteAttemptLookupResult =
+  | {
+      state: "found_succeeded";
+      remoteTaskId: string;
+      settlementSource: "platform_verified" | "estimated";
+      actualCosts: StepActualCostItem[];
+      artifacts: SimulatedArtifactDraft[];
+      note: string;
+      artifactWriteFailure?: ArtifactWriteFailureMode;
+      externalBalanceObservation?: ExternalBalanceObservation;
+    }
+  | {
+      state: "found_running";
+      remoteTaskId: string;
+      note: string;
+    }
+  | {
+      state: "confirmed_not_submitted";
+      note: string;
+    }
+  | {
+      state: "unknown";
+      remoteTaskId?: string | null;
+      note: string;
+    };
+
+export interface RemoteArtifactDownloadContext {
+  jobId: string;
+  projectId: string;
+  stepId: string;
+  attemptId: string;
+  platform: PlatformId;
+  remoteRef: string;
+  remoteArtifactRef: string;
+  relativePath: string;
+  kind: JobArtifactKind;
+  title: string;
+  mimeType: string;
+  expectedSizeBytes: number;
+  expectedSha256: string;
+  simulation?: ReconcileControlSimulation;
+}
+
+export type RemoteArtifactDownloadResult =
+  | {
+      ok: true;
+      contentBytes: Uint8Array;
+      expectedSizeBytes: number;
+      expectedSha256: string;
+      artifactWriteFailure?: ArtifactWriteFailureMode;
+      note: string;
+    }
+  | {
+      ok: false;
+      code: HubErrorCode;
+      reason: string;
+      nextAction: string;
+    };
+
 export interface StepExecutionDriver {
   readonly mode: "simulated" | "real";
   quoteStep(ctx: StepQuoteContext): Promise<StepLiveQuote>;
   executeStep(ctx: StepExecutionContext): Promise<StepExecutionOutcome>;
   cancelStep?(ctx: StepCancelContext): Promise<StepCancelResult>;
   stopRuntime?(ctx: RuntimeStopContext): Promise<RuntimeStopResult>;
+  lookupRemoteAttempt?(ctx: RemoteAttemptLookupContext): Promise<RemoteAttemptLookupResult>;
+  downloadRemoteArtifact?(ctx: RemoteArtifactDownloadContext): Promise<RemoteArtifactDownloadResult>;
 }
 
 export type DispatchMode = "sync" | "async";
@@ -252,12 +386,14 @@ export interface HubControlInput {
   artifactId?: string;
   expectedVersion?: number;
   expectedJobVersion?: number;
+  expectedStateVersion?: number;
+  continueDownstream?: boolean;
   commandId?: string;
   reason?: string;
   confirmedTargetRuntimeId?: string;
   confirmUnsavedDataLoss?: boolean;
   dispatchMode?: DispatchMode;
-  simulation?: SubmitSimulationOptions;
+  simulation?: SubmitSimulationOptions & ReconcileControlSimulation;
 }
 
 export type HubControlActor = "agent" | "panel" | "host";
@@ -265,7 +401,31 @@ export type HubControlActor = "agent" | "panel" | "host";
 export type ReservedControlActionHandler = (
   input: HubControlInput,
   actor: HubControlActor,
-) => Promise<HubControlResult>;
+) => Promise<SharedHubControlResult>;
+
+export interface HubControlResult extends SharedHubControlResult {
+  jobs: JobDetailView[];
+  reconciledCount: number;
+  resubmitCount: number;
+  regenerateCount: number;
+  settlementSources: SettlementSource[];
+  recoveredArtifacts: JobArtifactView[];
+  officialVerifyUrls: Array<{ platform: PlatformId; url: string }>;
+  externalBalanceNotes: string[];
+  budgetSummary: PolicyUnitBudgetView[];
+}
+
+export interface StartupReconcileSummary {
+  scannedJobs: number;
+  reconciledAttempts: number;
+  recoveredSucceeded: number;
+  stillReconciling: number;
+  confirmedNotSubmitted: number;
+  artifactsRecovered: number;
+  resubmitCount: number;
+  regenerateCount: number;
+  jobIds: string[];
+}
 
 export interface HubJobsQueryInput {
   projectId: string;
@@ -306,6 +466,7 @@ export interface SettleAttemptResult {
   attemptId: string;
   alreadySettled: boolean;
   conservativeHold: boolean;
+  settlementSource: SettlementSource;
   settledEntries: BudgetLedgerEntryView[];
 }
 

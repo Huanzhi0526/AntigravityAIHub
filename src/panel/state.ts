@@ -2,9 +2,11 @@ import {
   FLOW_CREDIT_POOL_LABELS,
   METRIC_FRESHNESS_LABELS,
   METRIC_SOURCE_LABELS,
+  SETTLEMENT_SOURCE_LABELS,
   type AiStudioAttachmentManifestItem,
   type AiStudioDraftDetail,
   type AiStudioOverviewDetail,
+  type BudgetLedgerBasis,
   type BudgetLedgerEntryType,
   type HubSnapshot,
   type HubTabId,
@@ -18,6 +20,7 @@ import {
   type PlatformStatusSummary,
   type PolicyChangeHistoryEntry,
   type PolicyUnitBudgetView,
+  type SettlementSource,
 } from "../shared/types.js";
 
 export interface PolicyFormDraft {
@@ -110,6 +113,21 @@ const LOG_CATEGORY_LABELS: Record<JobLogCategory, string> = {
   supervision: "监管",
 };
 
+const LEDGER_BASIS_LABELS: Record<BudgetLedgerBasis, string> = {
+  upper_bound_reserve: "上界保守预留",
+  pre_submission_release: "确认未提交退回",
+  actual_simulated: "模拟实测",
+  actual_verified: "平台实测凭证",
+  estimated_conservative_settle: "保守估计结算",
+  excess_release_on_settle: "结算差额退回",
+  conservative_hold: "保守冻结",
+};
+
+function settlementBadgeClass(source: SettlementSource | undefined): string {
+  if (source === "platform_verified") return "badge-ok";
+  if (source === "estimated" || source === "unknown") return "badge-warn";
+  return "badge-neutral";
+}
 export function createInitialPolicyFormDraft(): PolicyFormDraft {
   return {
     accountAlias: "",
@@ -545,13 +563,18 @@ function renderOverviewPanel(state: PanelViewState, snapshot: HubSnapshot): stri
       : "";
 
   const blockedJob = snapshot.tasks.recentJobs.find(
-    (j) => j.status === "blocked" || j.status === "reconciling",
+    (j) => j.status === "reconciling" || j.status === "blocked",
   );
   const blockedAlert = blockedJob
-    ? `<div class="banner banner-danger" role="status" data-testid="overview-blocked-alert">
+    ? `<div class="banner ${blockedJob.status === "reconciling" ? "banner-warn" : "banner-danger"}" role="status" data-testid="overview-blocked-alert">
         <strong>任务 ${escapeHtml(blockedJob.jobId)} [${escapeHtml(
           blockedJob.blockedCode ?? blockedJob.statusLabel,
         )}]：</strong>${escapeHtml(blockedJob.blockedReason ?? "任务已拦截，请前往「任务」页查看详情。")}
+        ${
+          blockedJob.status === "reconciling"
+            ? `<div class="sub-text">在途扣费风险提示：预留已保持冻结，下游步骤已暂停等待核清；请前往「任务」页核对原任务或访问官方核对入口。</div>`
+            : ""
+        }
       </div>`
     : "";
 
@@ -1305,8 +1328,12 @@ function renderTasksPanel(state: PanelViewState, snapshot: HubSnapshot): string 
             <div class="metric-value" data-testid="tasks-blocked-count">${snapshot.tasks.blockedCount}</div>
           </div>
           <div class="metric-box">
-            <div class="metric-label">已取消 / 待对账</div>
-            <div class="metric-value">${snapshot.tasks.cancelledCount} / ${snapshot.tasks.reconcilingCount}</div>
+            <div class="metric-label">已取消</div>
+            <div class="metric-value" data-testid="tasks-cancelled-count">${snapshot.tasks.cancelledCount}</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-label">待对账</div>
+            <div class="metric-value" data-testid="tasks-reconciling-count">${snapshot.tasks.reconcilingCount}</div>
           </div>
           <div class="metric-box">
             <div class="metric-label">真实外部提交</div>
@@ -1487,17 +1514,71 @@ function renderJobCard(state: PanelViewState, job: JobDetailView): string {
         </div>`
       : "";
 
+  const officialUrlsHtml =
+    job.status === "reconciling" && job.officialVerifyUrls && job.officialVerifyUrls.length > 0
+      ? `<div class="official-row" data-testid="job-official-verify-${escapeHtml(job.jobId)}">
+          ${job.officialVerifyUrls
+            .map((u) =>
+              state.canOpenLinks
+                ? `<button type="button" class="btn-subtle" data-action="open-link" data-url="${escapeHtml(
+                    u.url,
+                  )}">打开 ${escapeHtml(PLATFORM_LABELS[u.platform])} 官方核对</button>`
+                : `<span class="sub-text official-url">官方核对（${escapeHtml(
+                    PLATFORM_LABELS[u.platform],
+                  )}）：${escapeHtml(u.url)}</span>`,
+            )
+            .join("")}
+        </div>`
+      : "";
+
   const blockedBanner = job.blockedCode
     ? `<div class="banner ${job.status === "reconciling" ? "banner-warn" : "banner-danger"}" data-testid="job-blocked-reason">
-        <strong>${job.status === "reconciling" ? "待对账" : "拦截"} [${escapeHtml(job.blockedCode)}]${
+        <strong>${job.status === "reconciling" ? "待对账（在途预留冻结）" : "拦截"} [${escapeHtml(job.blockedCode)}]${
           job.blockedStepId ? ` · 步骤 ${escapeHtml(job.blockedStepId)}` : ""
         }：</strong>${escapeHtml(job.blockedReason ?? "已停止派发。")}
+        ${
+          job.status === "reconciling"
+            ? `<div class="sub-text">在途扣费风险：在远端核实前严禁重复提交或擅自释放预留，下游依赖步骤已暂停派发。</div>`
+            : ""
+        }
         ${job.nextAction ? `<div class="sub-text">建议：${escapeHtml(job.nextAction)}</div>` : ""}
+        ${officialUrlsHtml}
       </div>`
     : job.status === "cancelled" && job.blockedReason
       ? `<div class="banner banner-danger" data-testid="job-cancelled-reason">
           <strong>已取消说明：</strong>${escapeHtml(job.blockedReason)}
           ${job.nextAction ? `<div class="sub-text">提示：${escapeHtml(job.nextAction)}</div>` : ""}
+        </div>`
+      : "";
+
+  const reconcileSummaryHtml =
+    job.reconcileSummary &&
+    (job.reconcileSummary.reconcileAttempts > 0 ||
+      job.reconcileSummary.settlementSources.length > 0 ||
+      job.reconcileSummary.externalBalanceNotes.length > 0 ||
+      job.reconcileSummary.recentLogs.length > 0)
+      ? `<div class="reconcile-summary-box" data-testid="job-reconcile-summary-${escapeHtml(job.jobId)}">
+          <div class="badge-group">
+            <span class="badge badge-neutral">核对 ${job.reconcileSummary.reconcileAttempts} 次</span>
+            <span class="badge badge-ok">重投 ${job.reconcileSummary.resubmitCount} 次</span>
+            <span class="badge badge-ok">重新生成 ${job.reconcileSummary.regenerateCount} 次</span>
+            ${job.reconcileSummary.settlementSources
+              .map(
+                (src) =>
+                  `<span class="badge ${settlementBadgeClass(src)}" data-testid="job-settlement-source-${escapeHtml(
+                    src,
+                  )}">结算来源：${escapeHtml(SETTLEMENT_SOURCE_LABELS[src])}</span>`,
+              )
+              .join("")}
+          </div>
+          ${job.reconcileSummary.externalBalanceNotes
+            .map(
+              (note) =>
+                `<div class="sub-text" data-testid="job-external-balance-note"><strong>外部设备消费隔离：</strong>${escapeHtml(
+                  note,
+                )}</div>`,
+            )
+            .join("")}
         </div>`
       : "";
 
@@ -1517,22 +1598,90 @@ function renderJobCard(state: PanelViewState, job: JobDetailView): string {
             : step.plannedCosts.length > 0
               ? `预估：${step.plannedCosts.map((c) => c.displayValue).join(" / ")}`
               : "零消耗";
+      const settlementSourceBadge =
+        step.settlementSource && step.settlementSourceLabel
+          ? `<span class="badge ${settlementBadgeClass(step.settlementSource)}" data-testid="step-settlement-${escapeHtml(
+              step.stepId,
+            )}">${escapeHtml(step.settlementSourceLabel)}</span>`
+          : "";
+
+      const stepActions: string[] = [];
+      if (state.canCallServerTools && step.status === "reconciling" && !step.needsArtifactRedownload) {
+        stepActions.push(
+          `<button type="button" class="btn-primary" data-action="control-reconcile" data-job-id="${escapeHtml(
+            job.jobId,
+          )}" data-step-id="${escapeHtml(step.stepId)}" data-testid="btn-reconcile-${escapeHtml(
+            step.stepId,
+          )}" ${state.busy ? "disabled" : ""}>核对原任务</button>`,
+        );
+      }
+      if (state.canCallServerTools && step.canSafeRetry) {
+        stepActions.push(
+          `<button type="button" class="btn-primary" data-action="control-retry-unsubmitted" data-job-id="${escapeHtml(
+            job.jobId,
+          )}" data-step-id="${escapeHtml(step.stepId)}" data-testid="btn-retry-unsubmitted-${escapeHtml(
+            step.stepId,
+          )}" ${state.busy ? "disabled" : ""}>重试已证实未提交项</button>`,
+        );
+      }
+      if (state.canCallServerTools && step.needsArtifactRedownload) {
+        stepActions.push(
+          `<button type="button" class="btn-primary" data-action="control-redownload-artifact" data-job-id="${escapeHtml(
+            job.jobId,
+          )}" data-step-id="${escapeHtml(step.stepId)}" data-testid="btn-redownload-step-${escapeHtml(
+            step.stepId,
+          )}" ${state.busy ? "disabled" : ""}>补下载原产物（不重新生成）</button>`,
+        );
+      }
+      if (step.status === "reconciling" && step.officialVerifyUrl && state.canOpenLinks) {
+        stepActions.push(
+          `<button type="button" class="btn-subtle" data-action="open-link" data-url="${escapeHtml(
+            step.officialVerifyUrl,
+          )}" data-testid="btn-official-verify-${escapeHtml(step.stepId)}">打开官方核对入口</button>`,
+        );
+      }
+
       return `
-        <li class="step-item">
+        <li class="step-item" data-testid="step-item-${escapeHtml(step.stepId)}">
           <div class="card-head">
             <span><strong>${step.stepOrder + 1}. ${escapeHtml(step.title)}</strong> <span class="sub-text">(${escapeHtml(
               PLATFORM_LABELS[step.platform],
             )})</span></span>
-            <span class="badge ${stepBadge}">${escapeHtml(step.statusLabel)}</span>
+            <div class="badge-group">
+              <span class="badge ${stepBadge}">${escapeHtml(step.statusLabel)}</span>
+              ${settlementSourceBadge}
+            </div>
           </div>
           <div class="sub-text">${escapeHtml(costText)}${
-            step.remoteRef ? ` · 引用 ${escapeHtml(step.remoteRef)}` : ""
+            step.remoteRef ? ` · 远端编号 ${escapeHtml(step.remoteRef)}` : ""
           }</div>
           ${
             step.blockedReason
               ? `<div class="sub-text"><strong>[${escapeHtml(
                   step.blockedCode ?? step.statusLabel,
                 )}]</strong> ${escapeHtml(step.blockedReason)}</div>`
+              : ""
+          }
+          ${
+            step.reconcileNote && step.reconcileNote !== step.blockedReason
+              ? `<div class="sub-text">对账说明：${escapeHtml(step.reconcileNote)}</div>`
+              : ""
+          }
+          ${
+            step.externalBalanceNote
+              ? `<div class="sub-text">外部余额提示：${escapeHtml(step.externalBalanceNote)}</div>`
+              : ""
+          }
+          ${
+            step.status === "reconciling" && step.officialVerifyUrl
+              ? `<div class="sub-text official-url" data-testid="step-official-url-${escapeHtml(
+                  step.stepId,
+                )}">官方核对入口：${escapeHtml(step.officialVerifyUrl)}</div>`
+              : ""
+          }
+          ${
+            stepActions.length > 0
+              ? `<div class="header-actions">${stepActions.join("")}</div>`
               : ""
           }
         </li>
@@ -1548,19 +1697,64 @@ function renderJobCard(state: PanelViewState, job: JobDetailView): string {
         <div class="sub-section-label">模拟产物清单（${job.artifacts.length}）</div>
         <ul class="artifact-list" data-testid="job-artifacts-${escapeHtml(job.jobId)}">
           ${job.artifacts
-            .map(
-              (art) => `
-              <li class="artifact-item">
+            .map((art) => {
+              const isFailed =
+                art.verificationStatus === "failed" ||
+                art.downloadStatus === "failed" ||
+                art.downloadStatus === "corrupted";
+              const artBadgeClass = isFailed ? "badge-danger" : "badge-ok";
+              const artBadgeText = isFailed
+                ? "落盘失败待补下载"
+                : art.isSimulated
+                  ? "模拟校验通过"
+                  : "已校验";
+              const redownloadBtn =
+                state.canCallServerTools && isFailed
+                  ? `<div class="header-actions">
+                      <button
+                        type="button"
+                        class="btn-primary"
+                        data-action="control-redownload-artifact"
+                        data-job-id="${escapeHtml(job.jobId)}"
+                        data-step-id="${escapeHtml(art.stepId)}"
+                        data-artifact-id="${escapeHtml(art.artifactId)}"
+                        data-testid="btn-redownload-artifact-${escapeHtml(art.artifactId)}"
+                        ${state.busy ? "disabled" : ""}
+                      >补下载原产物</button>
+                    </div>`
+                  : "";
+              return `
+              <li class="artifact-item" data-testid="artifact-item-${escapeHtml(art.artifactId)}">
                 <div class="card-head">
                   <strong>${escapeHtml(art.title)}</strong>
-                  <span class="badge badge-ok">${art.isSimulated ? "模拟校验通过" : "已校验"}</span>
+                  <div class="badge-group">
+                    <span class="badge ${artBadgeClass}">${artBadgeText}</span>
+                    ${
+                      art.redownloadCount && art.redownloadCount > 0
+                        ? `<span class="badge badge-neutral">已补取 ${art.redownloadCount} 次（零重生成）</span>`
+                        : ""
+                    }
+                  </div>
                 </div>
                 <div class="sub-text">${escapeHtml(art.relativePath)} · SHA-256 ${escapeHtml(
                   art.sha256.slice(0, 12),
                 )}</div>
+                ${
+                  art.remoteArtifactRef || art.remoteRef
+                    ? `<div class="sub-text official-url">原远端引用：${escapeHtml(
+                        art.remoteArtifactRef ?? art.remoteRef ?? "",
+                      )}</div>`
+                    : ""
+                }
+                ${
+                  art.lastDownloadError
+                    ? `<div class="sub-text">异常：${escapeHtml(art.lastDownloadError)}</div>`
+                    : ""
+                }
+                ${redownloadBtn}
               </li>
-            `,
-            )
+            `;
+            })
             .join("")}
         </ul>
       `
@@ -1604,9 +1798,11 @@ function renderJobCard(state: PanelViewState, job: JobDetailView): string {
               <li class="diff-item">
                 <span><span class="badge badge-neutral">${escapeHtml(
                   LEDGER_TYPE_LABELS[entry.entryType],
+                )}</span> <span class="badge badge-neutral">${escapeHtml(
+                  LEDGER_BASIS_LABELS[entry.basis] ?? entry.basis,
                 )}</span> <strong>${escapeHtml(entry.amountDisplay)}</strong> · ${escapeHtml(
                   entry.stepId,
-                )}</span>
+                )} · 周期 ${escapeHtml(entry.cycleKey)}</span>
                 <span class="sub-text">${escapeHtml(entry.note)}</span>
               </li>
             `,
@@ -1631,6 +1827,17 @@ function renderJobCard(state: PanelViewState, job: JobDetailView): string {
     state.canCallServerTools &&
     (job.status === "running" || job.status === "queued" || job.status === "paused") &&
     !job.cancelRequested;
+  const jobReconcileBtn =
+    state.canCallServerTools && job.status === "reconciling"
+      ? `<button
+          type="button"
+          class="btn-primary"
+          data-action="control-reconcile"
+          data-job-id="${escapeHtml(job.jobId)}"
+          data-testid="btn-reconcile-job-${escapeHtml(job.jobId)}"
+          ${state.busy ? "disabled" : ""}
+        >核对原任务</button>`
+      : "";
 
   return `
     <article class="budget-slot" data-testid="job-card-${escapeHtml(job.jobId)}">
@@ -1656,12 +1863,14 @@ function renderJobCard(state: PanelViewState, job: JobDetailView): string {
       </div>
       ${inFlightBanner}
       ${blockedBanner}
+      ${reconcileSummaryHtml}
       ${stepsHtml}
       ${runtimesHtml}
       ${artifactsHtml}
       ${logsHtml}
       ${ledgerHtml}
       <div class="header-actions">
+        ${jobReconcileBtn}
         ${
           canPauseJob
             ? `<button

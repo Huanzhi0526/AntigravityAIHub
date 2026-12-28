@@ -855,20 +855,19 @@ describe("T07 Worker Control & Supervision: pause, resume recheck, cancel, early
         (err: unknown) => isHubError(err) && err.code === HUB_ERROR_CODES.SUPERVISION_UNAVAILABLE,
       );
 
-      // 3. Reserved T08 action returns structured reserved error by default and supports seamless handler plug-in
-      await assert.rejects(
-        () =>
-          fx.worker.handleControl(
-            {
-              action: "reconcile",
-              projectId: fx.project.projectId,
-              jobId: unattendedSub.job.jobId,
-              expectedVersion: 2,
-            },
-            "agent",
-          ),
-        (err: unknown) => isHubError(err) && err.code === HUB_ERROR_CODES.ADAPTER_UNAVAILABLE,
+      // 3. Integrated T08 reconcile action is wired by default AND supports custom handler override via registerReservedActionHandler
+      const defaultReconcile = await fx.worker.handleControl(
+        {
+          action: "reconcile",
+          projectId: fx.project.projectId,
+          jobId: unattendedSub.job.jobId,
+          expectedVersion: 2,
+        },
+        "agent",
       );
+      assert.equal(defaultReconcile.action, "reconcile");
+      assert.equal(defaultReconcile.applied, true);
+      assert.equal(defaultReconcile.resubmitCount, 0);
 
       fx.worker.control.registerReservedActionHandler("reconcile", async (input) => {
         const res: HubControlResult = {
@@ -969,6 +968,110 @@ describe("T07 Worker Control & Supervision: pause, resume recheck, cancel, early
           }),
         (err: unknown) => isHubError(err) && err.code === HUB_ERROR_CODES.POLICY_CONFLICT,
       );
+    } finally {
+      fx.cleanup();
+    }
+  });
+
+  it("T07+T08 linkage: reconciling a disconnected step while project dispatch is paused settles it WITHOUT dispatching downstream steps until resumed", async () => {
+    const fx = setupTestFixture();
+    try {
+      const plan = await fx.policyEngine.previewPlan({
+        projectId: fx.project.projectId,
+        goal: "暂停与对账联动测试：Flow 失联 -> 暂停项目 -> 对账核清 -> 不自动派发 Colab -> 恢复后推进",
+        steps: [
+          {
+            stepId: "link_flow",
+            title: "Flow 生图（失联）",
+            platform: "flow",
+            action: "flow:generate_image",
+            count: 1,
+            creditPool: "daily_flow_credits",
+            creditsPerItemUpperBound: 2,
+          },
+          {
+            stepId: "link_colab",
+            title: "Colab 下游试跑（暂停期间严禁派发）",
+            platform: "colab",
+            action: "colab:run_script",
+            dependsOn: ["link_flow"],
+            scriptId: fx.scriptId,
+            hardware: "t4",
+            maxDurationMinutes: 10,
+            cuRateUpperBound: 1,
+          },
+        ],
+      });
+      assert.equal(plan.canDispatch, true);
+
+      const sub = await fx.worker.submitPlan({
+        projectId: fx.project.projectId,
+        planId: plan.planId,
+        policyVersion: fx.policyVersion,
+        requestKey: "t07-t08-linkage-req",
+        simulation: {
+          stepOverrides: {
+            link_flow: {
+              outcome: "unknown_submission",
+              remoteStateAfterDisconnect: "succeeded_verified",
+            },
+          },
+        },
+      });
+      assert.equal(sub.job.status, "reconciling");
+      assert.equal(sub.job.steps[0]!.status, "reconciling");
+      assert.equal(sub.job.steps[1]!.status, "queued");
+
+      // User pauses project dispatch BEFORE reconciling
+      const pauseRes = await fx.worker.handleControl(
+        {
+          action: "pause_project",
+          projectId: fx.project.projectId,
+          expectedVersion: 1,
+          reason: "先暂停新派发，再核对原任务",
+        },
+        "panel",
+      );
+      assert.equal(pauseRes.applied, true);
+      assert.equal(pauseRes.projectControl.dispatchPaused, true);
+
+      // Reconcile recovers link_flow cleanly, MUST NOT auto-dispatch link_colab while project is paused!
+      const recRes = await fx.worker.handleControl(
+        {
+          action: "reconcile",
+          projectId: fx.project.projectId,
+          jobId: sub.job.jobId,
+        },
+        "panel",
+      );
+      assert.equal(recRes.applied, true);
+      assert.equal(recRes.resubmitCount, 0);
+      assert.equal(recRes.job?.steps[0]!.status, "completed");
+      assert.equal(recRes.job?.steps[1]!.status, "queued");
+      assert.equal(recRes.job?.status, "paused");
+      assert.ok(
+        !fx.driver.stats.executedSteps.some((e) => e.stepId === "link_colab"),
+        "Downstream Colab step MUST NOT be dispatched while project is paused",
+      );
+
+      // Resuming project now verifies preconditions and dispatches link_colab to completion
+      const resumeRes = await fx.worker.handleControl(
+        {
+          action: "resume_project",
+          projectId: fx.project.projectId,
+          expectedVersion: pauseRes.currentVersion,
+          dispatchMode: "sync",
+        },
+        "panel",
+      );
+      assert.equal(resumeRes.applied, true);
+      const finalJob = fx.worker.queryJobs({
+        projectId: fx.project.projectId,
+        jobId: sub.job.jobId,
+      }).job!;
+      assert.equal(finalJob.status, "completed");
+      assert.equal(finalJob.steps[0]!.status, "completed");
+      assert.equal(finalJob.steps[1]!.status, "completed");
     } finally {
       fx.cleanup();
     }
