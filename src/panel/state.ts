@@ -2479,6 +2479,199 @@ function renderBudgetDiagnosticsCard(state: PanelViewState, snapshot: HubSnapsho
     </section>
   `;
 }
+function renderWorkflowPipelineProgressBar(job: JobDetailView): string {
+  const wc = job.workflowContext;
+  if (!wc) {
+    return "";
+  }
+  const gateBadgeClass = wc.colabGatePassed
+    ? "badge-ok"
+    : wc.duplicateReferenceImagesDetected
+      ? "badge-danger"
+      : "badge-warn";
+
+  return `
+    <div class="workflow-pipeline-box" data-testid="workflow-pipeline-bar-${escapeHtml(job.jobId)}">
+      <div class="card-head">
+        <strong>三平台串联工作流进展</strong>
+        <div class="badge-group">
+          <span class="badge badge-neutral" data-testid="workflow-level-badge-${escapeHtml(
+            job.jobId,
+          )}">${escapeHtml(wc.integrationLevelLabel)}</span>
+          <span class="badge ${gateBadgeClass}" data-testid="workflow-gate-badge-${escapeHtml(
+            job.jobId,
+          )}">${escapeHtml(wc.colabGateStatusLabel)}</span>
+        </div>
+      </div>
+      <div class="workflow-stage-grid">
+        <div class="tier-cell" data-testid="workflow-stage-aistudio-${escapeHtml(job.jobId)}">
+          <span>阶段 1 · AI Studio 分析</span>
+          <strong>${wc.analysisImported ? `已人工导入（${wc.analysisVariationCount} 条构图）` : "等待人工网页接手"}</strong>
+          <span>已注入下游 Flow：${wc.flowPromptsInjectedCount} 步</span>
+        </div>
+        <div class="tier-cell" data-testid="workflow-stage-flow-${escapeHtml(job.jobId)}">
+          <span>阶段 2 · Flow 参考图</span>
+          <strong>${wc.verifiedUniqueReferenceImages}/${wc.requiredReferenceImages} 张互异合格</strong>
+          <span>${wc.duplicateReferenceImagesDetected ? "检出重复文件告警" : "四项二进制校验与去重"}</span>
+        </div>
+        <div class="tier-cell" data-testid="workflow-stage-colab-${escapeHtml(job.jobId)}">
+          <span>阶段 3 · Colab 试跑门禁</span>
+          <strong>Colab 开机次数：${wc.colabInstanceCreateCount}</strong>
+          <span>${wc.colabGatePassed ? "4 图齐备已放行" : "4 图未齐恒为 0 开机"}</span>
+        </div>
+      </div>
+      <div class="sub-text">${escapeHtml(wc.colabGateReason)}</div>
+    </div>
+  `;
+}
+
+function renderWorkflowDeliveryManifestCard(state: PanelViewState, job: JobDetailView): string {
+  const dm = job.deliveryManifest;
+  if (!dm) {
+    return "";
+  }
+  const trialBadgeClass =
+    dm.trialConclusion.status === "smoke_trial_passed"
+      ? "badge-ok"
+      : dm.trialConclusion.status === "release_pending_unverified" ||
+          dm.trialConclusion.status === "failed"
+        ? "badge-danger"
+        : "badge-warn";
+  const releaseBadgeClass = dm.resourceReleaseEvidence.hasReleasePending
+    ? "badge-danger"
+    : "badge-ok";
+
+  const usageRowsHtml = dm.usageByPlatformUnit
+    .map(
+      (u) => `
+      <li class="manifest-item">
+        <div class="card-head">
+          <strong>${escapeHtml(u.platformLabel)} · ${escapeHtml(u.unitLabel)}</strong>
+          <span class="badge badge-neutral">${escapeHtml(u.settlementSourceLabels.join(" / "))}</span>
+        </div>
+        <div class="sub-text">预估 ${escapeHtml(u.estimatedDisplay)} · 结算 ${escapeHtml(
+          u.settledDisplay,
+        )} · 误差 ${escapeHtml(u.estimationDeltaDisplay)}${
+          u.reservedPendingMinor > 0 ? ` · 待核对预留 ${escapeHtml(u.reservedPendingDisplay)}` : ""
+        }</div>
+      </li>
+    `,
+    )
+    .join("");
+
+  const releaseRowsHtml =
+    dm.resourceReleaseEvidence.entries.length > 0
+      ? dm.resourceReleaseEvidence.entries
+          .map(
+            (r) => `
+            <li class="manifest-item">
+              <div class="card-head">
+                <strong>[${escapeHtml(r.sessionName)}]${
+                  r.endpoint ? ` (${escapeHtml(r.endpoint)})` : ""
+                } · ${escapeHtml(r.hardware)}</strong>
+                <span class="badge ${r.verified ? "badge-ok" : "badge-danger"}">${
+                  r.verified ? "后端已核实释放" : "RELEASE_PENDING 待释放"
+                }</span>
+              </div>
+              <div class="sub-text">${escapeHtml(r.summary)}${
+                r.verifiedAt ? ` · 核实时间 ${escapeHtml(formatShortTime(r.verifiedAt))}` : ""
+              }${
+                r.unrelatedSessionsPreservedCount !== null
+                  ? ` · 无关实例保留 ${r.unrelatedSessionsPreservedCount} 个`
+                  : ""
+              }</div>
+            </li>
+          `,
+          )
+          .join("")
+      : `<li class="manifest-item"><div class="sub-text">${escapeHtml(
+          dm.resourceReleaseEvidence.summary,
+        )}</div></li>`;
+
+  const pendingHtml =
+    dm.pendingVerificationItems.length > 0
+      ? `
+        <div class="banner banner-warn" role="status" data-testid="delivery-pending-items-${escapeHtml(
+          job.jobId,
+        )}">
+          <strong>待核对项（${dm.pendingVerificationItems.length} 项，绝不记为成功）：</strong>
+          ${dm.pendingVerificationItems
+            .map((p) => `[${escapeHtml(p.code)}] ${escapeHtml(p.reason)}`)
+            .join("；")}
+        </div>
+      `
+      : "";
+
+  const openManageHtml =
+    dm.resourceReleaseEvidence.hasReleasePending && state.canOpenLinks
+      ? `<div class="header-actions">
+          <button
+            type="button"
+            class="btn-danger"
+            data-action="open-link"
+            data-url="${escapeHtml(dm.resourceReleaseEvidence.entries[0]?.officialManageUrl ?? "https://colab.research.google.com/")}"
+          >前往官方管理页核实释放</button>
+        </div>`
+      : "";
+
+  return `
+    <div class="delivery-manifest-card" data-testid="delivery-manifest-card-${escapeHtml(job.jobId)}">
+      <div class="card-head">
+        <strong>三平台工作流最终交付清单</strong>
+        <div class="badge-group">
+          <span class="badge badge-neutral" data-testid="delivery-integration-level-${escapeHtml(
+            job.jobId,
+          )}">${escapeHtml(dm.integrationLevelLabel)}</span>
+          <span class="badge ${trialBadgeClass}" data-testid="delivery-trial-conclusion-${escapeHtml(
+            job.jobId,
+          )}">${escapeHtml(dm.trialConclusion.label)}</span>
+          <span class="badge ${releaseBadgeClass}">${
+            dm.resourceReleaseEvidence.hasReleasePending
+              ? "待释放核实"
+              : dm.resourceReleaseEvidence.colabInstancesCreatedCount === 0
+                ? "Colab 0 开机"
+                : "释放已核实"
+          }</span>
+        </div>
+      </div>
+      <div class="sub-text official-url" data-testid="delivery-manifest-path-${escapeHtml(job.jobId)}">
+        清单文件：${escapeHtml(dm.manifestRelativePath)} · SHA-256 ${escapeHtml(
+          dm.manifestSha256.slice(0, 12),
+        )} · 脱敏核验：0 敏感泄露
+      </div>
+      <div class="sub-text" data-testid="delivery-trial-disclaimer-${escapeHtml(job.jobId)}">
+        <strong>诚实结论说明：</strong>${escapeHtml(dm.trialConclusion.basisSummary)}（${escapeHtml(
+          dm.trialConclusion.honestBoundaryDisclaimer,
+        )}）
+      </div>
+      <div class="sub-text">
+        <strong>验收层级说明：</strong>${escapeHtml(dm.integrationLevelNote)}
+      </div>
+      <div class="sub-text" data-testid="delivery-step-breakdown-${escapeHtml(job.jobId)}">
+        步骤构成：共 ${dm.stepExecutionBreakdown.totalSteps} 步（已完成 ${
+          dm.stepExecutionBreakdown.completedSteps
+        } 步 · <strong>人工网页接手导入 ${dm.stepExecutionBreakdown.manualStepsCount} 步</strong> · 自动执行 ${
+          dm.stepExecutionBreakdown.automatedStepsCount
+        } 步） · 可核验产物 ${dm.artifacts.length} 项 · 合格互异参考图 ${
+          dm.gateAudit.verifiedUniqueReferenceImages
+        }/${dm.gateAudit.requiredReferenceImages} · Flow 重投 ${dm.gateAudit.flowResubmitCount} / 重生成 ${
+          dm.gateAudit.flowRegenerateCount
+        }
+      </div>
+      ${pendingHtml}
+      <div class="sub-section-label">分平台真实单位用量与估算误差</div>
+      <ul class="manifest-list" data-testid="delivery-usage-list-${escapeHtml(job.jobId)}">${usageRowsHtml}</ul>
+      <div class="sub-section-label">后端资源释放核验证据（Colab 开机 ${
+        dm.resourceReleaseEvidence.colabInstancesCreatedCount
+      } 次）</div>
+      <ul class="manifest-list" data-testid="delivery-release-list-${escapeHtml(
+        job.jobId,
+      )}">${releaseRowsHtml}</ul>
+      ${openManageHtml}
+    </div>
+  `;
+}
+
 function renderJobCard(state: PanelViewState, job: JobDetailView): string {
   const statusBadgeClass =
     job.status === "completed"
@@ -2908,6 +3101,9 @@ function renderJobCard(state: PanelViewState, job: JobDetailView): string {
         >核对原任务</button>`
       : "";
 
+  const workflowPipelineHtml = renderWorkflowPipelineProgressBar(job);
+  const deliveryManifestHtml = renderWorkflowDeliveryManifestCard(state, job);
+
   return `
     <article class="budget-slot" data-testid="job-card-${escapeHtml(job.jobId)}">
       <div class="card-head">
@@ -2930,9 +3126,11 @@ function renderJobCard(state: PanelViewState, job: JobDetailView): string {
           job.safetyAudit.paidApiFallbacks
         }
       </div>
+      ${workflowPipelineHtml}
       ${inFlightBanner}
       ${blockedBanner}
       ${reconcileSummaryHtml}
+      ${deliveryManifestHtml}
       ${flowJobImagesHtml}
       ${stepsHtml}
       ${runtimesHtml}
@@ -3484,6 +3682,15 @@ function renderFullPlanPreviewCard(
         </div>
       </div>
       <div class="sub-text">目标：${escapeHtml(plan.goal)}</div>
+      ${
+        plan.workflowSummary?.isThreePlatformPipeline
+          ? `<div class="sub-text" data-testid="plan-workflow-summary-${escapeHtml(
+              plan.planId,
+            )}"><strong>${escapeHtml(plan.workflowSummary.integrationLevelLabel)}：</strong>${escapeHtml(
+              plan.workflowSummary.stageChainSummary,
+            )}</div>`
+          : ""
+      }
       <div class="sub-text">输出目录：${escapeHtml(plan.outputDir)} · 拓扑：${escapeHtml(
         plan.topologicalOrder.join(" → "),
       )}</div>

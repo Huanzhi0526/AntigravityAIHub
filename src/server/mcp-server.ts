@@ -462,6 +462,7 @@ const HUB_HANDOFF_INPUT_SCHEMA = z
     rawResultText: z.string().max(200_000).optional(),
     importedResult: z.record(z.string(), z.unknown()).optional(),
     continueDownstream: z.boolean().optional(),
+    dispatchMode: z.enum(["sync", "async"]).optional(),
     reason: z.string().min(1).max(240).optional(),
     source: z.enum(["agent", "panel"]).optional(),
   })

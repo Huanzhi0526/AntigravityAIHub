@@ -94,6 +94,15 @@ import {
   type WorkerReconcileHost,
 } from "./reconcile.js";
 import { SimulatedStepDriver } from "./simulated-driver.js";
+import {
+  ensureWorkflowSchema,
+  evaluateAndPrepareColabUpstreamGate,
+  generateAndPersistDeliveryManifest,
+  initializeWorkflowStageContextInTx,
+  loadPersistedDeliveryManifest,
+  loadWorkflowStageContextView,
+  propagateAiStudioAnalysisToFlowStepsInTx,
+} from "../workflow/index.js";
 import type {
   DispatchMode,
   HostExitRecoverySummary,
@@ -116,6 +125,7 @@ import type {
   StepSimulationOverride,
   SubmitSimulationOptions,
   SupervisionConfig,
+  WorkflowStageUploadItem,
   WorkerStatusProvider,
 } from "./types.js";
 
@@ -367,6 +377,7 @@ export interface ImportAiStudioHandoffInput {
   rawResultText?: string;
   importedResult?: Record<string, unknown>;
   continueDownstream?: boolean;
+  dispatchMode?: DispatchMode;
 }
 
 export interface ImportAiStudioHandoffOutcome {
@@ -426,6 +437,9 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
             this.clock().toISOString(),
           );
         },
+        onJobFinalized: (projectId, jobId) => {
+          this.refreshWorkflowDeliveryManifestIfApplicable(projectId, jobId);
+        },
         startOrResumeJobLoop: (jobId, mode) => this.startOrResumeJobLoop(jobId, mode),
         hasActiveJobLoop: (jobId) => this.activeJobLoops.has(jobId),
         getActiveStepHandle: (jobId) => this.activeStepHandles.get(jobId),
@@ -434,6 +448,7 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
     });
     ensureReconcileSchema(this.db);
     ensureDiagnosticsSchema(this.db);
+    ensureWorkflowSchema(this.db);
     this.flowImageLedger = new FlowImageLedger(this.db);
     this.reconciler = new ReconcileCoordinator(this);
     for (const action of ["reconcile", "retry_unsubmitted", "redownload_artifact"] as const) {
@@ -991,6 +1006,13 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
         });
       }
 
+      initializeWorkflowStageContextInTx(conn, {
+        jobId,
+        projectId,
+        steps: expandedEntries.map((e) => e.spec),
+        nowIso,
+      });
+
       this.control.appendJobLogInTx(conn, {
         jobId,
         projectId,
@@ -1362,8 +1384,81 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
         simOptions?.stepOverrides?.[storedStep.step_id];
       const willEnterManualHandoff = shouldStepEnterManualHandoff(spec, stepOverride);
 
-      // 2a. Pre-dispatch live quote lookup (read-only, zero side effects)
+      // 2a-gate. HARD CROSS-STAGE GATE before quoting/reserving/provisioning ANY Colab trial step!
+      let colabStageUploads: WorkflowStageUploadItem[] | undefined;
       const currentPolicyForQuote = this.policyEngine.getStoredPolicyState(projectId, this.clock());
+      if (spec.platform === "colab" && spec.action === "colab:run_script") {
+        const gateNowIso = this.clock().toISOString();
+        const gate = evaluateAndPrepareColabUpstreamGate({
+          db: this.db,
+          projectId,
+          jobId,
+          colabStepId: storedStep.step_id,
+          colabSpec: spec,
+          outputDir,
+          policy: currentPolicyForQuote,
+          nowIso: gateNowIso,
+        });
+        if (gate.gated && !gate.passed) {
+          const gateCode = gate.code ?? HUB_ERROR_CODES.BUDGET_BLOCKED;
+          const gateNext =
+            gate.nextAction ?? "请先完成全部 4 张合格且互不重复的 Flow 参考图核验后再启动 Colab。";
+          this.db.runInTransaction((tx) => {
+            tx.prepare(
+              `UPDATE job_steps
+               SET status = 'blocked',
+                   blocked_code = ?,
+                   blocked_reason = ?,
+                   next_action = ?,
+                   finished_at = ?,
+                   updated_at = ?
+               WHERE job_id = ? AND step_id = ?`,
+            ).run(
+              gateCode,
+              sanitizeDisplayText(gate.reason, 260),
+              sanitizeDisplayText(gateNext, 200),
+              gateNowIso,
+              gateNowIso,
+              jobId,
+              storedStep.step_id,
+            );
+            this.control.appendJobLogInTx(tx, {
+              jobId,
+              projectId,
+              stepId: storedStep.step_id,
+              level: "warn",
+              category: "step",
+              message: `【4 图齐备硬门禁拦截】${gate.reason}`,
+              createdAt: gateNowIso,
+            });
+            this.db.bumpStateVersionInTx();
+          });
+          halted = true;
+          haltStatus = "blocked";
+          haltCode = gateCode;
+          haltReason = gate.reason;
+          haltStepId = storedStep.step_id;
+          haltNextAction = gateNext;
+          continue;
+        }
+        if (gate.uploads.length > 0) {
+          colabStageUploads = gate.uploads;
+          this.db.runInTransaction((tx) => {
+            this.control.appendJobLogInTx(tx, {
+              jobId,
+              projectId,
+              stepId: storedStep.step_id,
+              level: "info",
+              category: "step",
+              message: gate.reason,
+              createdAt: gateNowIso,
+            });
+            this.db.bumpStateVersionInTx();
+          });
+        }
+      }
+
+      // 2a. Pre-dispatch live quote lookup (read-only, zero side effects)
       const liveQuote = await this.driver.quoteStep({
         jobId,
         projectId,
@@ -1557,6 +1652,9 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
           reservedCosts: reserveDecision.reservedCosts,
           ...(reserveDecision.flowCreditCap !== undefined
             ? { flowCreditCap: reserveDecision.flowCreditCap }
+            : {}),
+          ...(colabStageUploads && colabStageUploads.length > 0
+            ? { workflowStageUploads: colabStageUploads }
             : {}),
           simulationOverride: stepOverride,
           signal: stepAbortController.signal,
@@ -2124,6 +2222,8 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
       );
       this.db.bumpStateVersionInTx();
     });
+
+    this.refreshWorkflowDeliveryManifestIfApplicable(projectId, jobId);
   }
 
   private readJobLiveControlFlags(
@@ -4456,8 +4556,19 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
     );
 
     const flowImageItems = this.flowImageLedger.listByJob(jobRow.job_id, enriched.steps);
+    const workflowContext = loadWorkflowStageContextView({
+      conn,
+      jobId: jobRow.job_id,
+      colabRuntimeLedger: this.colabRuntimeLedger,
+    });
+    const deliveryManifest = loadPersistedDeliveryManifest(this.db, projectId, jobRow.job_id);
+
     if (flowImageItems.length === 0) {
-      return enriched;
+      return {
+        ...enriched,
+        ...(workflowContext ? { workflowContext } : {}),
+        ...(deliveryManifest ? { deliveryManifest } : {}),
+      };
     }
 
     const flowByStep = new Map(flowImageItems.map((item) => [item.stepId, item]));
@@ -4478,7 +4589,79 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
       ...enriched,
       artifacts: artifactsWithMeta,
       flowImageItems,
+      ...(workflowContext ? { workflowContext } : {}),
+      ...(deliveryManifest ? { deliveryManifest } : {}),
     };
+  }
+
+  /**
+   * Automatically generates and atomically persists `AIHub/outputs/<jobId>/delivery-manifest.json`
+   * when a three-platform / multi-stage workflow reaches a terminal state (`completed`, `blocked`,
+   * `failed`, `cancelled`) or `RELEASE_PENDING` checkpoint.
+   */
+  refreshWorkflowDeliveryManifestIfApplicable(projectId: string, jobId: string): void {
+    const conn = this.db.getConnection();
+    const jobRow = conn
+      .prepare("SELECT status, blocked_code FROM jobs WHERE job_id = ? AND project_id = ?")
+      .get(jobId, projectId) as
+      | { status: JobStatus; blocked_code: HubErrorCode | null }
+      | undefined;
+    if (!jobRow) {
+      return;
+    }
+
+    const isTerminal =
+      jobRow.status === "completed" ||
+      jobRow.status === "blocked" ||
+      jobRow.status === "failed" ||
+      jobRow.status === "cancelled";
+    const isReleasePendingCheckpoint =
+      jobRow.status === "reconciling" && jobRow.blocked_code === HUB_ERROR_CODES.RELEASE_PENDING;
+
+    if (!isTerminal && !isReleasePendingCheckpoint) {
+      return;
+    }
+
+    const stageCtx = loadWorkflowStageContextView({
+      conn,
+      jobId,
+      colabRuntimeLedger: this.colabRuntimeLedger,
+    });
+    if (!stageCtx) {
+      return;
+    }
+
+    const detail = this.loadJobDetail(projectId, jobId);
+    if (!detail) {
+      return;
+    }
+    generateAndPersistDeliveryManifest({
+      db: this.db,
+      job: detail,
+      colabRuntimeLedger: this.colabRuntimeLedger,
+      nowIso: this.clock().toISOString(),
+    });
+  }
+
+  private async startOrResumeDownstreamLoop(
+    jobId: string,
+    dispatchMode: DispatchMode,
+  ): Promise<void> {
+    let loopPromise = this.activeJobLoops.get(jobId);
+    if (!loopPromise) {
+      loopPromise = this.resumeDownstreamSteps(jobId).finally(() => {
+        if (this.activeJobLoops.get(jobId) === loopPromise) {
+          this.activeJobLoops.delete(jobId);
+        }
+      });
+      this.activeJobLoops.set(jobId, loopPromise);
+    }
+
+    if (dispatchMode === "sync") {
+      await loopPromise;
+    } else {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
   }
 
   /**
@@ -4821,13 +5004,25 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
     });
 
     this.db.runInTransaction((tx) => {
+      const propagated = propagateAiStudioAnalysisToFlowStepsInTx(tx, {
+        projectId,
+        jobId: targetHandoff.jobId,
+        sourceStepId: targetHandoff.stepId,
+        analysisArtifactRelativePath: relativePath,
+        validatedResult: claimed.validatedResult,
+        nowIso,
+      });
       this.control.appendJobLogInTx(tx, {
         jobId: targetHandoff.jobId,
         projectId,
         stepId: targetHandoff.stepId,
         level: "info",
         category: "handoff",
-        message: `【人工网页接手导入】${claimed.resultSummary} · 计数来源：本机计数（${targetHandoff.targetModel} 今日第 ${claimed.localCounter.count} 次，与平台余额严格区分） · 策略版本保持 v${policyVersionBefore} 零变更。`,
+        message: `【人工网页接手导入】${claimed.resultSummary}${
+          propagated.injectedStepIds.length > 0
+            ? ` · 已将 ${claimed.validatedResult.variations.length} 条构图差异与角色特征注入下游 Flow 步骤（${propagated.injectedStepIds.join("、")}）`
+            : ""
+        } · 计数来源：本机计数（${targetHandoff.targetModel} 今日第 ${claimed.localCounter.count} 次，与平台余额严格区分） · 策略版本保持 v${policyVersionBefore} 零变更。`,
         createdAt: nowIso,
       });
       this.refreshJobSummaryInTx(tx, targetHandoff.jobId, nowIso);
@@ -4853,7 +5048,9 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
       if (Number(queuedDownstream.cnt) > 0) {
         downstreamTriggered = true;
       }
-      await this.resumeDownstreamSteps(targetHandoff.jobId);
+      await this.startOrResumeDownstreamLoop(targetHandoff.jobId, input.dispatchMode ?? "sync");
+    } else {
+      this.refreshWorkflowDeliveryManifestIfApplicable(projectId, targetHandoff.jobId);
     }
 
     const policyVersionAfter = this.policyEngine.getStoredPolicyState(projectId, this.clock()).policyVersion;
@@ -4956,19 +5153,92 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
     stepOverride?: StepSimulationOverride;
   }): Promise<{
     stepCompleted: boolean;
-    haltedStatus?: "blocked" | "reconciling" | "failed" | "waiting_handoff";
+    haltedStatus?: "blocked" | "reconciling" | "failed" | "waiting_handoff" | "cancelled";
     haltedCode?: HubErrorCode;
     haltedReason?: string;
     haltedNextAction?: string;
   }> {
     const willEnterManualHandoff = shouldStepEnterManualHandoff(params.spec, params.stepOverride);
 
-    // 1. Pre-dispatch live quote lookup (read-only, zero side effects)
+    // 0. HARD CROSS-STAGE GATE before quoting/reserving/provisioning ANY Colab trial step!
+    let colabStageUploads: WorkflowStageUploadItem[] | undefined;
     const nowForQuote = this.clock();
     const currentPolicyForQuote = this.policyEngine.getStoredPolicyState(
       params.projectId,
       nowForQuote,
     );
+    if (params.spec.platform === "colab" && params.spec.action === "colab:run_script") {
+      const gateNowIso = nowForQuote.toISOString();
+      const gate = evaluateAndPrepareColabUpstreamGate({
+        db: this.db,
+        projectId: params.projectId,
+        jobId: params.jobId,
+        colabStepId: params.stepId,
+        colabSpec: params.spec,
+        outputDir: params.outputDir,
+        policy: currentPolicyForQuote,
+        nowIso: gateNowIso,
+      });
+      if (gate.gated && !gate.passed) {
+        const gateCode = gate.code ?? HUB_ERROR_CODES.BUDGET_BLOCKED;
+        const gateNext =
+          gate.nextAction ?? "请先完成全部 4 张合格且互不重复的 Flow 参考图核验后再启动 Colab。";
+        this.db.runInTransaction((tx) => {
+          tx.prepare(
+            `UPDATE job_steps
+             SET status = 'blocked',
+                 blocked_code = ?,
+                 blocked_reason = ?,
+                 next_action = ?,
+                 finished_at = ?,
+                 updated_at = ?
+             WHERE job_id = ? AND step_id = ?`,
+          ).run(
+            gateCode,
+            sanitizeDisplayText(gate.reason, 260),
+            sanitizeDisplayText(gateNext, 200),
+            gateNowIso,
+            gateNowIso,
+            params.jobId,
+            params.stepId,
+          );
+          this.control.appendJobLogInTx(tx, {
+            jobId: params.jobId,
+            projectId: params.projectId,
+            stepId: params.stepId,
+            level: "warn",
+            category: "step",
+            message: `【4 图齐备硬门禁拦截】${gate.reason}`,
+            createdAt: gateNowIso,
+          });
+          this.db.bumpStateVersionInTx();
+        });
+        return {
+          stepCompleted: false,
+          haltedStatus: "blocked",
+          haltedCode: gateCode,
+          haltedReason: gate.reason,
+          haltedNextAction: gateNext,
+        };
+      }
+      if (gate.uploads.length > 0) {
+        colabStageUploads = gate.uploads;
+        this.db.runInTransaction((tx) => {
+          this.control.appendJobLogInTx(tx, {
+            jobId: params.jobId,
+            projectId: params.projectId,
+            stepId: params.stepId,
+            level: "info",
+            category: "step",
+            message: gate.reason,
+            createdAt: gateNowIso,
+          });
+          this.db.bumpStateVersionInTx();
+        });
+      }
+    }
+
+    // 1. Pre-dispatch live quote lookup (read-only, zero side effects)
     const liveQuote = await this.driver.quoteStep({
       jobId: params.jobId,
       projectId: params.projectId,
@@ -5085,57 +5355,78 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
       this.db.bumpStateVersionInTx();
     });
 
-    // 4. Execute step through driver
-    const execOutcome = await this.driver.executeStep({
+    // 4. Execute step through driver with full AbortController & activeStepHandles registration!
+    const stepAbortController = new AbortController();
+    const abortHandle: ActiveStepAbortHandle = {
       jobId: params.jobId,
-      projectId: params.projectId,
       stepId: params.stepId,
       attemptId: reserveDecision.attemptId,
-      attemptNo: reserveDecision.attemptNo,
-      idempotencyToken: reserveDecision.idempotencyToken,
-      requestFingerprint,
-      expectedRemoteRef,
-      submittedAt: runStartIso,
-      step: params.spec,
-      accountAlias: params.accountAlias,
-      outputDir: params.outputDir,
-      reservedCosts: reserveDecision.reservedCosts,
-      ...(reserveDecision.flowCreditCap !== undefined
-        ? { flowCreditCap: reserveDecision.flowCreditCap }
-        : {}),
-      simulationOverride: params.stepOverride,
-      onSubmitted: ({ remoteRef, runtime }) => {
-        const subIso = this.clock().toISOString();
-        this.db.runInTransaction((tx) => {
-          tx.prepare(
-            `UPDATE step_attempts
-             SET status = 'running',
-                 submission_state = 'submitted',
-                 remote_ref = COALESCE(?, remote_ref)
-             WHERE attempt_id = ?`,
-          ).run(remoteRef, reserveDecision.attemptId);
-          tx.prepare(
-            `UPDATE job_steps
-             SET status = 'running',
-                 remote_ref = COALESCE(?, remote_ref),
-                 updated_at = ?
-             WHERE job_id = ? AND step_id = ?`,
-          ).run(remoteRef, subIso, params.jobId, params.stepId);
-          if (runtime) {
-            this.control.registerJobRuntimeInTx(tx, {
-              jobId: params.jobId,
-              projectId: params.projectId,
-              stepId: params.stepId,
-              attemptId: reserveDecision.attemptId,
-              platform: params.spec.platform,
-              info: runtime,
-              nowIso: subIso,
-            });
-          }
-          this.db.bumpStateVersionInTx();
-        });
-      },
-    });
+      controller: stepAbortController,
+    };
+    this.activeStepHandles.set(params.jobId, abortHandle);
+
+    let execOutcome;
+    try {
+      execOutcome = await this.driver.executeStep({
+        jobId: params.jobId,
+        projectId: params.projectId,
+        stepId: params.stepId,
+        attemptId: reserveDecision.attemptId,
+        attemptNo: reserveDecision.attemptNo,
+        idempotencyToken: reserveDecision.idempotencyToken,
+        requestFingerprint,
+        expectedRemoteRef,
+        submittedAt: runStartIso,
+        step: params.spec,
+        accountAlias: params.accountAlias,
+        outputDir: params.outputDir,
+        reservedCosts: reserveDecision.reservedCosts,
+        ...(reserveDecision.flowCreditCap !== undefined
+          ? { flowCreditCap: reserveDecision.flowCreditCap }
+          : {}),
+        ...(colabStageUploads && colabStageUploads.length > 0
+          ? { workflowStageUploads: colabStageUploads }
+          : {}),
+        simulationOverride: params.stepOverride,
+        signal: stepAbortController.signal,
+        onSubmitted: ({ remoteRef, runtime }) => {
+          const subIso = this.clock().toISOString();
+          this.db.runInTransaction((tx) => {
+            tx.prepare(
+              `UPDATE step_attempts
+               SET status = 'running',
+                   submission_state = 'submitted',
+                   remote_ref = COALESCE(?, remote_ref)
+               WHERE attempt_id = ?`,
+            ).run(remoteRef, reserveDecision.attemptId);
+            tx.prepare(
+              `UPDATE job_steps
+               SET status = 'running',
+                   remote_ref = COALESCE(?, remote_ref),
+                   updated_at = ?
+               WHERE job_id = ? AND step_id = ?`,
+            ).run(remoteRef, subIso, params.jobId, params.stepId);
+            if (runtime) {
+              const registered = this.control.registerJobRuntimeInTx(tx, {
+                jobId: params.jobId,
+                projectId: params.projectId,
+                stepId: params.stepId,
+                attemptId: reserveDecision.attemptId,
+                platform: params.spec.platform,
+                info: runtime,
+                nowIso: subIso,
+              });
+              abortHandle.runtimeId = registered.runtimeId;
+            }
+            this.db.bumpStateVersionInTx();
+          });
+        },
+      });
+    } finally {
+      if (this.activeStepHandles.get(params.jobId) === abortHandle) {
+        this.activeStepHandles.delete(params.jobId);
+      }
+    }
 
     if (execOutcome.externalRealCallsDelta && execOutcome.externalRealCallsDelta > 0) {
       this.db.runInTransaction((tx) => {
@@ -5155,13 +5446,13 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
     }
 
     if (execOutcome.outcome === "succeeded") {
-      await this.control.completeScheduledRuntimeStop({
+      const stopSummary = await this.control.completeScheduledRuntimeStop({
         jobId: params.jobId,
         projectId: params.projectId,
         stepId: params.stepId,
         attemptId: reserveDecision.attemptId,
-        mode: "scheduled",
-        reason: "恢复步骤执行完成，按计划回收自建实例。",
+        mode: this.supervision.isHostExiting() ? "host_exiting" : "scheduled",
+        reason: "步骤执行完成，按计划回收自建实例并核验释放。",
         simulationOverride: params.stepOverride,
       });
       const nowIso = this.clock().toISOString();
@@ -5176,6 +5467,61 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
         writeFailureMode: execOutcome.artifactWriteFailure,
         nowIso,
       });
+
+      if (stopSummary.pendingReleaseIds.length > 0) {
+        const pendingMsg = `[RELEASE_PENDING] 步骤「${params.spec.title}」自建实例（${stopSummary.pendingReleaseIds.join(
+          "、",
+        )}）停机尚未经后端确认，严禁标记任务已完成或速率归零！请立即前往官方管理页核实释放。`;
+        this.db.runInTransaction((tx) => {
+          tx.prepare(
+            `UPDATE step_attempts
+             SET status = 'unknown_submission',
+                 submission_state = 'unknown',
+                 error_code = ?,
+                 error_message = ?,
+                 finished_at = ?
+             WHERE attempt_id = ?`,
+          ).run(
+            HUB_ERROR_CODES.RELEASE_PENDING,
+            sanitizeDisplayText(pendingMsg, 220),
+            nowIso,
+            reserveDecision.attemptId,
+          );
+          tx.prepare(
+            `UPDATE job_steps
+             SET status = 'reconciling',
+                 blocked_code = ?,
+                 blocked_reason = ?,
+                 next_action = ?,
+                 updated_at = ?
+             WHERE job_id = ? AND step_id = ?`,
+          ).run(
+            HUB_ERROR_CODES.RELEASE_PENDING,
+            sanitizeDisplayText(pendingMsg, 220),
+            `请打开官方管理页（${PLATFORM_OFFICIAL_VERIFY_URLS[params.spec.platform]}）确认释放后再点击「核对原任务」。`,
+            nowIso,
+            params.jobId,
+            params.stepId,
+          );
+          this.control.appendJobLogInTx(tx, {
+            jobId: params.jobId,
+            projectId: params.projectId,
+            stepId: params.stepId,
+            level: "error",
+            category: "runtime",
+            message: pendingMsg,
+            createdAt: nowIso,
+          });
+          this.db.bumpStateVersionInTx();
+        });
+        return {
+          stepCompleted: false,
+          haltedStatus: "reconciling",
+          haltedCode: HUB_ERROR_CODES.RELEASE_PENDING,
+          haltedReason: pendingMsg,
+          haltedNextAction: `请打开官方管理页（${PLATFORM_OFFICIAL_VERIFY_URLS[params.spec.platform]}）核实释放。`,
+        };
+      }
 
       const stepStatusAfterSettle: JobStepStatus = artResult.allVerified
         ? "completed"
@@ -5254,7 +5600,39 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
         ? execOutcome.nextAction
         : `${execOutcome.nextAction} 官方核对入口：${verifyUrl}`;
 
+      if (execOutcome.artifacts && execOutcome.artifacts.length > 0) {
+        this.reconciler.persistAndMaterializeStepArtifacts({
+          jobId: params.jobId,
+          stepId: params.stepId,
+          attemptId: reserveDecision.attemptId,
+          projectId: params.projectId,
+          platform: params.spec.platform,
+          remoteRef: execOutcome.remoteRef ?? expectedRemoteRef,
+          artifacts: execOutcome.artifacts,
+          nowIso,
+        });
+      }
+
       this.db.runInTransaction((conn) => {
+        if (execOutcome.code === HUB_ERROR_CODES.RELEASE_PENDING) {
+          conn
+            .prepare(
+              `UPDATE job_runtimes
+               SET status = 'release_pending',
+                   stop_confirmed = 0,
+                   stop_reason = ?,
+                   control_version = control_version + 1,
+                   updated_at = ?
+               WHERE job_id = ? AND step_id = ? AND attempt_id = ? AND status = 'running'`,
+            )
+            .run(
+              sanitizeDisplayText(execOutcome.reason, 200),
+              nowIso,
+              params.jobId,
+              params.stepId,
+              reserveDecision.attemptId,
+            );
+        }
         conn
           .prepare(
             `UPDATE step_attempts
@@ -5321,6 +5699,15 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
     }
 
     if (execOutcome.outcome === "cancelled") {
+      await this.control.completeScheduledRuntimeStop({
+        jobId: params.jobId,
+        projectId: params.projectId,
+        stepId: params.stepId,
+        attemptId: reserveDecision.attemptId,
+        mode: "scheduled",
+        reason: `步骤取消后核实自建实例停机：${execOutcome.reason}`,
+        simulationOverride: params.stepOverride,
+      });
       if (execOutcome.actualCosts && execOutcome.actualCosts.length > 0) {
         try {
           this.settleAttemptOnce({
@@ -5339,14 +5726,23 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
       }
       return {
         stepCompleted: false,
-        haltedStatus: "failed",
+        haltedStatus: "cancelled",
         haltedCode: execOutcome.confirmed ? HUB_ERROR_CODES.POLICY_CONFLICT : HUB_ERROR_CODES.RELEASE_PENDING,
         haltedReason: execOutcome.reason,
-        haltedNextAction: "步骤已中止，请核对已发生消耗。",
+        haltedNextAction: "步骤已中止并核实资源回收，请核对已发生消耗与保留产物。",
       };
     }
 
-    // failed_after_submit -> NEVER auto-release; settle if actual known, else hold conservative reserve
+    // failed_after_submit -> ensure runtime teardown state is synced; NEVER auto-release; settle if actual known
+    await this.control.completeScheduledRuntimeStop({
+      jobId: params.jobId,
+      projectId: params.projectId,
+      stepId: params.stepId,
+      attemptId: reserveDecision.attemptId,
+      mode: "scheduled",
+      reason: `步骤运行失败/超时触发强制回收：${execOutcome.reason}`,
+      simulationOverride: params.stepOverride,
+    });
     const nowIso = this.clock().toISOString();
     if (execOutcome.actualCosts && execOutcome.actualCosts.length > 0) {
       this.settleAttemptOnce({
@@ -5426,7 +5822,7 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
     reason: string;
   }): Promise<{
     stepCompleted: boolean;
-    haltedStatus?: "blocked" | "reconciling" | "failed" | "waiting_handoff";
+    haltedStatus?: "blocked" | "reconciling" | "failed" | "waiting_handoff" | "cancelled";
     haltedCode?: HubErrorCode;
     haltedReason?: string;
     haltedNextAction?: string;
@@ -5561,7 +5957,7 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
     });
 
     let halted = false;
-    let haltStatus: "blocked" | "reconciling" | "failed" | "waiting_handoff" = "blocked";
+    let haltStatus: "blocked" | "reconciling" | "failed" | "waiting_handoff" | "cancelled" = "blocked";
     let haltCode: HubErrorCode | null = null;
     let haltStepId: string | null = null;
     const savedSimOptions = safeJsonParse<SubmitSimulationOptions | undefined>(
@@ -5667,6 +6063,7 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
       this.refreshJobSummaryInTx(tx, jobId, finalNowIso);
       this.db.bumpStateVersionInTx();
     });
+    this.refreshWorkflowDeliveryManifestIfApplicable(jobRow.project_id, jobId);
   }
 
   /**

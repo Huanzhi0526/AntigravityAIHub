@@ -190,12 +190,13 @@ export interface WorkerReconcileHost {
     reason: string;
   }): Promise<{
     stepCompleted: boolean;
-    haltedStatus?: "blocked" | "reconciling" | "failed" | "waiting_handoff";
+    haltedStatus?: "blocked" | "reconciling" | "failed" | "waiting_handoff" | "cancelled";
     haltedCode?: HubErrorCode;
     haltedReason?: string;
     haltedNextAction?: string;
   }>;
   resumeDownstreamSteps(jobId: string): Promise<void>;
+  refreshWorkflowDeliveryManifestIfApplicable?(projectId: string, jobId: string): void;
   refreshJobSummaryInTx(conn: DatabaseSync, jobId: string, nowIso: string): void;
   loadJobDetail(projectId: string, jobId: string): JobDetailView | null;
   getProjectControl(projectId: string): ProjectDispatchControlView;
@@ -2179,6 +2180,8 @@ export class ReconcileCoordinator {
 
     if (readyForDownstreamResume && params.continueDownstream) {
       await this.host.resumeDownstreamSteps(params.jobId);
+    } else {
+      this.host.refreshWorkflowDeliveryManifestIfApplicable?.(params.projectId, params.jobId);
     }
 
     // If repeated reconcile found nothing pending, log idempotent check without mutating ledger/artifacts!

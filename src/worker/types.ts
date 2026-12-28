@@ -121,6 +121,14 @@ export interface SimulatedRuntimeSpawnInfo {
   scheduledStopAt: string;
 }
 
+export interface WorkflowStageUploadItem {
+  realPath: string;
+  fileName: string;
+  relativePath: string;
+  sha256: string;
+  kind: "analysis_report" | "image" | "manifest";
+}
+
 export interface StepExecutionContext {
   jobId: string;
   projectId: string;
@@ -137,6 +145,8 @@ export interface StepExecutionContext {
   reservedCosts: StepUnitCostView[];
   /** Hub-computed single-item credit cap enforced for Flow generation (NEVER accepted as caller override). */
   flowCreditCap?: number;
+  /** Controlled upstream stage artifacts verified by Hub workflow gate for upload to Colab trial runtime. */
+  workflowStageUploads?: WorkflowStageUploadItem[];
   simulationOverride?: StepSimulationOverride;
   signal?: AbortSignal;
   onSubmitted?: (info: {

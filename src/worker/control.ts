@@ -172,6 +172,7 @@ export interface JobControlEngineCallbacks {
     nextAction?: string | null;
   }) => void;
   onHandoffStepCancelled?: (projectId: string, jobId: string, stepId: string, reason: string) => void;
+  onJobFinalized?: (projectId: string, jobId: string) => void;
   startOrResumeJobLoop: (jobId: string, dispatchMode: DispatchMode) => Promise<void>;
   hasActiveJobLoop: (jobId: string) => boolean;
   getActiveStepHandle: (jobId: string) => ActiveStepAbortHandle | undefined;
@@ -2399,6 +2400,7 @@ export class JobControlController {
       this.db.bumpStateVersionInTx();
     });
 
+    this.callbacks.onJobFinalized?.(params.projectId, params.jobId);
     const updatedJob = this.callbacks.loadJobDetail(params.projectId, params.jobId)!;
     const warningMessage =
       nonCancellableStepIds.length > 0
