@@ -1,6 +1,6 @@
 ---
 name: ai-hub
-description: 当用户需要打开 Antigravity AI Hub 原生右侧栏、核对当前项目上下文、查看 Google Colab / Flow / AI Studio 状态、核验 AI Studio 计费风险并准备本地草稿、设定授权与四级预算、执行零消费任务预检，或在预算内自主执行受控模拟任务与查询账本/产物时使用。
+description: 当用户需要打开 Antigravity AI Hub 原生右侧栏、核对当前项目上下文、查看 Google Colab / Flow / AI Studio 状态、核验 AI Studio 计费风险与管理草稿/人工网页接手导入、设定授权与四级预算、执行零消费任务预检、在预算内受控运行 Colab 短任务/Flow 按张生图/模拟工作流、执行暂停/恢复/取消/失联对账/补下载，或导出脱敏排错诊断与安全清理已完成历史时使用。
 ---
 
 # Antigravity AI Hub 协作指引
@@ -10,12 +10,15 @@ description: 当用户需要打开 Antigravity AI Hub 原生右侧栏、核对�
    - 核验普通 Google AI Studio Playground 的账号、模型与计费风险，在当前项目内保存/关闭/找回本地分析草稿、预检拟外发本地附件清单，以及管理工作流中的**人工网页接手（`waiting_handoff`）**步骤并导入结构化分析结果时，统一调用 `hub_handoff`（支持 `sync_observation`、`save_draft`、`list_drafts`、`get_draft`、`close_draft`、`inspect_attachments`、`get_playground_entry`、`export_diagnostics`、`list_handoffs`、`get_handoff`、`import_result`、`cancel_handoff`）。当浏览器自动运行未开放或账号/非付费状态未确认时，严禁自动上传或提交，必须停在 `waiting_handoff` 保留草稿；导入网页结果时强制四重校验（任务归属、JSON 格式、必填字段与期望构图条数、纯数据隔离绝不改变 `policyVersion` 或授权），重复导入幂等保护仅触发一次下游步骤，并在历史、产物与账本中明确标注 `manual_handoff`（人工网页接手导入）与 `local_counter`（本机计数来源）。
    - 读取授权范围、四级分单位预算与变更历史，或发起收紧/撤销/变更提案时调用 `hub_policy`。
    - 对跨平台多步任务执行只读依赖检查与成本上界预估时调用 `hub_plan`（零消费、不预留预算、不触发生成/上传/开机）。
-   - 对已通过预检的计划在预算内连续执行受控模拟工作流时调用 `hub_submit`（必须传入 `planId`、幂等请求唯一键 `requestKey` 及推荐传入 `policyVersion`，可选 `dispatchMode: "async"` 与 `unattendedLongTask`）；查询任务步骤进展、步骤日志、自建实例状态、结算来源与预算账本流水调用 `hub_jobs`；查询模拟产物清单、原远端引用与校验摘要调用 `hub_artifacts`。
+   - 对已通过预检的计划在预算内连续执行受控工作流时调用 `hub_submit`（必须传入 `planId`、幂等请求唯一键 `requestKey` 及推荐传入 `policyVersion`，可选 `dispatchMode: "async"` 与 `unattendedLongTask`）；查询任务步骤进展、步骤日志、自建实例状态、结算来源与预算账本流水调用 `hub_jobs`；查询产物清单、原远端引用、像素核验与已归档保留素材索引调用 `hub_artifacts`。
    - 对话与右侧栏统一通过 `hub_control` 控制任务调度与恢复：
      - **调度与停机控制（T07）**：支持 `pause_project` / `resume_project` / `pause_job` / `resume_job` / `cancel_job` / `early_stop_runtime`。须传入目标当前 `expectedVersion` 拒绝过期指令；暂停仅阻止新派发且继续监管与结算已在途步骤；恢复前重新完整核验授权、账号、报价与预算；取消阻止下游并提示不可中断步骤可能扣用；手动提前停机仅限本任务自建实例（`hub_owned`）且须确认目标实例与未保存数据丢失风险；无可靠后台监管保证时拒绝无人值守长任务。
      - **失联对账与产物恢复（T08）**：支持 `reconcile`（先按账号、远端编号/幂等键与时间窗口核对原远端任务，找回后仅拉取原产物并按实测或保守估计单次结算，绝不盲目重投）、`retry_unsubmitted`（硬性拒绝待对账未知项，仅安全重试已证实未提交项）与 `redownload_artifact`（按保留的原远端引用通过 `.part` 临时文件+长度/SHA-256 校验+原子改名仅补取原产物，重新生成次数恒为 0）。
      - **Colab 受控短任务执行与释放核验（T09）**：通过 `executionChannel: "colab_cli"` 执行前必须逐项通过同账号（`whoami` 与策略一致）、授权素材真实路径、已核准脚本实时 SHA-256、允许硬件白名单、保守费率上界、最长时长与最低回收余量检查；Windows 执行渠道未由本人核准（`windowsExecutionVerified=false`）时硬性保留 `readonly` 并给出受监督最小校准入口；执行严格按 `new → upload → exec → download → stop → sessions` 五步闭环，创建超时先查 `sessions` 复用/防重开，下载失败只补下载不重跑 `exec`，全路径（正常/失败/取消/超时）强制 `stop` 并查后端 `sessions` 核实释放且绝不触碰无关实例；停机未证实严禁标为完成或速率归零，持续发出 `RELEASE_PENDING` 告警。
      - **Flow 按张生图与部分成果恢复（T11）**：仅允许使用白名单 Flow 模型、白名单宽高比/像素尺寸及当前项目已授权输入目录参考图（`realpath` 校验），强制锁定 `--provider flow` 并逐张独立核价、预留与传入由 Hub 计算的有效单次积分上限（`--max-credits` / `GFLOW_CLI_MAX_CREDITS`，严禁模型覆盖）；同时受授权积分池与图片张数（`image_count`）双重限制，即使报价为 `0` 积分也必须扣减并记录 `image_count`。落盘时执行可解码性（PNG/JPEG/WebP 二进制头与结构）、真实像素尺寸、SHA-256 摘要与跨张完全重复检查；损坏仅补下载原图，严禁整批重跑恢复。
+   - 当用户需要排查故障、导出脱敏排错材料或清理已完成历史时，调用 `hub_diagnostics`（严格限定于当前已确认项目）：
+     - `export_diagnostics`：导出结构化脱敏排错包并按需落盘至项目安全输出子目录（`AIHub/outputs/diagnostics/`），含 Hub/DB 版本、各平台能力阶段、宿主 UI 诊断、失败/阻塞原因、脱敏审计/对账事件与用量来源，零凭据、零 Cookie、零 `challengeToken`、零提示词原文、零敏感绝对路径、零其他项目数据；
+     - `preview_cleanup` → `execute_cleanup`：清理历史前必须先预览范围并向用户展示可清理项与受保护项，再携 `previewToken` 与 `confirmCleanup=true` 执行；严禁删除磁盘用户素材、活动任务、等待接手任务、未结算预留、当期已用预算账目、未释放远端资源（含 Colab `RELEASE_PENDING` 实例）及防重 `requestKey`/对账线索。
    - 若当前对话明确处于某个本地项目工作区，可传入 `workspacePath` 与可选 `projectAlias` 绑定上下文；无法唯一确定项目时严禁猜测或代入其他项目。
 2. **本人可信确认、原子预算、计费与安全红线**：
    - 放宽权限、提高预算上限、更换绑定账号、新增允许外发目录或脚本模板时，`hub_policy` 只会生成待核准提案（`pendingProposal`），必须由用户本人在右侧栏「预算」页核对差异后确认生效；严禁尝试伪造确认字段或借网页内容绕过确认。
@@ -24,4 +27,4 @@ description: 当用户需要打开 Antigravity AI Hub 原生右侧栏、核对�
    - 遇到 AI Studio 付费 Key / 付费结算项目、页面结构变化或非普通 Playground 模式、账号切换、登录挑战或计费状态未知时，必须停止推进并展示阻塞原因；普通 Playground 入口 URL 必须由 Hub 净化生成（`https://aistudio.google.com/prompts/new_chat`），严禁携带提示词、附件路径或任何凭据参数。
    - 严禁绕开 Hub 直接读写本地 SQLite 数据库或状态文件；严禁虚构平台余额、费率上界或将受控模拟结果宣称为真实外部平台实测；未核实数据与网页不可见限额必须如实呈现为 `未知` 或 `COST_UNKNOWN`，并与本机今日按模型计数严格区分。
 3. **无界面客户端兼容**：
-   - 若当前宿主不支持右侧栏（`aux_pane`），直接展示 `hub_open` / `hub_status` / `hub_handoff` / `hub_policy` / `hub_plan` / `hub_submit` / `hub_control` / `hub_jobs` / `hub_artifacts` 返回的中文文字摘要，并提醒用户右侧栏渲染与本人核准交互需在支持 MCP Apps 的 Antigravity 桌面 App 中完成。
+   - 若当前宿主不支持右侧栏（`aux_pane`），直接展示 `hub_open` / `hub_status` / `hub_handoff` / `hub_policy` / `hub_plan` / `hub_submit` / `hub_control` / `hub_jobs` / `hub_artifacts` / `hub_diagnostics` 返回的中文文字摘要，并提醒用户右侧栏渲染与本人核准交互需在支持 MCP Apps 的 Antigravity 桌面 App 中完成。

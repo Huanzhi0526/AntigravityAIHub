@@ -9,8 +9,11 @@ import {
   type AiStudioOverviewDetail,
   type BudgetLedgerBasis,
   type BudgetLedgerEntryType,
+  type CleanupExecuteResult,
+  type CleanupPreviewResult,
   type ColabReleaseEvidenceView,
   type ColabShortJobStepSummary,
+  type DiagnosticsExportResult,
   type FlowImageItemStatus,
   type FlowImageItemView,
   type HubSnapshot,
@@ -89,6 +92,11 @@ export interface PanelViewState {
   handoffImportDrafts: Record<string, string>;
   handoffImportErrors: Record<string, string>;
   copiedHandoffRef: string | null;
+  // T16 diagnostics & safe history cleanup state (strictly reset on project switch)
+  diagnosticsExport: DiagnosticsExportResult | null;
+  cleanupPreview: CleanupPreviewResult | null;
+  lastCleanupResult: CleanupExecuteResult | null;
+  diagnosticsError: string | null;
 }
 
 export const TAB_ORDER: readonly HubTabId[] = ["overview", "tasks", "budget"];
@@ -337,7 +345,18 @@ export function createInitialViewState(): PanelViewState {
     handoffImportDrafts: {},
     handoffImportErrors: {},
     copiedHandoffRef: null,
+    diagnosticsExport: null,
+    cleanupPreview: null,
+    lastCleanupResult: null,
+    diagnosticsError: null,
   };
+}
+
+export function resetDiagnosticsUiState(state: PanelViewState): void {
+  state.diagnosticsExport = null;
+  state.cleanupPreview = null;
+  state.lastCleanupResult = null;
+  state.diagnosticsError = null;
 }
 
 export function resetAiStudioDraftEditor(state: PanelViewState, defaultModel = "gemini-2.5-pro"): void {
@@ -1672,6 +1691,10 @@ function renderTasksPanel(state: PanelViewState, snapshot: HubSnapshot): string 
             .join("")}</ul>`
         : `<p class="sub-text">当前项目暂无历史记录。</p>`;
 
+  const historyCleanupCardHtml = snapshot.activeProject
+    ? renderTasksHistoryCleanupCard(state, snapshot)
+    : "";
+
   return `
     <section id="panel-tasks" role="tabpanel" aria-labelledby="tab-tasks" class="panel-stack">
       <div class="card">
@@ -1724,6 +1747,7 @@ function renderTasksPanel(state: PanelViewState, snapshot: HubSnapshot): string 
         ${jobsHtml}
       </section>
       ${plansPreviewHtml}
+      ${historyCleanupCardHtml}
       <div class="card">
         <div class="card-head">
           <h3 class="card-title">当前项目审计记录</h3>
@@ -2182,6 +2206,279 @@ function renderWaitingHandoffStepPanel(
   `;
 }
 
+function renderDiagnosticsResultBlock(exportResult: DiagnosticsExportResult): string {
+  const d = exportResult.diagnostics;
+  const fileHtml = exportResult.exportedFile
+    ? `<div class="sub-text official-url" data-testid="diagnostics-file-path"><strong>已落盘脱敏文件（仅相对路径）：</strong>${escapeHtml(
+        exportResult.exportedFile.relativePath,
+      )}（${escapeHtml(formatBytes(exportResult.exportedFile.sizeBytes))} · SHA-256 ${escapeHtml(
+        exportResult.exportedFile.sha256.slice(0, 12),
+      )}）</div>`
+    : `<div class="sub-text" data-testid="diagnostics-file-path">内存诊断摘要已生成（未写入磁盘）。</div>`;
+
+  return `
+    <div class="budget-slot" data-testid="diagnostics-export-result">
+      <div class="card-head">
+        <strong>最新脱敏排错诊断（项目：${escapeHtml(exportResult.projectAlias)}）</strong>
+        <div class="badge-group">
+          <span class="badge badge-ok">0 凭据 / 0 提示词原文 / 0 跨项目</span>
+          <span class="badge badge-neutral">Hub v${escapeHtml(d.hubVersion)} · DB v${d.databaseSchemaVersion}</span>
+        </div>
+      </div>
+      <div class="sub-text">${escapeHtml(exportResult.summary)}</div>
+      ${fileHtml}
+      <div class="sub-text">
+        宿主 UI：${escapeHtml(d.host.uiRenderMode)} · 失败/阻塞 ${d.recentFailuresAndBlocks.length} 项 · 审计事件 ${
+          d.projectEvents.length
+        } 条 · 对账记录 ${d.reconcileEvents.length} 条
+      </div>
+      <div class="sub-text">
+        用量来源：平台实测 ${d.usageSourceCounts.platform_verified} · 本机计数 ${
+          d.usageSourceCounts.local_counter
+        } · 保守估算 ${d.usageSourceCounts.estimated} · 未知 ${d.usageSourceCounts.unknown}
+      </div>
+      <div class="sub-text">
+        当前受保护状态：活动 ${d.protectionSummary.activeJobCount} · 待对账 ${
+          d.protectionSummary.reconcilingJobCount
+        } · 未结算预留 ${d.protectionSummary.unsettledReservationJobCount} · 未释放资源 ${
+          d.protectionSummary.unreleasedResourceCount
+        } · 防重墓碑 ${d.protectionSummary.idempotencyTombstoneCount}
+      </div>
+    </div>
+  `;
+}
+
+function renderCleanupPreviewBlock(state: PanelViewState, preview: CleanupPreviewResult): string {
+  const canExecute = preview.hasCleanableItems && state.canCallServerTools;
+  const preservedFilesHtml =
+    preview.preservedUserArtifacts.length > 0
+      ? `<ul class="artifact-list" data-testid="cleanup-preview-preserved-files">${preview.preservedUserArtifacts
+          .slice(0, 8)
+          .map(
+            (art) => `
+            <li class="artifact-item">
+              <div class="card-head">
+                <strong>${escapeHtml(art.title)}</strong>
+                <span class="badge badge-ok">${art.diskFileExists ? "磁盘保留且可读" : "索引保留"}</span>
+              </div>
+              <div class="sub-text official-url">${escapeHtml(art.relativePath)} · SHA-256 ${escapeHtml(
+                art.sha256.slice(0, 12),
+              )}</div>
+            </li>
+          `,
+          )
+          .join("")}</ul>`
+      : `<div class="sub-text">当前项目尚无本地产物文件。</div>`;
+
+  return `
+    <div class="budget-slot" data-testid="cleanup-preview-panel">
+      <div class="card-head">
+        <strong>安全历史清理范围预览（状态 v${preview.baseStateVersion}）</strong>
+        <span class="badge ${preview.hasCleanableItems ? "badge-warn" : "badge-neutral"}">${
+          preview.hasCleanableItems ? "请核对范围后确认" : "无可清理项"
+        }</span>
+      </div>
+      <div class="sub-text">${escapeHtml(preview.summary)}</div>
+      <div class="tier-grid">
+        <div class="tier-cell"><span>可清理已完结任务</span><strong data-testid="preview-cleanable-jobs">${
+          preview.cleanable.cleanableJobCount
+        } 项</strong></div>
+        <div class="tier-cell"><span>可清理冗余事件</span><strong data-testid="preview-cleanable-events">${
+          preview.cleanable.cleanableEventCount
+        } 条</strong></div>
+        <div class="tier-cell"><span>可清理已关闭草稿</span><strong data-testid="preview-cleanable-drafts">${
+          preview.cleanable.cleanableClosedDraftCount
+        } 份</strong></div>
+        <div class="tier-cell"><span>受保护活动任务</span><strong data-testid="preview-protected-active">${
+          preview.protectedItems.activeJobs.length
+        } 项</strong></div>
+        <div class="tier-cell"><span>受保护待对账/未结算</span><strong data-testid="preview-protected-reconciling">${
+          preview.protectedItems.reconcilingJobs.length
+        } / ${preview.protectedItems.unsettledReservationJobs.length}</strong></div>
+        <div class="tier-cell"><span>受保护未释放资源</span><strong data-testid="preview-protected-resources">${
+          preview.protectedItems.unreleasedResources.length
+        } 项</strong></div>
+      </div>
+      <div class="sub-text">
+        防重 requestKey 墓碑将保留：${preview.protectedItems.preservedIdempotencyKeyCount} 条 · 当期预算账目保留（绝不归零）：${
+          preview.protectedItems.preservedBudgetCounters.length
+        } 项 · 打开中草稿受保护：${preview.protectedItems.openDrafts.length} 份
+      </div>
+      <div class="sub-section-label">将完整保留的本地用户素材（磁盘零删除 · 共 ${
+        preview.preservedUserArtifacts.length
+      } 份）</div>
+      ${preservedFilesHtml}
+      <div class="header-actions">
+        <button
+          type="button"
+          id="btn-confirm-cleanup"
+          class="btn-danger"
+          data-action="execute-cleanup"
+          data-preview-token="${escapeHtml(preview.previewToken)}"
+          data-testid="btn-confirm-cleanup"
+          ${state.busy || !canExecute ? "disabled" : ""}
+        >确认安全清理已完成历史</button>
+        <button
+          type="button"
+          id="btn-cancel-cleanup-preview"
+          class="btn-subtle"
+          data-action="cancel-cleanup-preview"
+          ${state.busy ? "disabled" : ""}
+        >取消预览</button>
+      </div>
+    </div>
+  `;
+}
+
+function renderTasksHistoryCleanupCard(state: PanelViewState, snapshot: HubSnapshot): string {
+  const preservedArtifacts = snapshot.tasks.preservedArtifacts ?? [];
+  const preservedCount = snapshot.tasks.preservedArtifactsCount ?? preservedArtifacts.length;
+  const tombstoneCount = snapshot.tasks.idempotencyTombstoneCount ?? 0;
+  const unreleasedCount = snapshot.tasks.unreleasedResourceCount ?? 0;
+
+  const errorHtml = state.diagnosticsError
+    ? `<div class="banner banner-danger" role="alert" data-testid="diagnostics-error">${escapeHtml(
+        state.diagnosticsError,
+      )}</div>`
+    : "";
+
+  const previewHtml = state.cleanupPreview
+    ? renderCleanupPreviewBlock(state, state.cleanupPreview)
+    : "";
+
+  const executeResultHtml = state.lastCleanupResult
+    ? `<div class="banner banner-warn" role="status" data-testid="cleanup-execute-result">
+        <strong>安全历史清理已生效：</strong>${escapeHtml(state.lastCleanupResult.summary)}
+      </div>`
+    : "";
+
+  const diagnosticsResultHtml = state.diagnosticsExport
+    ? renderDiagnosticsResultBlock(state.diagnosticsExport)
+    : "";
+
+  const preservedArchiveHtml =
+    preservedArtifacts.length > 0
+      ? `
+        <div class="sub-section-label">已归档保留的本地用户素材索引（磁盘零删除 · ${preservedCount} 份）</div>
+        <ul class="artifact-list" data-testid="preserved-artifacts-list">
+          ${preservedArtifacts
+            .map(
+              (art) => `
+              <li class="artifact-item" data-testid="preserved-artifact-${escapeHtml(art.artifactId)}">
+                <div class="card-head">
+                  <strong>${escapeHtml(art.title)}</strong>
+                  <span class="badge badge-ok">本地素材已保留</span>
+                </div>
+                <div class="sub-text official-url">${escapeHtml(art.relativePath)} · 原任务 ${escapeHtml(
+                  art.jobId,
+                )} · SHA-256 ${escapeHtml(art.sha256.slice(0, 12))}</div>
+              </li>
+            `,
+            )
+            .join("")}
+        </ul>
+      `
+      : "";
+
+  return `
+    <section class="card" data-testid="tasks-history-cleanup-card" aria-labelledby="tasks-cleanup-title">
+      <div class="card-head">
+        <h3 id="tasks-cleanup-title" class="card-title">安全历史清理与本地素材保护</h3>
+        <div class="badge-group">
+          <span class="badge badge-ok">磁盘素材零删除</span>
+          <span class="badge badge-neutral">防重墓碑 ${tombstoneCount}</span>
+          ${
+            unreleasedCount > 0
+              ? `<span class="badge badge-warn">未释放资源 ${unreleasedCount}</span>`
+              : ""
+          }
+        </div>
+      </div>
+      <p class="sub-text">清理前必先预览范围；绝不删除磁盘用户素材、活动任务、未结算预留、当期已用预算账目、未释放远端资源及防重 requestKey/对账线索。</p>
+      ${
+        state.canCallServerTools
+          ? `<div class="header-actions">
+              <button
+                type="button"
+                id="btn-preview-cleanup"
+                class="btn-primary"
+                data-action="preview-cleanup"
+                data-testid="btn-preview-cleanup"
+                ${state.busy ? "disabled" : ""}
+              >预览清理历史</button>
+              <button
+                type="button"
+                id="btn-tasks-export-diagnostics"
+                class="btn-subtle"
+                data-action="export-diagnostics"
+                ${state.busy ? "disabled" : ""}
+              >导出脱敏诊断</button>
+            </div>`
+          : ""
+      }
+      ${errorHtml}
+      ${previewHtml}
+      ${executeResultHtml}
+      ${diagnosticsResultHtml}
+      ${preservedArchiveHtml}
+    </section>
+  `;
+}
+
+function renderBudgetDiagnosticsCard(state: PanelViewState, snapshot: HubSnapshot): string {
+  const errorHtml = state.diagnosticsError
+    ? `<div class="banner banner-danger" role="alert">${escapeHtml(state.diagnosticsError)}</div>`
+    : "";
+  const exportHtml = state.diagnosticsExport
+    ? renderDiagnosticsResultBlock(state.diagnosticsExport)
+    : "";
+  const previewHtml = state.cleanupPreview
+    ? renderCleanupPreviewBlock(state, state.cleanupPreview)
+    : "";
+  const cleanupResultHtml = state.lastCleanupResult
+    ? `<div class="banner banner-warn" role="status"><strong>历史清理结果：</strong>${escapeHtml(
+        state.lastCleanupResult.summary,
+      )}</div>`
+    : "";
+
+  return `
+    <section class="card" data-testid="budget-diagnostics-card" aria-labelledby="budget-diagnostics-title">
+      <div class="card-head">
+        <h3 id="budget-diagnostics-title" class="card-title">脱敏排错诊断与历史维护</h3>
+        <span class="badge badge-ok">项目严格隔离 · 零凭据/零提示词原文</span>
+      </div>
+      <p class="sub-text">导出当前项目「${escapeHtml(
+        snapshot.activeProject?.alias ?? "",
+      )}」的结构化脱敏排错包至项目安全输出目录，或先预览范围再安全清理已完结任务历史。</p>
+      ${
+        state.canCallServerTools
+          ? `<div class="header-actions">
+              <button
+                type="button"
+                id="btn-export-diagnostics"
+                class="btn-primary"
+                data-action="export-diagnostics"
+                data-testid="btn-export-diagnostics"
+                ${state.busy ? "disabled" : ""}
+              >导出脱敏诊断</button>
+              <button
+                type="button"
+                id="btn-budget-preview-cleanup"
+                class="btn-subtle"
+                data-action="preview-cleanup"
+                data-testid="btn-budget-preview-cleanup"
+                ${state.busy ? "disabled" : ""}
+              >预览清理历史</button>
+            </div>`
+          : ""
+      }
+      ${errorHtml}
+      ${exportHtml}
+      ${previewHtml}
+      ${cleanupResultHtml}
+    </section>
+  `;
+}
 function renderJobCard(state: PanelViewState, job: JobDetailView): string {
   const statusBadgeClass =
     job.status === "completed"
@@ -3068,6 +3365,8 @@ function renderBudgetPanel(state: PanelViewState, snapshot: HubSnapshot): string
     </section>
   `;
 
+  const diagnosticsCardHtml = renderBudgetDiagnosticsCard(state, snapshot);
+
   return `
     <section id="panel-budget" role="tabpanel" aria-labelledby="tab-budget" class="panel-stack">
       ${summaryCardHtml}
@@ -3076,6 +3375,7 @@ function renderBudgetPanel(state: PanelViewState, snapshot: HubSnapshot): string
       ${budgetsCardHtml}
       ${boundariesCardHtml}
       ${plansCardHtml}
+      ${diagnosticsCardHtml}
       ${historyCardHtml}
     </section>
   `;

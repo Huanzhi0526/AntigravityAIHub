@@ -1101,6 +1101,10 @@ export interface TaskOverviewSummary {
   notice: string;
   recentJobs: JobDetailView[];
   recentEvents: ProjectAuditEvent[];
+  preservedArtifactsCount?: number;
+  preservedArtifacts?: JobArtifactView[];
+  unreleasedResourceCount?: number;
+  idempotencyTombstoneCount?: number;
 }
 
 export interface HubSessionSummary {
@@ -1325,4 +1329,361 @@ export interface HubSnapshot {
   host: HostDiagnostics;
   warnings: string[];
   error?: HubErrorPayload;
+}
+
+export type HubDiagnosticsAction =
+  | "export_diagnostics"
+  | "preview_cleanup"
+  | "execute_cleanup";
+
+export type RemoteResourceReleaseState =
+  | "running"
+  | "release_pending"
+  | "released_verified"
+  | "handed_back_to_user";
+
+export interface RemoteResourceOwnershipRecord {
+  resourceId: string;
+  projectId: string;
+  jobId: string | null;
+  stepId: string | null;
+  platform: PlatformId;
+  resourceType: string;
+  remoteRef: string;
+  sessionName: string | null;
+  hardware: string | null;
+  ownership: RuntimeOwnership;
+  releaseState: RemoteResourceReleaseState;
+  officialVerifyUrl: string | null;
+  note: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DiagnosticsExportedFile {
+  relativePath: string;
+  sizeBytes: number;
+  sha256: string;
+  createdAt: string;
+}
+
+export interface DiagnosticsPlatformSummary {
+  id: PlatformId;
+  displayName: string;
+  connectionStatus: ConnectionStatus;
+  connectionStatusLabel: string;
+  capabilityLevel: CapabilityLevel;
+  capabilityLevelLabel: string;
+  accountAlias: string;
+  sampledAt: string | null;
+  dataSourceLabel: string;
+  freshness?: MetricFreshness;
+  staleReason?: string;
+  guardState?: PlatformGuardState;
+  dependency?: PlatformDependencyInfo;
+  metrics: PlatformMetric[];
+  missingPreconditions: string[];
+  nextStep: string;
+  officialUrl: string;
+  error?: HubErrorPayload;
+  runtimes: Array<{
+    id: string;
+    sessionName: string;
+    hardware: string;
+    status: string;
+    ownership: RuntimeOwnership;
+    ownershipLabel: string;
+  }>;
+}
+
+export interface DiagnosticsAiStudioDraftFingerprint {
+  draftId: string;
+  targetModel: string;
+  viewState: AiStudioDraftViewState;
+  promptCharCount: number;
+  promptSha256: string;
+  attachmentCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DiagnosticsAiStudioSummary {
+  hasObservation: boolean;
+  accountAlias: string;
+  selectedModelDisplay: string;
+  billingState: AiStudioBillingState;
+  billingStateLabel: string;
+  pageMode: AiStudioPageMode;
+  pageModeLabel: string;
+  dataSourceLabel: string;
+  sampledAt: string | null;
+  webVisibleLimit: AiStudioWebVisibleLimit;
+  localDailyCountsByModel: AiStudioLocalModelCounter[];
+  riskBlocks: AiStudioRiskBlock[];
+  purePlaygroundUrl: string;
+  draftCount: number;
+  drafts: DiagnosticsAiStudioDraftFingerprint[];
+  counters: AiStudioActionCounters;
+}
+
+export interface DiagnosticsUsageUnitEntry {
+  platform: PlatformId;
+  platformLabel: string;
+  unitKey: string;
+  unitLabel: string;
+  cycleKey: string;
+  configured: boolean;
+  accountCycleLimitDisplay: string;
+  projectLimitDisplay: string;
+  taskLimitDisplay: string;
+  accountUsedDisplay: string;
+  accountReservedDisplay: string;
+  projectUsedDisplay: string;
+  projectReservedDisplay: string;
+  allocatableDisplay: string;
+  usageSources: MetricSource[];
+  usageSourceLabels: string[];
+}
+
+export interface DiagnosticsFailureEntry {
+  jobId: string;
+  stepId: string | null;
+  platform: PlatformId | "hub";
+  status: string;
+  errorCode: HubErrorCode | string;
+  reason: string;
+  possibleCharge: boolean;
+  nextAction: string;
+  officialVerifyUrl: string | null;
+  updatedAt: string;
+}
+
+export interface DiagnosticsStepEntry {
+  stepId: string;
+  stepOrder: number;
+  platform: PlatformId;
+  action: PlanAction;
+  actionLabel: string;
+  status: JobStepStatus;
+  statusLabel: string;
+  titleCharCount: number;
+  titleSha256: string;
+  attemptCount: number;
+  remoteRef: string | null;
+  settlementSource: SettlementSource;
+  settlementSourceLabel: string;
+  blockedCode: HubErrorCode | null;
+  blockedReason: string | null;
+  possibleCharge: boolean;
+  nextAction: string | null;
+  actualCosts: StepUnitCostView[];
+  latestQuotedCosts: StepUnitCostView[];
+}
+
+export interface DiagnosticsJobEntry {
+  jobId: string;
+  planId: string;
+  status: JobStatus;
+  statusLabel: string;
+  executionMode: "simulated" | "real";
+  submittedPolicyVersion: number;
+  effectivePolicyVersion: number;
+  goalCharCount: number;
+  goalSha256: string;
+  totalSteps: number;
+  completedSteps: number;
+  blockedSteps: number;
+  failedSteps: number;
+  blockedCode: HubErrorCode | null;
+  blockedReason: string | null;
+  blockedStepId: string | null;
+  possibleCharge: boolean;
+  nextAction: string | null;
+  settlementSources: SettlementSource[];
+  safetyAudit: JobSafetyAudit;
+  createdAt: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+  updatedAt: string;
+  steps: DiagnosticsStepEntry[];
+}
+
+export interface DiagnosticsProtectionSummary {
+  activeJobCount: number;
+  reconcilingJobCount: number;
+  unsettledReservationJobCount: number;
+  unreleasedResourceCount: number;
+  preservedArtifactsCount: number;
+  idempotencyTombstoneCount: number;
+}
+
+export interface DiagnosticsRedactionAudit {
+  sensitiveLeakCount: 0;
+  rawPromptLeakCount: 0;
+  crossProjectLeakCount: 0;
+  forbiddenColumnsExcluded: string[];
+  verifiedAt: string;
+}
+
+export interface DiagnosticsBundle {
+  diagnosticsSchemaVersion: 1;
+  hubVersion: string;
+  snapshotSchemaVersion: 1;
+  databaseSchemaVersion: number;
+  stateVersion: number;
+  generatedAt: string;
+  project: ActiveProjectSummary;
+  host: HostDiagnostics;
+  platforms: DiagnosticsPlatformSummary[];
+  aistudio: DiagnosticsAiStudioSummary;
+  usageByUnit: DiagnosticsUsageUnitEntry[];
+  usageSourceCounts: Record<MetricSource, number>;
+  recentFailuresAndBlocks: DiagnosticsFailureEntry[];
+  recentJobs: DiagnosticsJobEntry[];
+  projectEvents: ProjectAuditEvent[];
+  reconcileEvents: ReconcileAuditLogView[];
+  policyChangeHistory: PolicyChangeHistoryEntry[];
+  unreleasedResources: RemoteResourceOwnershipRecord[];
+  protectionSummary: DiagnosticsProtectionSummary;
+  redactionAudit: DiagnosticsRedactionAudit;
+}
+
+export interface DiagnosticsExportResult {
+  action: "export_diagnostics";
+  projectId: string;
+  projectAlias: string;
+  diagnostics: DiagnosticsBundle;
+  exportedFile: DiagnosticsExportedFile | null;
+  summary: string;
+}
+
+export interface CleanableJobItem {
+  jobId: string;
+  status: JobStatus;
+  statusLabel: string;
+  finishedAt: string | null;
+  artifactCount: number;
+  requestKeyPreserved: true;
+}
+
+export interface PreservedUserArtifactItem {
+  artifactId: string;
+  jobId: string;
+  stepId: string;
+  platform: PlatformId;
+  title: string;
+  relativePath: string;
+  sizeBytes: number;
+  sha256: string;
+  diskFileExists: boolean;
+  source: "active_job_artifact" | "preserved_archive";
+}
+
+export interface ProtectedJobSummaryItem {
+  jobId: string;
+  status: JobStatus;
+  statusLabel: string;
+  reason: string;
+  remoteRefs?: string[];
+  pendingUnits?: string[];
+}
+
+export interface ProtectedResourceSummaryItem {
+  resourceId: string;
+  jobId: string | null;
+  platform: PlatformId;
+  remoteRef: string;
+  releaseState: RemoteResourceReleaseState;
+  ownership: RuntimeOwnership;
+  officialVerifyUrl: string | null;
+  reason: string;
+}
+
+export interface ProtectedOpenDraftItem {
+  draftId: string;
+  targetModel: string;
+  viewState: AiStudioDraftViewState;
+  reason: string;
+}
+
+export interface PreservedBudgetCounterItem {
+  platform: PlatformId;
+  unitKey: string;
+  cycleKey: string;
+  usedMinor: number;
+  reservedMinor: number;
+  scope: "account_cycle" | "project_cycle" | "aistudio_local_counter";
+}
+
+export interface CleanupPreviewResult {
+  action: "preview_cleanup";
+  projectId: string;
+  projectAlias: string;
+  previewToken: string;
+  baseStateVersion: number;
+  createdAt: string;
+  expiresAt: string;
+  hasCleanableItems: boolean;
+  cleanable: {
+    completedJobs: CleanableJobItem[];
+    cleanableJobCount: number;
+    cleanableStepCount: number;
+    cleanableAttemptCount: number;
+    cleanableLedgerEntryCount: number;
+    cleanableEventCount: number;
+    cleanableClosedDraftCount: number;
+    closedDraftIds: string[];
+    cleanableResolvedProposalCount: number;
+    cleanablePlanCount: number;
+    cleanablePlanIds: string[];
+  };
+  preservedUserArtifacts: PreservedUserArtifactItem[];
+  protectedItems: {
+    activeJobs: ProtectedJobSummaryItem[];
+    unsettledReservationJobs: ProtectedJobSummaryItem[];
+    reconcilingJobs: ProtectedJobSummaryItem[];
+    unreleasedResources: ProtectedResourceSummaryItem[];
+    openDrafts: ProtectedOpenDraftItem[];
+    pendingProposalsCount: number;
+    preservedBudgetCounters: PreservedBudgetCounterItem[];
+    existingIdempotencyTombstonesCount: number;
+    newIdempotencyTombstonesCount: number;
+    preservedIdempotencyKeyCount: number;
+  };
+  safetyGuarantees: string[];
+  summary: string;
+}
+
+export interface CleanupExecuteResult {
+  action: "execute_cleanup";
+  projectId: string;
+  projectAlias: string;
+  previewToken: string;
+  executedAt: string;
+  stateVersion: number;
+  deleted: {
+    jobs: number;
+    steps: number;
+    attempts: number;
+    ledgerEntries: number;
+    events: number;
+    closedDrafts: number;
+    resolvedProposals: number;
+    unreferencedPlans: number;
+  };
+  preserved: {
+    diskFilesDeleted: 0;
+    userArtifactsCount: number;
+    userArtifacts: PreservedUserArtifactItem[];
+    activeJobsCount: number;
+    unsettledReservationJobsCount: number;
+    reconcilingJobsCount: number;
+    unreleasedResourcesCount: number;
+    openDraftsCount: number;
+    pendingProposalsCount: number;
+    budgetCountersIntact: true;
+    budgetCountersCount: number;
+    idempotencyTombstonesCount: number;
+  };
+  summary: string;
 }

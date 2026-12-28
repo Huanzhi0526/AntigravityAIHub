@@ -8,15 +8,15 @@
 - [第三方开源组件与许可声明](./THIRD_PARTY_NOTICES.md)
 - [GitHub 总规格 Issue #1](https://github.com/Huanzhi0526/AntigravityAIHub/issues/1)
 
-## 当前进展（Wave 1 + Wave 2 + Wave 3 全量闭环 · T01–T08 / Issues #2–#9）
+## 当前进展（Wave 1–4 全量闭环 · 12/18 工单：T01–T09 / T11 / T13 / T16）
 
-当前主干已全量合入 **T01–T08（Issues #2–#9）** 并通过联合回归验证（版本 `0.1.0`）：
+当前主干已全量合入 **Wave 1–4（Issues #2–#10、#12、#14、#17）** 并通过联合回归验证（版本 `0.1.0`）：
 
 - **T01（Issue #2）原生插件骨架、MCP 服务与单文件右侧栏**：
   - 生成自包含的 `build/plugin/` 与 `dist/ai-hub-0.1.0.zip`，通过 `agy plugin validate --strict --json` 零错误零警告校验。
   - 声明 `resources` 与 `tools` 能力，提供 `ui://ai-hub/panel.html`（`text/html;profile=mcp-app`，默认 CSP `default-src 'none'`），支持深浅色主题联动、全键盘导航与 `320px`/`375px`/`860px` 全标签页零水平溢出。
-  - 公开工具（9 个）：`hub_open`（含 `aux_pane` 入口且全参数可选）、`hub_status`、`hub_handoff`、`hub_policy`、`hub_plan`、`hub_submit`、`hub_control`、`hub_jobs`、`hub_artifacts`；仅面板可见工具（5 个，`_meta.ui.visibility = ["app"]`）：`hub_app_poll`、`hub_app_select_project`、`hub_app_set_tab`、`hub_app_aistudio_draft`、`hub_app_confirm_policy`。
-  - 基于 Node 24 内置 `node:sqlite` 实现版本化 SQL 迁移（主库 schema v4 + 幂等自举对账表 + AI Studio 独立隔离库 `aistudio-state.sqlite`）与严格项目隔离；空参数 `{}` 首次启动且无法唯一确定项目时强制要求选择项目，绝不暴露其他项目数据。
+  - 公开工具（10 个）：`hub_open`（含 `aux_pane` 入口且全参数可选）、`hub_status`、`hub_handoff`、`hub_policy`、`hub_plan`、`hub_submit`、`hub_control`、`hub_jobs`、`hub_artifacts`、`hub_diagnostics`；仅面板可见工具（5 个，`_meta.ui.visibility = ["app"]`）：`hub_app_poll`、`hub_app_select_project`、`hub_app_set_tab`、`hub_app_aistudio_draft`、`hub_app_confirm_policy`。
+  - 基于 Node 24 内置 `node:sqlite` 实现版本化 SQL 迁移（主库 schema v4 + 幂等自举对账/诊断/Colab 运行时/Flow 图片账本扩展表 + AI Studio 独立隔离库 `aistudio-state.sqlite`）与严格项目隔离；空参数 `{}` 首次启动且无法唯一确定项目时强制要求选择项目，绝不暴露其他项目数据。
 - **T02（Issue #3）本机 Colab CLI 只读适配（[验收记录](./docs/tickets/T02-issue-3.md)）**：
   - 无硬编码路径自动探测 `google-colab-cli`，双层只读白名单拦截全部 22 个变更/交互动词。
   - 展示依赖版本、脱敏账号别名、混合总 CU（显式标注“非纯赠额”）、总 CU/h、三态实例归属（本任务自建 / 其他来源 / 归属未知禁停）、精确采样时间与超时降级陈旧快照（含 `--data-dir/colab-readonly-cache.json` 重启恢复）；能力级别严格锁定 `readonly`。
@@ -39,7 +39,19 @@
 - **T08（Issue #9）提交失联对账、跨日单次结算与原产物补下载（[验收记录](./docs/tickets/T08-issue-9.md)）**：
   - 通过 `ensureReconcileSchema(db)` 幂等自举对账表并与 v4 无冲突并存；发送前事务持久化尝试指纹与期望远端引用，服务端启动先执行 `reconcileOnStartup()` 再开放调度。
   - `hub_control` 同步支持 `reconcile`、`retry_unsubmitted`（硬拒未知状态防双扣，仅安全重试已证实未提交项）与 `redownload_artifact`（`.part` 临时文件 + 长度/SHA-256 校验 + 原子改名，重新生成次数恒为 `0`），并与 T07 项目/任务暂停守卫联动（对账核清后若处于暂停状态绝不自动派发下游步骤），支持跨日预留单次结算、`platform_verified` vs `estimated` 结算来源区分与外部设备余额消费隔离。
-- **后续阶段（已解锁）**：第 4 波三平台执行模块（#10 Colab、#12 Flow、#14 AI Studio）以及 #17、#19；当前所有真实平台消费与桌面主目录安装均保持 `NOT_RUN`。
+- **T09（Issue #10）Colab 受控短任务执行与释放核验（[验收记录](./docs/tickets/T09-issue-10.md)）**：
+  - 默认锁定只读模式，Windows 执行渠道未由本人确认 `windowsExecutionVerified` 时硬禁开机并给出受监督最小校准入口；执行前逐项复核同账号（`whoami`）、允许硬件白名单、已核准脚本实时 SHA-256、保守费率上界、最长时长与最低回收余量。
+  - 通过 `CompositeStepDriver` 挂载 `ColabShortJobDriver` 与 `ColabRuntimeLedger`（幂等自举 `colab_owned_runtimes`），严格按 `new → upload → exec → download → stop → sessions` 五步闭环运行：创建超时先查 `sessions` 复用/防重开，下载失败仅补下载不重跑 `exec`，全路径（成功/失败/取消/超时）强制释放并查后端 `sessions` 核实且绝不触碰非自建实例；未证实释放持久化发出 `RELEASE_PENDING` 告警并禁止标为完成或速率归零。
+- **T11（Issue #12）Flow 按张生图与部分成果恢复（[验收记录](./docs/tickets/T11-issue-12.md)）**：
+  - 通过 `CompositeStepDriver` 挂载 `FlowImageStepDriver` 与 `FlowImageLedger`（幂等自举 `flow_image_items`），自动将多张图请求展开为独立单张步骤，严格限制白名单模型/比例/像素尺寸与项目已授权目录参考图（`realpath` 校验）。
+  - 强制锁定 `--provider flow`、`--count 1` 与 Hub 计算的有效单次积分硬上限（`--max-credits` / `GFLOW_CLI_MAX_CREDITS`，严禁模型覆盖），同步受积分池与 `image_count` 双重限制（即使 `0` 积分仍计次）；落盘执行二进制可解码性（PNG/JPEG/WebP）、像素尺寸、SHA-256 摘要与跨张完全重复四项核验，损坏仅单张补下载且硬禁整批重跑恢复。
+- **T13（Issue #14）AI Studio 人工网页接手与结果导入（[验收记录](./docs/tickets/T13-issue-14.md)）**：
+  - 浏览器自动提交未开放或账号/非付费状态未确认时自动停在 `waiting_handoff`，保留草稿与预检附件清单（外发上传 0、自动提交 0、付费 API 回退 0），下游依赖步骤保持排队。
+  - `hub_handoff` 扩展 `list_handoffs` / `get_handoff` / `import_result` / `cancel_handoff`：导入普通 Playground JSON 时强制执行任务归属、结构、必填字段与精确条数、纯数据防越权注入四重校验（绝不修改 `policyVersion` 或授权）；重复导入原子幂等保护仅触发一次下游步骤，并在历史/产物/账本中显式标注 `manual_handoff` 与 `local_counter`。
+- **T16（Issue #17）脱敏排错诊断导出与安全历史清理（[验收记录](./docs/tickets/T16-issue-17.md)）**：
+  - 新增第 10 个公开接口 `hub_diagnostics`（`export_diagnostics`、`preview_cleanup`、`execute_cleanup`）及 `src/diagnostics/` 模块；导出当前项目结构化脱敏诊断至安全相对路径 `AIHub/outputs/diagnostics/`（0 凭据、0 Cookie、0 `challengeToken`、0 提示词原文、0 绝对路径、0 跨项目数据）。
+  - 清理历史前必须先预览范围并核对状态指纹，执行后完整保留本地磁盘用户素材（零删除并写入永久归档索引）、活动与待接手任务、未结算预留、当期已用预算账目、未释放远端资源（含 T07 `job_runtimes` 与 T09 `colab_owned_runtimes` `RELEASE_PENDING`）及防重 `requestKey` 墓碑。
+- **后续阶段（已解锁）**：第 5 波（#11 Colab 长任务、#13 Flow 视频、#15 完整多阶段编排、#16 通知与重试策略、#19 桌面真环境发布收口）；当前所有真实平台消费与桌面主目录安装均保持 `NOT_RUN`。
 
 ## 目录结构
 
@@ -49,14 +61,15 @@ src/
   shared/                公共类型、统一错误码、深度脱敏工具、项目上下文校验
   storage/               node:sqlite 迁移框架（v1 → v2 → v3 → v4）与跨进程原子事务状态库
   adapters/              PlatformAdapter 统一接口与故障隔离注册表
-    colab/               T02 本机 Colab CLI 只读适配器（白名单、自动定位、三态归属、陈旧缓存）
-    flow/                T03 隔离 gflow-cli 只读适配器（版本固定、多积分池、429 退避、风控停试）
-    aistudio/            T04 AI Studio 计费风险核验、URL 净化、附件预检与项目本地草稿库
+    colab/               T02 只读适配器 + T09 受控短任务执行驱动与自有运行时账本
+    flow/                T03 只读适配器 + T11 按张生图驱动、二进制图像核验与单张账本
+    aistudio/            T04 计费风险与草稿库 + T13 人工网页接手驱动与四重校验导入器
   policy/                T05 授权边界、四级分单位预算引擎、安全路径/脚本校验与零消费预检
-  worker/                T06–T08 WorkerEngine、JobControlController、SupervisionGuard、ReconcileCoordinator 与受控模拟驱动
+  worker/                T06–T13 WorkerEngine、CompositeStepDriver、JobControlController、SupervisionGuard、ReconcileCoordinator 与模拟驱动
+  diagnostics/           T16 脱敏诊断导出器、两步式安全历史清理引擎、防重墓碑与保留素材归档索引
   server/                MCP stdio 服务端（启动先对账、退出先回收）、状态快照、同源文字摘要与面板加载器
   panel/                 MCP Apps 右侧栏前端（总览 / 任务 / 预算，打包为单文件 HTML）
-docs/tickets/            逐票脱敏验收记录（T02 / T03 / T04 / T05 / T06 / T07 / T08）
+docs/tickets/            逐票脱敏验收记录（T02–T09 / T11 / T13 / T16，共 11 份）
 scripts/                 esbuild 打包脚本、agy 严格校验脚本与本机 Colab 只读对照核验脚本
 tests/                   单元测试、stdio MCP 集成测试、无头浏览器桥接测试与打包校验测试
 build/plugin/            构建产出的独立插件目录（已 gitignore）

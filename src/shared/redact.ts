@@ -7,14 +7,15 @@ const EMAIL_RE = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
 const GOOGLE_API_KEY_RE = /\bAIza[0-9A-Za-z_-]{16,}\b/g;
 const GOOGLE_OAUTH_TOKEN_RE = /\bya29\.[0-9A-Za-z._-]{10,}\b/g;
 const JWT_TOKEN_RE = /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{6,}\b/g;
-const GENERIC_SECRET_KEY_RE = /\b(?:sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|Bearer\s+[A-Za-z0-9._~+/=-]{8,})\b/gi;
+const GENERIC_SECRET_KEY_RE =
+  /\b(?:sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|(?:Bearer|Basic|SAPISIDHASH)\s+[A-Za-z0-9._~+/=-]{8,})\b/gi;
 const CREDENTIAL_ASSIGNMENT_RE =
-  /\b(?:api_key|api-key|x-goog-api-key|access_token|refresh_token|session_token|client_secret)\s*[:=]\s*["']?[A-Za-z0-9._~+/=-]{8,}["']?/gi;
+  /\b(?:api_key|api-key|x-api-key|x-goog-api-key|access_token|refresh_token|session_token|auth_token|id_token|oauth_token|client_secret|challenge_token)\s*[:=]\s*["']?[A-Za-z0-9._~+/=-]{8,}["']?/gi;
 const COOKIE_ASSIGNMENT_RE =
-  /\b(?:cookie|set-cookie|sid|hsid|ssid|apisid|sapisid|__secure-[a-z0-9_-]+|__host-[a-z0-9_-]+)\s*=\s*[^;\s"'`]+/gi;
+  /\b(?:cookie|set-cookie|sid|hsid|ssid|apisid|sapisid|sidcc|jsessionid|phpsessid|__secure-[a-z0-9_-]+|__host-[a-z0-9_-]+)\s*=\s*[^;\s"'`]+/gi;
 const EXTRA_GOOGLE_COOKIE_RE =
-  /\b(?:OSID|LSID|NID|1P_JAR|SAPISIDHASH|SESSIONID)\s*=\s*[^;\s"'`]+|\b(?:osid|lsid|nid|1p_jar|sapisidhash)=[^;\s"'`]+/g;
-const COOKIE_HEADER_RE = /\b(?:cookie|set-cookie)\s*:\s*[^\r\n]+/gi;
+  /\b(?:OSID|LSID|NID|1P_JAR|SAPISIDHASH|SESSIONID|SIDCC|JSESSIONID)\s*=\s*[^;\s"'`]+|\b(?:osid|lsid|nid|1p_jar|sapisidhash|sidcc|jsessionid)=[^;\s"'`]+/g;
+const COOKIE_HEADER_RE = /\b(?:cookie|set-cookie|authorization)\s*:\s*[^\r\n]+/gi;
 
 function scrubSensitiveCore(input: string): string {
   return input

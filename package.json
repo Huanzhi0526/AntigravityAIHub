@@ -13,9 +13,9 @@
     "validate:plugin": "node scripts/validate-plugin.mjs",
     "test:unit": "node --import tsx --test tests/unit/*.test.ts",
     "test:integration": "node --import tsx --test tests/integration/*.test.ts",
-    "test:ui": "node --import tsx --test tests/ui/*.test.ts",
+    "test:ui": "node --import tsx --test --test-concurrency=4 tests/ui/*.test.ts",
     "test:plugin": "node --import tsx --test tests/plugin/*.test.ts",
-    "test": "npm run typecheck && npm run build && node --import tsx --test tests/unit/*.test.ts tests/integration/*.test.ts tests/ui/*.test.ts tests/plugin/*.test.ts"
+    "test": "npm run typecheck && npm run build && node --import tsx --test --test-concurrency=4 tests/unit/*.test.ts tests/integration/*.test.ts tests/ui/*.test.ts tests/plugin/*.test.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/client": "2.6.0",

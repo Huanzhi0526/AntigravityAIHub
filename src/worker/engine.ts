@@ -68,6 +68,14 @@ import {
 } from "../shared/index.js";
 import type { HubDatabase } from "../storage/index.js";
 import {
+  countDiagnosticsProtectionRecords,
+  ensureDiagnosticsSchema,
+  findRequestKeyTombstoneInTx,
+  hasPreservedJobOwnership,
+  listPreservedArtifactsForProject,
+  type RequestKeyTombstoneRow,
+} from "../diagnostics/schema.js";
+import {
   JobControlController,
   SupervisionGuard,
   buildJobInFlightWarning,
@@ -425,6 +433,7 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
       },
     });
     ensureReconcileSchema(this.db);
+    ensureDiagnosticsSchema(this.db);
     this.flowImageLedger = new FlowImageLedger(this.db);
     this.reconciler = new ReconcileCoordinator(this);
     for (const action of ["reconcile", "retry_unsubmitted", "redownload_artifact"] as const) {
@@ -539,12 +548,18 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
     };
     const payloadFingerprint = computeSubmissionFingerprint(normalizedInput);
 
-    // Phase 1: Atomic idempotency check + supervision/pause checks + job creation in BEGIN IMMEDIATE transaction
+    // Phase 1: Atomic idempotency check (active jobs + cleaned-history tombstones) + supervision/pause checks + job creation in BEGIN IMMEDIATE transaction
     const initOutcome = this.db.runInTransaction<{
-      kind: "idempotent_replay" | "created_blocked" | "created_paused" | "created_running";
+      kind:
+        | "idempotent_replay"
+        | "tombstone_replay"
+        | "created_blocked"
+        | "created_paused"
+        | "created_running";
       jobId: string;
       accountAlias: string;
       outputDir: string;
+      tombstone?: RequestKeyTombstoneRow;
     }>((conn) => {
       const existing = conn
         .prepare(
@@ -576,6 +591,27 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
           jobId: existing.job_id,
           accountAlias: existing.account_alias,
           outputDir: existing.output_dir,
+        };
+      }
+
+      // Check cleaned-history idempotency tombstone BEFORE looking up task_plans (prevents re-execution & double-charge after cleanup/restart!)
+      const tombstone = findRequestKeyTombstoneInTx(conn, projectId, requestKey);
+      if (tombstone) {
+        if (tombstone.payload_fingerprint !== payloadFingerprint) {
+          throw new HubError({
+            code: HUB_ERROR_CODES.IDEMPOTENCY_CONFLICT,
+            message: `请求唯一键「${sanitizeDisplayText(requestKey, 48)}」已被历史归档任务 ${tombstone.original_job_id} 占用，但本次提交载荷与原请求不一致，防重墓碑已拒绝提交。`,
+            retryable: false,
+            possibleCharge: false,
+            nextAction: "如需执行不同内容的新任务，请使用新的 requestKey。",
+          });
+        }
+        return {
+          kind: "tombstone_replay",
+          jobId: tombstone.original_job_id,
+          accountAlias: tombstone.account_alias,
+          outputDir: tombstone.output_dir,
+          tombstone,
         };
       }
 
@@ -987,6 +1023,70 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
         outputDir: preview.outputDir,
       };
     });
+
+    if (initOutcome.kind === "tombstone_replay" && initOutcome.tombstone) {
+      const tomb = initOutcome.tombstone;
+      const preservedArtifacts = listPreservedArtifactsForProject(
+        this.db.getConnection(),
+        projectId,
+        tomb.original_job_id,
+      );
+      const budgetSummary = this.policyEngine.getOverview(projectId).budgets;
+      const archivedJob: JobDetailView = {
+        jobId: tomb.original_job_id,
+        projectId,
+        projectAlias: project.alias,
+        planId: tomb.original_plan_id,
+        requestKey: tomb.request_key,
+        accountAlias: tomb.account_alias,
+        submittedPolicyVersion: Number(tomb.submitted_policy_version),
+        effectivePolicyVersion: Number(tomb.effective_policy_version),
+        controlVersion: 1,
+        goal: "（原任务已完成并经安全历史清理归档，防重墓碑已拦截重复执行）",
+        outputDir: tomb.output_dir,
+        status: tomb.original_status,
+        statusLabel: `${JOB_STATUS_LABELS[tomb.original_status] ?? tomb.original_status}（已归档）`,
+        pauseRequested: false,
+        pauseSource: null,
+        pauseReason: null,
+        cancelRequested: tomb.original_status === "cancelled",
+        cancelReason: null,
+        unattendedLongTask: false,
+        inFlightStepCount: 0,
+        inFlightWarning: null,
+        blockedCode: null,
+        blockedReason: null,
+        blockedStepId: null,
+        nextAction: "可通过 hub_artifacts 查看保留的本地用户产物，如需重新执行请更换新的 requestKey。",
+        totalSteps: Number(tomb.total_steps),
+        completedSteps: Number(tomb.completed_steps),
+        blockedSteps: Number(tomb.blocked_steps),
+        failedSteps: Number(tomb.failed_steps),
+        safetyAudit: {
+          executionMode: this.driver.mode,
+          externalRealCalls: 0,
+          paidApiFallbacks: 0,
+          autoTopups: 0,
+          unauthorizedPoolCharges: 0,
+        },
+        createdAt: tomb.original_created_at,
+        startedAt: tomb.original_created_at,
+        finishedAt: tomb.original_finished_at,
+        updatedAt: tomb.cleaned_at,
+        steps: [],
+        logs: [],
+        runtimes: [],
+        ledgerEntries: [],
+        artifacts: preservedArtifacts,
+      };
+      return {
+        job: archivedJob,
+        idempotentReplay: true,
+        blocked: archivedJob.status === "blocked",
+        message: `命中历史清理防重墓碑：请求唯一键（${requestKey}）对应的原任务 ${tomb.original_job_id} 已完结并归档，已阻止重复执行、重复预留与重复扣费（保留本地产物索引 ${preservedArtifacts.length} 份）。`,
+        budgetSummary,
+      };
+    }
 
     if (initOutcome.kind === "idempotent_replay") {
       const existingJob = this.loadJobDetail(projectId, initOutcome.jobId)!;
@@ -2822,10 +2922,13 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
     const conn = this.db.getConnection();
     const jobId = input.jobId?.trim();
     if (jobId) {
-      const owned = conn
+      const ownedInJobs = conn
         .prepare("SELECT 1 AS ok FROM jobs WHERE job_id = ? AND project_id = ?")
         .get(jobId, projectId) as { ok: number } | undefined;
-      if (!owned) {
+      const ownedInPreserved = ownedInJobs
+        ? true
+        : hasPreservedJobOwnership(conn, projectId, jobId);
+      if (!ownedInPreserved) {
         throw new HubError({
           code: HUB_ERROR_CODES.JOB_NOT_FOUND,
           message: `未在当前项目中找到任务 ${sanitizeDisplayText(jobId, 48)}（严格项目隔离）。`,
@@ -2844,25 +2947,19 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
       : "WHERE project_id = ?";
     const baseParams = jobId ? [projectId, jobId] : [projectId];
 
-    const totalRow = conn
-      .prepare(`SELECT COUNT(*) AS cnt FROM job_artifacts ${whereClause}`)
-      .get(...baseParams) as { cnt: number };
-    const totalCount = Number(totalRow.cnt);
-
-    const rows = conn
+    const activeRows = conn
       .prepare(
         `SELECT * FROM job_artifacts ${whereClause}
-         ORDER BY created_at ASC, artifact_id ASC
-         LIMIT ? OFFSET ?`,
+         ORDER BY created_at ASC, artifact_id ASC`,
       )
-      .all(...baseParams, limit, offset) as unknown as StoredArtifactRow[];
+      .all(...baseParams) as unknown as StoredArtifactRow[];
 
     const handoffEnriched = enrichArtifactsWithHandoffs(
-      this.reconciler.enrichArtifactViews(rows.map(mapArtifactRow)),
+      this.reconciler.enrichArtifactViews(activeRows.map(mapArtifactRow)),
       projectId,
       this.aiStudioStore,
     );
-    const artifacts = handoffEnriched.map((art) => {
+    const activeViews = handoffEnriched.map((art) => {
       if (art.platform !== "flow" || art.kind !== "image") {
         return art;
       }
@@ -2877,6 +2974,24 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
         duplicateDetected: item.duplicateDetected,
       };
     });
+    const preservedViews = listPreservedArtifactsForProject(conn, projectId, jobId);
+
+    const mergedById = new Map<string, JobArtifactView>();
+    for (const art of activeViews) {
+      mergedById.set(art.artifactId, art);
+    }
+    for (const art of preservedViews) {
+      if (!mergedById.has(art.artifactId)) {
+        mergedById.set(art.artifactId, art);
+      }
+    }
+
+    const allMerged = Array.from(mergedById.values()).sort((a, b) => {
+      const cmp = a.createdAt.localeCompare(b.createdAt);
+      return cmp !== 0 ? cmp : a.artifactId.localeCompare(b.artifactId);
+    });
+    const totalCount = allMerged.length;
+    const artifacts = allMerged.slice(offset, offset + limit);
     const nextCursor =
       offset + artifacts.length < totalCount ? encodeOffsetCursor(offset + artifacts.length) : null;
 
@@ -2910,6 +3025,10 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
           "尚未确认当前项目。为防止跨项目数据泄露，选择具体项目前不会加载或展示任何项目的任务、账本流水或产物。",
         recentJobs: [],
         recentEvents: [],
+        preservedArtifactsCount: 0,
+        preservedArtifacts: [],
+        unreleasedResourceCount: 0,
+        idempotencyTombstoneCount: 0,
       };
     }
 
@@ -3002,6 +3121,9 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
             ? `${pausePrefix}当前项目有 ${blockedCount} 项任务被预算/报价/撤权拦截，${pausedCount} 项已暂停，${completedCount} 项模拟任务已完成（真实外部提交次数：${externalSubmissionCount}）。`
             : `${pausePrefix}当前项目执行中 ${activeCount} 项（在途步骤 ${inFlightStepCount}）、已暂停 ${pausedCount} 项、已取消 ${cancelledCount} 项、已完成 ${completedCount} 项、待对账 ${reconcilingCount} 项（真实外部提交次数：${externalSubmissionCount}）。`;
 
+    const protectionCounts = countDiagnosticsProtectionRecords(conn, validProjectId);
+    const preservedArtifacts = listPreservedArtifactsForProject(conn, validProjectId).slice(0, 12);
+
     return {
       activeCount,
       pausedCount,
@@ -3018,6 +3140,10 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
       notice,
       recentJobs,
       recentEvents,
+      preservedArtifactsCount: protectionCounts.preservedArtifactsCount,
+      preservedArtifacts,
+      unreleasedResourceCount: protectionCounts.unreleasedResourceCount,
+      idempotencyTombstoneCount: protectionCounts.idempotencyTombstoneCount,
     };
   }
 

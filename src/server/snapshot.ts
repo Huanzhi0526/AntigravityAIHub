@@ -13,6 +13,7 @@ import {
   type AiStudioObservationInput,
   type PureUrlCheckResult,
 } from "../adapters/index.js";
+import { DiagnosticsService } from "../diagnostics/index.js";
 import {
   PolicyEngine,
   type ConfirmPolicyResult,
@@ -42,10 +43,14 @@ import {
   type AiStudioLocalModelCounter,
   type AiStudioOverviewDetail,
   type AiStudioValidatedAnalysisResult,
+  type CleanupExecuteResult,
+  type CleanupPreviewResult,
   type ColabCalibrationEntrySummary,
+  type DiagnosticsExportResult,
   type HostDiagnostics,
   type HubControlAction,
   type HubControlResult,
+  type HubDiagnosticsAction,
   type HubErrorPayload,
   type HubSnapshot,
   type HubTabId,
@@ -260,6 +265,31 @@ export interface PlanOperationOutcome {
   snapshot: HubSnapshot;
 }
 
+export interface HubDiagnosticsInput {
+  action: HubDiagnosticsAction;
+  projectId?: string;
+  sessionId?: string;
+  writeFile?: boolean;
+  maxEvents?: number;
+  maxJobs?: number;
+  includeClosedDrafts?: boolean;
+  includeResolvedProposals?: boolean;
+  includeUnreferencedPlans?: boolean;
+  previewToken?: string;
+  confirmCleanup?: boolean;
+  reason?: string;
+}
+
+export interface DiagnosticsOperationOutcome {
+  isError: boolean;
+  action: HubDiagnosticsAction;
+  exportResult?: DiagnosticsExportResult;
+  previewResult?: CleanupPreviewResult;
+  executeResult?: CleanupExecuteResult;
+  error?: HubErrorPayload;
+  snapshot: HubSnapshot;
+}
+
 function normalizeSessionId(raw?: string): string {
   const trimmed = raw?.trim();
   if (!trimmed) {
@@ -273,6 +303,7 @@ export class HubService {
   readonly db: HubDatabase;
   readonly policyEngine: PolicyEngine;
   readonly workerEngine: WorkerEngine;
+  readonly diagnosticsService: DiagnosticsService;
   readonly aiStudio: AiStudioAdapter;
   readonly colabRuntimeLedger: ColabRuntimeLedger;
   private readonly ownedAiStudioStore: AiStudioStore | null;
@@ -323,6 +354,15 @@ export class HubService {
         clock: deps.clock,
       });
     this.worker = deps.worker ?? this.workerEngine;
+    this.diagnosticsService = new DiagnosticsService({
+      db: deps.db,
+      adapters: this.adapters,
+      aiStudio: this.aiStudio,
+      policyEngine: this.policyEngine,
+      workerEngine: this.workerEngine,
+      hubVersion: HUB_VERSION,
+      clock: deps.clock,
+    });
     this.trustedWorkspaceEnv = deps.trustedWorkspaceEnv;
   }
 
@@ -917,6 +957,115 @@ export class HubService {
       return { isError: false, result };
     } catch (error) {
       return { isError: true, error: this.toErrorPayload(error) };
+    }
+  }
+
+  async handleDiagnostics(
+    input: HubDiagnosticsInput,
+    host: HostDiagnostics,
+  ): Promise<DiagnosticsOperationOutcome> {
+    const sessionId = normalizeSessionId(input.sessionId);
+    const resolvedProjectId = this.resolveTargetProjectId(input.projectId, sessionId);
+    const activeProject = resolvedProjectId ? this.db.getProjectById(resolvedProjectId) : null;
+
+    try {
+      if (!resolvedProjectId) {
+        throw new HubError({
+          code: HUB_ERROR_CODES.PROJECT_REQUIRED,
+          message: "尚未确认当前项目，为防止跨项目数据泄露，拒绝执行诊断导出或历史清理。",
+          retryable: false,
+          possibleCharge: false,
+          nextAction: "请先通过 hub_open 或右侧栏选择当前项目后再试。",
+        });
+      }
+
+      if (input.action === "export_diagnostics") {
+        const exportResult = await this.diagnosticsService.exportDiagnostics({
+          projectId: resolvedProjectId,
+          host,
+          writeFile: input.writeFile,
+          maxEvents: input.maxEvents,
+          maxJobs: input.maxJobs,
+        });
+        const refreshedProject = this.db.getProjectById(resolvedProjectId);
+        const snapshot = await this.buildSnapshot({
+          sessionId,
+          activeProject: refreshedProject,
+          reusedExistingSession: Boolean(this.db.getSession(sessionId)?.openCount),
+          refresh: false,
+          host,
+          reason: exportResult.summary,
+        });
+        return {
+          isError: false,
+          action: "export_diagnostics",
+          exportResult,
+          snapshot,
+        };
+      }
+
+      if (input.action === "preview_cleanup") {
+        const previewResult = await this.diagnosticsService.previewCleanup({
+          projectId: resolvedProjectId,
+          includeClosedDrafts: input.includeClosedDrafts,
+          includeResolvedProposals: input.includeResolvedProposals,
+          includeUnreferencedPlans: input.includeUnreferencedPlans,
+        });
+        const refreshedProject = this.db.getProjectById(resolvedProjectId);
+        const snapshot = await this.buildSnapshot({
+          sessionId,
+          activeProject: refreshedProject,
+          reusedExistingSession: Boolean(this.db.getSession(sessionId)?.openCount),
+          refresh: false,
+          host,
+          reason: previewResult.summary,
+        });
+        return {
+          isError: false,
+          action: "preview_cleanup",
+          previewResult,
+          snapshot,
+        };
+      }
+
+      const executeResult = await this.diagnosticsService.executeCleanup({
+        projectId: resolvedProjectId,
+        previewToken: input.previewToken,
+        confirmCleanup: input.confirmCleanup,
+        reason: input.reason,
+      });
+      const refreshedProject = this.db.getProjectById(resolvedProjectId);
+      const snapshot = await this.buildSnapshot({
+        sessionId,
+        activeProject: refreshedProject,
+        reusedExistingSession: Boolean(this.db.getSession(sessionId)?.openCount),
+        refresh: false,
+        host,
+        reason: executeResult.summary,
+      });
+      return {
+        isError: false,
+        action: "execute_cleanup",
+        executeResult,
+        snapshot,
+      };
+    } catch (error) {
+      const payload = this.toErrorPayload(error);
+      const snapshot = await this.buildSnapshot({
+        sessionId,
+        activeProject,
+        reusedExistingSession: Boolean(this.db.getSession(sessionId)?.openCount),
+        refresh: false,
+        host,
+        reason: payload.message,
+        error: payload,
+      });
+      return {
+        isError: true,
+        action: input.action,
+        error: payload,
+        snapshot,
+      };
     }
   }
 
@@ -2489,4 +2638,97 @@ export function formatAiStudioHandoffAsText(result: AiStudioHandoffResult): stri
   }
 
   return lines.join("\n");
+}
+
+export function formatDiagnosticsResultAsText(outcome: DiagnosticsOperationOutcome): string {
+  if (outcome.isError) {
+    const err = outcome.error;
+    return `诊断/历史维护操作失败 [${outcome.action} · ${err?.code ?? "INTERNAL_ERROR"}]：${
+      err?.message ?? "未知错误"
+    }（下一步：${err?.nextAction ?? "请先核对当前项目与预览令牌后重试。"}）`;
+  }
+
+  if (outcome.exportResult) {
+    const r = outcome.exportResult;
+    const d = r.diagnostics;
+    const lines: string[] = [];
+    lines.push(
+      `项目「${r.projectAlias}」脱敏排错诊断（Hub v${d.hubVersion} · Snapshot v${d.snapshotSchemaVersion} · DB Schema v${d.databaseSchemaVersion} · 状态 v${d.stateVersion}）`,
+    );
+    lines.push(r.summary);
+    if (r.exportedFile) {
+      lines.push(
+        `落盘脱敏文件（仅相对路径）：${r.exportedFile.relativePath}（${r.exportedFile.sizeBytes} B · SHA-256 ${r.exportedFile.sha256.slice(0, 12)}）`,
+      );
+    }
+    lines.push(
+      `宿主 UI 能力：${d.host.uiRenderMode}（MCP UI=${d.host.supportsMcpUi} · aux_pane=${d.host.supportsAntigravityAuxPane}）`,
+    );
+    lines.push("三平台能力阶段与连接状态：");
+    for (const plat of d.platforms) {
+      lines.push(
+        `- ${plat.displayName}：${plat.connectionStatusLabel} / ${plat.capabilityLevelLabel}（账号：${plat.accountAlias} · 来源：${plat.dataSourceLabel}）`,
+      );
+    }
+    lines.push(
+      `用量与结算来源分布：平台实测 ${d.usageSourceCounts.platform_verified} · 本机计数 ${d.usageSourceCounts.local_counter} · 保守估算 ${d.usageSourceCounts.estimated} · 未知 ${d.usageSourceCounts.unknown}`,
+    );
+    lines.push(
+      `最近失败与阻塞项：${d.recentFailuresAndBlocks.length} 条 · 脱敏审计事件：${d.projectEvents.length} 条 · 对账记录：${d.reconcileEvents.length} 条`,
+    );
+    for (const fail of d.recentFailuresAndBlocks.slice(0, 5)) {
+      lines.push(
+        `- [${fail.errorCode}] ${fail.platform}/${fail.jobId}${fail.stepId ? `#${fail.stepId}` : ""}（可能扣费：${
+          fail.possibleCharge ? "是" : "否"
+        }）：${fail.reason} 建议：${fail.nextAction}`,
+      );
+    }
+    lines.push(
+      `脱敏与隔离核验：敏感凭据/路径=0 · 提示词原文=0 · 跨项目数据=0（已排除私有列：${d.redactionAudit.forbiddenColumnsExcluded.join(", ")}）`,
+    );
+    return lines.join("\n");
+  }
+
+  if (outcome.previewResult) {
+    const p = outcome.previewResult;
+    const lines: string[] = [];
+    lines.push(
+      `项目「${p.projectAlias}」安全历史清理预览（预览令牌：${p.previewToken} · 基准状态 v${p.baseStateVersion} · 有效期至 ${p.expiresAt}）`,
+    );
+    lines.push(p.summary);
+    lines.push(
+      `【生效范围（可安全清理）】已完成/已核清任务：${p.cleanable.cleanableJobCount} 项（含步骤 ${p.cleanable.cleanableStepCount} / 尝试 ${p.cleanable.cleanableAttemptCount} / 流水 ${p.cleanable.cleanableLedgerEntryCount}） · 冗余事件：${p.cleanable.cleanableEventCount} 条 · 已关闭旧草稿：${p.cleanable.cleanableClosedDraftCount} 份 · 已完结提案：${p.cleanable.cleanableResolvedProposalCount} 条 · 无引用旧计划：${p.cleanable.cleanablePlanCount} 条`,
+    );
+    lines.push(
+      `【受保护绝不误删】活动任务：${p.protectedItems.activeJobs.length} 项 · 未结算预留任务：${p.protectedItems.unsettledReservationJobs.length} 项 · 待对账任务：${p.protectedItems.reconcilingJobs.length} 项 · 未释放远端资源：${p.protectedItems.unreleasedResources.length} 项 · 打开中草稿：${p.protectedItems.openDrafts.length} 份 · 待核准提案：${p.protectedItems.pendingProposalsCount} 条 · 当期已用预算账目：${p.protectedItems.preservedBudgetCounters.length} 项（不归零） · 防重 requestKey 墓碑：${p.protectedItems.preservedIdempotencyKeyCount} 条`,
+    );
+    lines.push(
+      `【完整保留的本地用户素材（磁盘零删除）】共 ${p.preservedUserArtifacts.length} 份：`,
+    );
+    for (const art of p.preservedUserArtifacts.slice(0, 10)) {
+      lines.push(
+        `- ${art.title} · ${art.relativePath}（磁盘存在：${art.diskFileExists ? "是" : "否"} · SHA-256 ${art.sha256.slice(0, 12)}）`,
+      );
+    }
+    lines.push("确认执行时请携带上述 previewToken 并传入 confirmCleanup=true。");
+    return lines.join("\n");
+  }
+
+  if (outcome.executeResult) {
+    const e = outcome.executeResult;
+    const lines: string[] = [];
+    lines.push(
+      `项目「${e.projectAlias}」安全历史清理已完成（预览令牌：${e.previewToken} · 最新状态 v${e.stateVersion}）`,
+    );
+    lines.push(e.summary);
+    lines.push(
+      `已清理：已完结任务 ${e.deleted.jobs} 项 · 冗余事件 ${e.deleted.events} 条 · 已关闭旧草稿 ${e.deleted.closedDrafts} 份 · 已完结提案 ${e.deleted.resolvedProposals} 条 · 无引用旧计划 ${e.deleted.unreferencedPlans} 条`,
+    );
+    lines.push(
+      `已完好保留：磁盘文件删除数=0 · 用户素材索引 ${e.preserved.userArtifactsCount} 份 · 活动任务 ${e.preserved.activeJobsCount} 项 · 未结算预留 ${e.preserved.unsettledReservationJobsCount} 项 · 待对账任务 ${e.preserved.reconcilingJobsCount} 项 · 未释放资源 ${e.preserved.unreleasedResourcesCount} 项 · 当期预算计数完好=是（${e.preserved.budgetCountersCount} 项） · 防重 requestKey 墓碑 ${e.preserved.idempotencyTombstonesCount} 条`,
+    );
+    return lines.join("\n");
+  }
+
+  return "已完成诊断或清理操作。";
 }

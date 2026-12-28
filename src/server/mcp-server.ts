@@ -30,6 +30,7 @@ import {
   formatArtifactsResultAsText,
   formatConfirmPolicyResultAsText,
   formatControlResultAsText,
+  formatDiagnosticsResultAsText,
   formatJobsResultAsText,
   formatPlanPreviewAsText,
   formatPolicyResultAsText,
@@ -347,6 +348,23 @@ const HUB_ARTIFACTS_INPUT_SCHEMA = z
   })
   .strict();
 
+const HUB_DIAGNOSTICS_INPUT_SCHEMA = z
+  .object({
+    action: z.enum(["export_diagnostics", "preview_cleanup", "execute_cleanup"]),
+    projectId: z.string().min(1).max(64).optional(),
+    sessionId: z.string().min(1).max(64).optional(),
+    writeFile: z.boolean().optional(),
+    maxEvents: z.number().int().min(1).max(100).optional(),
+    maxJobs: z.number().int().min(1).max(50).optional(),
+    includeClosedDrafts: z.boolean().optional(),
+    includeResolvedProposals: z.boolean().optional(),
+    includeUnreferencedPlans: z.boolean().optional(),
+    previewToken: z.string().min(1).max(64).optional(),
+    confirmCleanup: z.boolean().optional(),
+    reason: z.string().min(1).max(200).optional(),
+  })
+  .strict();
+
 function redactProposalForModel(
   proposal: PendingPolicyProposalView,
 ): PendingPolicyProposalView {
@@ -620,7 +638,7 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
         tools: {},
       },
       instructions:
-        "Antigravity AI Hub 共享任务与状态接口。请通过 hub_open 打开或更新右侧栏，通过 hub_status 查询只读状态，通过 hub_handoff 核验 AI Studio 计费风险与管理项目内本地草稿，通过 hub_policy 查询/收紧/撤销授权或提出变更提案，通过 hub_plan 执行零消费任务预检，通过 hub_submit 提交已预检计划并在预算内自主执行模拟任务（支持 dispatchMode='async'、unattendedLongTask 监管核验及 requestKey 幂等防重），通过 hub_control 统一执行暂停项目/暂停任务/恢复/取消任务/手动提前停止本任务自建实例（须核对 expectedVersion 与未保存数据丢失风险且严禁停止非自建实例）以及失联任务核对原任务（reconcile）、仅重试已证实未提交项（retry_unsubmitted）与零重生成原产物补下载（redownload_artifact），通过 hub_jobs 与 hub_artifacts 查询任务进度、步骤日志、实例状态、账本流水、结算来源与模拟产物清单。提额、换号、放宽权限或新增授权目录/脚本必须由本人在右侧栏确认，模型无权直接生效；严禁对未知提交盲目重投、绕开 Hub 操作数据库、虚构平台余额或自动回退付费 API。",
+        "Antigravity AI Hub 共享任务与状态接口。请通过 hub_open 打开或更新右侧栏，通过 hub_status 查询只读状态，通过 hub_handoff 核验 AI Studio 计费风险、管理项目内本地草稿以及处理人工网页接手（waiting_handoff）并四重校验导入结构化结果，通过 hub_policy 查询/收紧/撤销授权或提出变更提案，通过 hub_plan 执行零消费任务预检，通过 hub_submit 提交已预检计划并在预算内受控执行工作流（支持 Colab 受控短任务、Flow 按张生图、AI Studio 网页接手、dispatchMode='async'、unattendedLongTask 监管核验及 requestKey 幂等防重），通过 hub_control 统一执行暂停项目/暂停任务/恢复/取消任务/手动提前停止本任务自建实例（须核对 expectedVersion 与未保存数据丢失风险且严禁停止非自建实例）以及失联任务核对原任务（reconcile）、仅重试已证实未提交项（retry_unsubmitted）与零重生成原产物补下载（redownload_artifact），通过 hub_jobs 与 hub_artifacts 查询任务进度、步骤日志、实例状态、账本流水、结算来源与产物清单，通过 hub_diagnostics 导出当前项目的脱敏排错诊断（export_diagnostics）以及先预览后生效的安全历史清理（preview_cleanup -> execute_cleanup，严格保护活动任务、待接手任务、未结算预留、未释放远端资源、防重 requestKey 墓碑与磁盘用户素材）。提额、换号、放宽权限或新增授权目录/脚本必须由本人在右侧栏确认，模型无权直接生效；严禁对未知提交盲目重投、绕开 Hub 操作数据库、虚构平台余额或自动回退付费 API。",
     },
   );
 
@@ -966,6 +984,62 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
         structuredContent: {
           ...(outcome.result ? outcome.result : {}),
           ...(outcome.error ? { error: outcome.error } : {}),
+        },
+      };
+    },
+  );
+
+  server.registerTool(
+    "hub_diagnostics",
+    {
+      title: "导出脱敏排错诊断并安全预览/清理项目历史",
+      description:
+        "Agent 与右侧栏共享的诊断与维护接口（严格项目隔离）：export_diagnostics 导出当前已确认项目的脱敏排错诊断包并按需写入安全输出子目录（含版本、平台能力阶段、宿主 UI 诊断、失败与阻塞原因、脱敏审计/对账事件及各平台用量来源，严禁含凭据、Cookie、challengeToken、提示词原文、敏感绝对路径或其他项目数据）；preview_cleanup 预览可安全清理的已完结历史与受保护保留清单；execute_cleanup 须绑定 previewToken 与 confirmCleanup=true 方可生效，绝不删除磁盘用户素材、活动任务、未结算预留、当期已用预算账目、未释放远端资源及防重 requestKey/对账线索。",
+      inputSchema: HUB_DIAGNOSTICS_INPUT_SCHEMA,
+      annotations: {
+        readOnlyHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: {
+          visibility: ["model", "app"],
+        },
+      },
+    },
+    async (args, ctx): Promise<CallToolResult> => {
+      const host = extractHostDiagnostics(server, ctx);
+      const outcome = await service.handleDiagnostics(args, host);
+      const modelSafeSnapshot = redactSnapshotForModel(outcome.snapshot);
+      return {
+        isError: outcome.isError,
+        content: [{ type: "text", text: formatDiagnosticsResultAsText(outcome) }],
+        structuredContent: {
+          action: outcome.action,
+          ...(outcome.exportResult
+            ? {
+                result: outcome.exportResult,
+                diagnostics: outcome.exportResult.diagnostics,
+                exportedFile: outcome.exportResult.exportedFile,
+                summary: outcome.exportResult.summary,
+              }
+            : {}),
+          ...(outcome.previewResult
+            ? {
+                result: outcome.previewResult,
+                preview: outcome.previewResult,
+                summary: outcome.previewResult.summary,
+              }
+            : {}),
+          ...(outcome.executeResult
+            ? {
+                result: outcome.executeResult,
+                cleanup: outcome.executeResult,
+                summary: outcome.executeResult.summary,
+              }
+            : {}),
+          ...(outcome.error ? { error: outcome.error } : {}),
+          snapshot: modelSafeSnapshot,
         },
       };
     },

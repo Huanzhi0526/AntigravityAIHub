@@ -1157,6 +1157,74 @@ export class AiStudioStore {
   }
 
   /**
+   * Lists closed AI Studio drafts for a single project (strictly excludes active, open, or waiting_handoff drafts).
+   */
+  listClosedDraftIds(rawProjectId: string): string[] {
+    const projectId = validateProjectId(rawProjectId);
+    const state = this.getProjectState(projectId);
+    const activeDraftId = state?.activeDraftId ?? null;
+    const waitingRows = this.db
+      .prepare(
+        `SELECT draft_id FROM aistudio_handoff_steps
+         WHERE project_id = ? AND status = 'waiting_handoff'`,
+      )
+      .all(projectId) as Array<{ draft_id: string }>;
+    const waitingDraftIds = new Set(waitingRows.map((r) => r.draft_id));
+    const rows = this.db
+      .prepare(
+        `SELECT draft_id FROM aistudio_drafts
+         WHERE project_id = ? AND view_state = 'closed'
+         ORDER BY updated_at ASC, draft_id ASC`,
+      )
+      .all(projectId) as Array<{ draft_id: string }>;
+
+    return rows
+      .map((r) => r.draft_id)
+      .filter((id) => id !== activeDraftId && !waitingDraftIds.has(id));
+  }
+
+  /**
+   * Safely deletes only explicitly previewed closed drafts for a single project.
+   * NEVER deletes open/active drafts, drafts tied to waiting_handoff steps, local model usage counters, or other projects' data.
+   */
+  deleteClosedDrafts(rawProjectId: string, draftIds: readonly string[]): number {
+    const projectId = validateProjectId(rawProjectId);
+    if (draftIds.length === 0) {
+      return 0;
+    }
+    const validIds = draftIds.map((id) => validateDraftId(id));
+    this.db.exec("BEGIN IMMEDIATE;");
+    try {
+      const state = this.getProjectState(projectId);
+      const activeDraftId = state?.activeDraftId ?? null;
+      const waitingRows = this.db
+        .prepare(
+          `SELECT draft_id FROM aistudio_handoff_steps
+           WHERE project_id = ? AND status = 'waiting_handoff'`,
+        )
+        .all(projectId) as Array<{ draft_id: string }>;
+      const waitingDraftIds = new Set(waitingRows.map((r) => r.draft_id));
+      const deleteStmt = this.db.prepare(
+        `DELETE FROM aistudio_drafts
+         WHERE project_id = ? AND draft_id = ? AND view_state = 'closed'`,
+      );
+      let deletedCount = 0;
+      for (const id of validIds) {
+        if (id === activeDraftId || waitingDraftIds.has(id)) {
+          continue;
+        }
+        const info = deleteStmt.run(projectId, id);
+        deletedCount += Number(info.changes ?? 0);
+      }
+      this.db.exec("COMMIT;");
+      return deletedCount;
+    } catch (error) {
+      this.db.exec("ROLLBACK;");
+      throw error;
+    }
+  }
+
+  /**
    * Atomic CAS transition: waiting_handoff -> imported + local_counter increment (+delta) in ONE transaction!
    * Guarantees strict single-execution even on double-click or concurrent duplicate imports:
    *  - Already imported -> returns { alreadyImported: true } with ZERO counter increment & ZERO trigger!
@@ -1396,5 +1464,73 @@ export class AiStudioStore {
       this.db.exec("ROLLBACK;");
       throw error;
     }
+  }
+
+  /**
+   * Lists all local model counters stored for a single project (never reset during cleanup).
+   */
+  listAllLocalCounters(rawProjectId: string): AiStudioLocalModelCounter[] {
+    const projectId = validateProjectId(rawProjectId);
+    const rows = this.db
+      .prepare(
+        `SELECT date_key, model, count FROM aistudio_local_counters
+         WHERE project_id = ?
+         ORDER BY date_key DESC, model ASC`,
+      )
+      .all(projectId) as Array<{ date_key: string; model: string; count: number }>;
+
+    return rows.map((row) => ({
+      dateKey: row.date_key,
+      model: row.model,
+      count: Math.max(0, Number(row.count)),
+      source: "local_counter",
+      note: "仅反映本机 Hub 记录的本地次数（清理历史绝不重置），不代表 Google AI Studio 平台总剩余额度。",
+    }));
+  }
+
+  /**
+   * Internal read-only helper strictly for diagnostics zero-leakage verification.
+   * Never serialized or returned directly to callers.
+   */
+  listRawPromptLeakCheckSamples(): Array<{
+    projectId: string;
+    draftId: string;
+    promptText: string;
+    promptPreview: string;
+    title: string;
+  }> {
+    const draftRows = this.db
+      .prepare(
+        `SELECT project_id, draft_id, prompt_text, prompt_preview, title
+         FROM aistudio_drafts`,
+      )
+      .all() as Array<{
+      project_id: string;
+      draft_id: string;
+      prompt_text: string;
+      prompt_preview: string;
+      title: string;
+    }>;
+
+    const handoffRows = this.db
+      .prepare(
+        `SELECT project_id, handoff_ref AS draft_id, prompt_text, prompt_preview, draft_title AS title
+         FROM aistudio_handoff_steps`,
+      )
+      .all() as Array<{
+      project_id: string;
+      draft_id: string;
+      prompt_text: string;
+      prompt_preview: string;
+      title: string;
+    }>;
+
+    return [...draftRows, ...handoffRows].map((r) => ({
+      projectId: r.project_id,
+      draftId: r.draft_id,
+      promptText: r.prompt_text,
+      promptPreview: r.prompt_preview,
+      title: r.title,
+    }));
   }
 }
