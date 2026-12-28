@@ -2,12 +2,16 @@ import {
   FLOW_CREDIT_POOL_LABELS,
   METRIC_FRESHNESS_LABELS,
   METRIC_SOURCE_LABELS,
+  type AiStudioAttachmentManifestItem,
+  type AiStudioDraftDetail,
+  type AiStudioOverviewDetail,
   type HubSnapshot,
   type HubTabId,
   type PlanPreviewResult,
   type PlatformGuardState,
   type PlatformId,
   type PlatformRuntimeSummary,
+  type PlatformStatusSummary,
   type PolicyChangeHistoryEntry,
   type PolicyUnitBudgetView,
 } from "../shared/types.js";
@@ -50,6 +54,17 @@ export interface PanelViewState {
   canOpenLinks: boolean;
   aliasDraft: string;
   policyForm: PolicyFormDraft;
+  // AI Studio local draft UI state (strictly reset on project switch)
+  loadedProjectId: string | null;
+  aiStudioWorkbenchOpen: boolean;
+  aiStudioEditorOpen: boolean;
+  editingDraftId: string | null;
+  activeDraftDetail: AiStudioDraftDetail | null;
+  draftTitleInput: string;
+  draftModelInput: string;
+  draftPromptInput: string;
+  draftAttachmentsInput: string;
+  aiStudioError: string | null;
 }
 
 export const TAB_ORDER: readonly HubTabId[] = ["overview", "tasks", "budget"];
@@ -114,7 +129,41 @@ export function createInitialViewState(): PanelViewState {
     canOpenLinks: false,
     aliasDraft: "",
     policyForm: createInitialPolicyFormDraft(),
+    loadedProjectId: null,
+    aiStudioWorkbenchOpen: false,
+    aiStudioEditorOpen: false,
+    editingDraftId: null,
+    activeDraftDetail: null,
+    draftTitleInput: "",
+    draftModelInput: "gemini-2.5-pro",
+    draftPromptInput: "",
+    draftAttachmentsInput: "",
+    aiStudioError: null,
   };
+}
+
+export function resetAiStudioDraftEditor(state: PanelViewState, defaultModel = "gemini-2.5-pro"): void {
+  state.aiStudioEditorOpen = false;
+  state.editingDraftId = null;
+  state.activeDraftDetail = null;
+  state.draftTitleInput = "";
+  state.draftModelInput = defaultModel;
+  state.draftPromptInput = "";
+  state.draftAttachmentsInput = "";
+  state.aiStudioError = null;
+}
+
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) {
+    return "0 B";
+  }
+  if (bytes < 1024) {
+    return `${bytes} B`;
+  }
+  if (bytes < 1024 * 1024) {
+    return `${(bytes / 1024).toFixed(1)} KiB`;
+  }
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`;
 }
 
 export function escapeHtml(raw: string): string {
@@ -469,194 +518,10 @@ function renderOverviewPanel(state: PanelViewState, snapshot: HubSnapshot): stri
 
   const cardsHtml = snapshot.platforms
     .map((platform) => {
-      const statusBadgeClass =
-        platform.connectionStatus === "connected"
-          ? "badge-ok"
-          : platform.connectionStatus === "disconnected"
-            ? "badge-danger"
-            : "badge-warn";
-
-      const staleBadgeHtml =
-        platform.freshness === "stale"
-          ? `<span class="badge badge-warn" data-testid="stale-badge-${escapeHtml(platform.id)}">${escapeHtml(
-              METRIC_FRESHNESS_LABELS.stale,
-            )}</span>`
-          : "";
-
-      const guardBadgeInfo = platform.guardState ? GUARD_STATE_BADGE[platform.guardState] : null;
-      const guardBadgeHtml = guardBadgeInfo
-        ? `<span class="badge ${guardBadgeInfo.cssClass}" data-testid="guard-badge-${escapeHtml(
-            platform.id,
-          )}">${escapeHtml(guardBadgeInfo.label)}</span>`
-        : "";
-
-      let dependencyHtml = "";
-      if (platform.dependency) {
-        const dep = platform.dependency;
-        const depName = dep.toolName ?? dep.name ?? "CLI";
-        const depDetail = dep.expectedVersion
-          ? `依赖：${depName} 目标 v${dep.expectedVersion} · 实测 ${
-              dep.detectedVersion ?? dep.version
-                ? `v${dep.detectedVersion ?? dep.version}`
-                : dep.versionStatus === "disabled"
-                  ? "已禁用"
-                  : "未安装"
-            }（${dep.locationLabel}）`
-          : `依赖：${depName} ${
-              dep.installed
-                ? `${dep.version ?? dep.detectedVersion ? `v${dep.version ?? dep.detectedVersion} ` : ""}（${dep.locationLabel}）`
-                : `未安装（${dep.locationLabel}）`
-            }`;
-        dependencyHtml = `<div class="sub-text platform-dep" data-testid="dependency-${escapeHtml(
-          platform.id,
-        )}"><span data-testid="dep-${escapeHtml(platform.id)}">${escapeHtml(depDetail)}</span></div>`;
+      if (platform.id === "aistudio" && snapshot.aistudio) {
+        return renderAiStudioCard(state, snapshot, platform, snapshot.aistudio);
       }
-
-      const staleBannerHtml =
-        platform.freshness === "stale" && platform.staleReason
-          ? `<div class="card-callout card-callout-warn" role="status" data-testid="stale-banner-${escapeHtml(
-              platform.id,
-            )}">${escapeHtml(platform.staleReason)}</div>`
-          : "";
-
-      const platformErrorHtml =
-        platform.error && platform.freshness !== "stale"
-          ? `<div class="card-callout card-callout-danger platform-error" role="alert" data-testid="platform-error-${escapeHtml(
-              platform.id,
-            )}"><span data-testid="error-${escapeHtml(platform.id)}"><strong>异常 [${escapeHtml(
-              platform.error.code,
-            )}]：</strong>${escapeHtml(platform.error.message)}（可能扣费：${
-              platform.error.possibleCharge ? "是" : "否"
-            }）</span></div>`
-          : "";
-
-      const metricsHtml = platform.metrics
-        .map((metric) => {
-          const staleTag =
-            metric.freshness === "stale"
-              ? ` <span class="metric-stale-tag">陈旧</span>`
-              : "";
-          const sourceText =
-            metric.freshness === "stale"
-              ? `来源：${METRIC_SOURCE_LABELS[metric.source]} · ${METRIC_FRESHNESS_LABELS.stale}`
-              : `来源：${METRIC_SOURCE_LABELS[metric.source]}`;
-          const resetHtml = metric.resetDisplay
-            ? `<div class="metric-meta">重置：${escapeHtml(metric.resetDisplay)}</div>`
-            : "";
-          const noFallbackHtml =
-            metric.autoFallbackAllowed === false
-              ? `<div class="metric-tag" data-testid="no-fallback-${escapeHtml(
-                  platform.id,
-                )}-${escapeHtml(metric.key)}">默认不自动补扣</div>`
-              : "";
-          const noteHtml = metric.note
-            ? `<div class="metric-note">${escapeHtml(metric.note)}</div>`
-            : "";
-
-          return `
-          <div class="metric-box">
-            <div class="metric-label">${escapeHtml(metric.label)}</div>
-            <div class="metric-value" data-testid="metric-${escapeHtml(platform.id)}-${escapeHtml(
-              metric.key,
-            )}">${escapeHtml(metric.displayValue)}${staleTag}</div>
-            <div class="metric-source">${escapeHtml(sourceText)}</div>
-            ${resetHtml}
-            ${noFallbackHtml}
-            ${noteHtml}
-          </div>
-        `;
-        })
-        .join("");
-
-      const balanceNoteHtml = platform.balanceDisclosure
-        ? `<div class="sub-text" data-testid="balance-note-${escapeHtml(platform.id)}"><strong>余额说明：</strong>${escapeHtml(
-            platform.balanceDisclosure,
-          )}</div>`
-        : "";
-
-      const runtimesHtml = renderRuntimeList(
-        platform.id,
-        platform.runtimes,
-        platform.runtimeListStatus,
-      );
-
-      const capabilityDisclaimerHtml = platform.capabilityDisclaimer
-        ? `<div class="sub-text" data-testid="capability-note-${escapeHtml(platform.id)}"><strong>能力边界：</strong>${escapeHtml(
-            platform.capabilityDisclaimer,
-          )}</div>`
-        : "";
-
-      const boundaryHtml = platform.verificationBoundary
-        ? `<div class="platform-boundary" data-testid="boundary-${escapeHtml(platform.id)}">
-            <div><strong>CLI 实测：</strong>${escapeHtml(
-              platform.verificationBoundary.cliVerifiedItems.length > 0
-                ? platform.verificationBoundary.cliVerifiedItems.join("、")
-                : "无",
-            )}</div>
-            <div><strong>须到官网核对：</strong>${escapeHtml(
-              platform.verificationBoundary.officialWebOnlyItems.length > 0
-                ? platform.verificationBoundary.officialWebOnlyItems.join("、")
-                : "无",
-            )}</div>
-          </div>`
-        : "";
-
-      const riskNoticeHtml = platform.riskNotice
-        ? `<div class="platform-risk-note" data-testid="risk-${escapeHtml(
-            platform.id,
-          )}">${escapeHtml(platform.riskNotice)}</div>`
-        : "";
-
-      const missingHtml =
-        platform.missingPreconditions.length > 0
-          ? `<ul class="precondition-list">${platform.missingPreconditions
-              .map((item) => `<li>${escapeHtml(item)}</li>`)
-              .join("")}</ul>`
-          : "";
-
-      const openLinkAction = state.canOpenLinks
-        ? `<button type="button" class="btn-subtle" data-action="open-link" data-url="${escapeHtml(
-            platform.officialUrl,
-          )}">打开官网核对</button>`
-        : "";
-
-      const officialFooterHtml = `<div class="official-row">
-        ${openLinkAction}
-        <span class="sub-text official-url">官方入口：${escapeHtml(platform.officialUrl)}</span>
-      </div>`;
-
-      return `
-        <article class="card" data-testid="platform-card-${escapeHtml(platform.id)}">
-          <div class="card-head">
-            <h2 class="card-title">${escapeHtml(platform.displayName)}</h2>
-            <div class="badge-group">
-              <span class="badge ${statusBadgeClass}">${escapeHtml(platform.connectionStatusLabel)}</span>
-              <span class="badge badge-neutral">能力：${escapeHtml(platform.capabilityLevelLabel)}</span>
-              ${staleBadgeHtml}
-              ${guardBadgeHtml}
-            </div>
-          </div>
-          <div class="sub-text" data-testid="platform-meta-${escapeHtml(platform.id)}">
-            账号：${escapeHtml(platform.accountAlias)} · 数据来源：${escapeHtml(
-              platform.dataSourceLabel,
-            )} · 采样：${escapeHtml(
-              platform.sampledAt ? `${formatShortTime(platform.sampledAt)} (${platform.sampledAt})` : "尚未采样",
-            )}
-          </div>
-          ${dependencyHtml}
-          ${staleBannerHtml}
-          ${platformErrorHtml}
-          <div class="metrics-grid">${metricsHtml}</div>
-          ${balanceNoteHtml}
-          ${runtimesHtml}
-          ${capabilityDisclaimerHtml}
-          ${boundaryHtml}
-          ${riskNoticeHtml}
-          ${missingHtml}
-          <p class="sub-text"><strong>下一步：</strong>${escapeHtml(platform.nextStep)}</p>
-          ${officialFooterHtml}
-        </article>
-      `;
+      return renderGenericPlatformCard(state, platform);
     })
     .join("");
 
@@ -666,6 +531,542 @@ function renderOverviewPanel(state: PanelViewState, snapshot: HubSnapshot): stri
       ${pendingAlert}
       <div class="platform-grid">${cardsHtml}</div>
     </section>
+  `;
+}
+
+function renderGenericPlatformCard(
+  state: PanelViewState,
+  platform: PlatformStatusSummary,
+): string {
+  const statusBadgeClass =
+    platform.connectionStatus === "connected"
+      ? "badge-ok"
+      : platform.connectionStatus === "disconnected"
+        ? "badge-danger"
+        : "badge-warn";
+
+  const staleBadgeHtml =
+    platform.freshness === "stale"
+      ? `<span class="badge badge-warn" data-testid="stale-badge-${escapeHtml(platform.id)}">${escapeHtml(
+          METRIC_FRESHNESS_LABELS.stale,
+        )}</span>`
+      : "";
+
+  const guardBadgeInfo = platform.guardState ? GUARD_STATE_BADGE[platform.guardState] : null;
+  const guardBadgeHtml = guardBadgeInfo
+    ? `<span class="badge ${guardBadgeInfo.cssClass}" data-testid="guard-badge-${escapeHtml(
+        platform.id,
+      )}">${escapeHtml(guardBadgeInfo.label)}</span>`
+    : "";
+
+  let dependencyHtml = "";
+  if (platform.dependency) {
+    const dep = platform.dependency;
+    const depName = dep.toolName ?? dep.name ?? "CLI";
+    const depDetail = dep.expectedVersion
+      ? `依赖：${depName} 目标 v${dep.expectedVersion} · 实测 ${
+          dep.detectedVersion ?? dep.version
+            ? `v${dep.detectedVersion ?? dep.version}`
+            : dep.versionStatus === "disabled"
+              ? "已禁用"
+              : "未安装"
+        }（${dep.locationLabel}）`
+      : `依赖：${depName} ${
+          dep.installed
+            ? `${dep.version ?? dep.detectedVersion ? `v${dep.version ?? dep.detectedVersion} ` : ""}（${dep.locationLabel}）`
+            : `未安装（${dep.locationLabel}）`
+        }`;
+    dependencyHtml = `<div class="sub-text platform-dep" data-testid="dependency-${escapeHtml(
+      platform.id,
+    )}"><span data-testid="dep-${escapeHtml(platform.id)}">${escapeHtml(depDetail)}</span></div>`;
+  }
+
+  const staleBannerHtml =
+    platform.freshness === "stale" && platform.staleReason
+      ? `<div class="card-callout card-callout-warn" role="status" data-testid="stale-banner-${escapeHtml(
+          platform.id,
+        )}">${escapeHtml(platform.staleReason)}</div>`
+      : "";
+
+  const platformErrorHtml =
+    platform.error && platform.freshness !== "stale"
+      ? `<div class="card-callout card-callout-danger platform-error" role="alert" data-testid="platform-error-${escapeHtml(
+          platform.id,
+        )}"><span data-testid="error-${escapeHtml(platform.id)}"><strong>异常 [${escapeHtml(
+          platform.error.code,
+        )}]：</strong>${escapeHtml(platform.error.message)}（可能扣费：${
+          platform.error.possibleCharge ? "是" : "否"
+        }）</span></div>`
+      : "";
+
+  const metricsHtml = platform.metrics
+    .map((metric) => {
+      const staleTag =
+        metric.freshness === "stale"
+          ? ` <span class="metric-stale-tag">陈旧</span>`
+          : "";
+      const sourceText =
+        metric.freshness === "stale"
+          ? `来源：${METRIC_SOURCE_LABELS[metric.source]} · ${METRIC_FRESHNESS_LABELS.stale}`
+          : `来源：${METRIC_SOURCE_LABELS[metric.source]}`;
+      const resetHtml = metric.resetDisplay
+        ? `<div class="metric-meta">重置：${escapeHtml(metric.resetDisplay)}</div>`
+        : "";
+      const noFallbackHtml =
+        metric.autoFallbackAllowed === false
+          ? `<div class="metric-tag" data-testid="no-fallback-${escapeHtml(
+              platform.id,
+            )}-${escapeHtml(metric.key)}">默认不自动补扣</div>`
+          : "";
+      const noteHtml = metric.note
+        ? `<div class="metric-note">${escapeHtml(metric.note)}</div>`
+        : "";
+
+      return `
+      <div class="metric-box">
+        <div class="metric-label">${escapeHtml(metric.label)}</div>
+        <div class="metric-value" data-testid="metric-${escapeHtml(platform.id)}-${escapeHtml(
+          metric.key,
+        )}">${escapeHtml(metric.displayValue)}${staleTag}</div>
+        <div class="metric-source">${escapeHtml(sourceText)}</div>
+        ${resetHtml}
+        ${noFallbackHtml}
+        ${noteHtml}
+      </div>
+    `;
+    })
+    .join("");
+
+  const balanceNoteHtml = platform.balanceDisclosure
+    ? `<div class="sub-text" data-testid="balance-note-${escapeHtml(platform.id)}"><strong>余额说明：</strong>${escapeHtml(
+        platform.balanceDisclosure,
+      )}</div>`
+    : "";
+
+  const runtimesHtml = renderRuntimeList(
+    platform.id,
+    platform.runtimes,
+    platform.runtimeListStatus,
+  );
+
+  const capabilityDisclaimerHtml = platform.capabilityDisclaimer
+    ? `<div class="sub-text" data-testid="capability-note-${escapeHtml(platform.id)}"><strong>能力边界：</strong>${escapeHtml(
+        platform.capabilityDisclaimer,
+      )}</div>`
+    : "";
+
+  const boundaryHtml = platform.verificationBoundary
+    ? `<div class="platform-boundary" data-testid="boundary-${escapeHtml(platform.id)}">
+        <div><strong>CLI 实测：</strong>${escapeHtml(
+          platform.verificationBoundary.cliVerifiedItems.length > 0
+            ? platform.verificationBoundary.cliVerifiedItems.join("、")
+            : "无",
+        )}</div>
+        <div><strong>须到官网核对：</strong>${escapeHtml(
+          platform.verificationBoundary.officialWebOnlyItems.length > 0
+            ? platform.verificationBoundary.officialWebOnlyItems.join("、")
+            : "无",
+        )}</div>
+      </div>`
+    : "";
+
+  const riskNoticeHtml = platform.riskNotice
+    ? `<div class="platform-risk-note" data-testid="risk-${escapeHtml(
+        platform.id,
+      )}">${escapeHtml(platform.riskNotice)}</div>`
+    : "";
+
+  const missingHtml =
+    platform.missingPreconditions.length > 0
+      ? `<ul class="precondition-list">${platform.missingPreconditions
+          .map((item) => `<li>${escapeHtml(item)}</li>`)
+          .join("")}</ul>`
+      : "";
+
+  const openLinkAction = state.canOpenLinks
+    ? `<button type="button" class="btn-subtle" data-action="open-link" data-url="${escapeHtml(
+        platform.officialUrl,
+      )}">打开官网核对</button>`
+    : "";
+
+  const officialFooterHtml = `<div class="official-row">
+    ${openLinkAction}
+    <span class="sub-text official-url">官方入口：${escapeHtml(platform.officialUrl)}</span>
+  </div>`;
+
+  return `
+    <article class="card" data-testid="platform-card-${escapeHtml(platform.id)}">
+      <div class="card-head">
+        <h2 class="card-title">${escapeHtml(platform.displayName)}</h2>
+        <div class="badge-group">
+          <span class="badge ${statusBadgeClass}">${escapeHtml(platform.connectionStatusLabel)}</span>
+          <span class="badge badge-neutral">能力：${escapeHtml(platform.capabilityLevelLabel)}</span>
+          ${staleBadgeHtml}
+          ${guardBadgeHtml}
+        </div>
+      </div>
+      <div class="sub-text" data-testid="platform-meta-${escapeHtml(platform.id)}">
+        账号：${escapeHtml(platform.accountAlias)} · 数据来源：${escapeHtml(
+          platform.dataSourceLabel,
+        )} · 采样：${escapeHtml(
+          platform.sampledAt ? `${formatShortTime(platform.sampledAt)} (${platform.sampledAt})` : "尚未采样",
+        )}
+      </div>
+      ${dependencyHtml}
+      ${staleBannerHtml}
+      ${platformErrorHtml}
+      <div class="metrics-grid">${metricsHtml}</div>
+      ${balanceNoteHtml}
+      ${runtimesHtml}
+      ${capabilityDisclaimerHtml}
+      ${boundaryHtml}
+      ${riskNoticeHtml}
+      ${missingHtml}
+      <p class="sub-text"><strong>下一步：</strong>${escapeHtml(platform.nextStep)}</p>
+      ${officialFooterHtml}
+    </article>
+  `;
+}
+
+function renderAttachmentManifestItems(attachments: readonly AiStudioAttachmentManifestItem[]): string {
+  if (attachments.length === 0) {
+    return `<p class="sub-text">当前草稿暂无拟外发本地附件（外发上传次数：0）。</p>`;
+  }
+
+  return `
+    <ul class="attachment-list" data-testid="aistudio-attachment-manifest">
+      ${attachments
+        .map(
+          (att) => `
+          <li class="attachment-item">
+            <div class="card-head">
+              <span class="attachment-name">${escapeHtml(att.fileName)}</span>
+              <span class="badge badge-ok">仅本地预检 · 未上传</span>
+            </div>
+            <div class="sub-text">
+              类型 ${escapeHtml(att.mimeType)} (${escapeHtml(att.extension)}) · 大小 ${escapeHtml(
+                formatBytes(att.sizeBytes),
+              )} · SHA-256 ${escapeHtml(att.sha256.slice(0, 12))}…
+            </div>
+          </li>
+        `,
+        )
+        .join("")}
+    </ul>
+  `;
+}
+
+function renderAiStudioCard(
+  state: PanelViewState,
+  snapshot: HubSnapshot,
+  platform: PlatformStatusSummary,
+  ai: AiStudioOverviewDetail,
+): string {
+  const projectResolved = snapshot.projectResolution === "resolved" && snapshot.activeProject !== null;
+  const statusBadgeClass =
+    platform.connectionStatus === "connected"
+      ? "badge-ok"
+      : platform.connectionStatus === "disconnected"
+        ? "badge-danger"
+        : "badge-warn";
+
+  const billingBadgeClass =
+    ai.billingState === "free_tier_verified"
+      ? "badge-ok"
+      : ai.billingState === "paid_key_detected"
+        ? "badge-danger"
+        : "badge-warn";
+
+  const metricsHtml = platform.metrics
+    .map(
+      (metric) => `
+      <div class="metric-box">
+        <div class="metric-label">${escapeHtml(metric.label)}</div>
+        <div class="metric-value" data-testid="metric-aistudio-${escapeHtml(metric.key)}">${escapeHtml(
+          metric.displayValue,
+        )}</div>
+        <div class="metric-source">来源：${escapeHtml(METRIC_SOURCE_LABELS[metric.source])}</div>
+      </div>
+    `,
+    )
+    .join("");
+
+  const riskBlocksHtml =
+    ai.riskBlocks.length > 0
+      ? `
+      <div class="risk-stack" role="alert" data-testid="aistudio-risk-blocks">
+        ${ai.riskBlocks
+          .map(
+            (block) => `
+            <div class="banner ${
+              block.category === "paid_key_detected" || block.category === "login_challenge"
+                ? "banner-danger"
+                : "banner-warn"
+            }" data-testid="aistudio-risk-${escapeHtml(block.category)}">
+              <div class="risk-title"><strong>阻断项：${escapeHtml(block.title)}</strong>（可能产生账单：${
+                block.possibleCharge ? "是" : "否"
+              } · 付费 API 回退：0）</div>
+              <p class="risk-detail">${escapeHtml(block.reason)}</p>
+              <p class="risk-detail"><strong>建议处理：</strong>${escapeHtml(block.nextAction)}</p>
+            </div>
+          `,
+          )
+          .join("")}
+      </div>
+    `
+      : "";
+
+  const quotaSeparationNote = `
+    <div class="quota-split-note" data-testid="aistudio-quota-split">
+      <span><strong>网页可见限额：</strong>${escapeHtml(ai.webVisibleLimit.displayText)}（${escapeHtml(
+        METRIC_SOURCE_LABELS[ai.webVisibleLimit.source],
+      )}）</span>
+      <span><strong>本机今日计数：</strong>${ai.localDailyCountForModel.count} 次 · ${escapeHtml(
+        ai.localDailyCountForModel.model,
+      )}（本机计数，不代表平台总剩余）</span>
+    </div>
+  `;
+
+  const missingHtml =
+    ai.riskBlocks.length === 0 && platform.missingPreconditions.length > 0
+      ? `<ul class="precondition-list">${platform.missingPreconditions
+          .map((item) => `<li>${escapeHtml(item)}</li>`)
+          .join("")}</ul>`
+      : "";
+
+  const playgroundButtonHtml = state.canOpenLinks
+    ? `<button
+        type="button"
+        id="btn-aistudio-open-playground"
+        class="btn-subtle"
+        data-testid="aistudio-open-playground"
+        data-action="open-link"
+        data-url="${escapeHtml(ai.purePlaygroundUrl)}"
+      >打开普通 Playground</button>`
+    : `<span class="sub-text" data-testid="aistudio-open-playground">纯净入口：${escapeHtml(
+        ai.purePlaygroundUrl,
+      )}</span>`;
+
+  const draftActionButtons =
+    projectResolved && state.canCallServerTools
+      ? `
+        <button
+          type="button"
+          id="btn-aistudio-new-draft"
+          class="btn-primary"
+          data-testid="aistudio-new-draft"
+          data-action="aistudio-new-draft"
+          ${state.busy ? "disabled" : ""}
+        >新建本地草稿</button>
+        <button
+          type="button"
+          id="btn-aistudio-toggle-drafts"
+          class="btn-subtle"
+          data-testid="aistudio-toggle-drafts"
+          data-action="aistudio-toggle-workbench"
+          ${state.busy ? "disabled" : ""}
+        >${state.aiStudioWorkbenchOpen || state.aiStudioEditorOpen ? "收起草稿区" : `本地草稿 (${ai.draftCount})`}</button>
+      `
+      : "";
+
+  const showDraftSection =
+    projectResolved &&
+    (state.aiStudioWorkbenchOpen || state.aiStudioEditorOpen || ai.drafts.length > 0);
+
+  const savedDraftsHtml =
+    ai.drafts.length > 0
+      ? `
+      <div class="draft-list" data-testid="aistudio-draft-list">
+        ${ai.drafts
+          .map((draft) => {
+            const isEditing = state.aiStudioEditorOpen && state.editingDraftId === draft.draftId;
+            return `
+              <div class="draft-item" data-testid="aistudio-draft-item-${escapeHtml(draft.draftId)}">
+                <div class="card-head">
+                  <strong class="draft-item-title">${escapeHtml(draft.title)}</strong>
+                  <div class="badge-group">
+                    <span class="badge ${draft.viewState === "open" ? "badge-ok" : "badge-neutral"}">
+                      ${draft.viewState === "open" ? "编辑中" : "已关闭可找回"}
+                    </span>
+                    <span class="badge badge-neutral">附件 ${draft.attachmentCount}</span>
+                  </div>
+                </div>
+                <div class="sub-text">
+                  模型 ${escapeHtml(draft.targetModel)} · ${draft.promptCharCount} 字 · 更新 ${escapeHtml(
+                    formatShortTime(draft.updatedAt),
+                  )}
+                </div>
+                <div class="sub-text">摘要：${escapeHtml(draft.promptPreview)}</div>
+                ${
+                  draft.attachments.length > 0
+                    ? `<div class="sub-text">拟外发附件：${draft.attachments
+                        .map((a) => `${escapeHtml(a.fileName)} (${escapeHtml(formatBytes(a.sizeBytes))})`)
+                        .join("、")}</div>`
+                    : ""
+                }
+                <div class="draft-item-actions">
+                  <button
+                    type="button"
+                    class="btn-subtle"
+                    data-action="aistudio-reopen-draft"
+                    data-draft-id="${escapeHtml(draft.draftId)}"
+                    data-testid="aistudio-reopen-draft"
+                    ${state.busy ? "disabled" : ""}
+                  >${isEditing ? "当前正在编辑" : "找回草稿"}</button>
+                </div>
+              </div>
+            `;
+          })
+          .join("")}
+      </div>
+    `
+      : `<p class="sub-text">当前项目尚未保存 AI Studio 分析草稿。点击「新建本地草稿」即可准备提示词与拟外发附件清单。</p>`;
+
+  const draftEditorHtml = state.aiStudioEditorOpen
+    ? `
+      <form id="aistudio-draft-form" class="draft-form" data-testid="aistudio-draft-editor">
+        <div class="card-head">
+          <strong>${state.editingDraftId ? `编辑已保存草稿（${escapeHtml(state.editingDraftId)}）` : "新建本地分析草稿"}</strong>
+          <span class="badge badge-ok">零上传 · 零运行</span>
+        </div>
+        ${
+          state.aiStudioError
+            ? `<div class="banner banner-danger" role="alert" data-testid="aistudio-draft-error">${escapeHtml(
+                state.aiStudioError,
+              )}</div>`
+            : ""
+        }
+        <label class="form-field">
+          <span class="sub-text">草稿标题</span>
+          <input
+            id="aistudio-draft-title"
+            name="draftTitle"
+            class="text-input"
+            type="text"
+            maxlength="120"
+            placeholder="例如：角色服装与配色特征提取"
+            value="${escapeHtml(state.draftTitleInput)}"
+            ${state.busy ? "disabled" : ""}
+          >
+        </label>
+        <label class="form-field">
+          <span class="sub-text">目标模型</span>
+          <input
+            id="aistudio-draft-model"
+            name="draftModel"
+            class="text-input"
+            type="text"
+            maxlength="80"
+            placeholder="例如：gemini-2.5-pro"
+            value="${escapeHtml(state.draftModelInput)}"
+            ${state.busy ? "disabled" : ""}
+          >
+        </label>
+        <label class="form-field">
+          <span class="sub-text">分析提示词（仅本地保存并自动脱敏，不自动提交）</span>
+          <textarea
+            id="aistudio-draft-prompt"
+            name="draftPrompt"
+            class="text-area"
+            rows="3"
+            placeholder="输入要准备的分析提示词…"
+            ${state.busy ? "disabled" : ""}
+          >${escapeHtml(state.draftPromptInput)}</textarea>
+        </label>
+        <label class="form-field">
+          <span class="sub-text">拟外发本地附件路径（每行一个绝对路径，留空则保留现有预检清单）</span>
+          <textarea
+            id="aistudio-draft-attachments"
+            name="draftAttachments"
+            class="text-area"
+            rows="2"
+            placeholder="例如：D:\\Assets\\ref_character.png（自动拦截 .env / .pem / Cookie / .. 穿越）"
+            ${state.busy ? "disabled" : ""}
+          >${escapeHtml(state.draftAttachmentsInput)}</textarea>
+        </label>
+        <div class="action-row">
+          <button
+            type="submit"
+            id="btn-aistudio-save-draft"
+            class="btn-primary"
+            data-testid="aistudio-save-draft-btn"
+            ${state.busy ? "disabled" : ""}
+          >${state.busy ? "保存中…" : "保存草稿"}</button>
+          <button
+            type="button"
+            id="btn-aistudio-close-draft"
+            class="btn-subtle"
+            data-action="aistudio-close-draft"
+            data-testid="aistudio-close-draft-btn"
+            ${state.busy ? "disabled" : ""}
+          >关闭草稿视图</button>
+        </div>
+        ${
+          state.activeDraftDetail
+            ? `
+            <div class="manifest-box">
+              <div class="sub-text"><strong>拟发送附件预检清单（${state.activeDraftDetail.attachmentCount} 项）</strong></div>
+              ${renderAttachmentManifestItems(state.activeDraftDetail.attachments)}
+            </div>
+          `
+            : ""
+        }
+      </form>
+    `
+    : "";
+
+  const workbenchHtml = showDraftSection
+    ? `
+      <div class="draft-workbench" data-testid="aistudio-draft-workbench">
+        <div class="card-head">
+          <span class="sub-text"><strong>项目内本地草稿与附件预检</strong>（${escapeHtml(
+            snapshot.activeProject?.alias ?? "",
+          )}）</span>
+          <span class="sub-text">外发上传 ${ai.counters.externalUploadCount} · 运行 ${ai.counters.webRunCount} · 付费 API ${ai.counters.paidApiFallbackCount}</span>
+        </div>
+        ${draftEditorHtml}
+        ${savedDraftsHtml}
+      </div>
+    `
+    : !projectResolved
+      ? `<p class="sub-text">确认当前项目后可在本项目内新建、关闭与找回 AI Studio 本地草稿及附件预检清单。</p>`
+      : "";
+
+  const expandedClass =
+    state.aiStudioEditorOpen || state.aiStudioWorkbenchOpen || ai.riskBlocks.length > 0
+      ? " card-span-full"
+      : "";
+
+  return `
+    <article class="card${expandedClass}" data-testid="platform-card-aistudio">
+      <div class="card-head">
+        <h2 class="card-title">${escapeHtml(platform.displayName)}</h2>
+        <div class="badge-group">
+          <span class="badge ${statusBadgeClass}">${escapeHtml(platform.connectionStatusLabel)}</span>
+          <span class="badge ${billingBadgeClass}" data-testid="aistudio-billing-badge">${escapeHtml(
+            ai.billingStateLabel,
+          )}</span>
+          <span class="badge badge-neutral">能力：${escapeHtml(platform.capabilityLevelLabel)}</span>
+        </div>
+      </div>
+      <div class="sub-text">
+        <span data-testid="aistudio-account-alias">账号：${escapeHtml(platform.accountAlias)}</span>
+        · <span data-testid="aistudio-selected-model">模型：${escapeHtml(ai.selectedModelDisplay)}</span>
+        · 来源：${escapeHtml(platform.dataSourceLabel)}
+        · 采样：${escapeHtml(formatShortTime(platform.sampledAt))}
+      </div>
+      <div class="metrics-grid">${metricsHtml}</div>
+      ${quotaSeparationNote}
+      ${riskBlocksHtml}
+      ${missingHtml}
+      <p class="sub-text"><strong>下一步：</strong>${escapeHtml(platform.nextStep)}</p>
+      <div class="action-row">
+        ${playgroundButtonHtml}
+        ${draftActionButtons}
+      </div>
+      <div class="sub-text">纯净入口：${escapeHtml(ai.purePlaygroundUrl)}（不含提示词或凭据）</div>
+      ${workbenchHtml}
+    </article>
   `;
 }
 

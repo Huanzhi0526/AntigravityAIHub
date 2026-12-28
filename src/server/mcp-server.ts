@@ -25,6 +25,7 @@ import {
   HUB_VERSION,
   HubService,
   PANEL_RESOURCE_URI,
+  formatAiStudioHandoffAsText,
   formatConfirmPolicyResultAsText,
   formatPlanPreviewAsText,
   formatPolicyResultAsText,
@@ -190,6 +191,89 @@ function redactSnapshotForModel(snapshot: HubSnapshot): HubSnapshot {
   };
 }
 
+const AISTUDIO_PAGE_MODE_ENUM = z.enum([
+  "playground_normal",
+  "api_key_page",
+  "agents_mode",
+  "login_challenge",
+  "dom_changed",
+  "unknown",
+]);
+
+const AISTUDIO_BILLING_INDICATOR_ENUM = z.enum([
+  "free_tier",
+  "paid_billing",
+  "unknown",
+]);
+
+const AISTUDIO_HANDOFF_ACTION_ENUM = z.enum([
+  "sync_observation",
+  "save_draft",
+  "list_drafts",
+  "get_draft",
+  "close_draft",
+  "get_playground_entry",
+  "inspect_attachments",
+  "export_diagnostics",
+]);
+
+const HUB_HANDOFF_INPUT_SCHEMA = z
+  .object({
+    platform: z.literal("aistudio").optional(),
+    action: AISTUDIO_HANDOFF_ACTION_ENUM,
+    projectId: z.string().min(1).max(64).optional(),
+    projectAlias: z.string().min(1).max(128).optional(),
+    workspacePath: z.string().min(1).max(512).optional(),
+    sessionId: z.string().min(1).max(64).optional(),
+    expectedAccountAlias: z.string().min(1).max(128).optional(),
+    accountAlias: z.string().min(1).max(256).optional(),
+    accountChanged: z.boolean().optional(),
+    selectedModel: z.string().min(1).max(120).nullable().optional(),
+    pageMode: AISTUDIO_PAGE_MODE_ENUM.optional(),
+    observedPageUrl: z.string().min(1).max(1024).optional(),
+    pageStructureVerified: z.boolean().optional(),
+    loginChallengeDetected: z.boolean().optional(),
+    sessionExpired: z.boolean().optional(),
+    billingIndicator: AISTUDIO_BILLING_INDICATOR_ENUM.optional(),
+    hasPaidApiKey: z.boolean().optional(),
+    hasLinkedBillingProject: z.boolean().optional(),
+    billingBadgeText: z.string().min(1).max(256).optional(),
+    webVisibleDailyLimit: z.number().int().min(0).max(1000000).nullable().optional(),
+    webVisibleRemaining: z.number().int().min(0).max(1000000).nullable().optional(),
+    webVisibleLimitText: z.string().min(1).max(128).optional(),
+    dataSourceLabel: z.string().min(1).max(160).optional(),
+    sampledAt: z.string().min(1).max(64).optional(),
+    draftId: z.string().min(1).max(64).optional(),
+    title: z.string().min(1).max(160).optional(),
+    targetModel: z.string().min(1).max(120).optional(),
+    promptText: z.string().min(1).max(20000).optional(),
+    attachmentPaths: z.array(z.string().min(1).max(512)).max(20).optional(),
+    entryUrl: z.string().min(1).max(1024).optional(),
+  })
+  .strict();
+
+const HUB_APP_AISTUDIO_DRAFT_INPUT_SCHEMA = z
+  .object({
+    action: z.enum([
+      "save_draft",
+      "list_drafts",
+      "get_draft",
+      "close_draft",
+      "inspect_attachments",
+      "get_playground_entry",
+      "export_diagnostics",
+    ]),
+    projectId: z.string().min(1).max(64).optional(),
+    sessionId: z.string().min(1).max(64).optional(),
+    draftId: z.string().min(1).max(64).optional(),
+    title: z.string().min(1).max(160).optional(),
+    targetModel: z.string().min(1).max(120).optional(),
+    promptText: z.string().min(1).max(20000).optional(),
+    attachmentPaths: z.array(z.string().min(1).max(512)).max(20).optional(),
+    entryUrl: z.string().min(1).max(1024).optional(),
+  })
+  .strict();
+
 const HUB_OPEN_INPUT_SCHEMA = z
   .object({
     projectId: z.string().min(1).max(64).optional(),
@@ -339,7 +423,7 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
         tools: {},
       },
       instructions:
-        "Antigravity AI Hub 共享任务与状态接口。请通过 hub_open 打开或更新右侧栏，通过 hub_status 查询状态，通过 hub_policy 查询/收紧/撤销授权或提出变更提案，通过 hub_plan 执行零消费任务预检。提额、换号、放宽权限或新增授权目录/脚本必须由本人在右侧栏确认，模型无权直接生效；严禁绕开 Hub 操作数据库、虚构平台余额或切换至付费 API。",
+        "Antigravity AI Hub 共享任务与状态接口。请通过 hub_open 打开或更新右侧栏，通过 hub_status 查询只读状态，通过 hub_handoff 核验 AI Studio 计费风险与管理项目内本地草稿，通过 hub_policy 查询/收紧/撤销授权或提出变更提案，通过 hub_plan 执行零消费任务预检。提额、换号、放宽权限或新增授权目录/脚本必须由本人在右侧栏确认，模型无权直接生效；严禁绕开 Hub 操作数据库、虚构平台余额或自动回退付费 API。",
     },
   );
 
@@ -614,6 +698,71 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
         isError,
         content: [{ type: "text", text: formatSnapshotAsText(snapshot) }],
         structuredContent: snapshot as unknown as Record<string, unknown>,
+      };
+    },
+  );
+
+  server.registerTool(
+    "hub_handoff",
+    {
+      title: "AI Studio 计费核验与本地草稿交接",
+      description:
+        "共享公开交接接口：用于同步普通 Google AI Studio Playground 的脱敏页面核验信息（识别付费 Key、页面变化、账号切换、登录挑战及未知计费）、获取纯净普通 Playground 入口 URL、在当前项目内保存/关闭/找回本地分析草稿，以及预检拟外发本地附件清单。本阶段零上传、零运行、零付费 API 回退。",
+      inputSchema: HUB_HANDOFF_INPUT_SCHEMA,
+      annotations: {
+        readOnlyHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: {
+          visibility: ["model", "app"],
+        },
+      },
+    },
+    async (args, ctx): Promise<CallToolResult> => {
+      const host = extractHostDiagnostics(server, ctx);
+      const { result, isError } = await service.handleAiStudioHandoff(args, host);
+      return {
+        isError,
+        content: [{ type: "text", text: formatAiStudioHandoffAsText(result) }],
+        structuredContent: result as unknown as Record<string, unknown>,
+      };
+    },
+  );
+
+  registerAppTool(
+    server,
+    "hub_app_aistudio_draft",
+    {
+      title: "面板 AI Studio 本地草稿管理",
+      description:
+        "仅限右侧栏界面调用：在当前已确认项目内新建、保存、关闭、找回 AI Studio 本地草稿及预检拟外发附件清单（零上传、零运行）。",
+      inputSchema: HUB_APP_AISTUDIO_DRAFT_INPUT_SCHEMA,
+      annotations: {
+        readOnlyHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: {
+          visibility: ["app"],
+        },
+      },
+    },
+    async (args, ctx): Promise<CallToolResult> => {
+      const host = extractHostDiagnostics(server, ctx);
+      const { result, isError } = await service.handleAiStudioHandoff(
+        {
+          platform: "aistudio",
+          ...args,
+        },
+        host,
+      );
+      return {
+        isError,
+        content: [{ type: "text", text: formatAiStudioHandoffAsText(result) }],
+        structuredContent: result as unknown as Record<string, unknown>,
       };
     },
   );

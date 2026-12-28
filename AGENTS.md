@@ -1,6 +1,6 @@
 # Antigravity AI Hub 协作约定
 
-目标是让 Antigravity Agent 管理 Colab、Flow 和 AI Studio 的会员权益，并让用户在右侧栏查看和干预任务。当前 `main` 已完成 Wave 1（T01 / Issue #2 原生右侧栏与 MCP 服务）与 Wave 2A（T02 / Issue #3 本机 Colab CLI 只读适配、T03 / Issue #4 隔离 `gflow-cli` 只读适配、T05 / Issue #6 授权策略、四级分单位预算与零消费预检）的主干合入与联合回归，并保留 AI Studio（#5）与任务调度器（#7+）的严格解耦扩展位。开发以用户明确派发的工单为准，登录与真实消耗遵从用户实际授权。
+目标是让 Antigravity Agent 管理 Colab、Flow 和 AI Studio 的会员权益，并让用户在右侧栏查看和干预任务。当前 `main` 已完成 Wave 1（T01 / Issue #2 原生右侧栏与 MCP 服务）与整个 Wave 2（T02 / Issue #3 本机 Colab CLI 只读适配、T03 / Issue #4 隔离 `gflow-cli` 只读适配、T04 / Issue #5 AI Studio 计费风险核验与本地草稿、T05 / Issue #6 授权策略、四级分单位预算与零消费预检）的主干全量合入与联合回归，并保留任务调度器（#7+）的严格解耦扩展位。开发以用户明确派发的工单为准，登录与真实消耗遵从用户实际授权。
 
 - 先读根目录 [HANDOFF.md](./HANDOFF.md)，再读 [反重力三平台插件制造方案](./反重力三平台插件制造方案.md) 与 [README.md](./README.md)。前者记录交接，主方案是唯一规划基准。`方案附件/` 放调研依据与离线设计稿，不能当成已接入的插件。正式插件源码位于 `plugin/`、`src/`、`scripts/` 与 `tests/`，构建产物输出至 `build/plugin/` 与 `dist/`（均已忽略，不入库）。
 - GitHub 规格与验收入口为 [Issue #1](https://github.com/Huanzhi0526/AntigravityAIHub/issues/1)，分诊标签为 `ready-for-agent`。开始开发前核对线上正文、评论和本地方案的差异。公开内容、源码、测试与新增交接记录严禁包含个人路径、账号数据、凭据和真实余额。

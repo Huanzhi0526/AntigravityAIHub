@@ -88,7 +88,7 @@
 - 完成 #2 桌面人工核验并在 GitHub 确认状态后，即可并行启动 Wave 2 的 #3（Colab 只读）、#4（Flow 只读）、#5（AI Studio 计费风险与草稿）与 #6（授权与预算预检）。本次无遗留后台进程。
 
 
-## 2026-12-28 22:20 +08:00 · 当前交接 · Wave 2A 主干合入与联合回归完成（T02/#3 + T03/#4 + T05/#6）
+## 2026-12-28 22:20 +08:00 · Wave 2A 主干合入与联合回归完成（T02/#3 + T03/#4 + T05/#6）
 
 本次在根目录 `main` 分支按顺序完成三个已验收分支的主干合入、共享契约精细对齐与全量联合回归：
 
@@ -133,3 +133,44 @@
 ### 下一步衔接
 
 - 等待并行子代理完成 **T04（Issue #5：AI Studio 网页计费风险识别与草稿）** 与 **T06（Issue #7：任务状态机、事务预留与并发控制）** 后，继续合入 `main` 并执行 Wave 2B 联合回归。本次无遗留后台进程。
+
+
+## 2026-12-28 22:30 +08:00 · 当前交接 · Wave 2 全量主干闭环完成（T02/#3 + T03/#4 + T04/#5 + T05/#6）
+
+在 Wave 2A（`008d98c`）基础上，已将 **`feat/issue-5-t04`（commit `996146c`，T04 / Issue #5：识别 AI Studio 计费风险并准备本地草稿）** 干净合入根目录 `main` 分支，实现 **Wave 2（#3 + #4 + #5 + #6）全量主干闭环与联合回归**。
+
+全程严格遵守隔离与安全红线：未触碰 `.worktrees/issue-7-t06` 等并行工作树，未执行 `git worktree remove` 或 `git push`，未修改用户日常主配置目录，未发起账号登录、外发素材、网页运行或开发者付费 API 调用；保留全部四份逐票脱敏验收记录（`docs/tickets/T02-issue-3.md`、`T03-issue-4.md`、`T04-issue-5.md`、`T05-issue-6.md`）。
+
+### 本次合入整合要点（T04 与 Wave 2A 联合对齐）
+
+- **真实三平台适配器全量默认注册（`src/adapters/aistudio/`、`src/adapters/index.ts`、`src/server/index.ts`、`src/server/snapshot.ts`）**：默认服务端实例化共享的 `AiStudioStore(config.dataDir)` 与 `AiStudioAdapter`（同实例注入 `AdapterRegistry` 与 `HubService`，关闭时同步释放 `service.close()`、`aiStudioStore.close()` 与 `db.close()`），与 `ColabReadOnlyAdapter`、`FlowReadOnlyAdapter` 共同运行于单进程隔离架构中。
+- **公共错误码、脱敏与类型全量对齐（`src/shared/errors.ts`、`src/shared/redact.ts`、`src/shared/types.ts`）**：合并保留全部 22 个结构化错误码（含 T04 新增 `BILLING_RISK_BLOCKED`、`PAGE_STRUCTURE_CHANGED`、`ACCOUNT_MISMATCH`、`DRAFT_NOT_FOUND`、`SENSITIVE_ATTACHMENT_BLOCKED`）、深度脱敏增强（OAuth `ya29.` / JWT / `Cookie:` 头 / 凭证赋值 / 邮箱指纹别名）与 `AiStudioOverviewDetail` 等类型，同时 100% 保留 T02/T03/T05 既有类型契约。
+- **MCP 共享工具与单文件右侧栏全功能整合（`src/server/mcp-server.ts`、`src/server/snapshot.ts`、`src/panel/`）**：
+  - 服务端同时暴露 `hub_open`、`hub_status`、`hub_handoff`、`hub_policy`、`hub_plan` 公开工具及 `hub_app_poll`、`hub_app_select_project`、`hub_app_set_tab`、`hub_app_aistudio_draft`、`hub_app_confirm_policy` 面板私有工具（`_meta.ui.visibility = ["app"]`）。
+  - 「总览」页并列呈现 Colab 只读卡片、Flow 多积分池与风控卡片、以及升级版 AI Studio 卡片（三态计费风险、网页限额与本机计数分栏、纯净普通 Playground 入口与项目内本地草稿工作台）；「预算」页完整保留 T05 四级预算、待核准提案本人确认与零消费预检视图。
+- **离线测试环境全隔离与文档同步**：为 T04 新增的 `tests/integration/aistudio-handoff-mcp.test.ts` 与 `tests/ui/aistudio-panel.test.ts` 补齐离线环境变量隔离，避免误探测本机 `colab.exe`/`gflow.exe`；同步更新 `AGENTS.md`、`README.md`、`plugin/README.md`、`plugin/skills/ai-hub/SKILL.md` 与 `HANDOFF.md`。
+
+### 构建产物与复现命令
+
+- 构建产物（均已 `.gitignore`，可通过 `npm run build` 确定性复现）：
+  - 独立插件目录：`build/plugin/`（`bin/ai-hub-server.mjs` 1328.4 KiB、`bin/panel.html` 305.6 KiB，零外部 `node_modules`）
+  - 版本化压缩包：`dist/ai-hub-0.1.0.zip`（362.3 KiB，7 个白名单文件，零源码/测试/敏感信息）
+- 复现命令：`npm run typecheck` → `npm run build` → `npm run validate:plugin` → `npm test`
+
+### Wave 2 全量联合验收证据（严格分级）
+
+1. **本机只读 / 严格校验实测（PASS）**：
+   - `npm run typecheck`：退出码 `0`（0 错误）。
+   - `agy plugin validate build/plugin --strict --json`：退出码 `0`（`errors=0, warnings=0, notes=0`）。
+   - `agy plugin validate dist/ai-hub-0.1.0.zip --strict --json`：退出码 `0`（`errors=0, warnings=0, notes=0`）。
+   - 本机脱敏静态扫描：全仓库源码、测试与新增文档零个人路径、邮箱、凭据、Token 或真实余额泄露。
+2. **模拟 / 自动化测试验证（PASS — 51/51 通过，22 套件，0 失败，0 跳过）**：
+   - 覆盖 T01 + T02 + T03 + T04 + T05 全部单元测试（38 项）、独立打包服务端 stdio MCP 集成测试（6 项：`mcp-stdio`、`flow-mcp-stdio`、`aistudio-handoff-mcp`、`policy-and-plan-stdio`）、本机无头 Chromium + 严格默认 CSP + SEP-1865 桥接 UI 测试（5 项：`panel-bridge`、`colab-card-ui`、`flow-panel-bridge`、`aistudio-panel`、`policy-panel-bridge`，全部验证 `320px`/`375px`/`860px` 全标签页零水平溢出与零控制台/CSP 报错）及插件包卫生与严格校验测试（2 项）。
+3. **待授权实测（NOT_RUN）**：
+   - 真实 Antigravity 桌面主环境安装、`aux_pane` 渲染及「预算」页人工点击核准：`NOT_RUN`。
+   - 隔离安装 `gflow-cli v0.124.0` 与真实账号 Flow 官网读数对照、以及真实 AI Studio 网页登录后的在线 DOM 核验：`NOT_RUN`。
+   - 三平台真实算力创建、图片/视频生成、附件上传、网页提交与扣费闭环：`NOT_RUN`（需另行设定的独立测试预算与明确授权）。
+
+### 下一步衔接
+
+- 待并行工单 **T06（Issue #7：任务状态机、事务性预算预留与并发控制）** 验收完成后合入 `main`，进入 Wave 3 任务调度与执行阶段。本次无遗留后台进程。

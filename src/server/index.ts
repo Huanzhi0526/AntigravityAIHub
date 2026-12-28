@@ -3,7 +3,8 @@ import path from "node:path";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import {
   AdapterRegistry,
-  createAiStudioAdapter,
+  AiStudioAdapter,
+  AiStudioStore,
   createColabAdapter,
   createFlowAdapter,
 } from "../adapters/index.js";
@@ -73,16 +74,19 @@ async function main(): Promise<void> {
   }
 
   const db = new HubDatabase(config.dataDir);
+  const aiStudioStore = new AiStudioStore(config.dataDir);
+  const aiStudioAdapter = new AiStudioAdapter(aiStudioStore);
   const adapters = new AdapterRegistry([
     createColabAdapter({
       cacheFilePath: path.join(config.dataDir, "colab-readonly-cache.json"),
     }),
     createFlowAdapter(),
-    createAiStudioAdapter(),
+    aiStudioAdapter,
   ]);
   const service = new HubService({
     db,
     adapters,
+    aiStudio: aiStudioAdapter,
     trustedWorkspaceEnv: process.env.AI_HUB_TRUSTED_WORKSPACE,
   });
 
@@ -109,6 +113,8 @@ async function main(): Promise<void> {
     try {
       await handle.close();
     } finally {
+      service.close();
+      aiStudioStore.close();
       db.close();
     }
   };
