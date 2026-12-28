@@ -40,7 +40,7 @@ describe("HubService snapshot, unconfigured platforms, fault isolation, and text
     const db = new HubDatabase(":memory:");
     const adapters = new AdapterRegistry([
       createColabAdapter({ runner: NOT_INSTALLED_COLAB_RUNNER }),
-      createFlowAdapter(),
+      createFlowAdapter({ env: {} }),
       createAiStudioAdapter(),
     ]);
     const service = new HubService({ db, adapters });

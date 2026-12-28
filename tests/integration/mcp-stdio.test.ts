@@ -27,7 +27,9 @@ function buildIsolatedOfflineEnv(isolatedHome: string): Record<string, string> {
       upper === "USERPROFILE" ||
       upper === "HOME" ||
       upper === "LOCALAPPDATA" ||
-      upper === "APPDATA"
+      upper === "APPDATA" ||
+      upper.startsWith("AI_HUB_GFLOW_") ||
+      upper.startsWith("AI_HUB_FLOW_")
     ) {
       continue;
     }

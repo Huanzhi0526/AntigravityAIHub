@@ -451,6 +451,79 @@ input:focus-visible {
   font-size: 11px;
   color: var(--hub-text-muted);
   margin-top: 1px;
+  overflow-wrap: anywhere;
+}
+
+.metric-meta,
+.metric-note {
+  font-size: 11px;
+  color: var(--hub-text-muted);
+  margin-top: 3px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.metric-tag,
+.metric-stale-tag {
+  display: inline-block;
+  margin-top: 3px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  background: var(--hub-warn-bg);
+  color: var(--hub-warn-text);
+  border: 1px solid var(--hub-warn-border);
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.platform-dep,
+.official-url {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.platform-boundary {
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: var(--hub-surface-subtle);
+  font-size: 11.5px;
+  color: var(--hub-text-muted);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.platform-risk-note {
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: var(--hub-warn-bg);
+  color: var(--hub-warn-text);
+  border: 1px solid var(--hub-warn-border);
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.platform-error {
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: var(--hub-danger-bg);
+  color: var(--hub-danger-text);
+  border: 1px solid var(--hub-danger-border);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.official-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
 }
 
 .card-callout {

@@ -40,3 +40,12 @@
 | `@types/node` | `24.19.5` | MIT | Node.js 24 类型定义（含 `node:sqlite`） |
 
 > 说明：上游 `@modelcontextprotocol/sdk` 在 2.x 架构中拆分为 `@modelcontextprotocol/core`、`@modelcontextprotocol/server` 与 `@modelcontextprotocol/client`；本项目选用 `@modelcontextprotocol/ext-apps@2.2.0` 与对应的官方 MCP 2.6.0 包组，以匹配[技术选型与复用依据](./方案附件/技术选型与复用依据.md)中的评估基线并避免 peerDependencies 冲突。
+
+## 外部本机 CLI 适配器复用说明（不随插件包分发）
+
+以下外部 CLI 工具由用户在本机环境按需安装与登录，插件仅通过严格只读白名单子进程调用，**不打包进 `build/plugin/` 或 `dist/*.zip`**，亦不复制其源码：
+
+| 工具名 | 评估/固定版本 | SPDX 许可证 | 复用范围与边界 |
+|---|---:|---|---|
+| `google-colab-cli`（[上游仓库](https://github.com/googlecolab/google-colab-cli)） | `0.8.1` | Apache-2.0 | T02 只读查询 `version`/`usage`/`sessions`/`status`/`whoami`；硬禁登录、创建、执行、停机等变更命令 |
+| `gflow-cli`（[上游仓库](https://github.com/ffroliva/gflow-cli)） | `0.124.0` | MIT | T03 隔离定位并仅调用 `--version`、`auth status --json`、`credits user --json`；硬禁生成、上传、续期与替代付费渠道 |

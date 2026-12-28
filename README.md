@@ -8,15 +8,26 @@
 - [第三方开源组件与许可声明](./THIRD_PARTY_NOTICES.md)
 - [GitHub 总规格 Issue #1](https://github.com/Huanzhi0526/AntigravityAIHub/issues/1)
 
-## 当前进展（Wave 1 · T01 / Issue #2）
+## 当前进展（Wave 1 + Wave 2A · T01 / T02 / T03 / T05）
 
-当前已实现并验证 **T01（版本 `0.1.0`）**：
+当前主干已合入并通过联合回归验证（版本 `0.1.0`）：
 
-- **原生插件清单与打包**：生成自包含的 `build/plugin/` 与 `dist/ai-hub-0.1.0.zip`，通过 `agy plugin validate --strict --json` 零错误零警告校验。
-- **共享 MCP stdio 服务**：声明 `resources` 与 `tools` 能力，提供 `ui://ai-hub/panel.html`（`text/html;profile=mcp-app`）、公开工具 `hub_open`（含 `aux_pane` 入口且全参数可选）与 `hub_status`，以及仅面板可见的 `hub_app_poll`、`hub_app_select_project`、`hub_app_set_tab`。
-- **严格项目隔离与持久化**：基于 Node 24 内置 `node:sqlite` 保存项目注册表、会话当前项目绑定、单调递增 `stateVersion` 与项目级审计记录；空参数 `{}` 首次启动且无法唯一确定项目时强制要求选择项目，绝不默认暴露其他项目数据。
-- **三平台未连接诊断**：Colab、Flow、AI Studio 均独立封装为可插拔适配器，T01 阶段不发起任何平台登录、CLI 调用、生成、云端开机或付费 API 回退，所有未核实余额严格标为「未知」。
-- **无障碍与窄屏右侧栏**：基于 `@modelcontextprotocol/ext-apps` 构建单文件自包含 HTML（满足默认 CSP `default-src 'none'`），支持深浅色主题联动、全键盘导航与 `320px`/`375px`/`860px` 零水平溢出。
+- **T01（Issue #2）原生插件骨架、MCP 服务与单文件右侧栏**：
+  - 生成自包含的 `build/plugin/` 与 `dist/ai-hub-0.1.0.zip`，通过 `agy plugin validate --strict --json` 零错误零警告校验。
+  - 声明 `resources` 与 `tools` 能力，提供 `ui://ai-hub/panel.html`（`text/html;profile=mcp-app`，默认 CSP `default-src 'none'`），支持深浅色主题联动、全键盘导航与 `320px`/`375px`/`860px` 全标签页零水平溢出。
+  - 公开工具：`hub_open`（含 `aux_pane` 入口且全参数可选）、`hub_status`、`hub_policy`、`hub_plan`；仅面板可见工具（`_meta.ui.visibility = ["app"]`）：`hub_app_poll`、`hub_app_select_project`、`hub_app_set_tab`、`hub_app_confirm_policy`。
+  - 基于 Node 24 内置 `node:sqlite` 实现版本化 SQL 迁移（当前 schema v2）与严格项目隔离；空参数 `{}` 首次启动且无法唯一确定项目时强制要求选择项目，绝不暴露其他项目数据。
+- **T02（Issue #3）本机 Colab CLI 只读适配（[验收记录](./docs/tickets/T02-issue-3.md)）**：
+  - 无硬编码路径自动探测 `google-colab-cli`，双层只读白名单拦截全部 22 个变更/交互动词。
+  - 展示依赖版本、脱敏账号别名、混合总 CU（显式标注“非纯赠额”）、总 CU/h、三态实例归属（本任务自建 / 其他来源 / 归属未知禁停）、精确采样时间与超时降级陈旧快照（含 `--data-dir/colab-readonly-cache.json` 重启恢复）；能力级别严格锁定 `readonly`。
+- **T03（Issue #4）隔离 `gflow-cli` 只读适配（[验收记录](./docs/tickets/T03-issue-4.md)）**：
+  - 通过 `AI_HUB_GFLOW_BIN` / `AI_HUB_GFLOW_DIR` 隔离定位并核对固定版本 `gflow-cli v0.124.0`，支持 `AI_HUB_FLOW_DISABLED=true` 单独禁用；拒绝 URL、路径穿越与脚本包装器。
+  - 按来源区分每日 Flow 积分、月度 Flow 积分、其他 AI 积分（标为默认不自动补扣）与图片用量及重置时间，缺项诚实标为「未知」；内置非官方风险提示、CLI/官网核对边界、429 限流退避保留陈旧快照与风控验证停试锁定；严格白名单硬禁生成、上传与付费渠道切换。
+- **T05（Issue #6）授权边界、四级分单位预算与零消费预检（[验收记录](./docs/tickets/T05-issue-6.md)）**：
+  - SQLite Migration v2 持久化策略版本、四级分单位预算（账号周期 / 项目 / 单任务 / 安全余量，绝不跨单位换算）、授权目录（含 `realpath`/`lstat` 软链接防逃逸与敏感文件黑名单）、已核准脚本 SHA-256 校验、待本人核准提案与 `BEFORE UPDATE` 不可篡改变更历史。
+  - 放宽权限、提额、换号及新增外发授权均生成待确认提案（对模型屏蔽 `challengeToken`），必须由本人在右侧栏「预算」页确认生效；收紧上限与一键撤销立即生效。
+  - `hub_plan` 提供零消费 DAG 拓扑与成本上界预检（`zeroSpendAudit` 保证不建任务、不扣预留、外部调用为 `0`），准确识别 `BUDGET_BLOCKED`、`COST_UNKNOWN`、`PATH_FORBIDDEN` 与 `SCRIPT_CHANGED`。
+- **待合入 / 后续阶段**：AI Studio 计费风险与草稿（Issue #5）及任务执行调度与对账（Issue #7+）仍保持解耦扩展位；当前所有真实平台消费与桌面主目录安装均保持 `NOT_RUN`。
 
 ## 目录结构
 
@@ -24,16 +35,17 @@
 plugin/                  插件静态清单、mcp_config.json、logo.svg、SKILL.md 与插件 README
 src/
   shared/                公共类型、统一错误码、脱敏工具、项目上下文校验
-  storage/               node:sqlite 迁移框架与项目隔离状态库
+  storage/               node:sqlite 迁移框架（v1 → v2）与项目隔离状态库
   adapters/              PlatformAdapter 统一接口与故障隔离注册表
-    colab/               Colab 适配器（T01 未连接占位，供 Issue #3 独立扩展）
-    flow/                Flow 适配器（T01 未连接占位，供 Issue #4 独立扩展）
-    aistudio/            AI Studio 适配器（T01 未连接占位，供 Issue #5 独立扩展）
-  policy/                授权与预算摘要占位（供 Issue #6 独立扩展）
+    colab/               T02 本机 Colab CLI 只读适配器（白名单、自动定位、三态归属、陈旧缓存）
+    flow/                T03 隔离 gflow-cli 只读适配器（版本固定、多积分池、429 退避、风控停试）
+    aistudio/            AI Studio 适配器（未连接占位，供 Issue #5 独立扩展）
+  policy/                T05 授权边界、四级分单位预算引擎、安全路径/脚本校验与零消费预检
   worker/                任务队列摘要占位（供 Issue #7+ 独立扩展）
-  server/                MCP stdio 服务端、状态快照、文字摘要与面板加载器
-  panel/                 MCP Apps 右侧栏前端（打包为单文件 HTML）
-scripts/                 esbuild 打包脚本与 agy 严格校验脚本
+  server/                MCP stdio 服务端、状态快照、同源文字摘要与面板加载器
+  panel/                 MCP Apps 右侧栏前端（总览 / 任务 / 预算，打包为单文件 HTML）
+docs/tickets/            逐票脱敏验收记录（T02 / T03 / T05）
+scripts/                 esbuild 打包脚本、agy 严格校验脚本与本机 Colab 只读对照核验脚本
 tests/                   单元测试、stdio MCP 集成测试、无头浏览器桥接测试与打包校验测试
 build/plugin/            构建产出的独立插件目录（已 gitignore）
 dist/ai-hub-0.1.0.zip    构建产出的版本化插件压缩包（已 gitignore）

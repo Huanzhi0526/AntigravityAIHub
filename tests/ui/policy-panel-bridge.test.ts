@@ -149,10 +149,34 @@ describe("T05 Real Chromium UI Bridge: Budget tab, human confirmation, plan prev
       },
     );
 
+    const isolatedEnv: Record<string, string> = {};
+    for (const [key, value] of Object.entries(process.env)) {
+      if (value === undefined) continue;
+      const upper = key.toUpperCase();
+      if (
+        upper === "PATH" ||
+        upper === "USERPROFILE" ||
+        upper === "HOME" ||
+        upper === "LOCALAPPDATA" ||
+        upper === "APPDATA" ||
+        upper.startsWith("AI_HUB_GFLOW_") ||
+        upper.startsWith("AI_HUB_FLOW_")
+      ) {
+        continue;
+      }
+      isolatedEnv[key] = value;
+    }
+    isolatedEnv.PATH = path.dirname(process.execPath);
+    isolatedEnv.USERPROFILE = isolatedCwd;
+    isolatedEnv.HOME = isolatedCwd;
+    isolatedEnv.LOCALAPPDATA = isolatedCwd;
+    isolatedEnv.APPDATA = isolatedCwd;
+
     const transport = new StdioClientTransport({
       command: process.execPath,
       args: [serverEntryPath, `--data-dir=${dataDir}`],
       cwd: isolatedCwd,
+      env: isolatedEnv,
       stderr: "pipe",
     });
 

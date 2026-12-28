@@ -235,7 +235,7 @@ describe("Real Chromium UI verification for T02 Colab card states and responsive
 
     const service = new HubService({
       db,
-      adapters: new AdapterRegistry([colabAdapter, createFlowAdapter(), createAiStudioAdapter()]),
+      adapters: new AdapterRegistry([colabAdapter, createFlowAdapter({ env: {} }), createAiStudioAdapter()]),
     });
 
     const mcpServer = createHubMcpServer({

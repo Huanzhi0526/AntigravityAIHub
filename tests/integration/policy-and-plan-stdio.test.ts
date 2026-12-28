@@ -21,6 +21,32 @@ function createTempDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
+function buildIsolatedOfflineEnv(isolatedHome: string): Record<string, string> {
+  const clean: Record<string, string> = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value === undefined) continue;
+    const upper = key.toUpperCase();
+    if (
+      upper === "PATH" ||
+      upper === "USERPROFILE" ||
+      upper === "HOME" ||
+      upper === "LOCALAPPDATA" ||
+      upper === "APPDATA" ||
+      upper.startsWith("AI_HUB_GFLOW_") ||
+      upper.startsWith("AI_HUB_FLOW_")
+    ) {
+      continue;
+    }
+    clean[key] = value;
+  }
+  clean.PATH = path.dirname(process.execPath);
+  clean.USERPROFILE = isolatedHome;
+  clean.HOME = isolatedHome;
+  clean.LOCALAPPDATA = isolatedHome;
+  clean.APPDATA = isolatedHome;
+  return clean;
+}
+
 async function connectServer(dataDir: string, cwd: string) {
   const client = new Client(
     { name: "antigravity-t05-stdio-test", version: "2.43.1" },
@@ -37,6 +63,7 @@ async function connectServer(dataDir: string, cwd: string) {
     command: process.execPath,
     args: [serverEntryPath, `--data-dir=${dataDir}`],
     cwd,
+    env: buildIsolatedOfflineEnv(cwd),
     stderr: "pipe",
   });
   await client.connect(transport);

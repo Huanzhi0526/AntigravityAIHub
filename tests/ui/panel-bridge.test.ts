@@ -202,7 +202,9 @@ describe("Real Chromium + SEP-1865 MCP Apps postMessage bridge + live MCP Server
         upper === "USERPROFILE" ||
         upper === "HOME" ||
         upper === "LOCALAPPDATA" ||
-        upper === "APPDATA"
+        upper === "APPDATA" ||
+        upper.startsWith("AI_HUB_GFLOW_") ||
+        upper.startsWith("AI_HUB_FLOW_")
       ) {
         continue;
       }

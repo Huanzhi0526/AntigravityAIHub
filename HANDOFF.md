@@ -86,3 +86,50 @@
 
 - 桌面真实 `aux_pane` 握手与 UI 渲染仍需用户在隔离测试工作区或授权目录完成人工确认，不可仅凭打包校验或模拟宿主桥接宣称桌面主环境已实测通过。
 - 完成 #2 桌面人工核验并在 GitHub 确认状态后，即可并行启动 Wave 2 的 #3（Colab 只读）、#4（Flow 只读）、#5（AI Studio 计费风险与草稿）与 #6（授权与预算预检）。本次无遗留后台进程。
+
+
+## 2026-12-28 22:20 +08:00 · 当前交接 · Wave 2A 主干合入与联合回归完成（T02/#3 + T03/#4 + T05/#6）
+
+本次在根目录 `main` 分支按顺序完成三个已验收分支的主干合入、共享契约精细对齐与全量联合回归：
+
+1. `feat/issue-6-t05`（**T05 / Issue #6**：SQLite Migration v2、授权边界、四级分单位预算引擎、本人可信核准提案与零消费 `hub_plan` 预检）；
+2. `feat/issue-3-t02`（**T02 / Issue #3**：本机 `google-colab-cli` 只读适配器、三态实例归属、非纯赠额声明与独立 JSON 陈旧缓存）；
+3. `feat/issue-4-t03`（**T03 / Issue #4**：隔离 `gflow-cli v0.124.0` 只读适配器、多积分池区分、默认不自动补扣 AI credits、429 限流退避与风控验证停试）。
+
+全程严格遵守隔离与安全边界：未触碰 `.worktrees/` 并行工作树，未修改用户日常主配置目录，未执行 `git push`，未触发账号登录、素材外发、生成、开机或付费 API 调用；所有公开交接与验收记录（`docs/tickets/T02-issue-3.md`、`docs/tickets/T03-issue-4.md`、`docs/tickets/T05-issue-6.md`）均保持严格脱敏。
+
+### 共享契约整合与联合修复要点
+
+- **错误码与类型对齐（`src/shared/errors.ts`、`src/shared/types.ts`）**：完整保留 #6 新增错误码（`CONFIRMATION_REQUIRED`、`POLICY_CONFLICT`、`PATH_FORBIDDEN`、`SCRIPT_CHANGED`）与 #4 新增错误码（`VERIFICATION_REQUIRED`、`RATE_LIMITED`、`READ_ONLY_BLOCKED`）；向后兼容统一 `PlatformDependencyInfo`、`PlatformMetric` 与 `PlatformStatusSummary`，同时覆盖 Colab 依赖/实例归属/非纯赠额/陈旧数据与 Flow 版本固定/分池重置/`autoFallbackAllowed`/风险声明/核对边界。
+- **默认适配器注册与离线测试隔离（`src/adapters/index.ts`、`src/server/index.ts`、`tests/`）**：默认服务端同时注册真实 `ColabReadOnlyAdapter`（持久化只读缓存至 `--data-dir/colab-readonly-cache.json`）与 `FlowReadOnlyAdapter`（AI Studio 暂保留未连接占位待 #5 合入）；统一隔离所有离线 stdio 与单元测试的环境（隔离 `PATH`/`USERPROFILE`/`HOME`/`LOCALAPPDATA`/`APPDATA` 及 `AI_HUB_GFLOW_*`/`AI_HUB_FLOW_*`，并在纯单测/UI 桥接测试注入确定性适配器），防止离线回归测试意外依赖本机实时 CLI 或外网状态。
+- **同源文字摘要与单文件右侧栏整合（`src/server/snapshot.ts`、`src/panel/state.ts`、`src/panel/main.ts`、`src/panel/styles.css`）**：「总览」标签页与 `formatSnapshotAsText` 同步呈现 Colab 三态归属/非纯赠额/陈旧数据与 Flow 多积分池/默认不自动补扣/非官方风险/官网核对边界；「预算」标签页完整保留 T05 四级预算、待核准提案本人确认、变更历史与零消费预检计划视图。
+- **文档与第三方声明同步**：同步更新 `README.md`、`AGENTS.md`、`plugin/README.md` 与 `THIRD_PARTY_NOTICES.md`（补充外部本机 CLI 复用与不随包分发说明）。
+
+### 构建产物与复现命令
+
+- 构建产物（均已 `.gitignore`，可通过 `npm run build` 确定性复现）：
+  - 独立插件目录：`build/plugin/`（`bin/ai-hub-server.mjs` 1233.8 KiB、`bin/panel.html` 287.4 KiB，零外部 `node_modules`）
+  - 版本化压缩包：`dist/ai-hub-0.1.0.zip`（339.2 KiB，7 个白名单文件，零源码/测试/敏感信息）
+- 复现命令：
+  1. `npm run typecheck`
+  2. `npm run build`
+  3. `npm run validate:plugin`
+  4. `npm test`
+
+### Wave 2A 联合验收证据（严格分级）
+
+1. **本机只读 / 严格校验实测（PASS）**：
+   - `npm run typecheck`：退出码 `0`（0 错误）。
+   - `agy plugin validate build/plugin --strict --json`：退出码 `0`（`errors=0, warnings=0, notes=0`）。
+   - `agy plugin validate dist/ai-hub-0.1.0.zip --strict --json`：退出码 `0`（`errors=0, warnings=0, notes=0`）。
+   - 本机只读基线沿用各票实测记录：`google-colab-cli 0.8.1` 只读对照逐字段一致（详见 `docs/tickets/T02-issue-3.md`，敏感余额与邮箱已脱敏）；本机 PATH 未安装 `gflow`，独立打包服务端探测安全返回未安装与官网入口（详见 `docs/tickets/T03-issue-4.md`）。
+2. **模拟 / 自动化测试验证（PASS — 43/43 通过，18 套件，0 失败，0 跳过）**：
+   - 覆盖 T01 + T02 + T03 + T05 全部单元测试（SQLite v1→v2 迁移、项目隔离、路径/脱敏校验、Colab 白名单/定位/解析/三态归属/超时陈旧缓存、Flow 版本固定/多池解析/白名单零消费/429 退避/风控停试、PolicyEngine 四级预算/本人核准/防注入/零消费 DAG 预检）、独立打包服务端 stdio MCP 集成测试（`mcp-stdio`、`flow-mcp-stdio`、`policy-and-plan-stdio`）、本机无头 Chromium + 严格默认 CSP + SEP-1865 桥接 UI 测试（`panel-bridge`、`colab-card-ui`、`flow-panel-bridge`、`policy-panel-bridge`，全部验证 `320px`/`375px`/`860px` 全标签页零水平溢出与零控制台/CSP 报错）及插件包卫生与严格校验测试。
+3. **待授权实测（NOT_RUN）**：
+   - **真实 Antigravity 桌面 App 主环境安装、`aux_pane` 渲染及「预算」页人工核准**：`NOT_RUN`（严守不修改用户日常主配置目录红线）。
+   - **隔离安装 `gflow-cli v0.124.0` 与真实账号 Flow 官网读数对照**：`NOT_RUN`（严守不自行登录与零真实调用红线）。
+   - **三平台真实算力创建、生成、外发素材与实际扣费闭环**：`NOT_RUN`（超出只读/预检阶段且需另行设定的独立测试预算与授权）。
+
+### 下一步衔接
+
+- 等待并行子代理完成 **T04（Issue #5：AI Studio 网页计费风险识别与草稿）** 与 **T06（Issue #7：任务状态机、事务预留与并发控制）** 后，继续合入 `main` 并执行 Wave 2B 联合回归。本次无遗留后台进程。

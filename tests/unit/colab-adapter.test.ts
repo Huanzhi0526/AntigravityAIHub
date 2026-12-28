@@ -288,7 +288,7 @@ describe("T02 ColabReadOnlyAdapter via shared Hub public interface", () => {
 
     const service = new HubService({
       db,
-      adapters: new AdapterRegistry([colabAdapter, createFlowAdapter(), createAiStudioAdapter()]),
+      adapters: new AdapterRegistry([colabAdapter, createFlowAdapter({ env: {} }), createAiStudioAdapter()]),
     });
 
     const { snapshot, isError } = await service.openHub(
@@ -413,7 +413,7 @@ describe("T02 ColabReadOnlyAdapter via shared Hub public interface", () => {
       db,
       adapters: new AdapterRegistry([
         new ColabReadOnlyAdapter({ runner }),
-        createFlowAdapter(),
+        createFlowAdapter({ env: {} }),
         createAiStudioAdapter(),
       ]),
     });
@@ -573,7 +573,7 @@ describe("T02 ColabReadOnlyAdapter via shared Hub public interface", () => {
 
       const service1 = new HubService({
         db,
-        adapters: new AdapterRegistry([adapter1, createFlowAdapter(), createAiStudioAdapter()]),
+        adapters: new AdapterRegistry([adapter1, createFlowAdapter({ env: {} }), createAiStudioAdapter()]),
       });
 
       // Step 1: Verified sampling at T1
@@ -683,7 +683,7 @@ describe("T02 ColabReadOnlyAdapter via shared Hub public interface", () => {
       db,
       adapters: new AdapterRegistry([
         crashingColab,
-        createFlowAdapter(),
+        createFlowAdapter({ env: {} }),
         createAiStudioAdapter(),
       ]),
     });

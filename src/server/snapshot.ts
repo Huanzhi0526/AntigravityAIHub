@@ -12,6 +12,7 @@ import {
   HUB_ERROR_CODES,
   HubError,
   METRIC_FRESHNESS_LABELS,
+  METRIC_SOURCE_LABELS,
   isHubError,
   sanitizeDisplayText,
   type ActiveProjectSummary,
@@ -658,18 +659,42 @@ export function formatSnapshotAsText(snapshot: HubSnapshot): string {
     const sampledText = platform.sampledAt ?? "尚未采样";
     const metricsSummary = platform.metrics
       .map((m) => {
-        const staleHint = m.freshness === "stale" ? "（陈旧）" : "";
-        return `${m.label}: ${m.displayValue}${staleHint}`;
+        const parts = [`${m.label}: ${m.displayValue}`];
+        if (m.freshness === "stale") {
+          parts.push("（陈旧）");
+        }
+        parts.push(`[${METRIC_SOURCE_LABELS[m.source]}]`);
+        if (m.resetDisplay) {
+          parts.push(`重置:${m.resetDisplay}`);
+        }
+        if (m.autoFallbackAllowed === false) {
+          parts.push("默认不自动补扣");
+        }
+        return parts.join(" ");
       })
       .join(" | ");
     lines.push(
       `- ${platform.displayName} [${platform.connectionStatusLabel} / ${platform.capabilityLevelLabel}${freshnessTag}]（账号：${platform.accountAlias}；来源：${platform.dataSourceLabel}；采样时间：${sampledText}）`,
     );
     if (platform.dependency) {
-      const depStatus = platform.dependency.installed
-        ? `已安装${platform.dependency.version ? ` v${platform.dependency.version}` : ""}（${platform.dependency.locationLabel}）`
-        : `未安装（${platform.dependency.locationLabel}）`;
-      lines.push(`  依赖：${platform.dependency.name} — ${depStatus}`);
+      const depName = platform.dependency.toolName ?? platform.dependency.name ?? "CLI";
+      if (platform.dependency.expectedVersion) {
+        const detected = platform.dependency.detectedVersion ?? platform.dependency.version;
+        const detectedText = detected
+          ? `v${detected}`
+          : platform.dependency.versionStatus === "disabled"
+            ? "已禁用"
+            : "未安装";
+        lines.push(
+          `  依赖与版本：${depName}（目标 v${platform.dependency.expectedVersion} / 实测 ${detectedText} · ${platform.dependency.locationLabel}）`,
+        );
+      } else {
+        const ver = platform.dependency.version ?? platform.dependency.detectedVersion;
+        const depStatus = platform.dependency.installed
+          ? `已安装${ver ? ` v${ver}` : ""}（${platform.dependency.locationLabel}）`
+          : `未安装（${platform.dependency.locationLabel}）`;
+        lines.push(`  依赖：${depName} — ${depStatus}`);
+      }
     }
     lines.push(`  指标：${metricsSummary}`);
     if (platform.balanceDisclosure) {
@@ -694,17 +719,32 @@ export function formatSnapshotAsText(snapshot: HubSnapshot): string {
     if (platform.capabilityDisclaimer) {
       lines.push(`  能力边界：${platform.capabilityDisclaimer}`);
     }
+    if (platform.verificationBoundary) {
+      const cliList =
+        platform.verificationBoundary.cliVerifiedItems.length > 0
+          ? platform.verificationBoundary.cliVerifiedItems.join("、")
+          : "无";
+      const webList =
+        platform.verificationBoundary.officialWebOnlyItems.length > 0
+          ? platform.verificationBoundary.officialWebOnlyItems.join("、")
+          : "无";
+      lines.push(`  核对边界：CLI实测[${cliList}]；须到官网核对[${webList}]`);
+    }
     if (platform.error) {
       lines.push(
-        `  平台诊断 [${platform.error.code}]：${platform.error.message}（可能扣费：${
+        `  平台异常 [${platform.error.code}]：${platform.error.message}（可能扣费：${
           platform.error.possibleCharge ? "是" : "否"
         }）`,
       );
+    }
+    if (platform.riskNotice) {
+      lines.push(`  风险提示：${platform.riskNotice}`);
     }
     if (platform.missingPreconditions.length > 0) {
       lines.push(`  缺失条件与提示：${platform.missingPreconditions.join("；")}`);
     }
     lines.push(`  下一步：${platform.nextStep}`);
+    lines.push(`  官方入口：${platform.officialUrl}`);
   }
 
   lines.push("");

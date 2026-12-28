@@ -59,14 +59,6 @@ export const RUNTIME_OWNERSHIP_LABELS: Record<RuntimeOwnership, string> = {
   ownership_unknown: "归属未知（禁停）",
 };
 
-export interface PlatformDependencyInfo {
-  name: string;
-  installed: boolean;
-  version: string | null;
-  locationLabel: string;
-  installGuide?: string;
-}
-
 export interface PlatformRuntimeSummary {
   id: string;
   sessionName: string;
@@ -90,8 +82,44 @@ export interface PlatformMetric {
   unit: string;
   source: MetricSource;
   freshness: MetricFreshness;
+  resetAt?: string | null;
+  resetDisplay?: string;
   note?: string;
+  autoFallbackAllowed?: boolean;
 }
+
+export type PlatformDependencyVersionStatus =
+  | "pinned_match"
+  | "version_mismatch"
+  | "version_unknown"
+  | "not_installed"
+  | "disabled";
+
+export interface PlatformDependencyInfo {
+  name?: string;
+  toolName?: string;
+  installed: boolean;
+  version?: string | null;
+  expectedVersion?: string;
+  detectedVersion?: string | null;
+  versionStatus?: PlatformDependencyVersionStatus;
+  locationLabel: string;
+  installGuide?: string;
+  installHint?: string;
+}
+
+export interface PlatformVerificationBoundary {
+  cliVerifiedItems: string[];
+  officialWebOnlyItems: string[];
+  note: string;
+}
+
+export type PlatformGuardState =
+  | "normal"
+  | "stale_snapshot"
+  | "rate_limited"
+  | "verification_halted"
+  | "disabled";
 
 export interface PlatformStatusSummary {
   id: PlatformId;
@@ -115,6 +143,10 @@ export interface PlatformStatusSummary {
   nextStep: string;
   officialUrl: string;
   error?: HubErrorPayload;
+  riskNotice?: string;
+  verificationBoundary?: PlatformVerificationBoundary;
+  disabled?: boolean;
+  guardState?: PlatformGuardState;
 }
 
 export type ProjectResolution = "resolved" | "selection_required";
