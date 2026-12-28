@@ -95,6 +95,7 @@ async function main(): Promise<void> {
     try {
       await handle.close();
     } finally {
+      service.close();
       db.close();
     }
   };

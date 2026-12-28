@@ -1,16 +1,120 @@
 import {
+  AI_STUDIO_BILLING_LABELS,
+  AI_STUDIO_PAGE_MODE_LABELS,
   CAPABILITY_LEVEL_LABELS,
   CONNECTION_STATUS_LABELS,
+  HUB_ERROR_CODES,
+  HubError,
+  type AiStudioActionCounters,
+  type AiStudioAttachmentManifestItem,
+  type AiStudioDraftDetail,
+  type AiStudioDraftSummary,
+  type AiStudioOverviewDetail,
+  type PlatformMetric,
   type PlatformStatusSummary,
 } from "../../shared/index.js";
 import type { AdapterReadOnlyContext, PlatformAdapter } from "../types.js";
+import { inspectLocalAttachments } from "./attachments.js";
+import {
+  buildUnknownWebVisibleLimit,
+  evaluateAiStudioObservation,
+  type AiStudioObservationInput,
+  type EvaluatedAiStudioObservation,
+} from "./risk-evaluator.js";
+import {
+  PURE_PLAYGROUND_URL,
+  assertNoSensitiveLeakage,
+  assertPurePlaygroundUrl,
+  deepSanitizeForOutput,
+  getPurePlaygroundUrl,
+  type PureUrlCheckResult,
+} from "./sanitizer.js";
+import { AiStudioStore, getLocalDateKey } from "./store.js";
 
-export class UnconfiguredAiStudioAdapter implements PlatformAdapter {
+export * from "./attachments.js";
+export * from "./risk-evaluator.js";
+export * from "./sanitizer.js";
+export * from "./store.js";
+
+const ZERO_COUNTERS: AiStudioActionCounters = {
+  externalUploadCount: 0,
+  webRunCount: 0,
+  paidApiFallbackCount: 0,
+};
+
+export interface AiStudioDiagnosticsReport {
+  platform: "aistudio";
+  generatedAt: string;
+  projectBound: boolean;
+  projectId: string | null;
+  hasObservation: boolean;
+  accountAlias: string;
+  expectedAccountAlias: string | null;
+  selectedModel: string | null;
+  billingState: AiStudioOverviewDetail["billingState"];
+  billingStateLabel: string;
+  pageMode: AiStudioOverviewDetail["pageMode"];
+  pageModeLabel: string;
+  dataSourceLabel: string;
+  sampledAt: string | null;
+  webVisibleLimit: AiStudioOverviewDetail["webVisibleLimit"];
+  localDailyCountForModel: AiStudioOverviewDetail["localDailyCountForModel"];
+  localDailyCountsByModel: AiStudioOverviewDetail["localDailyCountsByModel"];
+  riskBlocks: AiStudioOverviewDetail["riskBlocks"];
+  canProceedToWebSubmit: boolean;
+  purePlaygroundUrl: string;
+  pureUrlVerified: boolean;
+  draftCount: number;
+  activeDraftId: string | null;
+  counters: AiStudioActionCounters;
+  sensitiveLeakCheckPassed: boolean;
+}
+
+export class AiStudioAdapter implements PlatformAdapter {
   readonly id = "aistudio" as const;
   readonly displayName = "Google AI Studio";
-  readonly officialUrl = "https://aistudio.google.com/";
+  readonly officialUrl = PURE_PLAYGROUND_URL;
+  readonly store: AiStudioStore;
+  private readonly ownsStore: boolean;
 
-  async getStatus(_context: AdapterReadOnlyContext): Promise<PlatformStatusSummary> {
+  constructor(store?: AiStudioStore) {
+    if (store) {
+      this.store = store;
+      this.ownsStore = false;
+    } else {
+      this.store = new AiStudioStore(":memory:");
+      this.ownsStore = true;
+    }
+  }
+
+  close(): void {
+    if (this.ownsStore) {
+      this.store.close();
+    }
+  }
+
+  async getStatus(context: AdapterReadOnlyContext): Promise<PlatformStatusSummary> {
+    if (!context.projectId) {
+      return this.buildUnconfiguredStatus(0);
+    }
+
+    const stored = this.store.getProjectState(context.projectId);
+    const drafts = this.store.listDrafts(context.projectId);
+    const obs = stored?.observation ?? null;
+
+    if (!obs) {
+      return this.buildUnconfiguredStatus(drafts.length);
+    }
+
+    return this.buildObservedStatus(context.projectId, obs, drafts.length);
+  }
+
+  private buildUnconfiguredStatus(draftCount: number): PlatformStatusSummary {
+    const draftHint =
+      draftCount > 0
+        ? `（当前项目已保存 ${draftCount} 份本地草稿，零上传、零运行）`
+        : "（已支持在当前项目内准备本地草稿与附件预检，零上传、零运行）";
+
     return {
       id: this.id,
       displayName: this.displayName,
@@ -20,7 +124,7 @@ export class UnconfiguredAiStudioAdapter implements PlatformAdapter {
       capabilityLevelLabel: CAPABILITY_LEVEL_LABELS.unconfigured,
       accountAlias: "未绑定",
       sampledAt: null,
-      dataSourceLabel: "未接入普通 Playground 核验",
+      dataSourceLabel: "尚未同步普通 Playground 观测快照",
       metrics: [
         {
           key: "billing_status",
@@ -51,16 +155,367 @@ export class UnconfiguredAiStudioAdapter implements PlatformAdapter {
         },
       ],
       missingPreconditions: [
-        "尚未启用普通 Playground 计费风险核验与本地草稿模块（计划于 T04 / Issue #5 接入）",
-        "尚未核实当前网页登录账号与非付费 API Key 状态",
-        "尚未设定 AI Studio 按模型每日提交次数上限",
+        "尚未同步普通 Playground 页面可见信息，无法确认账号别名与非付费状态",
+        "计费状态未知时禁止推进网页提交，且严禁回退开发者付费 API",
       ],
-      nextStep: "当前处于 T01 右侧栏基础验证阶段，未外发任何素材或提示词，并严禁自动回退到开发者付费 API。",
-      officialUrl: this.officialUrl,
+      nextStep: `请先同步普通 Playground 只读核验或通过纯净入口核对会话；同时可随时在本地创建草稿与预检附件${draftHint}。`,
+      officialUrl: PURE_PLAYGROUND_URL,
     };
+  }
+
+  private buildObservedStatus(
+    projectId: string,
+    obs: EvaluatedAiStudioObservation,
+    draftCount: number,
+  ): PlatformStatusSummary {
+    const modelForCounter = obs.selectedModel ?? "未选定模型";
+    const localCounter = this.store.getLocalCounter(projectId, modelForCounter);
+
+    const metrics: PlatformMetric[] = [
+      {
+        key: "billing_status",
+        label: "网页计费核验",
+        value: null,
+        displayValue: obs.billingStateLabel,
+        unit: "",
+        source: obs.billingState === "billing_unknown" ? "unknown" : "platform_verified",
+        freshness: obs.billingState === "billing_unknown" ? "unverified" : "verified",
+      },
+      {
+        key: "model_binding",
+        label: "当前所选模型",
+        value: null,
+        displayValue: obs.selectedModelDisplay,
+        unit: "",
+        source: obs.selectedModel ? "platform_verified" : "unknown",
+        freshness: obs.selectedModel ? "verified" : "unverified",
+      },
+      {
+        key: "web_visible_limit",
+        label: "网页可见限额",
+        value: obs.webVisibleLimit.remaining ?? obs.webVisibleLimit.dailyLimit,
+        displayValue: obs.webVisibleLimit.displayText,
+        unit: obs.webVisibleLimit.unit,
+        source: obs.webVisibleLimit.source,
+        freshness: obs.webVisibleLimit.available ? "verified" : "unverified",
+      },
+      {
+        key: "local_daily_count",
+        label: "本机今日计数",
+        value: localCounter.count,
+        displayValue: `${localCounter.count} 次（${localCounter.model}）`,
+        unit: "次/日",
+        source: "local_counter",
+        freshness: "verified",
+      },
+    ];
+
+    if (obs.canProceedToWebSubmit) {
+      return {
+        id: this.id,
+        displayName: this.displayName,
+        connectionStatus: "connected",
+        connectionStatusLabel: CONNECTION_STATUS_LABELS.connected,
+        capabilityLevel: "handoff_required",
+        capabilityLevelLabel: CAPABILITY_LEVEL_LABELS.handoff_required,
+        accountAlias: obs.accountAlias,
+        sampledAt: obs.sampledAt,
+        dataSourceLabel: obs.dataSourceLabel,
+        metrics,
+        missingPreconditions: [
+          "当前阶段（T04）仅完成计费风险核验与本地草稿准备，不自动上传文件或提交运行（自动提交待 T14 独立验收）",
+        ],
+        nextStep:
+          draftCount > 0
+            ? `会话已核实为普通非付费 Playground。当前项目已保存 ${draftCount} 份本地草稿，可随时找回核对附件或打开纯净普通 Playground。`
+            : "会话已核实为普通非付费 Playground。可在当前项目新建本地分析草稿并预检附件清单，或打开纯净普通 Playground。",
+        officialUrl: PURE_PLAYGROUND_URL,
+      };
+    }
+
+    const primaryBlock = obs.riskBlocks[0]!;
+    const hasLoginChallenge = obs.riskBlocks.some((b) => b.category === "login_challenge");
+    const connectionStatus = hasLoginChallenge ? "disconnected" : "degraded";
+
+    return {
+      id: this.id,
+      displayName: this.displayName,
+      connectionStatus,
+      connectionStatusLabel: CONNECTION_STATUS_LABELS[connectionStatus],
+      capabilityLevel: "readonly",
+      capabilityLevelLabel: CAPABILITY_LEVEL_LABELS.readonly,
+      accountAlias: obs.accountAlias,
+      sampledAt: obs.sampledAt,
+      dataSourceLabel: obs.dataSourceLabel,
+      metrics,
+      missingPreconditions: obs.riskBlocks.map(
+        (b) => `${b.title}：${b.reason}`,
+      ),
+      nextStep: primaryBlock.nextAction,
+      officialUrl: PURE_PLAYGROUND_URL,
+      error: {
+        code: primaryBlock.code,
+        message: primaryBlock.reason,
+        retryable: primaryBlock.category !== "paid_key_detected",
+        possibleCharge: primaryBlock.possibleCharge,
+        nextAction: primaryBlock.nextAction,
+      },
+    };
+  }
+
+  getOverviewDetail(projectId: string | null): AiStudioOverviewDetail {
+    const today = getLocalDateKey();
+    if (!projectId) {
+      return {
+        projectBound: false,
+        hasObservation: false,
+        expectedAccountAlias: null,
+        accountAlias: "未绑定",
+        selectedModel: null,
+        selectedModelDisplay: "未知",
+        billingState: "billing_unknown",
+        billingStateLabel: AI_STUDIO_BILLING_LABELS.billing_unknown,
+        pageMode: "unknown",
+        pageModeLabel: AI_STUDIO_PAGE_MODE_LABELS.unknown,
+        dataSourceLabel: "尚未确认当前项目",
+        sampledAt: null,
+        webVisibleLimit: buildUnknownWebVisibleLimit(),
+        localDailyCountForModel: {
+          dateKey: today,
+          model: "未选定模型",
+          count: 0,
+          source: "local_counter",
+          note: "尚未确认项目；不展示任何其他项目的本地计数或草稿。",
+        },
+        localDailyCountsByModel: [],
+        riskBlocks: [],
+        canProceedToWebSubmit: false,
+        purePlaygroundUrl: PURE_PLAYGROUND_URL,
+        draftCount: 0,
+        activeDraftId: null,
+        drafts: [],
+        counters: { ...ZERO_COUNTERS },
+      };
+    }
+
+    const stored = this.store.getProjectState(projectId);
+    const drafts = this.store.listDrafts(projectId);
+    const obs = stored?.observation ?? null;
+    const modelForCounter = obs?.selectedModel ?? "未选定模型";
+    const localDailyCountForModel = this.store.getLocalCounter(projectId, modelForCounter, today);
+    const localDailyCountsByModel = this.store.listLocalCountersForDate(projectId, today);
+
+    const activeDraftId =
+      stored?.activeDraftId && drafts.some((d) => d.draftId === stored.activeDraftId)
+        ? stored.activeDraftId
+        : null;
+
+    if (!obs) {
+      return {
+        projectBound: true,
+        hasObservation: false,
+        expectedAccountAlias: stored?.expectedAccountAlias ?? null,
+        accountAlias: "未绑定",
+        selectedModel: null,
+        selectedModelDisplay: "未知",
+        billingState: "billing_unknown",
+        billingStateLabel: AI_STUDIO_BILLING_LABELS.billing_unknown,
+        pageMode: "unknown",
+        pageModeLabel: AI_STUDIO_PAGE_MODE_LABELS.unknown,
+        dataSourceLabel: "尚未同步普通 Playground 观测快照",
+        sampledAt: null,
+        webVisibleLimit: buildUnknownWebVisibleLimit(),
+        localDailyCountForModel,
+        localDailyCountsByModel,
+        riskBlocks: [],
+        canProceedToWebSubmit: false,
+        purePlaygroundUrl: PURE_PLAYGROUND_URL,
+        draftCount: drafts.length,
+        activeDraftId,
+        drafts,
+        counters: { ...ZERO_COUNTERS },
+      };
+    }
+
+    return {
+      projectBound: true,
+      hasObservation: true,
+      expectedAccountAlias: stored?.expectedAccountAlias ?? null,
+      accountAlias: obs.accountAlias,
+      selectedModel: obs.selectedModel,
+      selectedModelDisplay: obs.selectedModelDisplay,
+      billingState: obs.billingState,
+      billingStateLabel: obs.billingStateLabel,
+      pageMode: obs.pageMode,
+      pageModeLabel: obs.pageModeLabel,
+      dataSourceLabel: obs.dataSourceLabel,
+      sampledAt: obs.sampledAt,
+      webVisibleLimit: obs.webVisibleLimit,
+      localDailyCountForModel,
+      localDailyCountsByModel,
+      riskBlocks: obs.riskBlocks,
+      canProceedToWebSubmit: obs.canProceedToWebSubmit,
+      purePlaygroundUrl: PURE_PLAYGROUND_URL,
+      draftCount: drafts.length,
+      activeDraftId,
+      drafts,
+      counters: { ...ZERO_COUNTERS },
+    };
+  }
+
+  syncObservation(
+    projectId: string,
+    input: AiStudioObservationInput,
+  ): {
+    observation: EvaluatedAiStudioObservation;
+    overview: AiStudioOverviewDetail;
+  } {
+    const existing = this.store.getProjectState(projectId);
+    const evaluated = evaluateAiStudioObservation(input, {
+      storedExpectedAccountAlias: existing?.expectedAccountAlias ?? null,
+      previousObservedAccountAlias: existing?.observation?.observedAccountAlias ?? null,
+    });
+
+    this.store.saveProjectObservation(
+      projectId,
+      evaluated.nextExpectedAccountAlias,
+      evaluated,
+    );
+
+    const overview = this.getOverviewDetail(projectId);
+    assertNoSensitiveLeakage(overview);
+    return { observation: evaluated, overview };
+  }
+
+  saveDraft(
+    projectId: string,
+    input: {
+      draftId?: string;
+      title: string;
+      targetModel?: string;
+      promptText: string;
+      attachmentPaths?: readonly string[];
+    },
+  ): {
+    draft: AiStudioDraftDetail;
+    overview: AiStudioOverviewDetail;
+  } {
+    const existingState = this.store.getProjectState(projectId);
+    const defaultModel = existingState?.observation?.selectedModel ?? "gemini-2.5-pro";
+    let attachments: AiStudioAttachmentManifestItem[];
+    if (input.attachmentPaths !== undefined) {
+      attachments =
+        input.attachmentPaths.length > 0
+          ? inspectLocalAttachments(input.attachmentPaths)
+          : [];
+    } else if (input.draftId) {
+      const existingDraft = this.store.getDraft(projectId, input.draftId, { reopenView: false });
+      attachments = existingDraft?.attachments ?? [];
+    } else {
+      attachments = [];
+    }
+
+    const draft = this.store.saveDraft(projectId, {
+      draftId: input.draftId,
+      title: input.title,
+      targetModel: input.targetModel || defaultModel,
+      promptText: input.promptText,
+      attachments,
+    });
+
+    const overview = this.getOverviewDetail(projectId);
+    assertNoSensitiveLeakage({ draft, overview });
+    return { draft, overview };
+  }
+
+  listDrafts(projectId: string): AiStudioDraftSummary[] {
+    const drafts = this.store.listDrafts(projectId);
+    assertNoSensitiveLeakage(drafts);
+    return drafts;
+  }
+
+  getDraft(
+    projectId: string,
+    draftId: string,
+    options: { reopenView?: boolean } = { reopenView: true },
+  ): {
+    draft: AiStudioDraftDetail;
+    overview: AiStudioOverviewDetail;
+  } {
+    const draft = this.store.getDraft(projectId, draftId, options);
+    if (!draft) {
+      throw new HubError({
+        code: HUB_ERROR_CODES.DRAFT_NOT_FOUND,
+        message: "当前项目中未找到指定草稿（草稿严格按项目隔离，不会跨项目返回）。",
+        retryable: false,
+        possibleCharge: false,
+        nextAction: "请确认当前已选定正确项目，并从本项目草稿列表中选择 draftId。",
+      });
+    }
+    const overview = this.getOverviewDetail(projectId);
+    assertNoSensitiveLeakage({ draft, overview });
+    return { draft, overview };
+  }
+
+  closeDraft(
+    projectId: string,
+    draftId?: string,
+  ): {
+    closedDraftId: string | null;
+    overview: AiStudioOverviewDetail;
+  } {
+    const { closedDraftId } = this.store.closeDraftView(projectId, draftId);
+    const overview = this.getOverviewDetail(projectId);
+    return { closedDraftId, overview };
+  }
+
+  inspectAttachments(rawPaths: readonly string[]): AiStudioAttachmentManifestItem[] {
+    const manifest = inspectLocalAttachments(rawPaths);
+    assertNoSensitiveLeakage(manifest);
+    return manifest;
+  }
+
+  getPlaygroundEntry(rawCandidate?: string): PureUrlCheckResult {
+    const checked = getPurePlaygroundUrl(rawCandidate);
+    assertPurePlaygroundUrl(checked.url);
+    return checked;
+  }
+
+  exportDiagnostics(projectId: string | null): AiStudioDiagnosticsReport {
+    const overview = this.getOverviewDetail(projectId);
+    assertPurePlaygroundUrl(overview.purePlaygroundUrl);
+    const report: AiStudioDiagnosticsReport = deepSanitizeForOutput({
+      platform: "aistudio",
+      generatedAt: new Date().toISOString(),
+      projectBound: overview.projectBound,
+      projectId,
+      hasObservation: overview.hasObservation,
+      accountAlias: overview.accountAlias,
+      expectedAccountAlias: overview.expectedAccountAlias,
+      selectedModel: overview.selectedModel,
+      billingState: overview.billingState,
+      billingStateLabel: overview.billingStateLabel,
+      pageMode: overview.pageMode,
+      pageModeLabel: overview.pageModeLabel,
+      dataSourceLabel: overview.dataSourceLabel,
+      sampledAt: overview.sampledAt,
+      webVisibleLimit: overview.webVisibleLimit,
+      localDailyCountForModel: overview.localDailyCountForModel,
+      localDailyCountsByModel: overview.localDailyCountsByModel,
+      riskBlocks: overview.riskBlocks,
+      canProceedToWebSubmit: overview.canProceedToWebSubmit,
+      purePlaygroundUrl: overview.purePlaygroundUrl,
+      pureUrlVerified: overview.purePlaygroundUrl === PURE_PLAYGROUND_URL,
+      draftCount: overview.draftCount,
+      activeDraftId: overview.activeDraftId,
+      counters: { ...ZERO_COUNTERS },
+      sensitiveLeakCheckPassed: true,
+    });
+    assertNoSensitiveLeakage(report);
+    return report;
   }
 }
 
-export function createAiStudioAdapter(): PlatformAdapter {
-  return new UnconfiguredAiStudioAdapter();
+export function createAiStudioAdapter(store?: AiStudioStore): AiStudioAdapter {
+  return new AiStudioAdapter(store);
 }
