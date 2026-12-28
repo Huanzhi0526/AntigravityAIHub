@@ -7,7 +7,7 @@ description: 当用户需要打开 Antigravity AI Hub 原生右侧栏、核对�
 
 1. **统一使用 Hub 公开接口**：
    - 打开或更新右侧栏调用 `hub_open`；只读查询项目与三平台状态调用 `hub_status`。
-   - 核验普通 Google AI Studio Playground 的账号、模型与计费风险，或在当前项目内保存/关闭/找回本地分析草稿及预检拟外发本地附件清单时，统一调用 `hub_handoff`（支持 `sync_observation`、`save_draft`、`list_drafts`、`get_draft`、`close_draft`、`inspect_attachments`、`get_playground_entry`、`export_diagnostics`）。
+   - 核验普通 Google AI Studio Playground 的账号、模型与计费风险，在当前项目内保存/关闭/找回本地分析草稿、预检拟外发本地附件清单，以及管理工作流中的**人工网页接手（`waiting_handoff`）**步骤并导入结构化分析结果时，统一调用 `hub_handoff`（支持 `sync_observation`、`save_draft`、`list_drafts`、`get_draft`、`close_draft`、`inspect_attachments`、`get_playground_entry`、`export_diagnostics`、`list_handoffs`、`get_handoff`、`import_result`、`cancel_handoff`）。当浏览器自动运行未开放或账号/非付费状态未确认时，严禁自动上传或提交，必须停在 `waiting_handoff` 保留草稿；导入网页结果时强制四重校验（任务归属、JSON 格式、必填字段与期望构图条数、纯数据隔离绝不改变 `policyVersion` 或授权），重复导入幂等保护仅触发一次下游步骤，并在历史、产物与账本中明确标注 `manual_handoff`（人工网页接手导入）与 `local_counter`（本机计数来源）。
    - 读取授权范围、四级分单位预算与变更历史，或发起收紧/撤销/变更提案时调用 `hub_policy`。
    - 对跨平台多步任务执行只读依赖检查与成本上界预估时调用 `hub_plan`（零消费、不预留预算、不触发生成/上传/开机）。
    - 对已通过预检的计划在预算内连续执行受控模拟工作流时调用 `hub_submit`（必须传入 `planId`、幂等请求唯一键 `requestKey` 及推荐传入 `policyVersion`，可选 `dispatchMode: "async"` 与 `unattendedLongTask`）；查询任务步骤进展、步骤日志、自建实例状态、结算来源与预算账本流水调用 `hub_jobs`；查询模拟产物清单、原远端引用与校验摘要调用 `hub_artifacts`。

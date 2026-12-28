@@ -6,6 +6,7 @@ import {
   createColabAdapter,
   createFlowAdapter,
   assertNoSensitiveLeakage,
+  resolveAndVerifyHandoffTarget,
   type AiStudioDiagnosticsReport,
   type AiStudioObservationInput,
   type PureUrlCheckResult,
@@ -32,13 +33,19 @@ import {
   type AiStudioAttachmentManifestItem,
   type AiStudioDraftDetail,
   type AiStudioDraftSummary,
+  type AiStudioHandoffStepStatus,
+  type AiStudioHandoffStepView,
+  type AiStudioLocalModelCounter,
   type AiStudioOverviewDetail,
+  type AiStudioValidatedAnalysisResult,
   type HostDiagnostics,
   type HubControlAction,
   type HubControlResult,
   type HubErrorPayload,
   type HubSnapshot,
   type HubTabId,
+  type JobArtifactView,
+  type JobDetailView,
   type JobStatus,
   type PlanPreviewResult,
 } from "../shared/index.js";
@@ -103,7 +110,11 @@ export type AiStudioHandoffAction =
   | "close_draft"
   | "get_playground_entry"
   | "inspect_attachments"
-  | "export_diagnostics";
+  | "export_diagnostics"
+  | "list_handoffs"
+  | "get_handoff"
+  | "import_result"
+  | "cancel_handoff";
 
 export interface AiStudioHandoffInput {
   platform?: "aistudio";
@@ -139,6 +150,16 @@ export interface AiStudioHandoffInput {
   attachmentPaths?: string[];
   // Pure Playground entry optional candidate check
   entryUrl?: string;
+  // T13 workflow handoff & validated result import fields
+  handoffRef?: string;
+  jobId?: string;
+  stepId?: string;
+  handoffStatus?: AiStudioHandoffStepStatus;
+  rawResultText?: string;
+  importedResult?: Record<string, unknown>;
+  continueDownstream?: boolean;
+  reason?: string;
+  source?: "agent" | "panel";
 }
 
 export interface AiStudioHandoffResult {
@@ -154,6 +175,17 @@ export interface AiStudioHandoffResult {
   attachments?: AiStudioAttachmentManifestItem[];
   playgroundEntry?: PureUrlCheckResult;
   diagnostics?: AiStudioDiagnosticsReport;
+  handoff?: AiStudioHandoffStepView;
+  handoffs?: AiStudioHandoffStepView[];
+  validatedResult?: AiStudioValidatedAnalysisResult;
+  importedArtifact?: JobArtifactView | null;
+  localCounter?: AiStudioLocalModelCounter;
+  idempotent?: boolean;
+  downstreamTriggered?: boolean;
+  policyVersionBefore?: number;
+  policyVersionAfter?: number;
+  job?: JobDetailView;
+  controlResult?: HubControlResult;
   counters: AiStudioActionCounters;
   snapshot: HubSnapshot;
   error?: HubErrorPayload;
@@ -274,6 +306,7 @@ export class HubService {
         db: deps.db,
         policyEngine: this.policyEngine,
         driver: deps.stepDriver,
+        aiStudioStore: this.aiStudio.store,
         supervisionConfig: deps.supervisionConfig,
         clock: deps.clock,
       });
@@ -1349,6 +1382,165 @@ export class HubService {
         return { result, isError: false };
       }
 
+      if (input.action === "list_handoffs") {
+        const project = requireProject();
+        const handoffs = this.aiStudio.store.listHandoffs(project.projectId, {
+          status: input.handoffStatus,
+          jobId: input.jobId,
+        });
+        const overview = this.aiStudio.getOverviewDetail(project.projectId);
+        const snapshot = await this.buildSnapshot({
+          sessionId,
+          activeProject: project,
+          reusedExistingSession,
+          refresh: false,
+          host,
+          reason: projectReason,
+        });
+
+        const waitingCount = handoffs.filter((h) => h.status === "waiting_handoff").length;
+        const result: AiStudioHandoffResult = {
+          ok: true,
+          action: input.action,
+          platform: "aistudio",
+          projectId: project.projectId,
+          summary:
+            handoffs.length > 0
+              ? `当前项目「${project.alias}」共有 ${handoffs.length} 条 AI Studio 网页接手记录（其中等待网页接手 ${waitingCount} 条，外发上传 0、自动提交 0、付费 API 回退 0）。`
+              : `当前项目「${project.alias}」暂无 AI Studio 网页接手记录。`,
+          aistudio: overview,
+          handoffs,
+          counters: overview.counters,
+          snapshot,
+        };
+        assertNoSensitiveLeakage(result);
+        return { result, isError: false };
+      }
+
+      if (input.action === "get_handoff") {
+        const project = requireProject();
+        const handoff = resolveAndVerifyHandoffTarget({
+          store: this.aiStudio.store,
+          projectId: project.projectId,
+          handoffRef: input.handoffRef,
+          jobId: input.jobId,
+          stepId: input.stepId,
+        });
+        const validatedResult =
+          this.aiStudio.store.getValidatedResultForHandoff(
+            project.projectId,
+            handoff.handoffRef,
+          ) ?? undefined;
+        const job = this.workerEngine.loadJobDetail(project.projectId, handoff.jobId) ?? undefined;
+        const overview = this.aiStudio.getOverviewDetail(project.projectId);
+        const snapshot = await this.buildSnapshot({
+          sessionId,
+          activeProject: project,
+          reusedExistingSession,
+          refresh: false,
+          host,
+          reason: projectReason,
+        });
+
+        const result: AiStudioHandoffResult = {
+          ok: true,
+          action: input.action,
+          platform: "aistudio",
+          projectId: project.projectId,
+          summary: `已找回任务 ${handoff.jobId} / 步骤 ${handoff.stepId} 的 AI Studio 网页接手详情（凭据 ${handoff.handoffRef} · 状态 ${handoff.status} · 期望账号 ${handoff.expectedAccountAlias} · 模型 ${handoff.targetModel} · 附件 ${handoff.attachments.length} 个 · 纯净入口 ${handoff.purePlaygroundUrl}）。`,
+          aistudio: overview,
+          handoff,
+          attachments: handoff.attachments,
+          ...(validatedResult ? { validatedResult } : {}),
+          ...(job ? { job } : {}),
+          counters: overview.counters,
+          snapshot,
+        };
+        assertNoSensitiveLeakage(result);
+        return { result, isError: false };
+      }
+
+      if (input.action === "import_result") {
+        const project = requireProject();
+        const outcome = await this.workerEngine.importAiStudioHandoffResult({
+          projectId: project.projectId,
+          handoffRef: input.handoffRef,
+          jobId: input.jobId,
+          stepId: input.stepId,
+          rawResultText: input.rawResultText,
+          importedResult: input.importedResult,
+          continueDownstream: input.continueDownstream,
+        });
+        const overview = this.aiStudio.getOverviewDetail(project.projectId);
+        const snapshot = await this.buildSnapshot({
+          sessionId,
+          activeProject: project,
+          reusedExistingSession,
+          refresh: false,
+          host,
+          reason: outcome.message,
+        });
+
+        const result: AiStudioHandoffResult = {
+          ok: true,
+          action: input.action,
+          platform: "aistudio",
+          projectId: project.projectId,
+          summary: outcome.message,
+          aistudio: overview,
+          handoff: outcome.handoff,
+          validatedResult: outcome.validatedResult,
+          importedArtifact: outcome.artifact,
+          localCounter: outcome.localCounter,
+          idempotent: outcome.idempotent,
+          downstreamTriggered: outcome.downstreamTriggered,
+          policyVersionBefore: outcome.policyVersionBefore,
+          policyVersionAfter: outcome.policyVersionAfter,
+          job: outcome.job,
+          counters: overview.counters,
+          snapshot,
+        };
+        assertNoSensitiveLeakage(result);
+        return { result, isError: false };
+      }
+
+      if (input.action === "cancel_handoff") {
+        const project = requireProject();
+        const cancelled = await this.workerEngine.cancelAiStudioHandoff({
+          projectId: project.projectId,
+          handoffRef: input.handoffRef,
+          jobId: input.jobId,
+          stepId: input.stepId,
+          reason: input.reason,
+          actor: input.source === "panel" ? "panel" : "agent",
+        });
+        const overview = this.aiStudio.getOverviewDetail(project.projectId);
+        const snapshot = await this.buildSnapshot({
+          sessionId,
+          activeProject: project,
+          reusedExistingSession,
+          refresh: false,
+          host,
+          reason: cancelled.controlResult.message,
+        });
+
+        const result: AiStudioHandoffResult = {
+          ok: true,
+          action: input.action,
+          platform: "aistudio",
+          projectId: project.projectId,
+          summary: `已取消待接手任务 ${cancelled.handoff.jobId}（凭据 ${cancelled.handoff.handoffRef}），未提交预留已安全退回，下游步骤已阻止（可能扣费：否）。`,
+          aistudio: overview,
+          handoff: cancelled.handoff,
+          job: cancelled.controlResult.job,
+          controlResult: cancelled.controlResult,
+          counters: overview.counters,
+          snapshot,
+        };
+        assertNoSensitiveLeakage(result);
+        return { result, isError: false };
+      }
+
       // action === "export_diagnostics"
       const diagnostics = this.aiStudio.exportDiagnostics(resolvedProject?.projectId ?? null);
       const overview = this.aiStudio.getOverviewDetail(resolvedProject?.projectId ?? null);
@@ -1629,8 +1821,17 @@ export function formatSnapshotAsText(snapshot: HubSnapshot): string {
       );
     }
     lines.push(
-      `  本项目本地草稿：${ai.draftCount} 份 · 外发上传=${ai.counters.externalUploadCount} · 网页运行=${ai.counters.webRunCount} · 付费 API 回退=${ai.counters.paidApiFallbackCount}`,
+      `  本项目本地草稿：${ai.draftCount} 份 · 待网页接手步骤：${
+        ai.pendingHandoffs?.length ?? 0
+      } 个 · 外发上传=${ai.counters.externalUploadCount} · 网页运行=${ai.counters.webRunCount} · 付费 API 回退=${ai.counters.paidApiFallbackCount}`,
     );
+    if (ai.pendingHandoffs && ai.pendingHandoffs.length > 0) {
+      for (const hoff of ai.pendingHandoffs) {
+        lines.push(
+          `  待接手步骤 [${hoff.handoffRef}]：任务 ${hoff.jobId} / ${hoff.stepId} · 期望账号=${hoff.expectedAccountAlias} · 模型=${hoff.targetModel} · 附件 ${hoff.attachments.length} 个 · 纯净入口=${hoff.purePlaygroundUrl}`,
+        );
+      }
+    }
   }
 
   lines.push("");
@@ -1766,9 +1967,15 @@ export function formatSubmitResultAsText(outcome: SubmitJobOperationOutcome): st
   );
   lines.push("步骤进展：");
   for (const step of job.steps) {
+    const originTag = step.executionOriginLabel ? ` · ${step.executionOriginLabel}` : "";
+    const countSourceTag = step.countSourceLabel ? ` · 计数来源:${step.countSourceLabel}` : "";
     lines.push(
-      `- [${step.statusLabel}] ${step.stepId} · ${step.title}（${step.platform} / ${step.actionLabel}）${
-        step.blockedCode ? ` — [${step.blockedCode}] ${step.blockedReason}` : ""
+      `- [${step.statusLabel}${originTag}${countSourceTag}] ${step.stepId} · ${step.title}（${step.platform} / ${step.actionLabel}）${
+        step.handoff
+          ? ` — 接手凭据:${step.handoff.handoffRef} · 期望账号:${step.handoff.expectedAccountAlias} · 模型:${step.handoff.targetModel} · 附件:${step.handoff.attachments.length}个 · 纯净入口:${step.handoff.purePlaygroundUrl}`
+          : step.blockedCode
+            ? ` — [${step.blockedCode}] ${step.blockedReason}`
+            : ""
       }`,
     );
   }
@@ -1808,6 +2015,13 @@ export function formatJobsResultAsText(outcome: ListJobsOperationOutcome): strin
     lines.push(
       `- ${job.jobId} [${job.statusLabel} · 控制 v${job.controlVersion}] ${job.goal}（进度 ${job.completedSteps}/${job.totalSteps} · 在途 ${job.inFlightStepCount} · 日志 ${job.logs.length} 条 · 实例 ${job.runtimes.length} 个 · 账本流水 ${job.ledgerEntries.length} 条 · 模拟产物 ${job.artifacts.length} 项）`,
     );
+    if (job.waitingHandoffSteps && job.waitingHandoffSteps.length > 0) {
+      for (const hoff of job.waitingHandoffSteps) {
+        lines.push(
+          `  等待网页接手 [${hoff.handoffRef}]：步骤 ${hoff.stepId} · 期望账号=${hoff.expectedAccountAlias} · 模型=${hoff.targetModel} · 附件 ${hoff.attachments.length} 个 · 纯净入口=${hoff.purePlaygroundUrl}`,
+        );
+      }
+    }
     if (job.inFlightWarning) {
       lines.push(`  在途提示：${job.inFlightWarning}`);
     }
@@ -1858,8 +2072,10 @@ export function formatArtifactsResultAsText(outcome: ListArtifactsOperationOutco
     lines.push("暂无产物记录。");
   }
   for (const art of r.artifacts) {
+    const originText = art.executionOriginLabel ? ` · 来源：${art.executionOriginLabel}` : "";
+    const countText = art.countSourceLabel ? ` · 计数：${art.countSourceLabel}` : "";
     lines.push(
-      `- [${art.platform}] ${art.title} · ${art.relativePath}（${art.sizeBytes} B · SHA-256 ${art.sha256.slice(0, 12)} · 远端引用：${
+      `- [${art.platform}${originText}${countText}] ${art.title} · ${art.relativePath}（${art.sizeBytes} B · SHA-256 ${art.sha256.slice(0, 12)} · 远端引用：${
         art.remoteArtifactRef ?? art.remoteRef ?? "无"
       } · 状态：${art.downloadStatus ?? art.verificationStatus} · ${art.verificationNote}）`,
     );
@@ -2010,6 +2226,53 @@ export function formatAiStudioHandoffAsText(result: AiStudioHandoffResult): stri
   if (result.draft) {
     lines.push(
       `草稿详情：${result.draft.title}（${result.draft.draftId} · 模型：${result.draft.targetModel} · 视图状态：${result.draft.viewState} · 提示词 ${result.draft.promptCharCount} 字 · 预检附件 ${result.draft.attachmentCount} 个）`,
+    );
+  }
+
+  if (result.handoff) {
+    const h = result.handoff;
+    lines.push(
+      `网页接手步骤 [${h.handoffRef}]：任务 ${h.jobId} / 步骤 ${h.stepId} · 状态=${h.status} · 期望账号=${h.expectedAccountAlias} · 观测账号=${h.observedAccountAlias} · 模型=${h.targetModel} · 计费=${h.billingStateLabel} · 期望构图条数=${h.expectedVariationCount} · 下游触发次数=${h.downstreamTriggerCount} · 执行来源=${h.executionOriginLabel}（manual_handoff） · 计数来源=${h.countSourceLabel}（local_counter）`,
+    );
+    lines.push(`  接手说明：${h.handoffReason}`);
+    lines.push(`  可复制提示词摘要：${h.promptPreview}（共 ${h.promptText.length} 字）`);
+    if (h.attachments.length > 0) {
+      lines.push(
+        `  拟外发附件（仅本地预检，未上传）：${h.attachments
+          .map((a) => `${a.fileName} (${a.sizeBytes} B, SHA-256 ${a.sha256.slice(0, 12)}…)`)
+          .join("、")}`,
+      );
+    }
+    if (h.importedResultSummary) {
+      lines.push(`  导入校验结果：${h.importedResultSummary}`);
+    }
+  }
+
+  if (result.handoffs && result.handoffs.length > 0) {
+    lines.push(`待/已接手步骤清单（${result.handoffs.length} 条）：`);
+    for (const h of result.handoffs) {
+      lines.push(
+        `- [${h.handoffRef}] ${h.jobId}/${h.stepId} (${h.status}) · 期望账号=${h.expectedAccountAlias} · 模型=${h.targetModel} · 附件 ${h.attachments.length} 个`,
+      );
+    }
+  }
+
+  if (result.idempotent) {
+    lines.push("幂等保护：重复导入未累加本机计数、未重复生成产物、未再次触发下游步骤。");
+  }
+
+  if (
+    result.policyVersionBefore !== undefined &&
+    result.policyVersionAfter !== undefined
+  ) {
+    lines.push(
+      `授权防提权核验：策略版本 v${result.policyVersionBefore} -> v${result.policyVersionAfter}（网页内容仅作纯数据，零权限变更）。`,
+    );
+  }
+
+  if (result.job) {
+    lines.push(
+      `关联任务最新状态：${result.job.jobId} [${result.job.statusLabel}]（进度 ${result.job.completedSteps}/${result.job.totalSteps} · 产物 ${result.job.artifacts.length} 项 · 真实外部调用 ${result.job.safetyAudit.externalRealCalls} · 付费回退 ${result.job.safetyAudit.paidApiFallbacks}）`,
     );
   }
 

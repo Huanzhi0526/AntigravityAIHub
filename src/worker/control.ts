@@ -157,7 +157,11 @@ export interface JobControlEngineCallbacks {
       platform: PlatformId;
       unitKey: string;
       actualMinor: number | null;
-      basis?: "actual_simulated" | "actual_verified" | "estimated_conservative_settle";
+      basis?:
+        | "actual_simulated"
+        | "actual_verified"
+        | "estimated_conservative_settle"
+        | "manual_handoff_local_counter";
     }>;
     remoteRef?: string | null;
     summary?: string;
@@ -167,6 +171,7 @@ export interface JobControlEngineCallbacks {
     errorMessage?: string | null;
     nextAction?: string | null;
   }) => void;
+  onHandoffStepCancelled?: (projectId: string, jobId: string, stepId: string, reason: string) => void;
   startOrResumeJobLoop: (jobId: string, dispatchMode: DispatchMode) => Promise<void>;
   hasActiveJobLoop: (jobId: string) => boolean;
   getActiveStepHandle: (jobId: string) => ActiveStepAbortHandle | undefined;
@@ -1719,6 +1724,17 @@ export class JobControlController {
         });
       }
 
+      if (jobRow.status === "waiting_handoff") {
+        throw new HubError({
+          code: HUB_ERROR_CODES.POLICY_CONFLICT,
+          message: `任务 ${params.jobId} 正处于「等待网页接手」状态，禁止跳过人工步骤或自动提交网页。`,
+          retryable: false,
+          possibleCharge: false,
+          nextAction:
+            "请在普通 Playground 完成后通过 hub_handoff(import_result) 导入校验合格的结构化结果以自动触发后续步骤，或取消该任务。",
+        });
+      }
+
       // Check OTHER blocking conditions before clearing pause:
       // 1) Host exiting / Reliable supervision check
       this.supervision.assertCanDispatch({
@@ -2011,7 +2027,7 @@ export class JobControlController {
         .prepare(
           `SELECT step_id, title, platform, status, step_spec_json, remote_ref
            FROM job_steps
-           WHERE job_id = ? AND status IN ('reserved', 'submitting', 'running')
+           WHERE job_id = ? AND status IN ('waiting_handoff', 'reserved', 'submitting', 'running')
            ORDER BY step_order ASC`,
         )
         .all(params.jobId) as unknown as StoredStepForControlRow[];
@@ -2110,6 +2126,12 @@ export class JobControlController {
       } catch {
         // Might have already been released by abort handler; ignore idempotently.
       }
+      this.callbacks.onHandoffStepCancelled?.(
+        params.projectId,
+        params.jobId,
+        unsub.stepId,
+        safeReason,
+      );
       this.db.runInTransaction((conn) => {
         conn
           .prepare(

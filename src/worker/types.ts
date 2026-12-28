@@ -51,7 +51,7 @@ export interface StepSimulationOverride {
   liveBillingStatus?: AiStudioBillingStatus;
   liveCreditPool?: FlowCreditPool;
   livePlatformVerifiedAvailable?: number;
-  outcome?: "succeed" | "fail_before_submit" | "unknown_submission";
+  outcome?: "succeed" | "fail_before_submit" | "unknown_submission" | "waiting_handoff";
   actualCostMultiplier?: number;
   delayMs?: number;
   beforeSubmitDelayMs?: number;
@@ -200,7 +200,11 @@ export interface StepActualCostItem {
   platform: PlatformId;
   unitKey: string;
   actualMinor: number | null;
-  basis?: "actual_simulated" | "actual_verified" | "estimated_conservative_settle";
+  basis?:
+    | "actual_simulated"
+    | "actual_verified"
+    | "estimated_conservative_settle"
+    | "manual_handoff_local_counter";
 }
 
 export type StepExecutionOutcome =

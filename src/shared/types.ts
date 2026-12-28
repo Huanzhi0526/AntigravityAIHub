@@ -446,7 +446,8 @@ export type JobStatus =
   | "failed"
   | "paused"
   | "cancelled"
-  | "reconciling";
+  | "reconciling"
+  | "waiting_handoff";
 
 export const JOB_STATUS_LABELS: Record<JobStatus, string> = {
   queued: "已排队",
@@ -457,6 +458,7 @@ export const JOB_STATUS_LABELS: Record<JobStatus, string> = {
   paused: "已暂停",
   cancelled: "已取消",
   reconciling: "待对账",
+  waiting_handoff: "等待网页接手",
 };
 
 export type JobStepStatus =
@@ -471,7 +473,8 @@ export type JobStepStatus =
   | "skipped_upstream"
   | "paused"
   | "cancelled"
-  | "reconciling";
+  | "reconciling"
+  | "waiting_handoff";
 
 export const JOB_STEP_STATUS_LABELS: Record<JobStepStatus, string> = {
   queued: "待派发",
@@ -486,6 +489,7 @@ export const JOB_STEP_STATUS_LABELS: Record<JobStepStatus, string> = {
   paused: "已暂停",
   cancelled: "已取消",
   reconciling: "待对账",
+  waiting_handoff: "等待网页接手",
 };
 
 export type StepAttemptStatus =
@@ -493,10 +497,18 @@ export type StepAttemptStatus =
   | "pre_submission_blocked"
   | "submitting"
   | "running"
+  | "waiting_handoff"
   | "succeeded"
   | "failed_before_submit"
   | "failed_after_submit"
   | "unknown_submission";
+
+export type ExecutionOrigin = "automated" | "manual_handoff";
+
+export const EXECUTION_ORIGIN_LABELS: Record<ExecutionOrigin, string> = {
+  automated: "自动执行",
+  manual_handoff: "人工网页接手导入",
+};
 
 export type SubmissionState = "not_submitted" | "submitted" | "unknown";
 
@@ -508,18 +520,21 @@ export type BudgetLedgerBasis =
   | "actual_simulated"
   | "actual_verified"
   | "estimated_conservative_settle"
+  | "manual_handoff_local_counter"
   | "excess_release_on_settle"
   | "conservative_hold";
 
 export type SettlementSource =
   | "platform_verified"
   | "estimated"
+  | "local_counter"
   | "not_settled"
   | "unknown";
 
 export const SETTLEMENT_SOURCE_LABELS: Record<SettlementSource, string> = {
   platform_verified: "平台实测凭证",
   estimated: "保守估计（无精确账单）",
+  local_counter: "本机计数（人工导入）",
   not_settled: "未结算（未提交/已退回）",
   unknown: "待核实（预留冻结）",
 };
@@ -596,6 +611,10 @@ export interface StepAttemptView {
   officialVerifyUrl?: string;
   reserveCycleKey?: string;
   externalBalanceNote?: string | null;
+  executionOrigin?: ExecutionOrigin;
+  executionOriginLabel?: string;
+  countSource?: MetricSource;
+  countSourceLabel?: string;
 }
 
 export interface BudgetLedgerEntryView {
@@ -648,6 +667,10 @@ export interface JobArtifactView {
   downloadStatus?: ArtifactDownloadStatus;
   redownloadCount?: number;
   lastDownloadError?: string | null;
+  executionOrigin?: ExecutionOrigin;
+  executionOriginLabel?: string;
+  countSource?: MetricSource;
+  countSourceLabel?: string;
 }
 
 export interface JobStepView {
@@ -678,6 +701,11 @@ export interface JobStepView {
   needsArtifactRedownload?: boolean;
   reconcileNote?: string | null;
   externalBalanceNote?: string | null;
+  executionOrigin?: ExecutionOrigin;
+  executionOriginLabel?: string;
+  countSource?: MetricSource;
+  countSourceLabel?: string;
+  handoff?: AiStudioHandoffStepView | null;
 }
 
 export interface JobSafetyAudit {
@@ -690,7 +718,7 @@ export interface JobSafetyAudit {
 
 export type JobLogLevel = "info" | "warn" | "error";
 
-export type JobLogCategory = "lifecycle" | "step" | "control" | "runtime" | "supervision";
+export type JobLogCategory = "lifecycle" | "step" | "control" | "runtime" | "supervision" | "handoff";
 
 export interface JobLogEntryView {
   id: number;
@@ -839,6 +867,7 @@ export interface JobDetailView {
   artifacts: JobArtifactView[];
   officialVerifyUrls?: Array<{ platform: PlatformId; url: string }>;
   reconcileSummary?: JobReconcileSummary;
+  waitingHandoffSteps?: AiStudioHandoffStepView[];
 }
 
 export interface HubControlResult {
@@ -999,6 +1028,75 @@ export interface AiStudioDraftDetail extends AiStudioDraftSummary {
   promptText: string;
 }
 
+export type AiStudioHandoffStepStatus = "waiting_handoff" | "imported" | "cancelled";
+
+export interface AiStudioAnalysisVariation {
+  index: number;
+  title: string;
+  compositionPrompt: string;
+  cameraOrFraming?: string;
+  lightingOrMood?: string;
+}
+
+export interface AiStudioValidatedAnalysisResult {
+  schemaVersion: 1;
+  pureDataOnly: true;
+  characterFeatures: {
+    summary: string;
+    outfit: string;
+    palette: string[];
+    distinctiveTraits?: string[];
+  };
+  basePrompt: string;
+  variations: AiStudioAnalysisVariation[];
+  sanitizedWarnings: string[];
+  rejectedPrivilegePatterns: string[];
+  resultSha256: string;
+}
+
+export interface AiStudioHandoffStepView {
+  handoffRef: string;
+  projectId: string;
+  jobId: string;
+  stepId: string;
+  attemptId: string;
+  status: AiStudioHandoffStepStatus;
+  draftId: string;
+  draftTitle: string;
+  expectedAccountAlias: string;
+  observedAccountAlias: string;
+  targetModel: string;
+  billingState: AiStudioBillingState;
+  billingStateLabel: string;
+  handoffReason: string;
+  riskBlockSummaries: string[];
+  promptText: string;
+  promptPreview: string;
+  promptSha256: string;
+  attachments: AiStudioAttachmentManifestItem[];
+  purePlaygroundUrl: string;
+  expectedVariationCount: number;
+  requiredFields: string[];
+  externalUploadCount: 0;
+  autoWebSubmitCount: 0;
+  paidApiFallbackCount: 0;
+  importedAt: string | null;
+  importedArtifactId: string | null;
+  importedResultSummary: string | null;
+  importedResultSha256: string | null;
+  importAttemptCount: number;
+  lastValidationError: string | null;
+  downstreamTriggerCount: number;
+  localCounterDateKey: string | null;
+  localCounterValueAfterImport: number | null;
+  executionOrigin: "manual_handoff";
+  executionOriginLabel: string;
+  countSource: "local_counter";
+  countSourceLabel: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface AiStudioOverviewDetail {
   projectBound: boolean;
   hasObservation: boolean;
@@ -1021,6 +1119,8 @@ export interface AiStudioOverviewDetail {
   draftCount: number;
   activeDraftId: string | null;
   drafts: AiStudioDraftSummary[];
+  pendingHandoffs?: AiStudioHandoffStepView[];
+  completedHandoffCount?: number;
   counters: AiStudioActionCounters;
 }
 

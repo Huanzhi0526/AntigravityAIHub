@@ -190,7 +190,7 @@ export interface WorkerReconcileHost {
     reason: string;
   }): Promise<{
     stepCompleted: boolean;
-    haltedStatus?: "blocked" | "reconciling" | "failed";
+    haltedStatus?: "blocked" | "reconciling" | "failed" | "waiting_handoff";
     haltedCode?: HubErrorCode;
     haltedReason?: string;
     haltedNextAction?: string;

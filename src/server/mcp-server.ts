@@ -160,6 +160,11 @@ const PLAN_STEP_INPUT_SCHEMA = z
     creditsPerItemUpperBound: z.number().min(0).max(1000000).optional(),
     submissionCount: z.number().int().min(1).max(1000).optional(),
     billingStatus: AISTUDIO_BILLING_ENUM.optional(),
+    handoffMode: z.enum(["manual_handoff", "auto_or_handoff"]).optional(),
+    draftId: z.string().min(1).max(64).optional(),
+    promptText: z.string().min(1).max(20000).optional(),
+    expectedVariationCount: z.number().int().min(1).max(20).optional(),
+    requiredResultFields: z.array(z.string().min(1).max(48)).max(12).optional(),
   })
   .strict();
 
@@ -204,7 +209,7 @@ const STEP_SIMULATION_OVERRIDE_SCHEMA = z
     liveBillingStatus: AISTUDIO_BILLING_ENUM.optional(),
     liveCreditPool: FLOW_REQUEST_POOL_ENUM.optional(),
     livePlatformVerifiedAvailable: z.number().min(0).max(1_000_000_000).optional(),
-    outcome: z.enum(["succeed", "fail_before_submit", "unknown_submission"]).optional(),
+    outcome: z.enum(["succeed", "fail_before_submit", "unknown_submission", "waiting_handoff"]).optional(),
     actualCostMultiplier: z.number().min(0).max(1).optional(),
     delayMs: z.number().int().min(0).max(60_000).optional(),
     beforeSubmitDelayMs: z.number().int().min(0).max(30_000).optional(),
@@ -294,6 +299,7 @@ const JOB_STATUS_ENUM = z.enum([
   "paused",
   "cancelled",
   "reconciling",
+  "waiting_handoff",
 ]);
 
 const HUB_JOBS_INPUT_SCHEMA = z
@@ -363,6 +369,16 @@ const AISTUDIO_HANDOFF_ACTION_ENUM = z.enum([
   "get_playground_entry",
   "inspect_attachments",
   "export_diagnostics",
+  "list_handoffs",
+  "get_handoff",
+  "import_result",
+  "cancel_handoff",
+]);
+
+const AISTUDIO_HANDOFF_STATUS_ENUM = z.enum([
+  "waiting_handoff",
+  "imported",
+  "cancelled",
 ]);
 
 const HUB_HANDOFF_INPUT_SCHEMA = z
@@ -397,6 +413,15 @@ const HUB_HANDOFF_INPUT_SCHEMA = z
     promptText: z.string().min(1).max(20000).optional(),
     attachmentPaths: z.array(z.string().min(1).max(512)).max(20).optional(),
     entryUrl: z.string().min(1).max(1024).optional(),
+    handoffRef: z.string().min(1).max(64).optional(),
+    jobId: z.string().min(1).max(64).optional(),
+    stepId: z.string().min(1).max(64).optional(),
+    handoffStatus: AISTUDIO_HANDOFF_STATUS_ENUM.optional(),
+    rawResultText: z.string().max(200_000).optional(),
+    importedResult: z.record(z.string(), z.unknown()).optional(),
+    continueDownstream: z.boolean().optional(),
+    reason: z.string().min(1).max(240).optional(),
+    source: z.enum(["agent", "panel"]).optional(),
   })
   .strict();
 
@@ -986,9 +1011,9 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
   server.registerTool(
     "hub_handoff",
     {
-      title: "AI Studio 计费核验与本地草稿交接",
+      title: "AI Studio 计费核验、本地草稿、网页接手与校验导入",
       description:
-        "共享公开交接接口：用于同步普通 Google AI Studio Playground 的脱敏页面核验信息（识别付费 Key、页面变化、账号切换、登录挑战及未知计费）、获取纯净普通 Playground 入口 URL、在当前项目内保存/关闭/找回本地分析草稿，以及预检拟外发本地附件清单。本阶段零上传、零运行、零付费 API 回退。",
+        "共享公开交接接口：用于同步普通 Google AI Studio Playground 的脱敏页面核验信息、获取纯净普通 Playground 入口 URL、管理项目内本地分析草稿与预检附件清单，以及查询等待网页接手步骤（list_handoffs / get_handoff）、取消待接手任务（cancel_handoff）和校验导入人工在普通 Playground 运行得到的结构化结果（import_result，四重校验归属/格式/必填项/构图条数与纯数据防提权注入，幂等防重仅触发一次下游步骤，明确记录人工步骤与本机计数来源）。全程零自动上传、零自动网页提交、零付费 API 回退。",
       inputSchema: HUB_HANDOFF_INPUT_SCHEMA,
       annotations: {
         readOnlyHint: false,
@@ -1004,10 +1029,14 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
     async (args, ctx): Promise<CallToolResult> => {
       const host = extractHostDiagnostics(server, ctx);
       const { result, isError } = await service.handleAiStudioHandoff(args, host);
+      const modelSafeResult = {
+        ...result,
+        snapshot: redactSnapshotForModel(result.snapshot),
+      };
       return {
         isError,
-        content: [{ type: "text", text: formatAiStudioHandoffAsText(result) }],
-        structuredContent: result as unknown as Record<string, unknown>,
+        content: [{ type: "text", text: formatAiStudioHandoffAsText(modelSafeResult) }],
+        structuredContent: modelSafeResult as unknown as Record<string, unknown>,
       };
     },
   );

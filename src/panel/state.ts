@@ -5,6 +5,7 @@ import {
   SETTLEMENT_SOURCE_LABELS,
   type AiStudioAttachmentManifestItem,
   type AiStudioDraftDetail,
+  type AiStudioHandoffStepView,
   type AiStudioOverviewDetail,
   type BudgetLedgerBasis,
   type BudgetLedgerEntryType,
@@ -76,6 +77,10 @@ export interface PanelViewState {
   draftPromptInput: string;
   draftAttachmentsInput: string;
   aiStudioError: string | null;
+  // T13 AI Studio waiting_handoff import UI state (reset on project switch)
+  handoffImportDrafts: Record<string, string>;
+  handoffImportErrors: Record<string, string>;
+  copiedHandoffRef: string | null;
 }
 
 export const TAB_ORDER: readonly HubTabId[] = ["overview", "tasks", "budget"];
@@ -111,6 +116,7 @@ const LOG_CATEGORY_LABELS: Record<JobLogCategory, string> = {
   control: "控制",
   runtime: "实例",
   supervision: "监管",
+  handoff: "网页接手",
 };
 
 const LEDGER_BASIS_LABELS: Record<BudgetLedgerBasis, string> = {
@@ -119,6 +125,7 @@ const LEDGER_BASIS_LABELS: Record<BudgetLedgerBasis, string> = {
   actual_simulated: "模拟实测",
   actual_verified: "平台实测凭证",
   estimated_conservative_settle: "保守估计结算",
+  manual_handoff_local_counter: "人工接手本机计数",
   excess_release_on_settle: "结算差额退回",
   conservative_hold: "保守冻结",
 };
@@ -183,6 +190,9 @@ export function createInitialViewState(): PanelViewState {
     draftPromptInput: "",
     draftAttachmentsInput: "",
     aiStudioError: null,
+    handoffImportDrafts: {},
+    handoffImportErrors: {},
+    copiedHandoffRef: null,
   };
 }
 
@@ -362,11 +372,13 @@ export function renderHubMarkup(state: PanelViewState): string {
     <div class="tab-list" role="tablist" aria-label="AI Hub 视图标签">
       ${TAB_ORDER.map((tab) => {
         const selected = state.activeTab === tab;
+        const tasksAttentionCount =
+          snapshot.tasks.waitingHandoffCount + snapshot.tasks.blockedCount;
         const badgeSuffix =
           tab === "budget" && snapshot.policy.pendingProposals.length > 0
             ? ` (${snapshot.policy.pendingProposals.length})`
-            : tab === "tasks" && snapshot.tasks.blockedCount > 0
-              ? ` (${snapshot.tasks.blockedCount})`
+            : tab === "tasks" && tasksAttentionCount > 0
+              ? ` (${tasksAttentionCount})`
               : "";
         return `<button
           type="button"
@@ -562,6 +574,38 @@ function renderOverviewPanel(state: PanelViewState, snapshot: HubSnapshot): stri
         </div>`
       : "";
 
+  const pendingHandoffs = snapshot.aistudio?.pendingHandoffs ?? [];
+  const handoffAlert =
+    pendingHandoffs.length > 0
+      ? `<div class="banner banner-warn" role="status" data-testid="overview-handoff-alert">
+          <div><strong>待处理事项：有 ${pendingHandoffs.length} 个 AI Studio 分析步骤等待人工网页接手</strong>（外发上传 0 · 自动提交 0 · 付费 API 0）</div>
+          ${pendingHandoffs
+            .slice(0, 3)
+            .map(
+              (h) => `
+              <div class="sub-text">
+                任务 ${escapeHtml(h.jobId)} / ${escapeHtml(h.stepId)}（凭据 ${escapeHtml(
+                  h.handoffRef,
+                )}） · 期望账号 ${escapeHtml(h.expectedAccountAlias)} · 模型 ${escapeHtml(
+                  h.targetModel,
+                )} · 预检附件 ${h.attachments.length} 个
+              </div>
+            `,
+            )
+            .join("")}
+          <div class="header-actions">
+            <button
+              type="button"
+              class="btn-primary"
+              data-action="goto-handoff-task"
+              data-handoff-ref="${escapeHtml(pendingHandoffs[0]!.handoffRef)}"
+              data-testid="overview-goto-handoff"
+              ${state.busy ? "disabled" : ""}
+            >前往任务页接手并导入结果</button>
+          </div>
+        </div>`
+      : "";
+
   const blockedJob = snapshot.tasks.recentJobs.find(
     (j) => j.status === "reconciling" || j.status === "blocked",
   );
@@ -648,7 +692,7 @@ function renderOverviewPanel(state: PanelViewState, snapshot: HubSnapshot): stri
         <section class="card" data-testid="overview-budget-linkage" aria-label="实时任务与预算联动">
           <div class="card-head">
             <h2 class="card-title">当前任务与预算联动</h2>
-            <span class="badge badge-neutral">执行中 ${snapshot.tasks.activeCount} · 暂停 ${snapshot.tasks.pausedCount} · 完成 ${snapshot.tasks.completedCount} · 拦截 ${snapshot.tasks.blockedCount} · 真实外部调用 ${snapshot.tasks.externalSubmissionCount}</span>
+            <span class="badge badge-neutral">待接手 ${snapshot.tasks.waitingHandoffCount} · 执行中 ${snapshot.tasks.activeCount} · 暂停 ${snapshot.tasks.pausedCount} · 完成 ${snapshot.tasks.completedCount} · 拦截 ${snapshot.tasks.blockedCount} · 真实外部调用 ${snapshot.tasks.externalSubmissionCount}</span>
           </div>
           ${
             configuredBudgets.length > 0
@@ -683,6 +727,7 @@ function renderOverviewPanel(state: PanelViewState, snapshot: HubSnapshot): stri
   return `
     <section id="panel-overview" role="tabpanel" aria-labelledby="tab-overview" class="panel-stack">
       ${hostBanner}
+      ${handoffAlert}
       ${pendingAlert}
       ${blockedAlert}
       ${projectControlCardHtml}
@@ -1190,8 +1235,82 @@ function renderAiStudioCard(
       ? `<p class="sub-text">确认当前项目后可在本项目内新建、关闭与找回 AI Studio 本地草稿及附件预检清单。</p>`
       : "";
 
+  const pendingHandoffsHtml =
+    projectResolved && ai.pendingHandoffs && ai.pendingHandoffs.length > 0
+      ? `
+      <div class="handoff-box" data-testid="aistudio-pending-handoffs">
+        <div class="card-head">
+          <strong>待人工网页接手工作流步骤（${ai.pendingHandoffs.length}）</strong>
+          <span class="badge badge-warn">外发上传 0 · 自动提交 0 · 付费 API 0</span>
+        </div>
+        ${ai.pendingHandoffs
+          .map(
+            (h) => `
+            <div class="handoff-summary-box" data-testid="aistudio-card-handoff-${escapeHtml(h.handoffRef)}">
+              <div class="card-head">
+                <strong>${escapeHtml(h.draftTitle)}</strong>
+                <span class="badge badge-warn">等待网页接手 · ${escapeHtml(h.handoffRef)}</span>
+              </div>
+              <div class="sub-text">
+                任务 ${escapeHtml(h.jobId)} / ${escapeHtml(h.stepId)} · 期望账号 ${escapeHtml(
+                  h.expectedAccountAlias,
+                )} · 模型 ${escapeHtml(h.targetModel)} · 计费 ${escapeHtml(h.billingStateLabel)}
+              </div>
+              <div class="sub-text">
+                拟外发附件（${h.attachments.length} 项）：${
+                  h.attachments.length > 0
+                    ? h.attachments
+                        .map(
+                          (a) =>
+                            `${escapeHtml(a.fileName)} (${escapeHtml(formatBytes(a.sizeBytes))}, ${escapeHtml(
+                              a.sha256.slice(0, 10),
+                            )}…)`,
+                        )
+                        .join("、")
+                    : "无附件"
+                }
+              </div>
+              <div class="action-row">
+                <button
+                  type="button"
+                  class="btn-subtle"
+                  data-action="copy-handoff-prompt"
+                  data-handoff-ref="${escapeHtml(h.handoffRef)}"
+                  data-testid="aistudio-card-copy-prompt-${escapeHtml(h.handoffRef)}"
+                  ${state.busy ? "disabled" : ""}
+                >${state.copiedHandoffRef === h.handoffRef ? "已复制提示词" : "复制提示词"}</button>
+                ${
+                  state.canOpenLinks
+                    ? `<button
+                        type="button"
+                        class="btn-subtle"
+                        data-action="open-link"
+                        data-url="${escapeHtml(h.purePlaygroundUrl)}"
+                      >打开普通 Playground</button>`
+                    : ""
+                }
+                <button
+                  type="button"
+                  class="btn-primary"
+                  data-action="goto-handoff-task"
+                  data-handoff-ref="${escapeHtml(h.handoffRef)}"
+                  data-testid="aistudio-card-goto-import-${escapeHtml(h.handoffRef)}"
+                  ${state.busy ? "disabled" : ""}
+                >粘贴并导入结果</button>
+              </div>
+            </div>
+          `,
+          )
+          .join("")}
+      </div>
+    `
+      : "";
+
   const expandedClass =
-    state.aiStudioEditorOpen || state.aiStudioWorkbenchOpen || ai.riskBlocks.length > 0
+    state.aiStudioEditorOpen ||
+    state.aiStudioWorkbenchOpen ||
+    ai.riskBlocks.length > 0 ||
+    (ai.pendingHandoffs && ai.pendingHandoffs.length > 0)
       ? " card-span-full"
       : "";
 
@@ -1216,6 +1335,7 @@ function renderAiStudioCard(
       <div class="metrics-grid">${metricsHtml}</div>
       ${quotaSeparationNote}
       ${riskBlocksHtml}
+      ${pendingHandoffsHtml}
       ${missingHtml}
       <p class="sub-text"><strong>下一步：</strong>${escapeHtml(platform.nextStep)}</p>
       <div class="action-row">
@@ -1311,6 +1431,10 @@ function renderTasksPanel(state: PanelViewState, snapshot: HubSnapshot): string 
           <span class="badge badge-ok">受控模拟模式 · 真实外部提交 ${snapshot.tasks.externalSubmissionCount}</span>
         </div>
         <div class="stat-strip">
+          <div class="metric-box">
+            <div class="metric-label">等待接手</div>
+            <div class="metric-value" data-testid="tasks-waiting-handoff-count">${snapshot.tasks.waitingHandoffCount}</div>
+          </div>
           <div class="metric-box">
             <div class="metric-label">执行中</div>
             <div class="metric-value" data-testid="tasks-active-count">${snapshot.tasks.activeCount}</div>
@@ -1489,6 +1613,158 @@ function renderJobRuntimeSection(state: PanelViewState, job: JobDetailView): str
   `;
 }
 
+function renderWaitingHandoffStepPanel(
+  state: PanelViewState,
+  job: JobDetailView,
+  stepId: string,
+  handoff: AiStudioHandoffStepView,
+): string {
+  const importDraft = state.handoffImportDrafts[handoff.handoffRef] ?? "";
+  const importError =
+    state.handoffImportErrors[handoff.handoffRef] ?? handoff.lastValidationError;
+
+  const riskNotesHtml =
+    handoff.riskBlockSummaries.length > 0
+      ? `<ul class="precondition-list" data-testid="handoff-risks-${escapeHtml(stepId)}">${handoff.riskBlockSummaries
+          .map((item) => `<li>${escapeHtml(item)}</li>`)
+          .join("")}</ul>`
+      : "";
+
+  const attachmentsHtml =
+    handoff.attachments.length > 0
+      ? `<ul class="attachment-list" data-testid="handoff-attachments-${escapeHtml(stepId)}">${handoff.attachments
+          .map(
+            (att) => `
+            <li class="attachment-item">
+              <div class="card-head">
+                <span class="attachment-name">${escapeHtml(att.fileName)}</span>
+                <span class="badge badge-ok">仅本地预检 · 未上传</span>
+              </div>
+              <div class="sub-text">${escapeHtml(att.mimeType)} · ${escapeHtml(
+                formatBytes(att.sizeBytes),
+              )} · SHA-256 ${escapeHtml(att.sha256.slice(0, 12))}…</div>
+            </li>
+          `,
+          )
+          .join("")}</ul>`
+      : `<div class="sub-text" data-testid="handoff-attachments-${escapeHtml(
+          stepId,
+        )}">本步骤无拟外发本地附件（外发上传 0）。</div>`;
+
+  const openPlaygroundHtml = state.canOpenLinks
+    ? `<button
+        type="button"
+        class="btn-subtle"
+        data-action="open-link"
+        data-url="${escapeHtml(handoff.purePlaygroundUrl)}"
+        data-testid="handoff-open-playground-${escapeHtml(stepId)}"
+      >打开普通 Playground</button>`
+    : `<span class="sub-text official-url" data-testid="handoff-open-playground-${escapeHtml(
+        stepId,
+      )}">纯净入口：${escapeHtml(handoff.purePlaygroundUrl)}</span>`;
+
+  return `
+    <div class="handoff-box" data-testid="handoff-panel-${escapeHtml(stepId)}">
+      <div class="card-head">
+        <strong>人工网页接手工作台（${escapeHtml(handoff.handoffRef)}）</strong>
+        <div class="badge-group">
+          <span class="badge badge-warn">外发上传 0 · 自动提交 0 · 付费 API 0</span>
+        </div>
+      </div>
+      <div class="handoff-meta-grid">
+        <div class="tier-cell" data-testid="handoff-account-${escapeHtml(stepId)}">
+          <span>目标期望账号</span>
+          <strong>${escapeHtml(handoff.expectedAccountAlias)}</strong>
+          <span>网页观测：${escapeHtml(handoff.observedAccountAlias)}</span>
+        </div>
+        <div class="tier-cell" data-testid="handoff-model-${escapeHtml(stepId)}">
+          <span>目标模型与计费</span>
+          <strong>${escapeHtml(handoff.targetModel)}</strong>
+          <span data-testid="handoff-billing-${escapeHtml(stepId)}">${escapeHtml(
+            handoff.billingStateLabel,
+          )}</span>
+        </div>
+      </div>
+      <div class="sub-text">${escapeHtml(handoff.handoffReason)}</div>
+      ${riskNotesHtml}
+      <div class="sub-section-label">拟外发已预检附件清单（${handoff.attachments.length} 项）</div>
+      ${attachmentsHtml}
+      <div class="sub-section-label">可复制分析提示词（草稿 ${escapeHtml(handoff.draftId)}）</div>
+      <textarea
+        id="handoff-prompt-text-${escapeHtml(handoff.handoffRef)}"
+        class="text-area handoff-prompt-box"
+        rows="4"
+        readonly
+        aria-label="待接手提示词正文"
+        data-testid="handoff-prompt-${escapeHtml(stepId)}"
+      >${escapeHtml(handoff.promptText)}</textarea>
+      <div class="action-row">
+        <button
+          type="button"
+          class="btn-subtle"
+          data-action="copy-handoff-prompt"
+          data-handoff-ref="${escapeHtml(handoff.handoffRef)}"
+          data-testid="btn-copy-prompt-${escapeHtml(stepId)}"
+          ${state.busy ? "disabled" : ""}
+        >${state.copiedHandoffRef === handoff.handoffRef ? "已复制提示词" : "复制提示词"}</button>
+        ${openPlaygroundHtml}
+      </div>
+      <div class="sub-text official-url">纯净入口：${escapeHtml(
+        handoff.purePlaygroundUrl,
+      )}（URL 零提示词零凭据）</div>
+      <div class="handoff-import-area" data-testid="handoff-import-form-${escapeHtml(stepId)}">
+        <label class="form-field" for="handoff-import-input-${escapeHtml(handoff.handoffRef)}">
+          <span class="sub-text"><strong>导入普通 Playground 结构化结果（JSON）</strong> — 必填：characterFeatures、basePrompt、精确 ${
+            handoff.expectedVariationCount
+          } 条 variations（网页内容仅作纯数据，绝不改变预算或授权）</span>
+          <textarea
+            id="handoff-import-input-${escapeHtml(handoff.handoffRef)}"
+            class="text-area"
+            rows="4"
+            placeholder="请粘贴从普通 Playground 运行得到的结构化 JSON 结果（支持代码块）…"
+            data-handoff-import-ref="${escapeHtml(handoff.handoffRef)}"
+            data-testid="handoff-import-textarea-${escapeHtml(stepId)}"
+            ${state.busy ? "disabled" : ""}
+          >${escapeHtml(importDraft)}</textarea>
+        </label>
+        ${
+          importError
+            ? `<div class="banner banner-danger" role="alert" data-testid="handoff-import-error-${escapeHtml(
+                stepId,
+              )}">${escapeHtml(importError)}</div>`
+            : ""
+        }
+        ${
+          state.canCallServerTools
+            ? `<div class="action-row">
+                <button
+                  type="button"
+                  class="btn-primary"
+                  data-action="submit-handoff-import"
+                  data-handoff-ref="${escapeHtml(handoff.handoffRef)}"
+                  data-job-id="${escapeHtml(job.jobId)}"
+                  data-step-id="${escapeHtml(stepId)}"
+                  data-testid="btn-import-handoff-${escapeHtml(stepId)}"
+                  ${state.busy ? "disabled" : ""}
+                >${state.busy ? "校验导入中…" : "校验并导入结果"}</button>
+                <button
+                  type="button"
+                  class="btn-danger"
+                  data-action="cancel-handoff"
+                  data-handoff-ref="${escapeHtml(handoff.handoffRef)}"
+                  data-job-id="${escapeHtml(job.jobId)}"
+                  data-step-id="${escapeHtml(stepId)}"
+                  data-testid="btn-cancel-handoff-${escapeHtml(stepId)}"
+                  ${state.busy ? "disabled" : ""}
+                >取消待接手任务</button>
+              </div>`
+            : ""
+        }
+      </div>
+    </div>
+  `;
+}
+
 function renderJobCard(state: PanelViewState, job: JobDetailView): string {
   const statusBadgeClass =
     job.status === "completed"
@@ -1605,6 +1881,47 @@ function renderJobCard(state: PanelViewState, job: JobDetailView): string {
             )}">${escapeHtml(step.settlementSourceLabel)}</span>`
           : "";
 
+      const originBadge =
+        step.executionOrigin === "manual_handoff"
+          ? `<span class="badge badge-warn" data-testid="step-origin-${escapeHtml(
+              step.stepId,
+            )}">${escapeHtml(step.executionOriginLabel ?? "人工网页接手导入")}</span>`
+          : step.executionOrigin === "automated" && step.status !== "queued"
+            ? `<span class="badge badge-neutral" data-testid="step-origin-${escapeHtml(
+                step.stepId,
+              )}">${escapeHtml(step.executionOriginLabel ?? "自动执行")}</span>`
+            : "";
+
+      const countSourceBadge =
+        step.countSource === "local_counter"
+          ? `<span class="badge badge-neutral" data-testid="step-count-source-${escapeHtml(
+              step.stepId,
+            )}">计数来源：本机计数</span>`
+          : "";
+
+      const waitingHandoffPanelHtml =
+        step.status === "waiting_handoff" && step.handoff
+          ? renderWaitingHandoffStepPanel(state, job, step.stepId, step.handoff)
+          : "";
+
+      const importedHandoffSummaryHtml =
+        step.handoff && step.handoff.status === "imported"
+          ? `<div class="handoff-summary-box" data-testid="handoff-imported-summary-${escapeHtml(
+              step.stepId,
+            )}">
+              <div class="sub-text"><strong>人工网页接手导入完成</strong>（凭据 ${escapeHtml(
+                step.handoff.handoffRef,
+              )} · 本机计数：${escapeHtml(step.handoff.targetModel)} 今日第 ${
+                step.handoff.localCounterValueAfterImport ?? 1
+              } 次 · 下游触发 ${step.handoff.downstreamTriggerCount} 次）</div>
+              ${
+                step.handoff.importedResultSummary
+                  ? `<div class="sub-text">${escapeHtml(step.handoff.importedResultSummary)}</div>`
+                  : ""
+              }
+            </div>`
+          : "";
+
       const stepActions: string[] = [];
       if (state.canCallServerTools && step.status === "reconciling" && !step.needsArtifactRedownload) {
         stepActions.push(
@@ -1649,6 +1966,8 @@ function renderJobCard(state: PanelViewState, job: JobDetailView): string {
             )})</span></span>
             <div class="badge-group">
               <span class="badge ${stepBadge}">${escapeHtml(step.statusLabel)}</span>
+              ${originBadge}
+              ${countSourceBadge}
               ${settlementSourceBadge}
             </div>
           </div>
@@ -1656,12 +1975,14 @@ function renderJobCard(state: PanelViewState, job: JobDetailView): string {
             step.remoteRef ? ` · 远端编号 ${escapeHtml(step.remoteRef)}` : ""
           }</div>
           ${
-            step.blockedReason
+            step.blockedReason && step.status !== "waiting_handoff"
               ? `<div class="sub-text"><strong>[${escapeHtml(
                   step.blockedCode ?? step.statusLabel,
                 )}]</strong> ${escapeHtml(step.blockedReason)}</div>`
               : ""
           }
+          ${waitingHandoffPanelHtml}
+          ${importedHandoffSummaryHtml}
           ${
             step.reconcileNote && step.reconcileNote !== step.blockedReason
               ? `<div class="sub-text">对账说明：${escapeHtml(step.reconcileNote)}</div>`
@@ -1729,6 +2050,21 @@ function renderJobCard(state: PanelViewState, job: JobDetailView): string {
                   <strong>${escapeHtml(art.title)}</strong>
                   <div class="badge-group">
                     <span class="badge ${artBadgeClass}">${artBadgeText}</span>
+                    ${
+                      art.executionOrigin
+                        ? `<span class="badge ${
+                            art.executionOrigin === "manual_handoff" ? "badge-warn" : "badge-neutral"
+                          }" data-testid="artifact-origin-${escapeHtml(art.artifactId)}">${escapeHtml(
+                            art.executionOriginLabel ??
+                              (art.executionOrigin === "manual_handoff" ? "人工网页接手导入" : "自动执行"),
+                          )}</span>`
+                        : ""
+                    }
+                    ${
+                      art.countSource === "local_counter"
+                        ? `<span class="badge badge-neutral">计数来源：本机计数</span>`
+                        : ""
+                    }
                     ${
                       art.redownloadCount && art.redownloadCount > 0
                         ? `<span class="badge badge-neutral">已补取 ${art.redownloadCount} 次（零重生成）</span>`
@@ -1825,7 +2161,10 @@ function renderJobCard(state: PanelViewState, job: JobDetailView): string {
     !job.cancelRequested;
   const canCancelJob =
     state.canCallServerTools &&
-    (job.status === "running" || job.status === "queued" || job.status === "paused") &&
+    (job.status === "running" ||
+      job.status === "queued" ||
+      job.status === "paused" ||
+      job.status === "waiting_handoff") &&
     !job.cancelRequested;
   const jobReconcileBtn =
     state.canCallServerTools && job.status === "reconciling"

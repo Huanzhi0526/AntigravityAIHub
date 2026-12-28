@@ -208,6 +208,12 @@ export interface PlanStepInput {
   creditsPerItemUpperBound?: number;
   submissionCount?: number;
   billingStatus?: AiStudioBillingStatus;
+  /** T13: explicit AI Studio manual web handoff mode & local draft/result contract */
+  handoffMode?: "manual_handoff" | "auto_or_handoff";
+  draftId?: string;
+  promptText?: string;
+  expectedVariationCount?: number;
+  requiredResultFields?: string[];
 }
 
 export interface HubPlanInput {

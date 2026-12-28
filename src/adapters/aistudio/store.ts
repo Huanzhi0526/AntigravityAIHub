@@ -3,18 +3,27 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
+  EXECUTION_ORIGIN_LABELS,
   HUB_ERROR_CODES,
   HubError,
+  METRIC_SOURCE_LABELS,
+  sanitizeDisplayText,
   validateProjectId,
   type AiStudioAttachmentManifestItem,
+  type AiStudioBillingState,
   type AiStudioDraftDetail,
   type AiStudioDraftSummary,
   type AiStudioDraftViewState,
+  type AiStudioHandoffStepStatus,
+  type AiStudioHandoffStepView,
   type AiStudioLocalModelCounter,
+  type AiStudioValidatedAnalysisResult,
 } from "../../shared/index.js";
 import type { EvaluatedAiStudioObservation } from "./risk-evaluator.js";
 import {
+  PURE_PLAYGROUND_URL,
   assertNoSensitiveLeakage,
+  assertPurePlaygroundUrl,
   buildPromptPreview,
   deepSanitizeForOutput,
   sanitizeAccountAlias,
@@ -37,6 +46,81 @@ export interface SaveDraftRecordInput {
   targetModel?: string;
   promptText: string;
   attachments: AiStudioAttachmentManifestItem[];
+}
+
+export interface CreateHandoffStepInput {
+  projectId: string;
+  jobId: string;
+  stepId: string;
+  attemptId: string;
+  draftId: string;
+  draftTitle: string;
+  expectedAccountAlias: string;
+  observedAccountAlias: string;
+  targetModel: string;
+  billingState: AiStudioBillingState;
+  billingStateLabel: string;
+  handoffReason: string;
+  riskBlockSummaries: string[];
+  promptText: string;
+  promptPreview: string;
+  promptSha256: string;
+  attachments: AiStudioAttachmentManifestItem[];
+  purePlaygroundUrl: string;
+  expectedVariationCount: number;
+  requiredFields: string[];
+  nowIso?: string;
+}
+
+export interface StoredHandoffStepRow {
+  handoff_ref: string;
+  project_id: string;
+  job_id: string;
+  step_id: string;
+  attempt_id: string;
+  status: AiStudioHandoffStepStatus;
+  draft_id: string;
+  draft_title: string;
+  expected_account_alias: string;
+  observed_account_alias: string;
+  target_model: string;
+  billing_state: AiStudioBillingState;
+  billing_state_label: string;
+  handoff_reason: string;
+  risk_block_summaries_json: string;
+  prompt_text: string;
+  prompt_preview: string;
+  prompt_sha256: string;
+  attachments_json: string;
+  pure_playground_url: string;
+  expected_variation_count: number;
+  required_fields_json: string;
+  imported_at: string | null;
+  imported_artifact_id: string | null;
+  imported_result_json: string | null;
+  imported_result_summary: string | null;
+  imported_result_sha256: string | null;
+  import_attempt_count: number;
+  last_validation_error: string | null;
+  downstream_trigger_count: number;
+  local_counter_date_key: string | null;
+  local_counter_value_after_import: number | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export function validateHandoffRef(rawRef: string): string {
+  const trimmed = rawRef.trim();
+  if (!/^hoff_[a-f0-9]{12}$/.test(trimmed)) {
+    throw new HubError({
+      code: HUB_ERROR_CODES.INVALID_INPUT,
+      message: "无效的网页接手凭据引用（handoffRef）格式。",
+      retryable: false,
+      possibleCharge: false,
+      nextAction: "请传入任务待接手步骤生成的有效 handoffRef（格式：hoff_...）。",
+    });
+  }
+  return trimmed;
 }
 
 export function getLocalDateKey(now = new Date()): string {
@@ -135,6 +219,64 @@ export class AiStudioStore {
 
       CREATE INDEX IF NOT EXISTS idx_aistudio_attachments_project_draft
         ON aistudio_draft_attachments (project_id, draft_id);
+
+      CREATE TABLE IF NOT EXISTS aistudio_handoff_steps (
+        handoff_ref TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL,
+        job_id TEXT NOT NULL,
+        step_id TEXT NOT NULL,
+        attempt_id TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'waiting_handoff',
+        draft_id TEXT NOT NULL,
+        draft_title TEXT NOT NULL,
+        expected_account_alias TEXT NOT NULL,
+        observed_account_alias TEXT NOT NULL,
+        target_model TEXT NOT NULL,
+        billing_state TEXT NOT NULL,
+        billing_state_label TEXT NOT NULL,
+        handoff_reason TEXT NOT NULL,
+        risk_block_summaries_json TEXT NOT NULL DEFAULT '[]',
+        prompt_text TEXT NOT NULL,
+        prompt_preview TEXT NOT NULL,
+        prompt_sha256 TEXT NOT NULL,
+        attachments_json TEXT NOT NULL DEFAULT '[]',
+        pure_playground_url TEXT NOT NULL,
+        expected_variation_count INTEGER NOT NULL DEFAULT 4,
+        required_fields_json TEXT NOT NULL DEFAULT '["characterFeatures","basePrompt","variations"]',
+        imported_at TEXT NULL,
+        imported_artifact_id TEXT NULL,
+        imported_result_json TEXT NULL,
+        imported_result_summary TEXT NULL,
+        imported_result_sha256 TEXT NULL,
+        import_attempt_count INTEGER NOT NULL DEFAULT 0,
+        last_validation_error TEXT NULL,
+        downstream_trigger_count INTEGER NOT NULL DEFAULT 0,
+        local_counter_date_key TEXT NULL,
+        local_counter_value_after_import INTEGER NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE (job_id, step_id)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_aistudio_handoff_project_status
+        ON aistudio_handoff_steps (project_id, status, updated_at DESC);
+
+      CREATE INDEX IF NOT EXISTS idx_aistudio_handoff_job
+        ON aistudio_handoff_steps (job_id, step_id);
+
+      CREATE TABLE IF NOT EXISTS aistudio_handoff_import_events (
+        event_id TEXT PRIMARY KEY,
+        handoff_ref TEXT NOT NULL,
+        project_id TEXT NOT NULL,
+        job_id TEXT NOT NULL,
+        step_id TEXT NOT NULL,
+        outcome TEXT NOT NULL,
+        note TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_aistudio_handoff_events_ref
+        ON aistudio_handoff_import_events (project_id, handoff_ref, created_at DESC);
     `);
   }
 
@@ -657,6 +799,599 @@ export class AiStudioStore {
 
       this.db.exec("COMMIT;");
       return { closedDraftId: targetDraftId };
+    } catch (error) {
+      this.db.exec("ROLLBACK;");
+      throw error;
+    }
+  }
+
+  private mapHandoffRow(row: StoredHandoffStepRow): AiStudioHandoffStepView {
+    const riskBlockSummaries = (() => {
+      try {
+        const parsed = JSON.parse(row.risk_block_summaries_json);
+        return Array.isArray(parsed) ? (parsed as string[]) : [];
+      } catch {
+        return [];
+      }
+    })();
+
+    const attachments = (() => {
+      try {
+        const parsed = JSON.parse(row.attachments_json);
+        return Array.isArray(parsed) ? (parsed as AiStudioAttachmentManifestItem[]) : [];
+      } catch {
+        return [];
+      }
+    })();
+
+    const requiredFields = (() => {
+      try {
+        const parsed = JSON.parse(row.required_fields_json);
+        return Array.isArray(parsed)
+          ? (parsed as string[])
+          : ["characterFeatures", "basePrompt", "variations"];
+      } catch {
+        return ["characterFeatures", "basePrompt", "variations"];
+      }
+    })();
+
+    return {
+      handoffRef: row.handoff_ref,
+      projectId: row.project_id,
+      jobId: row.job_id,
+      stepId: row.step_id,
+      attemptId: row.attempt_id,
+      status: row.status,
+      draftId: row.draft_id,
+      draftTitle: row.draft_title,
+      expectedAccountAlias: row.expected_account_alias,
+      observedAccountAlias: row.observed_account_alias,
+      targetModel: row.target_model,
+      billingState: row.billing_state,
+      billingStateLabel: row.billing_state_label,
+      handoffReason: row.handoff_reason,
+      riskBlockSummaries,
+      promptText: row.prompt_text,
+      promptPreview: row.prompt_preview,
+      promptSha256: row.prompt_sha256,
+      attachments,
+      purePlaygroundUrl: row.pure_playground_url || PURE_PLAYGROUND_URL,
+      expectedVariationCount: Number(row.expected_variation_count),
+      requiredFields,
+      externalUploadCount: 0,
+      autoWebSubmitCount: 0,
+      paidApiFallbackCount: 0,
+      importedAt: row.imported_at,
+      importedArtifactId: row.imported_artifact_id,
+      importedResultSummary: row.imported_result_summary,
+      importedResultSha256: row.imported_result_sha256,
+      importAttemptCount: Number(row.import_attempt_count),
+      lastValidationError: row.last_validation_error,
+      downstreamTriggerCount: Number(row.downstream_trigger_count),
+      localCounterDateKey: row.local_counter_date_key,
+      localCounterValueAfterImport:
+        row.local_counter_value_after_import !== null
+          ? Number(row.local_counter_value_after_import)
+          : null,
+      executionOrigin: "manual_handoff",
+      executionOriginLabel: EXECUTION_ORIGIN_LABELS.manual_handoff,
+      countSource: "local_counter",
+      countSourceLabel: METRIC_SOURCE_LABELS.local_counter,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  private appendHandoffEventInTx(params: {
+    handoffRef: string;
+    projectId: string;
+    jobId: string;
+    stepId: string;
+    outcome: string;
+    note: string;
+    nowIso: string;
+  }): void {
+    this.db
+      .prepare(
+        `INSERT INTO aistudio_handoff_import_events (
+          event_id, handoff_ref, project_id, job_id, step_id, outcome, note, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        `hev_${crypto.randomBytes(6).toString("hex")}`,
+        params.handoffRef,
+        params.projectId,
+        params.jobId,
+        params.stepId,
+        sanitizeDisplayText(params.outcome, 48),
+        sanitizeDisplayText(params.note, 260),
+        params.nowIso,
+      );
+  }
+
+  createOrGetHandoffStep(input: CreateHandoffStepInput): AiStudioHandoffStepView {
+    const projectId = validateProjectId(input.projectId);
+    assertPurePlaygroundUrl(input.purePlaygroundUrl);
+    const nowIso = input.nowIso ?? new Date().toISOString();
+
+    const safeInput = deepSanitizeForOutput({
+      draftTitle: sanitizeDisplayText(input.draftTitle, 120),
+      expectedAccountAlias: sanitizeAccountAlias(input.expectedAccountAlias),
+      observedAccountAlias: sanitizeAccountAlias(input.observedAccountAlias),
+      targetModel: sanitizeModelName(input.targetModel) ?? "gemini-2.5-pro",
+      billingStateLabel: sanitizeDisplayText(input.billingStateLabel, 80),
+      handoffReason: sanitizeDisplayText(input.handoffReason, 280),
+      riskBlockSummaries: input.riskBlockSummaries.map((s) => sanitizeDisplayText(s, 200)),
+      promptText: sanitizeDraftPrompt(input.promptText),
+      promptPreview: buildPromptPreview(sanitizeDraftPrompt(input.promptText), 88),
+      attachments: input.attachments,
+      requiredFields:
+        input.requiredFields.length > 0
+          ? input.requiredFields.map((f) => sanitizeDisplayText(f, 48))
+          : ["characterFeatures", "basePrompt", "variations"],
+    });
+    assertNoSensitiveLeakage(safeInput);
+
+    this.db.exec("BEGIN IMMEDIATE;");
+    try {
+      const existing = this.db
+        .prepare(
+          `SELECT * FROM aistudio_handoff_steps WHERE project_id = ? AND job_id = ? AND step_id = ?`,
+        )
+        .get(projectId, input.jobId, input.stepId) as StoredHandoffStepRow | undefined;
+
+      if (existing) {
+        this.db.exec("COMMIT;");
+        return this.mapHandoffRow(existing);
+      }
+
+      const handoffRef = `hoff_${crypto.randomBytes(6).toString("hex")}`;
+      const expectedVariationCount = Math.max(
+        1,
+        Math.min(20, Math.floor(input.expectedVariationCount || 4)),
+      );
+
+      this.db
+        .prepare(
+          `INSERT INTO aistudio_handoff_steps (
+            handoff_ref, project_id, job_id, step_id, attempt_id, status,
+            draft_id, draft_title, expected_account_alias, observed_account_alias,
+            target_model, billing_state, billing_state_label, handoff_reason,
+            risk_block_summaries_json, prompt_text, prompt_preview, prompt_sha256,
+            attachments_json, pure_playground_url, expected_variation_count,
+            required_fields_json, import_attempt_count, downstream_trigger_count,
+            created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, 'waiting_handoff', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`,
+        )
+        .run(
+          handoffRef,
+          projectId,
+          input.jobId,
+          input.stepId,
+          input.attemptId,
+          input.draftId,
+          safeInput.draftTitle,
+          safeInput.expectedAccountAlias,
+          safeInput.observedAccountAlias,
+          safeInput.targetModel,
+          input.billingState,
+          safeInput.billingStateLabel,
+          safeInput.handoffReason,
+          JSON.stringify(safeInput.riskBlockSummaries),
+          safeInput.promptText,
+          safeInput.promptPreview,
+          input.promptSha256,
+          JSON.stringify(safeInput.attachments),
+          PURE_PLAYGROUND_URL,
+          expectedVariationCount,
+          JSON.stringify(safeInput.requiredFields),
+          nowIso,
+          nowIso,
+        );
+
+      this.appendHandoffEventInTx({
+        handoffRef,
+        projectId,
+        jobId: input.jobId,
+        stepId: input.stepId,
+        outcome: "waiting_handoff_created",
+        note: `步骤进入等待网页接手（外发上传 0、自动提交 0、付费 API 回退 0，期望账号 ${safeInput.expectedAccountAlias}，模型 ${safeInput.targetModel}）。`,
+        nowIso,
+      });
+
+      const created = this.db
+        .prepare("SELECT * FROM aistudio_handoff_steps WHERE handoff_ref = ?")
+        .get(handoffRef) as unknown as StoredHandoffStepRow;
+      this.db.exec("COMMIT;");
+      return this.mapHandoffRow(created);
+    } catch (error) {
+      this.db.exec("ROLLBACK;");
+      throw error;
+    }
+  }
+
+  checkHandoffRefOwnership(rawRef: string): {
+    exists: boolean;
+    projectId: string | null;
+    jobId: string | null;
+    stepId: string | null;
+  } {
+    const handoffRef = validateHandoffRef(rawRef);
+    const row = this.db
+      .prepare("SELECT project_id, job_id, step_id FROM aistudio_handoff_steps WHERE handoff_ref = ?")
+      .get(handoffRef) as { project_id: string; job_id: string; step_id: string } | undefined;
+    if (!row) {
+      return { exists: false, projectId: null, jobId: null, stepId: null };
+    }
+    return {
+      exists: true,
+      projectId: row.project_id,
+      jobId: row.job_id,
+      stepId: row.step_id,
+    };
+  }
+
+  getHandoffByRef(rawProjectId: string, rawRef: string): AiStudioHandoffStepView | null {
+    const projectId = validateProjectId(rawProjectId);
+    const handoffRef = validateHandoffRef(rawRef);
+    const row = this.db
+      .prepare("SELECT * FROM aistudio_handoff_steps WHERE project_id = ? AND handoff_ref = ?")
+      .get(projectId, handoffRef) as StoredHandoffStepRow | undefined;
+    return row ? this.mapHandoffRow(row) : null;
+  }
+
+  getHandoffByJobStep(
+    rawProjectId: string,
+    jobId: string,
+    stepId: string,
+  ): AiStudioHandoffStepView | null {
+    const projectId = validateProjectId(rawProjectId);
+    const row = this.db
+      .prepare(
+        "SELECT * FROM aistudio_handoff_steps WHERE project_id = ? AND job_id = ? AND step_id = ?",
+      )
+      .get(projectId, jobId.trim(), stepId.trim()) as StoredHandoffStepRow | undefined;
+    return row ? this.mapHandoffRow(row) : null;
+  }
+
+  getValidatedResultForHandoff(
+    rawProjectId: string,
+    rawRef: string,
+  ): AiStudioValidatedAnalysisResult | null {
+    const projectId = validateProjectId(rawProjectId);
+    const handoffRef = validateHandoffRef(rawRef);
+    const row = this.db
+      .prepare(
+        "SELECT imported_result_json FROM aistudio_handoff_steps WHERE project_id = ? AND handoff_ref = ?",
+      )
+      .get(projectId, handoffRef) as { imported_result_json: string | null } | undefined;
+    if (!row?.imported_result_json) {
+      return null;
+    }
+    try {
+      return JSON.parse(row.imported_result_json) as AiStudioValidatedAnalysisResult;
+    } catch {
+      return null;
+    }
+  }
+
+  listHandoffs(
+    rawProjectId: string,
+    filter?: { status?: AiStudioHandoffStepStatus; jobId?: string },
+  ): AiStudioHandoffStepView[] {
+    const projectId = validateProjectId(rawProjectId);
+    const clauses = ["project_id = ?"];
+    const params: string[] = [projectId];
+    if (filter?.status) {
+      clauses.push("status = ?");
+      params.push(filter.status);
+    }
+    if (filter?.jobId) {
+      clauses.push("job_id = ?");
+      params.push(filter.jobId.trim());
+    }
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM aistudio_handoff_steps
+         WHERE ${clauses.join(" AND ")}
+         ORDER BY updated_at DESC, created_at DESC`,
+      )
+      .all(...params) as unknown as StoredHandoffStepRow[];
+    return rows.map((row) => this.mapHandoffRow(row));
+  }
+
+  listHandoffsForJob(rawProjectId: string, jobId: string): AiStudioHandoffStepView[] {
+    return this.listHandoffs(rawProjectId, { jobId });
+  }
+
+  recordHandoffValidationFailure(
+    rawProjectId: string,
+    rawRef: string,
+    errorMessage: string,
+    nowIso = new Date().toISOString(),
+  ): AiStudioHandoffStepView | null {
+    const projectId = validateProjectId(rawProjectId);
+    const handoffRef = validateHandoffRef(rawRef);
+    const safeError = sanitizeDisplayText(errorMessage, 280);
+
+    this.db.exec("BEGIN IMMEDIATE;");
+    try {
+      const existing = this.db
+        .prepare("SELECT * FROM aistudio_handoff_steps WHERE project_id = ? AND handoff_ref = ?")
+        .get(projectId, handoffRef) as StoredHandoffStepRow | undefined;
+
+      if (!existing) {
+        this.db.exec("COMMIT;");
+        return null;
+      }
+
+      this.db
+        .prepare(
+          `UPDATE aistudio_handoff_steps
+           SET import_attempt_count = import_attempt_count + 1,
+               last_validation_error = ?,
+               updated_at = ?
+           WHERE project_id = ? AND handoff_ref = ?`,
+        )
+        .run(safeError, nowIso, projectId, handoffRef);
+
+      this.appendHandoffEventInTx({
+        handoffRef,
+        projectId,
+        jobId: existing.job_id,
+        stepId: existing.step_id,
+        outcome: "validation_rejected",
+        note: safeError,
+        nowIso,
+      });
+
+      const updated = this.db
+        .prepare("SELECT * FROM aistudio_handoff_steps WHERE project_id = ? AND handoff_ref = ?")
+        .get(projectId, handoffRef) as unknown as StoredHandoffStepRow;
+      this.db.exec("COMMIT;");
+      return this.mapHandoffRow(updated);
+    } catch (error) {
+      this.db.exec("ROLLBACK;");
+      throw error;
+    }
+  }
+
+  /**
+   * Atomic CAS transition: waiting_handoff -> imported + local_counter increment (+delta) in ONE transaction!
+   * Guarantees strict single-execution even on double-click or concurrent duplicate imports:
+   *  - Already imported -> returns { alreadyImported: true } with ZERO counter increment & ZERO trigger!
+   *  - Cancelled -> throws POLICY_CONFLICT!
+   */
+  claimHandoffImportAtomic(params: {
+    projectId: string;
+    handoffRef: string;
+    jobId: string;
+    stepId: string;
+    validatedResult: AiStudioValidatedAnalysisResult;
+    resultSummary: string;
+    artifactId: string;
+    counterDelta?: number;
+    dateKey?: string;
+    nowIso?: string;
+  }): {
+    alreadyImported: boolean;
+    handoff: AiStudioHandoffStepView;
+    validatedResult: AiStudioValidatedAnalysisResult;
+    localCounter: AiStudioLocalModelCounter;
+  } {
+    const projectId = validateProjectId(params.projectId);
+    const handoffRef = validateHandoffRef(params.handoffRef);
+    const nowIso = params.nowIso ?? new Date().toISOString();
+    const dateKey = params.dateKey ?? getLocalDateKey(new Date(nowIso));
+    const safeDelta = Math.max(1, Math.floor(params.counterDelta ?? 1));
+    assertNoSensitiveLeakage(params.validatedResult);
+
+    this.db.exec("BEGIN IMMEDIATE;");
+    try {
+      const existing = this.db
+        .prepare("SELECT * FROM aistudio_handoff_steps WHERE project_id = ? AND handoff_ref = ?")
+        .get(projectId, handoffRef) as StoredHandoffStepRow | undefined;
+
+      if (!existing) {
+        throw new HubError({
+          code: HUB_ERROR_CODES.HANDOFF_NOT_FOUND,
+          message: "当前项目中未找到对应的待接手步骤凭据（严禁跨项目导入）。",
+          retryable: false,
+          possibleCharge: false,
+          nextAction: "请先通过 hub_handoff(list_handoffs) 核对当前项目待接手步骤后再导入。",
+        });
+      }
+
+      if (existing.job_id !== params.jobId || existing.step_id !== params.stepId) {
+        throw new HubError({
+          code: HUB_ERROR_CODES.HANDOFF_ATTRIBUTION_MISMATCH,
+          message: `接手凭据 ${handoffRef} 与指定的任务/步骤（${params.jobId} / ${params.stepId}）归属不匹配，已拒绝导入。`,
+          retryable: false,
+          possibleCharge: false,
+          nextAction: "请核对正确的 jobId、stepId 与 handoffRef 后重试。",
+        });
+      }
+
+      if (existing.status === "cancelled") {
+        throw new HubError({
+          code: HUB_ERROR_CODES.POLICY_CONFLICT,
+          message: `待接手步骤 ${existing.job_id} / ${existing.step_id} 所属任务已取消，禁止再导入结果或触发下游步骤。`,
+          retryable: false,
+          possibleCharge: false,
+          nextAction: "如需重新分析，请发起新的任务计划。",
+        });
+      }
+
+      if (existing.status === "imported") {
+        this.appendHandoffEventInTx({
+          handoffRef,
+          projectId,
+          jobId: existing.job_id,
+          stepId: existing.step_id,
+          outcome: "idempotent_replay",
+          note: "检测到重复导入请求，已按幂等规则保护：本机计数未重复累加、产物未重复生成、下游步骤仅触发一次。",
+          nowIso,
+        });
+        const existingCounterDate = existing.local_counter_date_key ?? dateKey;
+        const counterRow = this.db
+          .prepare(
+            "SELECT count FROM aistudio_local_counters WHERE project_id = ? AND date_key = ? AND model = ?",
+          )
+          .get(projectId, existingCounterDate, existing.target_model) as { count: number } | undefined;
+        const existingValidated = existing.imported_result_json
+          ? (JSON.parse(existing.imported_result_json) as AiStudioValidatedAnalysisResult)
+          : params.validatedResult;
+        this.db.exec("COMMIT;");
+        return {
+          alreadyImported: true,
+          handoff: this.mapHandoffRow(existing),
+          validatedResult: existingValidated,
+          localCounter: {
+            dateKey: existingCounterDate,
+            model: existing.target_model,
+            count: counterRow ? Math.max(0, Number(counterRow.count)) : 0,
+            source: "local_counter",
+            note: "仅反映本机 Hub 今日针对该模型记录的本地次数（含人工网页接手导入），不代表 Google AI Studio 平台总剩余额度。",
+          },
+        };
+      }
+
+      // Transition waiting_handoff -> imported AND increment local counter atomically!
+      this.db
+        .prepare(
+          `INSERT INTO aistudio_local_counters (project_id, date_key, model, count, updated_at)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(project_id, date_key, model)
+           DO UPDATE SET count = count + excluded.count, updated_at = excluded.updated_at`,
+        )
+        .run(projectId, dateKey, existing.target_model, safeDelta, nowIso);
+
+      const updatedCounterRow = this.db
+        .prepare(
+          "SELECT count FROM aistudio_local_counters WHERE project_id = ? AND date_key = ? AND model = ?",
+        )
+        .get(projectId, dateKey, existing.target_model) as { count: number };
+      const newCounterValue = Math.max(0, Number(updatedCounterRow.count));
+
+      this.db
+        .prepare(
+          `UPDATE aistudio_handoff_steps
+           SET status = 'imported',
+               imported_at = ?,
+               imported_artifact_id = ?,
+               imported_result_json = ?,
+               imported_result_summary = ?,
+               imported_result_sha256 = ?,
+               import_attempt_count = import_attempt_count + 1,
+               last_validation_error = NULL,
+               downstream_trigger_count = 1,
+               local_counter_date_key = ?,
+               local_counter_value_after_import = ?,
+               updated_at = ?
+           WHERE project_id = ? AND handoff_ref = ? AND status = 'waiting_handoff'`,
+        )
+        .run(
+          nowIso,
+          params.artifactId,
+          JSON.stringify(params.validatedResult),
+          sanitizeDisplayText(params.resultSummary, 240),
+          params.validatedResult.resultSha256,
+          dateKey,
+          newCounterValue,
+          nowIso,
+          projectId,
+          handoffRef,
+        );
+
+      this.appendHandoffEventInTx({
+        handoffRef,
+        projectId,
+        jobId: existing.job_id,
+        stepId: existing.step_id,
+        outcome: "imported_single_trigger",
+        note: `人工网页接手结果已通过四重校验并导入（本机计数 local_counter：${existing.target_model} 今日第 ${newCounterValue} 次；下游触发计数 = 1）。`,
+        nowIso,
+      });
+
+      const updatedRow = this.db
+        .prepare("SELECT * FROM aistudio_handoff_steps WHERE project_id = ? AND handoff_ref = ?")
+        .get(projectId, handoffRef) as unknown as StoredHandoffStepRow;
+      this.db.exec("COMMIT;");
+
+      return {
+        alreadyImported: false,
+        handoff: this.mapHandoffRow(updatedRow),
+        validatedResult: params.validatedResult,
+        localCounter: {
+          dateKey,
+          model: existing.target_model,
+          count: newCounterValue,
+          source: "local_counter",
+          note: "仅反映本机 Hub 今日针对该模型记录的本地次数（含人工网页接手导入），不代表 Google AI Studio 平台总剩余额度。",
+        },
+      };
+    } catch (error) {
+      this.db.exec("ROLLBACK;");
+      throw error;
+    }
+  }
+
+  markHandoffCancelled(
+    rawProjectId: string,
+    jobId: string,
+    stepId?: string,
+    reason = "用户取消了待接手任务。",
+    nowIso = new Date().toISOString(),
+  ): number {
+    const projectId = validateProjectId(rawProjectId);
+    const safeReason = sanitizeDisplayText(reason, 220);
+
+    this.db.exec("BEGIN IMMEDIATE;");
+    try {
+      const rows = stepId
+        ? (this.db
+            .prepare(
+              `SELECT handoff_ref, step_id FROM aistudio_handoff_steps
+               WHERE project_id = ? AND job_id = ? AND step_id = ? AND status = 'waiting_handoff'`,
+            )
+            .all(projectId, jobId.trim(), stepId.trim()) as Array<{
+            handoff_ref: string;
+            step_id: string;
+          }>)
+        : (this.db
+            .prepare(
+              `SELECT handoff_ref, step_id FROM aistudio_handoff_steps
+               WHERE project_id = ? AND job_id = ? AND status = 'waiting_handoff'`,
+            )
+            .all(projectId, jobId.trim()) as Array<{
+            handoff_ref: string;
+            step_id: string;
+          }>);
+
+      for (const row of rows) {
+        this.db
+          .prepare(
+            `UPDATE aistudio_handoff_steps
+             SET status = 'cancelled',
+                 last_validation_error = NULL,
+                 updated_at = ?
+             WHERE project_id = ? AND handoff_ref = ?`,
+          )
+          .run(nowIso, projectId, row.handoff_ref);
+
+        this.appendHandoffEventInTx({
+          handoffRef: row.handoff_ref,
+          projectId,
+          jobId: jobId.trim(),
+          stepId: row.step_id,
+          outcome: "cancelled",
+          note: `已取消待接手步骤并释放未提交预留：${safeReason}`,
+          nowIso,
+        });
+      }
+
+      this.db.exec("COMMIT;");
+      return rows.length;
     } catch (error) {
       this.db.exec("ROLLBACK;");
       throw error;

@@ -952,6 +952,59 @@ textarea:focus-visible {
   overflow-wrap: anywhere;
 }
 
+.handoff-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 4px;
+  padding: 9px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--hub-warn-border);
+  background: var(--hub-surface-subtle);
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.handoff-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 6px;
+  min-width: 0;
+}
+
+.handoff-prompt-box {
+  font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", Menlo, monospace;
+  font-size: 11.5px;
+  line-height: 1.45;
+  background: var(--hub-surface);
+}
+
+.handoff-import-area {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--hub-border);
+  min-width: 0;
+}
+
+.handoff-summary-box {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 4px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--hub-border);
+  background: var(--hub-surface);
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
 .footer-bar {
   margin-top: auto;
   padding: 10px 12px;
@@ -992,7 +1045,8 @@ textarea:focus-visible {
   .meta-grid,
   .form-grid,
   .tier-grid,
-  .budget-linkage-grid {
+  .budget-linkage-grid,
+  .handoff-meta-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 }
