@@ -34,6 +34,10 @@ import {
   type SanitizedAllowedDir,
   type SanitizedApprovedScript,
 } from "../shared/index.js";
+import {
+  buildThreePlatformStopConditions,
+  detectThreePlatformPlanPreview,
+} from "../workflow/plan-detector.js";
 import type { HubDatabase } from "../storage/index.js";
 import {
   computePolicyDiff,
@@ -1831,7 +1835,11 @@ export class PolicyEngine implements PolicyProvider {
       ...budgetBlockers,
     ];
 
-    const stopConditions = this.buildStopConditions(usedPlatforms, policy, input.stopConditions);
+    const workflowSummary = detectThreePlatformPlanPreview(effectiveSteps);
+    const baseStopConditions = this.buildStopConditions(usedPlatforms, policy, input.stopConditions);
+    const stopConditions = workflowSummary
+      ? [...baseStopConditions, ...buildThreePlatformStopConditions(workflowSummary)]
+      : baseStopConditions;
     const canDispatch = allBlockers.length === 0;
     const planId = `plan_${crypto.randomBytes(6).toString("hex")}`;
 
@@ -1858,6 +1866,7 @@ export class PolicyEngine implements PolicyProvider {
         externalUploadCalls: 0,
         externalRuntimeCreateCalls: 0,
       },
+      ...(workflowSummary ? { workflowSummary } : {}),
     };
 
     // Persist zero-spend draft plan ONLY (NO job created, NO reservation mutated!)

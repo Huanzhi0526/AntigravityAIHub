@@ -621,6 +621,7 @@ export interface PlanPreviewResult {
   stopConditions: string[];
   blockers: PlanBlocker[];
   zeroSpendAudit: ZeroSpendAudit;
+  workflowSummary?: ThreePlatformWorkflowPreviewSummary;
 }
 
 export interface PolicyOverviewSummary {
@@ -1335,6 +1336,8 @@ export interface JobDetailView {
   flowImageItems?: FlowImageItemView[];
   flowVideoItems?: FlowVideoItemView[];
   waitingHandoffSteps?: AiStudioHandoffStepView[];
+  workflowContext?: WorkflowStageContextView | null;
+  deliveryManifest?: WorkflowDeliveryManifest | null;
 }
 
 export interface HubControlResult {
@@ -2132,4 +2135,216 @@ export interface LifecyclePreflightResult {
   projectAlias: string | null;
   lifecycle: LifecycleSnapshotSummary;
   summary: string;
+}
+
+export type WorkflowIntegrationLevel =
+  | "handoff_assisted_three_platform"
+  | "single_or_partial_workflow";
+
+export const WORKFLOW_INTEGRATION_LEVEL_LABELS: Record<WorkflowIntegrationLevel, string> = {
+  handoff_assisted_three_platform: "允许人工接手的三平台集成验收",
+  single_or_partial_workflow: "单平台或部分阶段工作流",
+};
+
+export type WorkflowTrialConclusionStatus =
+  | "smoke_trial_passed"
+  | "not_started_gated"
+  | "stopped_budget_or_cancelled"
+  | "failed"
+  | "release_pending_unverified";
+
+export const WORKFLOW_TRIAL_CONCLUSION_LABELS: Record<WorkflowTrialConclusionStatus, string> = {
+  smoke_trial_passed: "训练试跑通过",
+  not_started_gated: "未启动 Colab 试跑（上游素材未齐或门禁拦截）",
+  stopped_budget_or_cancelled: "中途预算不足或取消已止损（试跑未完成）",
+  failed: "训练试跑未通过（已核实回收）",
+  release_pending_unverified: "待释放核实（严禁记为成功）",
+};
+
+export interface ThreePlatformWorkflowPreviewSummary {
+  isThreePlatformPipeline: boolean;
+  integrationLevel: WorkflowIntegrationLevel;
+  integrationLevelLabel: string;
+  stageChainSummary: string;
+  aiStudioStepIds: string[];
+  flowImageStepIds: string[];
+  colabStepIds: string[];
+  requiredReferenceImageCount: number;
+  colabGatedOnUniqueImages: boolean;
+  manualHandoffAllowed: boolean;
+}
+
+export interface WorkflowStageContextView {
+  isThreePlatformPipeline: boolean;
+  integrationLevel: WorkflowIntegrationLevel;
+  integrationLevelLabel: string;
+  requiredReferenceImages: number;
+  analysisImported: boolean;
+  analysisSourceStepId: string | null;
+  analysisArtifactRelativePath: string | null;
+  analysisVariationCount: number;
+  flowPromptsInjectedCount: number;
+  verifiedUniqueReferenceImages: number;
+  duplicateReferenceImagesDetected: boolean;
+  colabGatePassed: boolean;
+  colabGateStatusLabel: string;
+  colabGateReason: string;
+  colabInstanceCreateCount: number;
+  datasetManifestRelativePath: string | null;
+  updatedAt: string;
+}
+
+export interface WorkflowDeliveryInputEntry {
+  stepId: string;
+  platform: PlatformId;
+  label: string;
+  source: "authorized_input" | "upstream_stage_artifact";
+}
+
+export interface WorkflowDeliveryArtifactEntry {
+  artifactId: string;
+  stepId: string;
+  platform: PlatformId;
+  kind: JobArtifactKind;
+  title: string;
+  relativePath: string;
+  mimeType: string;
+  sizeBytes: number;
+  width: number | null;
+  height: number | null;
+  sha256: string;
+  diskReadable: boolean;
+  verificationStatus: "verified" | "simulated_verified" | "failed";
+  verificationNote: string;
+  executionOrigin: ExecutionOrigin;
+  executionOriginLabel: string;
+  remoteRef: string | null;
+}
+
+export interface WorkflowDeliveryUsageEntry {
+  platform: PlatformId;
+  platformLabel: string;
+  unitKey: string;
+  unitLabel: string;
+  scale: number;
+  estimatedMinor: number | null;
+  estimatedDisplay: string;
+  settledMinor: number;
+  settledDisplay: string;
+  reservedPendingMinor: number;
+  reservedPendingDisplay: string;
+  estimationDeltaMinor: number | null;
+  estimationDeltaDisplay: string;
+  settlementSources: SettlementSource[];
+  settlementSourceLabels: string[];
+  chargeEvidenceNotes: string[];
+}
+
+export interface WorkflowDeliveryStepEntry {
+  stepId: string;
+  stepOrder: number;
+  title: string;
+  platform: PlatformId;
+  platformLabel: string;
+  action: PlanAction;
+  actionLabel: string;
+  status: JobStepStatus;
+  statusLabel: string;
+  executionOrigin: ExecutionOrigin;
+  executionOriginLabel: string;
+  countSource: MetricSource | null;
+  countSourceLabel: string | null;
+  remoteRef: string | null;
+  blockedCode: HubErrorCode | null;
+  blockedReason: string | null;
+}
+
+export interface WorkflowDeliveryPendingItem {
+  scope: "step" | "reservation" | "artifact" | "runtime";
+  platform: PlatformId;
+  targetId: string;
+  code: HubErrorCode | string;
+  reason: string;
+  officialVerifyUrl: string;
+  nextAction: string;
+}
+
+export interface WorkflowDeliveryReleaseEntry {
+  runtimeId: string;
+  stepId: string;
+  sessionName: string;
+  endpoint: string | null;
+  hardware: string;
+  ownership: RuntimeOwnership;
+  ownershipLabel: string;
+  verified: boolean;
+  status: string;
+  verifiedAt: string | null;
+  stopExitCode: number | null;
+  remainingBackendSessionsCount: number | null;
+  unrelatedSessionsPreservedCount: number | null;
+  summary: string;
+  officialManageUrl: string;
+}
+
+export interface WorkflowDeliveryManifest {
+  manifestSchemaVersion: 1;
+  jobId: string;
+  projectId: string;
+  projectAlias: string;
+  planId: string;
+  requestKey: string;
+  accountAlias: string;
+  goal: string;
+  outputDir: string;
+  manifestRelativePath: string;
+  manifestSha256: string;
+  jobStatus: JobStatus;
+  jobStatusLabel: string;
+  generatedAt: string;
+  integrationLevel: WorkflowIntegrationLevel;
+  integrationLevelLabel: string;
+  integrationLevelNote: string;
+  gateAudit: {
+    requiredReferenceImages: number;
+    verifiedUniqueReferenceImages: number;
+    referenceImageSha256s: string[];
+    colabGatePassed: boolean;
+    colabGateReason: string;
+    colabInstanceCreateCount: number;
+    flowResubmitCount: number;
+    flowRegenerateCount: number;
+    paidApiFallbacks: number;
+    autoTopups: number;
+    unauthorizedPoolCharges: number;
+  };
+  inputs: WorkflowDeliveryInputEntry[];
+  artifacts: WorkflowDeliveryArtifactEntry[];
+  usageByPlatformUnit: WorkflowDeliveryUsageEntry[];
+  pendingVerificationItems: WorkflowDeliveryPendingItem[];
+  stepExecutionBreakdown: {
+    totalSteps: number;
+    completedSteps: number;
+    manualStepsCount: number;
+    automatedStepsCount: number;
+    steps: WorkflowDeliveryStepEntry[];
+  };
+  trialConclusion: {
+    status: WorkflowTrialConclusionStatus;
+    label: string;
+    honestBoundaryDisclaimer: string;
+    basisSummary: string;
+  };
+  resourceReleaseEvidence: {
+    colabInstancesCreatedCount: number;
+    allOwnedRuntimesReleasedVerified: boolean;
+    hasReleasePending: boolean;
+    summary: string;
+    entries: WorkflowDeliveryReleaseEntry[];
+  };
+  anomaliesAndInterventions: string[];
+  redactionAudit: {
+    sensitiveLeakCount: 0;
+    verifiedAt: string;
+  };
 }

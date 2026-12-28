@@ -65,10 +65,11 @@ export const HUB_PACKAGE_CAPABILITY_MATRIX: readonly CapabilityMatrixEntry[] = [
       "T04：Fail-Closed 三态计费风险识别、纯净普通 Playground URL 净化、项目内本地草稿与附件 SHA-256 预检（零上传零付费 API）",
       "T13：waiting_handoff 人工网页接手、四重校验纯数据结果导入（防越权注入）与幂等单次下游推进",
       "T14：默认 bridge=null 诚实保持 handoff_required；本地 127.0.0.1 离线 Chromium 模拟 DOM 验证一次性许可、双阶段复查、付费突变无损降级与失联对账防重交",
+      "T15：多进程协议级自动化验证“AI Studio 接手分析 → Flow 逐张生成 4 张参考图 → Colab 4 图互异硬门禁试跑 → delivery-manifest.json”（允许人工接手的三平台集成验收）",
     ],
     notEnabledOrNotRun: [
       "真实在线 aistudio.google.com 宿主浏览器自动提交与人工跑通闭环：NOT_RUN（默认自动提交安全关闭；需真实账号授权）",
-      "T15/T17（#16/#18）完整跨平台串联与真实多平台消费闭环：NOT_RUN",
+      "T17（#18）全自动化/真实多平台账户消费端到端闭环：NOT_RUN",
     ],
     externalToolBoundary:
       "登录完全在宿主或用户浏览器中完成；AI Hub 数据库不保存 Cookie/API Key，卸载绝不触碰浏览器资料。",

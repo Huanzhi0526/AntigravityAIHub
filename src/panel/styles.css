@@ -1306,6 +1306,55 @@ textarea:focus-visible {
   overflow-wrap: anywhere;
   word-break: break-word;
 }
+
+.workflow-pipeline-box,
+.delivery-manifest-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--hub-border);
+  background: var(--hub-surface);
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.delivery-manifest-card {
+  border-color: var(--hub-accent, var(--hub-border));
+}
+
+.workflow-stage-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 6px;
+  min-width: 0;
+}
+
+.manifest-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.manifest-item {
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--hub-border);
+  background: var(--hub-surface-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
 .footer-bar {
   margin-top: auto;
   padding: 10px 12px;
@@ -1349,7 +1398,8 @@ textarea:focus-visible {
   .budget-linkage-grid,
   .colab-phase-grid,
   .handoff-meta-grid,
-  .lifecycle-summary-grid {
+  .lifecycle-summary-grid,
+  .workflow-stage-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 }

@@ -9,9 +9,9 @@
 - [本地安装、升级、回退与卸载手册](./docs/INSTALL_UPGRADE_ROLLBACK.md)
 - [GitHub 总规格 Issue #1](https://github.com/Huanzhi0526/AntigravityAIHub/issues/1)
 
-## 当前进展（Wave 1–5A + T18 · 16/18 工单：T01–T14 / T16 / T18）
+## 当前进展（17/18 工单闭环：T01–T16 / T18 · 解锁收官票 #18 / T17）
 
-当前主干已全量合入 **Wave 1–5A 及 T18（Issues #2–#15、#17、#19）** 并通过联合回归验证（版本 `0.1.0`）：
+当前主干已全量合入 **T01–T16 与 T18（Issues #2–#17、#19）** 并通过联合回归验证（版本 `0.1.0`）：
 
 - **T01（Issue #2）原生插件骨架、MCP 服务与单文件右侧栏**：
   - 生成自包含的 `build/plugin/` 与 `dist/ai-hub-0.1.0.zip`，通过 `agy plugin validate --strict --json` 零错误零警告校验。
@@ -61,11 +61,15 @@
 - **T14（Issue #15）可核实 AI Studio Playground 自动分析与无损降级（[验收记录](./docs/tickets/T14-issue-15.md)）**：
   - 在 `CompositeStepDriver` 的 AI Studio 通道挂载 `AiStudioAutoPlaygroundDriver`（默认 `bridge: null`，诚实保持 `handoff_required` 且 `liveOnlinePlaygroundVerified: false`，绝不谎称真实在线自动运行已启用），幂等自举 `aistudio_step_permits` 与 `aistudio_step_permit_events` 表并将活跃许可绑定的草稿纳入清理保护。
   - 在 `hub_handoff` 扩展 7 项一次性四要素步骤许可协议动作，强制执行上传前（`pre_upload`）与提交前（`pre_submit`）双阶段复查；遇付费/换号/登录或人机挑战/DOM 结构漂移/防重锁缺失时在点击提交前拦截（提交 0 次、付费 API 回退 0 次）并原地保留预留无损降级回 T13 `waiting_handoff`；提交后失联转 `reconciling` 严禁盲目重交；自动回读与人工导入共用同源四重校验并清晰区分 `automated` 与 `manual_handoff` 来源。
+- **T15（Issue #16）串联 AI Studio 分析、Flow 4 张参考图与 Colab 试跑（[验收记录](./docs/tickets/T15-issue-16.md)）**：
+  - 新增 `src/workflow/`（`plan-detector.ts`、`schema.ts`、`pipeline.ts`、`delivery-manifest.ts`），保持 SQLite `schemaVersion === 4`（幂等自举 `workflow_stage_contexts` 与 `workflow_deliveries`）；`hub_plan` 返回三平台串联摘要 `workflowSummary`。
+  - AI Studio 分析完成（同时支持 T13 人工网页接手导入与 T14 经核实自动回读）后自动向 Flow 第 1–4 步注入分张提示词与角色特征；Colab 开机前强制执行 `evaluateAndPrepareColabUpstreamGate` 硬门禁（必须集齐 4 张可解码、无损坏且 SHA-256 互不重复参考图 + 已核准脚本 SHA-256 + 输出目录校验，未齐时 Colab 开机数恒为 `0`），并将通过校验的上游参考图通过受控 `ctx.workflowStageUploads`（严格限定于本项目任务输出目录，同时兼容 T09 短任务与 T10 长任务驱动）安全上传至 Colab。
+  - 工作流终态、取消或对账收敛自动生成并原子落盘 `AIHub/outputs/<jobId>/delivery-manifest.json`（同步登记 `job_artifacts` 确保 T16 历史清理零删除且索引永久保留），清晰展示可核验产物、分平台真实单位用量与估算误差、人工 vs 自动步数、诚实的 `"训练试跑通过"` 结论边界、后端释放证据与 `"允许人工接手的三平台集成验收"` 层级标注；右侧栏同步呈现三平台串联进度条、4 图门禁提示与交付清单卡片。
 - **T18（Issue #19）本地安装、升级、安全回退与卸载验证（[验收记录](./docs/tickets/T18-issue-19.md) · [操作手册](./docs/INSTALL_UPGRADE_ROLLBACK.md)）**：
   - 升级 `scripts/build.mjs` 与 `scripts/validate-plugin.mjs` 支持固定时间戳确定性 `.zip` 打包与 `dist/ai-hub-0.1.0.manifest.json` 逐文件 SHA-256 校验；新增 `src/lifecycle/` 与 `scripts/lifecycle-cli.mjs`（硬拦截任何指向 `%USERPROFILE%\.gemini\config` 或 `config.json` 的路径）。
   - 实现隔离目录安装、升级前全项目自动暂停 + `node:sqlite` 一致性备份（覆盖 `ai-hub.sqlite` 与 `aistudio-state.sqlite` 及 `PRAGMA integrity_check`）+ 兼容包归档、迁移失败 `MIGRATION_LOCKDOWN` 封锁与防盲覆盖安全回退（严禁覆盖未决尝试记录，回退重启先自动对账再解锁）、以及卸载前未释放远端资源（含 T09 `colab_owned_runtimes`、T10 `colab_long_job_monitors`、T07 `job_runtimes` 与 T14 活跃许可）审计与交还守卫，100% 保留用户项目产物与外部工具凭据。
   - 在 `hub_diagnostics` 扩展 `lifecycle_preflight` 并在右侧栏「预算」页展示版本、已验证 vs `NOT_RUN` 能力验证矩阵与升级/卸载预检状态。
-- **后续阶段**：当前仅余 **#16（T15）** 与 **#18（T17）**；所有真实外部平台消费、真实在线 `aistudio.google.com` 自动提交与桌面主目录安装均诚实保持 `NOT_RUN`。
+- **后续阶段**：仅余全项目最后一张收官工单 **T17（Issue #18）**；所有真实外部平台消费、真实在线 `aistudio.google.com` 自动提交与桌面主目录安装均诚实保持 `NOT_RUN`。
 
 ## 目录结构
 
@@ -79,12 +83,13 @@ src/
     flow/                T03 只读适配器 + T11 按张生图驱动 + T12 按报价生视频/MP4-WebM 校验与组合驱动
     aistudio/            T04 计费风险与草稿库 + T13 人工网页接手导入 + T14 一次性步骤许可与自动分析驱动
   policy/                T05 授权边界、四级分单位预算引擎、安全路径/脚本与模板校验、零消费预检
-  worker/                T06–T14 WorkerEngine、CompositeStepDriver、JobControlController、SupervisionGuard、ReconcileCoordinator 与模拟驱动
+  worker/                T06–T15 WorkerEngine、CompositeStepDriver、JobControlController、SupervisionGuard、ReconcileCoordinator 与模拟驱动
+  workflow/              T15 三平台串联探测、Flow 分张提示词传播、4 图互异 Colab 硬门禁与 delivery-manifest.json 交付清单
   diagnostics/           T16 脱敏诊断导出器、两步式安全历史清理引擎、防重墓碑与保留素材归档索引
   lifecycle/             T18 隔离安装/升级前一致性备份/迁移失败封锁/防重安全回退/卸载前资源交还守卫与能力验证矩阵
   server/                MCP stdio 服务端（同步保护态、启动先对账、退出先回收）、状态快照、同源文字摘要与面板加载器
   panel/                 MCP Apps 右侧栏前端（总览 / 任务 / 预算，打包为单文件 HTML）
-docs/                    INSTALL_UPGRADE_ROLLBACK.md 与 tickets/（逐票脱敏验收记录 T02–T14 / T16 / T18，共 15 份）
+docs/                    INSTALL_UPGRADE_ROLLBACK.md 与 tickets/（逐票脱敏验收记录 T02–T16 / T18，共 16 份）
 scripts/                 确定性 esbuild 打包、agy 严格校验、lifecycle-cli.mjs 与本机 Colab 只读核验脚本
 tests/                   单元测试、stdio MCP/本地离线 Chromium 集成测试、无头浏览器桥接测试与打包校验测试
 build/plugin/            构建产出的独立插件目录（已 gitignore）

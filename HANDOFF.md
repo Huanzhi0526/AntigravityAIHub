@@ -375,7 +375,7 @@
 - 当前仅余 Wave 5B 收口工单（`#16`、`#18`、`#19` 视依赖推进）；所有真实外部平台消费与桌面主目录安装仍严格保持 `NOT_RUN`，待用户明确授权与独立测试预算审批后执行。本次无遗留后台进程。
 
 
-## 2026-12-29 03:30 +08:00 · 当前交接 · T18（#19）主干合入与 16/18 工单联合回归完成
+## 2026-12-29 03:30 +08:00 · T18（#19）主干合入与 16/18 工单联合回归完成
 
 在 Wave 5A 主干（`34bf34f`）基础上，已将 **`feat/issue-19-t18`（commit `8371ed0`，T18 / Issue #19：验证本地安装、升级、回退和卸载）** 干净合入根目录 `main` 分支，并与刚刚合入的 Wave 5A（T10 / T12 / T14）完成全量生命周期联动对齐与联合回归（累计完成 **16 / 18 张工单**，当前仅余 `#16` / T15 与 `#18` / T17）。
 
@@ -430,3 +430,56 @@
 ### 未决风险与下一步衔接
 
 - 当前仅余 **#16（T15）** 与 **#18（T17）** 两张工单待推进；所有真实外部平台消费与桌面主目录实测仍严格保持 `NOT_RUN`，待用户明确授权与独立测试预算审批后执行。本次无遗留后台进程。
+
+
+## 2026-12-29 03:40 +08:00 · 当前交接 · T15（#16）主干合入与 17/18 工单联合回归完成（解锁收官工单 T17 / #18）
+
+在 T18 主干（`2e50020`）基础上，已将 **`feat/issue-16-t15`（commit `e3a9dcc`，T15 / Issue #16：串联分析、四张参考图和 Colab 试跑）** 干净合入根目录 `main` 分支，并与 Wave 5A（T10 / T12 / T14）、T16 历史清理及 T18 能力验证矩阵完成无缝对齐与全量联合回归（累计闭环 **17 / 18 张工单**，正式解锁全项目最后一张收官工单 **T17 / Issue #18**）。
+
+全程严格遵守隔离与安全红线：未执行 `git push`，未修改用户日常主配置目录（`%USERPROFILE%\.gemini\config\`），未发起任何真实账号登录、素材外发、云端开机、生成扣费或付费 API 切换；完整保留全部 16 份逐票脱敏验收报告（`docs/tickets/T02-issue-3.md` 至 `T18-issue-19.md`）与 `docs/INSTALL_UPGRADE_ROLLBACK.md`。
+
+### T15 合入与跨票对齐要点
+
+- **三平台串联核心与零迁移冲突表结构（`src/workflow/`）**：合入 `plan-detector.ts`、`schema.ts`、`pipeline.ts`、`delivery-manifest.ts`、`index.ts`，保持 `src/storage/migrations.ts` 的正式 **`schemaVersion === 4`** 不变（`workflow_stage_contexts` 与 `workflow_deliveries` 幂等自举）；`hub_plan` 输出 `workflowSummary` 明确列出三平台阶段、分单位预算与停止条件。
+- **跨阶段传播与硬门禁全渠道兼容（T15 + T13 + T14 + T09 + T10）**：
+  - `src/worker/engine.ts` 在保留 T13 人工网页接手导入调用 `propagateAiStudioAnalysisToFlowStepsInTx` 向 Flow 第 1–4 步注入分张提示词的同时，已同步在 T14 `completeAiStudioAutoReadback`（覆盖正常自动回读与失联对账自动回读）中接入同源 `propagateAiStudioAnalysisToFlowStepsInTx` 与 `refreshWorkflowDeliveryManifestIfApplicable`，为收官工单 T17（#18）全自动串联无缝铺路；
+  - Colab 开机前硬门禁 `evaluateAndPrepareColabUpstreamGate` 严保“4 张可解码、无损坏且 SHA-256 互异的参考图 + 已核准脚本 SHA-256 + 输出目录校验”，未齐时 Colab 开机次数恒为 `0`；
+  - 将受控跨阶段上传 `ctx.workflowStageUploads`（严格限定于本项目任务输出目录、`lstat` 防符号链接、敏感路径拦截与上传前 SHA-256 复核）同时保留于 T09 `src/adapters/colab/short-job-driver.ts` 与 T10 `src/adapters/colab/long-job-driver.ts`。
+- **交付清单落盘保护与能力验证矩阵对齐（T15 + T16 + T18）**：
+  - 工作流终态、取消或对账收敛自动原子落盘 `AIHub/outputs/<jobId>/delivery-manifest.json` 并登记至 `job_artifacts`（`kind='manifest'`），经核实 T16 `src/diagnostics/cleanup.ts` 清理已完成历史时完整归档其索引至 `diagnostics_preserved_artifacts` 且磁盘零删除（`diskFilesDeleted === 0`）；
+  - 同步更新 `src/lifecycle/capabilities.ts`、`docs/INSTALL_UPGRADE_ROLLBACK.md`、`src/panel/{state,styles.css}` 与根目录/插件文档，将 T15 允许人工接手的三平台串联工作流标注为已通过多进程协议级自动化验证，并在右侧栏整合三平台串联进度条、4 图门禁提示与交付清单摘要卡片，同时继续诚实保持 T17（#18）、真实桌面主环境加载与全部真实外部平台消费为 **`NOT_RUN`**。
+
+### 构建产物与复现命令
+
+- 构建产物（均已 `.gitignore`，可通过 `npm run build` 字节级确定性复现）：
+  - 独立插件目录：`build/plugin/`（`bin/ai-hub-server.mjs` 2907.5 KiB、单文件 `bin/panel.html` 427.2 KiB，零外部 `node_modules`）
+  - 确定性版本压缩包：`dist/ai-hub-0.1.0.zip`（705.4 KiB，7 个白名单文件，确定性 `sha256=6464edb66a7e74009f98ad772992f1365c8e9914c3c60e128e392553165f62ea`）
+  - 校验清单：`dist/ai-hub-0.1.0.manifest.json`
+- 完整复现命令：
+  1. `npm run typecheck`
+  2. `npm run build`
+  3. `npm run validate:plugin`
+  4. `node scripts/lifecycle-cli.mjs verify-package --zip dist/ai-hub-0.1.0.zip`
+  5. `npm test`
+
+### 17/18 工单全量联合验收证据（严格分级）
+
+1. **本机只读 / 严格校验实测（PASS）**：
+   - `npm run typecheck`：退出码 `0`（0 错误）。
+   - `npm run build` 连续两次构建确认 `dist/ai-hub-0.1.0.zip` 字节级 SHA-256 完全一致（`6464edb66a7e7400...`）。
+   - `agy plugin validate build/plugin --strict --json`：退出码 `0`（`errors=0, warnings=0, notes=0`）。
+   - `agy plugin validate dist/ai-hub-0.1.0.zip --strict --json`：退出码 `0`（`errors=0, warnings=0, notes=0`）。
+   - `node scripts/lifecycle-cli.mjs verify-package --zip dist/ai-hub-0.1.0.zip`：`valid: true`、`fileCount: 7`、`sensitiveHits: 0`、`errors: []`。
+   - 脱敏静态扫描：全仓源码（`src/`）、插件（`plugin/`）、脚本（`scripts/`）、文档（`docs/`）与测试（`tests/`）零个人路径、邮箱、凭据、Token 或真实余额泄露（`SENSITIVE_HITS=0`）。
+2. **模拟 / 自动化测试验证（PASS — 149/149 通过，65 套件，0 失败，0 跳过，113.3s）**：
+   - 单元测试（18 个文件）：含新增 `workflow-three-platform.test.ts`（4 项测试覆盖三平台预检、AI Studio→Flow 传播、4 图互异/防损坏 Colab 硬门禁、部分止损保留成果与 `RELEASE_PENDING` 诚实拦截）；
+   - 独立打包服务端 stdio MCP 与本地离线 Chromium 集成测试（16 个文件）：含新增 `workflow-three-platform-stdio.test.ts`（独立子进程隔离假 `gflow` + 假 `colab` 全链路串联、第 3 张图断线重启对账与 `delivery-manifest.json` 原子落盘核验）；
+   - 本机无头 Chromium + 严格默认 CSP + SEP-1865 桥接 UI 测试（17 个文件）：含新增 `workflow-three-platform-panel-bridge.test.ts`（验证三平台进度条、4 图门禁状态、人工导入推进、交付清单摘要卡片与 `320px`/`375px`/`860px` 全标签页零水平溢出）；
+   - 插件包安全与确定性校验测试（1 个文件：`validate-package.test.ts`）。
+3. **待授权实测（NOT_RUN）**：
+   - **真实 Antigravity 桌面主配置目录安装、`aux_pane` 渲染与人工交互**：`NOT_RUN`。
+   - **真实三平台账号登录、真实生图/生视频/云端算力开机与真实扣费闭环（及收官票 T17 / #18 真实外网验证）**：`NOT_RUN`。
+
+### 未决风险与下一步衔接
+
+- 已正式解锁全项目最后一张收官工单 **T17（Issue #18）**；在获得用户明确授权并设定独立测试预算前，所有真实平台消费与桌面主目录安装仍严格保持 `NOT_RUN`。本次无遗留后台进程。

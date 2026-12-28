@@ -5,6 +5,8 @@ import path from "node:path";
 import {
   DEFAULT_COLAB_MIN_RECLAIM_MARGIN_MINUTES,
   UNIT_SCALES,
+  isPathInsideRealDir,
+  isSensitiveFilePath,
   resolveAndValidateAttachmentFile,
   toEstimateMinorCeil,
   verifyApprovedScriptIntegrity,
@@ -510,6 +512,7 @@ export class ColabShortJobDriver implements StepExecutionDriver {
 
     // 1.4 Authorized Upload Inputs (realpath anti-traversal + sensitive block)
     const validatedInputs: Array<{ realPath: string; fileName: string; remotePath: string }> = [];
+    const usedRemoteNames = new Set<string>();
     for (const rawInputPath of ctx.step.inputs ?? []) {
       const check = resolveAndValidateAttachmentFile(rawInputPath, policy.allowedInputDirs);
       if (!check.allowed) {
@@ -521,11 +524,107 @@ export class ColabShortJobDriver implements StepExecutionDriver {
         };
       }
       const realPath = fs.realpathSync(rawInputPath);
-      const fileName = path.basename(realPath).replace(/[^A-Za-z0-9._-]/g, "_");
+      const baseName = path.basename(realPath).replace(/[^A-Za-z0-9._-]/g, "_") || "input";
+      let fileName = baseName;
+      let dedupSeq = 2;
+      while (usedRemoteNames.has(fileName.toLowerCase())) {
+        fileName = `${dedupSeq}_${baseName}`;
+        dedupSeq += 1;
+      }
+      usedRemoteNames.add(fileName.toLowerCase());
       const remotePath = assertSafeColabRemotePath(
         `/content/aihub/${ctx.jobId}/${ctx.stepId}/inputs/${fileName}`,
       );
       validatedInputs.push({ realPath, fileName, remotePath });
+    }
+
+    // 1.4b Controlled Cross-Stage Upstream Workflow Artifacts (strictly scoped to THIS project's job output dir!)
+    if (ctx.workflowStageUploads && ctx.workflowStageUploads.length > 0) {
+      const wsRealPath = this.db.getProjectWorkspaceRealPath(ctx.projectId);
+      const allowedJobOutputBase = wsRealPath
+        ? path.resolve(wsRealPath, ...normalizeRelativeDir(ctx.outputDir).split("/"), ctx.jobId)
+        : this.db.dbPath !== ":memory:"
+          ? path.resolve(
+              path.dirname(this.db.dbPath),
+              "artifacts",
+              ctx.projectId,
+              ...normalizeRelativeDir(ctx.outputDir).split("/"),
+              ctx.jobId,
+            )
+          : null;
+
+      if (!allowedJobOutputBase || !fs.existsSync(allowedJobOutputBase)) {
+        return {
+          outcome: "failed_before_submit",
+          code: HUB_ERROR_CODES.PATH_FORBIDDEN,
+          reason: "跨阶段上游产物输出目录不存在或无法确认安全边界，已拦截上传与创建实例。",
+          nextAction: "请核对上游阶段产物是否已完整落盘在本项目输出目录内。",
+        };
+      }
+      const allowedJobOutputReal = fs.realpathSync(allowedJobOutputBase);
+
+      for (const stageItem of ctx.workflowStageUploads) {
+        const sensitiveCheck = isSensitiveFilePath(stageItem.realPath);
+        if (sensitiveCheck.sensitive) {
+          return {
+            outcome: "failed_before_submit",
+            code: HUB_ERROR_CODES.PATH_FORBIDDEN,
+            reason: `跨阶段待上传文件命中敏感路径拦截规则：${sensitiveCheck.reason}`,
+            nextAction: "严禁上传敏感文件。",
+          };
+        }
+        let lstat: fs.Stats;
+        try {
+          lstat = fs.lstatSync(stageItem.realPath);
+        } catch {
+          return {
+            outcome: "failed_before_submit",
+            code: HUB_ERROR_CODES.PATH_FORBIDDEN,
+            reason: `跨阶段上游产物「${sanitizeDisplayText(stageItem.fileName, 64)}」不存在或不可读，已拦截创建实例。`,
+            nextAction: "请重新核对并补齐上游阶段产物后再启动 Colab。",
+          };
+        }
+        if (lstat.isSymbolicLink() || !lstat.isFile()) {
+          return {
+            outcome: "failed_before_submit",
+            code: HUB_ERROR_CODES.PATH_FORBIDDEN,
+            reason: `跨阶段上游产物「${sanitizeDisplayText(stageItem.fileName, 64)}」为符号链接或非普通文件，已拦截。`,
+            nextAction: "仅允许上传本项目输出目录内的真实实体产物文件。",
+          };
+        }
+        const resolvedReal = fs.realpathSync(stageItem.realPath);
+        if (!isPathInsideRealDir(resolvedReal, allowedJobOutputReal)) {
+          return {
+            outcome: "failed_before_submit",
+            code: HUB_ERROR_CODES.PATH_FORBIDDEN,
+            reason: `跨阶段上游产物「${sanitizeDisplayText(stageItem.fileName, 64)}」越出本任务安全输出目录边界，已拦截创建实例。`,
+            nextAction: "跨阶段上传仅允许引用当前任务已核验归档的本地产物。",
+          };
+        }
+        const liveSha = sha256Bytes(fs.readFileSync(resolvedReal));
+        if (liveSha !== stageItem.sha256) {
+          return {
+            outcome: "failed_before_submit",
+            code: HUB_ERROR_CODES.PATH_FORBIDDEN,
+            reason: `跨阶段上游产物「${sanitizeDisplayText(stageItem.fileName, 64)}」上传前 SHA-256 复核不一致（疑似被篡改或截断），已拦截创建实例。`,
+            nextAction: "请重新核对上游产物完整性后再启动 Colab。",
+          };
+        }
+
+        const safeNameBase =
+          path.basename(stageItem.fileName).replace(/[^A-Za-z0-9._-]/g, "_") || "stage_input";
+        let fileName = safeNameBase;
+        let dedupSeq = 2;
+        while (usedRemoteNames.has(fileName.toLowerCase())) {
+          fileName = `${dedupSeq}_${safeNameBase}`;
+          dedupSeq += 1;
+        }
+        usedRemoteNames.add(fileName.toLowerCase());
+        const remotePath = assertSafeColabRemotePath(
+          `/content/aihub/${ctx.jobId}/${ctx.stepId}/inputs/${fileName}`,
+        );
+        validatedInputs.push({ realPath: resolvedReal, fileName, remotePath });
+      }
     }
 
     // 1.5 Approved Script Template & Live SHA-256 Verification

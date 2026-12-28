@@ -183,6 +183,7 @@ export interface AiStudioHandoffInput {
   rawResultText?: string;
   importedResult?: Record<string, unknown>;
   continueDownstream?: boolean;
+  dispatchMode?: DispatchMode;
   reason?: string;
   source?: "agent" | "panel";
   // T14 one-time step permit & verified Playground auto-run protocol fields
@@ -1715,6 +1716,7 @@ export class HubService {
           rawResultText: input.rawResultText,
           importedResult: input.importedResult,
           continueDownstream: input.continueDownstream,
+          dispatchMode: input.dispatchMode,
         });
         const overview = this.aiStudio.getOverviewDetail(project.projectId);
         const snapshot = await this.buildSnapshot({
@@ -2704,6 +2706,12 @@ export function formatControlResultAsText(outcome: ControlJobOperationOutcome): 
     lines.push(
       `当前任务状态：${r.job.jobId} [${r.job.statusLabel} · 控制 v${r.job.controlVersion}]（进度 ${r.job.completedSteps}/${r.job.totalSteps} · 日志 ${r.job.logs.length} 条）`,
     );
+    if (r.job.deliveryManifest) {
+      const m = r.job.deliveryManifest;
+      lines.push(
+        `交付清单：${m.manifestRelativePath}（${m.integrationLevelLabel} · 试跑结论：${m.trialConclusion.label} · 释放核验：${m.resourceReleaseEvidence.summary}）`,
+      );
+    }
   }
   if (r.runtime) {
     lines.push(
@@ -2835,10 +2843,33 @@ export function formatSubmitResultAsText(outcome: SubmitJobOperationOutcome): st
     }
   }
   if (job.artifacts.length > 0) {
-    lines.push(`已生成模拟产物（${job.artifacts.length} 项）：`);
+    lines.push(`已生成产物（${job.artifacts.length} 项）：`);
     for (const art of job.artifacts) {
       lines.push(`- ${art.title}：${art.relativePath}（SHA-256 ${art.sha256.slice(0, 12)} · ${art.verificationStatus}）`);
     }
+  }
+  if (job.workflowContext) {
+    const wc = job.workflowContext;
+    lines.push(
+      `三平台串联进度 [${wc.integrationLevelLabel}]：分析导入=${
+        wc.analysisImported ? "已导入" : "待接手"
+      } · 合格互异参考图=${wc.verifiedUniqueReferenceImages}/${wc.requiredReferenceImages} · Colab 门禁=${
+        wc.colabGateStatusLabel
+      } · Colab 开机数=${wc.colabInstanceCreateCount}`,
+    );
+  }
+  if (job.deliveryManifest) {
+    const dm = job.deliveryManifest;
+    lines.push(
+      `最终交付清单（${dm.manifestRelativePath} · SHA-256 ${dm.manifestSha256.slice(
+        0,
+        12,
+      )}）：验收层级=${dm.integrationLevelLabel}（${dm.integrationLevel}） · 试跑结论=${
+        dm.trialConclusion.label
+      } · 人工步骤=${dm.stepExecutionBreakdown.manualStepsCount} / 自动步骤=${
+        dm.stepExecutionBreakdown.automatedStepsCount
+      } · 释放证据=${dm.resourceReleaseEvidence.summary}`,
+    );
   }
   const configuredBudgets = budgetSummary.filter((b) => b.configured);
   if (configuredBudgets.length > 0) {
@@ -2914,6 +2945,27 @@ export function formatJobsResultAsText(outcome: ListJobsOperationOutcome): strin
                 })`
               : "无"
           }${lj.trainingReportKindLabel ? ` · 报告分类：【${lj.trainingReportKindLabel}】` : ""}`,
+        );
+      }
+    }
+    if (job.workflowContext) {
+      const wc = job.workflowContext;
+      lines.push(
+        `  三平台串联进展 [${wc.integrationLevelLabel}]：分析=${
+          wc.analysisImported ? "已导入并注入 Flow" : "待网页接手"
+        } · 合格互异参考图 ${wc.verifiedUniqueReferenceImages}/${wc.requiredReferenceImages} · Colab 门禁=${
+          wc.colabGateStatusLabel
+        } · Colab 开机数=${wc.colabInstanceCreateCount}`,
+      );
+    }
+    if (job.deliveryManifest) {
+      const dm = job.deliveryManifest;
+      lines.push(
+        `  三平台交付清单：${dm.manifestRelativePath}（${dm.integrationLevelLabel} · 试跑结论：${dm.trialConclusion.label} · 人工 ${dm.stepExecutionBreakdown.manualStepsCount} / 自动 ${dm.stepExecutionBreakdown.automatedStepsCount} 步 · 产物 ${dm.artifacts.length} 项 · 释放：${dm.resourceReleaseEvidence.summary}）`,
+      );
+      for (const u of dm.usageByPlatformUnit) {
+        lines.push(
+          `    * 用量 [${u.platformLabel} · ${u.unitLabel}]：预估 ${u.estimatedDisplay} / 结算 ${u.settledDisplay} / 误差 ${u.estimationDeltaDisplay}`,
         );
       }
     }
@@ -3044,6 +3096,11 @@ export function formatPlanPreviewAsText(outcome: PlanOperationOutcome): string {
   lines.push(`目标：${plan.goal}`);
   lines.push(`输出目录：${plan.outputDir} · 零消费审计：已建任务 0 · 预算预留 0 · 外部生成/上传/开机 0`);
   lines.push(`步骤拓扑顺序（DAG）：${plan.topologicalOrder.join(" -> ")}`);
+  if (plan.workflowSummary?.isThreePlatformPipeline) {
+    lines.push(
+      `三平台串联工作流 [${plan.workflowSummary.integrationLevelLabel}（${plan.workflowSummary.integrationLevel}）]：${plan.workflowSummary.stageChainSummary}`,
+    );
+  }
 
   if (plan.costSummaryByUnit.length > 0) {
     lines.push("各平台独立单位上界核算（绝不跨单位换算）：");
@@ -3165,6 +3222,12 @@ export function formatAiStudioHandoffAsText(result: AiStudioHandoffResult): stri
     lines.push(
       `关联任务最新状态：${result.job.jobId} [${result.job.statusLabel}]（进度 ${result.job.completedSteps}/${result.job.totalSteps} · 产物 ${result.job.artifacts.length} 项 · 真实外部调用 ${result.job.safetyAudit.externalRealCalls} · 付费回退 ${result.job.safetyAudit.paidApiFallbacks}）`,
     );
+    if (result.job.deliveryManifest) {
+      const dm = result.job.deliveryManifest;
+      lines.push(
+        `交付清单：${dm.manifestRelativePath}（${dm.integrationLevelLabel} · 试跑结论：${dm.trialConclusion.label} · 释放：${dm.resourceReleaseEvidence.summary}）`,
+      );
+    }
   }
 
   if (result.attachments && result.attachments.length > 0) {
