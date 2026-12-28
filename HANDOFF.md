@@ -135,7 +135,7 @@
 - 等待并行子代理完成 **T04（Issue #5：AI Studio 网页计费风险识别与草稿）** 与 **T06（Issue #7：任务状态机、事务预留与并发控制）** 后，继续合入 `main` 并执行 Wave 2B 联合回归。本次无遗留后台进程。
 
 
-## 2026-12-28 22:30 +08:00 · 当前交接 · Wave 2 全量主干闭环完成（T02/#3 + T03/#4 + T04/#5 + T05/#6）
+## 2026-12-28 22:30 +08:00 · Wave 2 全量主干闭环完成（T02/#3 + T03/#4 + T04/#5 + T05/#6）
 
 在 Wave 2A（`008d98c`）基础上，已将 **`feat/issue-5-t04`（commit `996146c`，T04 / Issue #5：识别 AI Studio 计费风险并准备本地草稿）** 干净合入根目录 `main` 分支，实现 **Wave 2（#3 + #4 + #5 + #6）全量主干闭环与联合回归**。
 
@@ -174,3 +174,45 @@
 ### 下一步衔接
 
 - 待并行工单 **T06（Issue #7：任务状态机、事务性预算预留与并发控制）** 验收完成后合入 `main`，进入 Wave 3 任务调度与执行阶段。本次无遗留后台进程。
+
+
+## 2026-12-28 22:40 +08:00 · 当前交接 · T06（Issue #7）主干合入与全量联合回归完成（解锁 #8 与 #9）
+
+在 Wave 2 全量主干（`be1f45e`）基础上，已将 **`feat/issue-7-t06`（commit `7280ddf`，T06 / GitHub Issue #7：在预算内自主执行模拟任务并阻止超额）** 干净合入根目录 `main` 分支，并完成 T01–T06 全量联合构建、严格校验与自动化回归测试，正式解锁 **T07（Issue #8）** 与 **T08（Issue #9）**。
+
+全程严守安全与隔离边界：未触碰 `.worktrees/`，未执行 `git worktree remove` 或 `git push`，未修改用户日常主配置目录，未发起账号登录、外发素材或真实外部平台调用；保留全部五份逐票脱敏验收记录（`docs/tickets/T02-issue-3.md`、`T03-issue-4.md`、`T04-issue-5.md`、`T05-issue-6.md`、`T06-issue-7.md`）。
+
+### 本次合入整合要点（T06 与 T01–T05 联合对齐）
+
+- **SQLite Migration v3 与原子并发事务（`src/storage/migrations.ts`、`src/storage/database.ts`）**：落地 `003_worker_jobs_reservations_and_settlements`（新增 `jobs`、`job_steps`、`step_attempts`、`budget_ledger_entries` 含 `BEFORE UPDATE` 不可篡改触发器与 `job_artifacts`，以及 `task_plans.plan_input_json` 本地私有列）；强化 `runInTransaction` 应对跨进程 `SQLITE_BUSY` 有界退避重试。
+- **WorkerEngine 与受控模拟驱动（`src/worker/`、`src/policy/engine.ts`）**：合入 `WorkerEngine`、`SimulatedStepDriver` 及可插拔 `StepExecutionDriver` 抽象，复用 `PolicyEngine` 同源策略状态与四级预算边界；严格落实请求唯一键幂等防重（同键异载拒绝 `IDEMPOTENCY_CONFLICT`）、派发前二次重核（报价涨价/撤权/换号/调低上限/付费 Key/未授权积分池硬拦截）、仅确认未提交才退回预留、成功单次结算且真实外部平台调用恒为 `0`。
+- **公共错误码、类型与 8+5 全量 MCP 工具整合（`src/shared/`、`src/server/`）**：
+  - 完整保留 25 个结构化错误码（含 T06 新增 `IDEMPOTENCY_CONFLICT`、`PLAN_NOT_FOUND`、`JOB_NOT_FOUND`）与全部平台/策略/任务类型。
+  - MCP 服务端统一提供 **8 个公开工具**（`hub_open`、`hub_status`、`hub_handoff`、`hub_policy`、`hub_plan`、`hub_submit`、`hub_jobs`、`hub_artifacts`）与 **5 个面板私有工具**（`hub_app_poll`、`hub_app_select_project`、`hub_app_set_tab`、`hub_app_aistudio_draft`、`hub_app_confirm_policy`）以及同源中文摘要格式化器。
+- **单文件右侧栏三页全功能整合（`src/panel/`）**：「总览」页完整保留 Colab 只读、Flow 多积分池与风控、AI Studio 计费核验与本地草稿及顶部超额/预算联动摘要；「任务」页升级展示工作流步骤进展、模拟产物、账本流水、一键模拟提交与预算实时占用；「预算」页完整保留四级预算、本人核准与实时已用/预留/可再分配联动。
+- **离线测试隔离与工程文档同步**：为 `tests/integration/worker-submit-stdio.test.ts` 与 `tests/ui/worker-panel-bridge.test.ts` 补齐离线环境变量隔离（剥离本机 `PATH`/`USERPROFILE` 等与 Flow 环境变量），同步更新 `AGENTS.md`、`README.md`、`plugin/README.md`、`plugin/skills/ai-hub/SKILL.md` 与 `HANDOFF.md`。
+
+### 构建产物与复现命令
+
+- 构建产物（均已 `.gitignore`，可通过 `npm run build` 确定性复现）：
+  - 独立插件目录：`build/plugin/`（`bin/ai-hub-server.mjs` 1458.3 KiB、单文件 `bin/panel.html` 316.0 KiB，零外部 `node_modules`）
+  - 版本化压缩包：`dist/ai-hub-0.1.0.zip`（389.2 KiB，7 个白名单文件，零源码/测试/敏感信息）
+- 复现命令：`npm run typecheck` → `npm run build` → `npm run validate:plugin` → `npm test`
+
+### T01–T06 全量联合验收证据（严格分级）
+
+1. **本机只读 / 严格校验实测（PASS）**：
+   - `npm run typecheck`：退出码 `0`（0 错误）。
+   - `agy plugin validate build/plugin --strict --json`：退出码 `0`（`errors=0, warnings=0, notes=0`）。
+   - `agy plugin validate dist/ai-hub-0.1.0.zip --strict --json`：退出码 `0`（`errors=0, warnings=0, notes=0`）。
+   - 脱敏静态扫描：全仓源码、测试、插件文档与交接增量零个人路径、邮箱、凭据、Token 或真实余额泄露。
+2. **模拟 / 自动化测试验证（PASS — 58/58 通过，25 套件，0 失败，0 跳过）**：
+   - 涵盖 T01 + T02 + T03 + T04 + T05 + T06 全部单元测试（42 项）、独立打包服务端 stdio MCP 集成测试（8 项，含双独立进程并发 SQLite 抢占预算）、本机无头 Chromium + 严格默认 CSP + SEP-1865 桥接 UI 测试（6 项：`panel-bridge`、`colab-card-ui`、`flow-panel-bridge`、`aistudio-panel`、`policy-panel-bridge`、`worker-panel-bridge`，全部验证 `320px`/`375px`/`860px` 全标签页零水平溢出与零控制台/CSP 报错）及插件包卫生与严格校验测试（2 项）。
+3. **待授权实测（NOT_RUN）**：
+   - 真实 Antigravity 桌面主环境安装、`aux_pane` 渲染与人工交互：`NOT_RUN`。
+   - 隔离安装 `gflow-cli v0.124.0` 与官网读数对照、AI Studio 真账号登录页面 DOM 探查：`NOT_RUN`。
+   - 三平台真实算力创建、生成、外发素材与真实扣费闭环：`NOT_RUN`（当前全部任务由受控 `SimulatedStepDriver` 模拟，真实外部调用次数恒为 `0`，不可代替真实平台实测）。
+
+### 下一步衔接
+
+- 已解锁 **T07（Issue #8：手动暂停、恢复、取消与提前停机控制）** 与 **T08（Issue #9：重启自动对账与中断恢复）**，可在隔离工作树推进。本次无遗留后台进程。

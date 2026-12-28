@@ -173,6 +173,166 @@ export const HUB_MIGRATIONS: readonly Migration[] = [
         ON task_plans (project_id, created_at DESC);
     `,
   },
+  {
+    version: 3,
+    name: "003_worker_jobs_reservations_and_settlements",
+    sql: `
+      ALTER TABLE task_plans ADD COLUMN plan_input_json TEXT NULL;
+
+      CREATE TABLE IF NOT EXISTS jobs (
+        job_id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(project_id) ON DELETE CASCADE,
+        plan_id TEXT NOT NULL REFERENCES task_plans(plan_id) ON DELETE RESTRICT,
+        request_key TEXT NOT NULL,
+        payload_fingerprint TEXT NOT NULL,
+        account_alias TEXT NOT NULL,
+        submitted_policy_version INTEGER NOT NULL,
+        effective_policy_version INTEGER NOT NULL,
+        goal TEXT NOT NULL,
+        output_dir TEXT NOT NULL,
+        status TEXT NOT NULL,
+        execution_mode TEXT NOT NULL DEFAULT 'simulated',
+        blocked_code TEXT NULL,
+        blocked_reason TEXT NULL,
+        blocked_step_id TEXT NULL,
+        next_action TEXT NULL,
+        total_steps INTEGER NOT NULL,
+        completed_steps INTEGER NOT NULL DEFAULT 0,
+        blocked_steps INTEGER NOT NULL DEFAULT 0,
+        failed_steps INTEGER NOT NULL DEFAULT 0,
+        external_real_calls INTEGER NOT NULL DEFAULT 0,
+        paid_api_fallbacks INTEGER NOT NULL DEFAULT 0,
+        auto_topups INTEGER NOT NULL DEFAULT 0,
+        unauthorized_pool_charges INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        started_at TEXT NULL,
+        finished_at TEXT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE (project_id, request_key)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_jobs_project_created
+        ON jobs (project_id, created_at DESC, job_id DESC);
+
+      CREATE INDEX IF NOT EXISTS idx_jobs_account_status
+        ON jobs (account_alias, status);
+
+      CREATE TABLE IF NOT EXISTS job_steps (
+        job_id TEXT NOT NULL REFERENCES jobs(job_id) ON DELETE CASCADE,
+        step_id TEXT NOT NULL,
+        step_order INTEGER NOT NULL,
+        title TEXT NOT NULL,
+        platform TEXT NOT NULL,
+        action TEXT NOT NULL,
+        depends_on_json TEXT NOT NULL DEFAULT '[]',
+        step_spec_json TEXT NOT NULL,
+        planned_costs_json TEXT NOT NULL DEFAULT '[]',
+        latest_quoted_costs_json TEXT NOT NULL DEFAULT '[]',
+        actual_costs_json TEXT NOT NULL DEFAULT '[]',
+        status TEXT NOT NULL,
+        attempt_count INTEGER NOT NULL DEFAULT 0,
+        remote_ref TEXT NULL,
+        blocked_code TEXT NULL,
+        blocked_reason TEXT NULL,
+        next_action TEXT NULL,
+        started_at TEXT NULL,
+        finished_at TEXT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (job_id, step_id)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_job_steps_job_order
+        ON job_steps (job_id, step_order ASC);
+
+      CREATE INDEX IF NOT EXISTS idx_job_steps_platform_status
+        ON job_steps (platform, status);
+
+      CREATE TABLE IF NOT EXISTS step_attempts (
+        attempt_id TEXT PRIMARY KEY,
+        job_id TEXT NOT NULL REFERENCES jobs(job_id) ON DELETE CASCADE,
+        step_id TEXT NOT NULL,
+        attempt_no INTEGER NOT NULL,
+        idempotency_token TEXT NOT NULL UNIQUE,
+        status TEXT NOT NULL,
+        submission_state TEXT NOT NULL,
+        remote_ref TEXT NULL,
+        quoted_costs_json TEXT NOT NULL DEFAULT '[]',
+        actual_costs_json TEXT NOT NULL DEFAULT '[]',
+        error_code TEXT NULL,
+        error_message TEXT NULL,
+        started_at TEXT NOT NULL,
+        finished_at TEXT NULL,
+        FOREIGN KEY (job_id, step_id) REFERENCES job_steps(job_id, step_id) ON DELETE CASCADE,
+        UNIQUE (job_id, step_id, attempt_no)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_step_attempts_job_step
+        ON step_attempts (job_id, step_id, attempt_no ASC);
+
+      CREATE TABLE IF NOT EXISTS budget_ledger_entries (
+        entry_id TEXT PRIMARY KEY,
+        idempotency_key TEXT NOT NULL UNIQUE,
+        job_id TEXT NOT NULL REFERENCES jobs(job_id) ON DELETE CASCADE,
+        step_id TEXT NOT NULL,
+        attempt_id TEXT NOT NULL REFERENCES step_attempts(attempt_id) ON DELETE CASCADE,
+        project_id TEXT NOT NULL REFERENCES projects(project_id) ON DELETE CASCADE,
+        account_alias TEXT NOT NULL,
+        platform TEXT NOT NULL,
+        unit_key TEXT NOT NULL,
+        unit_label TEXT NOT NULL,
+        scale INTEGER NOT NULL DEFAULT 1,
+        cycle_key TEXT NOT NULL,
+        entry_type TEXT NOT NULL,
+        amount_minor INTEGER NOT NULL,
+        reserved_delta_minor INTEGER NOT NULL,
+        used_delta_minor INTEGER NOT NULL,
+        basis TEXT NOT NULL,
+        note TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_budget_ledger_job
+        ON budget_ledger_entries (job_id, created_at ASC, entry_id ASC);
+
+      CREATE INDEX IF NOT EXISTS idx_budget_ledger_attempt
+        ON budget_ledger_entries (attempt_id, entry_type);
+
+      CREATE INDEX IF NOT EXISTS idx_budget_ledger_account_unit
+        ON budget_ledger_entries (account_alias, platform, unit_key, cycle_key);
+
+      CREATE TRIGGER IF NOT EXISTS trg_budget_ledger_entries_no_update
+      BEFORE UPDATE ON budget_ledger_entries
+      BEGIN
+        SELECT RAISE(ABORT, 'budget_ledger_entries is immutable');
+      END;
+
+      CREATE TABLE IF NOT EXISTS job_artifacts (
+        artifact_id TEXT PRIMARY KEY,
+        job_id TEXT NOT NULL REFERENCES jobs(job_id) ON DELETE CASCADE,
+        step_id TEXT NOT NULL,
+        project_id TEXT NOT NULL REFERENCES projects(project_id) ON DELETE CASCADE,
+        platform TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        title TEXT NOT NULL,
+        relative_path TEXT NOT NULL,
+        mime_type TEXT NOT NULL,
+        size_bytes INTEGER NOT NULL,
+        sha256 TEXT NOT NULL,
+        verification_status TEXT NOT NULL,
+        verification_note TEXT NOT NULL,
+        remote_ref TEXT NULL,
+        is_simulated INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL,
+        FOREIGN KEY (job_id, step_id) REFERENCES job_steps(job_id, step_id) ON DELETE CASCADE
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_job_artifacts_job
+        ON job_artifacts (job_id, created_at ASC, artifact_id ASC);
+
+      CREATE INDEX IF NOT EXISTS idx_job_artifacts_project
+        ON job_artifacts (project_id, created_at DESC, artifact_id DESC);
+    `,
+  },
 ];
 
 export function runMigrations(db: DatabaseSync): number {

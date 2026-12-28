@@ -438,12 +438,222 @@ export interface PolicyOverviewSummary {
   recentPlans: PlanPreviewResult[];
 }
 
+export type JobStatus =
+  | "queued"
+  | "running"
+  | "completed"
+  | "blocked"
+  | "failed"
+  | "paused"
+  | "cancelled"
+  | "reconciling";
+
+export const JOB_STATUS_LABELS: Record<JobStatus, string> = {
+  queued: "已排队",
+  running: "执行中",
+  completed: "已完成",
+  blocked: "已拦截",
+  failed: "执行失败",
+  paused: "已暂停",
+  cancelled: "已取消",
+  reconciling: "待对账",
+};
+
+export type JobStepStatus =
+  | "queued"
+  | "reserved"
+  | "submitting"
+  | "running"
+  | "verifying"
+  | "completed"
+  | "blocked"
+  | "failed"
+  | "skipped_upstream"
+  | "paused"
+  | "cancelled"
+  | "reconciling";
+
+export const JOB_STEP_STATUS_LABELS: Record<JobStepStatus, string> = {
+  queued: "待派发",
+  reserved: "已预留",
+  submitting: "提交中",
+  running: "运行中",
+  verifying: "核验中",
+  completed: "已完成",
+  blocked: "派发前拦截",
+  failed: "失败",
+  skipped_upstream: "上游未通过已跳过",
+  paused: "已暂停",
+  cancelled: "已取消",
+  reconciling: "待对账",
+};
+
+export type StepAttemptStatus =
+  | "reserved"
+  | "pre_submission_blocked"
+  | "submitting"
+  | "running"
+  | "succeeded"
+  | "failed_before_submit"
+  | "failed_after_submit"
+  | "unknown_submission";
+
+export type SubmissionState = "not_submitted" | "submitted" | "unknown";
+
+export type BudgetLedgerEntryType = "reserve" | "release" | "settle";
+
+export type BudgetLedgerBasis =
+  | "upper_bound_reserve"
+  | "pre_submission_release"
+  | "actual_simulated"
+  | "actual_verified"
+  | "excess_release_on_settle"
+  | "conservative_hold";
+
+export interface StepUnitCostView {
+  platform: PlatformId;
+  unitKey: string;
+  unitLabel: string;
+  scale: number;
+  minorUnits: number | null;
+  displayValue: string;
+  basis?: string;
+}
+
+export interface StepAttemptView {
+  attemptId: string;
+  attemptNo: number;
+  status: StepAttemptStatus;
+  submissionState: SubmissionState;
+  remoteRef: string | null;
+  quotedCosts: StepUnitCostView[];
+  actualCosts: StepUnitCostView[];
+  errorCode: HubErrorCode | null;
+  errorMessage: string | null;
+  startedAt: string;
+  finishedAt: string | null;
+}
+
+export interface BudgetLedgerEntryView {
+  entryId: string;
+  jobId: string;
+  stepId: string;
+  attemptId: string;
+  accountAlias: string;
+  platform: PlatformId;
+  unitKey: string;
+  unitLabel: string;
+  scale: number;
+  cycleKey: string;
+  entryType: BudgetLedgerEntryType;
+  amountMinor: number;
+  amountDisplay: string;
+  reservedDeltaMinor: number;
+  usedDeltaMinor: number;
+  basis: BudgetLedgerBasis;
+  note: string;
+  createdAt: string;
+}
+
+export type JobArtifactKind =
+  | "analysis_report"
+  | "image"
+  | "video"
+  | "training_report"
+  | "checkpoint"
+  | "manifest";
+
+export interface JobArtifactView {
+  artifactId: string;
+  jobId: string;
+  stepId: string;
+  projectId: string;
+  platform: PlatformId;
+  kind: JobArtifactKind;
+  title: string;
+  relativePath: string;
+  mimeType: string;
+  sizeBytes: number;
+  sha256: string;
+  verificationStatus: "verified" | "simulated_verified" | "failed";
+  verificationNote: string;
+  remoteRef: string | null;
+  isSimulated: boolean;
+  createdAt: string;
+}
+
+export interface JobStepView {
+  stepId: string;
+  stepOrder: number;
+  title: string;
+  platform: PlatformId;
+  action: PlanAction;
+  actionLabel: string;
+  dependsOn: string[];
+  status: JobStepStatus;
+  statusLabel: string;
+  attemptCount: number;
+  plannedCosts: StepUnitCostView[];
+  latestQuotedCosts: StepUnitCostView[];
+  actualCosts: StepUnitCostView[];
+  remoteRef: string | null;
+  blockedCode: HubErrorCode | null;
+  blockedReason: string | null;
+  nextAction: string | null;
+  startedAt: string | null;
+  finishedAt: string | null;
+  attempts: StepAttemptView[];
+}
+
+export interface JobSafetyAudit {
+  executionMode: "simulated" | "real";
+  externalRealCalls: number;
+  paidApiFallbacks: number;
+  autoTopups: number;
+  unauthorizedPoolCharges: number;
+}
+
+export interface JobDetailView {
+  jobId: string;
+  projectId: string;
+  projectAlias: string;
+  planId: string;
+  requestKey: string;
+  accountAlias: string;
+  submittedPolicyVersion: number;
+  effectivePolicyVersion: number;
+  goal: string;
+  outputDir: string;
+  status: JobStatus;
+  statusLabel: string;
+  blockedCode: HubErrorCode | null;
+  blockedReason: string | null;
+  blockedStepId: string | null;
+  nextAction: string | null;
+  totalSteps: number;
+  completedSteps: number;
+  blockedSteps: number;
+  failedSteps: number;
+  safetyAudit: JobSafetyAudit;
+  createdAt: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+  updatedAt: string;
+  steps: JobStepView[];
+  ledgerEntries: BudgetLedgerEntryView[];
+  artifacts: JobArtifactView[];
+}
+
 export interface TaskOverviewSummary {
   activeCount: number;
+  completedCount: number;
+  blockedCount: number;
   waitingHandoffCount: number;
   reconcilingCount: number;
   externalSubmissionCount: number;
+  simulatedStepExecutionCount: number;
   notice: string;
+  recentJobs: JobDetailView[];
   recentEvents: ProjectAuditEvent[];
 }
 

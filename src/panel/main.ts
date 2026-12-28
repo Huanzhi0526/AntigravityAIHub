@@ -70,6 +70,14 @@ function captureFocusSelector(): string | null {
   if (action === "aistudio-reopen-draft" && draftId) {
     return `[data-action="aistudio-reopen-draft"][data-draft-id="${CSS.escape(draftId)}"]`;
   }
+  const jobId = active.dataset.jobId;
+  if (action && jobId) {
+    return `[data-action="${CSS.escape(action)}"][data-job-id="${CSS.escape(jobId)}"]`;
+  }
+  const planId = active.dataset.planId;
+  if (action && planId) {
+    return `[data-action="${CSS.escape(action)}"][data-plan-id="${CSS.escape(planId)}"]`;
+  }
   if (action) {
     return `[data-action="${CSS.escape(action)}"]`;
   }
@@ -603,10 +611,48 @@ rootEl.addEventListener("click", (event) => {
     const projectId = target.dataset.projectId;
     if (projectId) {
       state.showPolicyForm = false;
+      state.expandedJobId = null;
       void callServerToolSafe(
         "hub_app_select_project",
         { projectId },
         { liveMessage: "已切换当前项目并隔离展示本项目状态。", focusAfter: "#btn-switch-project" },
+      );
+    }
+    return;
+  }
+
+  if (action === "toggle-job-ledger") {
+    const jobId = target.dataset.jobId;
+    if (jobId) {
+      state.expandedJobId = state.expandedJobId === jobId ? null : jobId;
+      state.liveMessage =
+        state.expandedJobId === jobId
+          ? `已展开任务 ${jobId} 的预算账本流水。`
+          : `已收起任务 ${jobId} 的预算账本流水。`;
+      render(`[data-action="toggle-job-ledger"][data-job-id="${CSS.escape(jobId)}"]`);
+    }
+    return;
+  }
+
+  if (action === "submit-plan") {
+    const planId = target.dataset.planId;
+    const policyVersionRaw = target.dataset.policyVersion;
+    if (planId) {
+      const policyVersion =
+        policyVersionRaw !== undefined ? Number.parseInt(policyVersionRaw, 10) : undefined;
+      const requestKey = `panel-run-${planId}-v${policyVersion ?? 0}`;
+      state.activeTab = "tasks";
+      void callServerToolSafe(
+        "hub_submit",
+        {
+          planId,
+          ...(policyVersion !== undefined && Number.isFinite(policyVersion) ? { policyVersion } : {}),
+          requestKey,
+        },
+        {
+          liveMessage: `已提交模拟任务（计划 ${planId}）。`,
+          focusAfter: "#tab-tasks",
+        },
       );
     }
     return;
