@@ -376,6 +376,7 @@ export class HubService {
   }
 
   close(): void {
+    this.workerEngine.close();
     if (this.ownedAiStudioStore) {
       this.ownedAiStudioStore.close();
     }
@@ -1820,16 +1821,17 @@ export class HubService {
       const winVerified = Boolean(policy.colabWindowsExecutionVerified);
       const releasePendingAlerts = this.colabRuntimeLedger.listReleasePendingForProject(projectId);
       const recentShortJob = this.colabRuntimeLedger.getLatestForProject(projectId);
+      const activeLongJob = this.colabRuntimeLedger.getLatestLongJobForProject(projectId);
       const colabCalibration: ColabCalibrationEntrySummary = winVerified
         ? {
             windowsExecutionVerified: true,
-            statusLabel: "Windows 执行已核验（受监督短任务）",
+            statusLabel: "Windows 执行已核验（受监督短任务与长任务）",
             guidance:
-              "已开启受控短任务五步闭环（new → upload → exec → download → stop → sessions），全路径强制核验后端释放；长任务检查点监管留待 T10。",
+              "已开启受控短任务与长任务检查点监管（new → upload → exec → 心跳/检查点 → stop → sessions），全周期预算覆盖启动/运行/下载/回收，并强制核验后端释放。",
             officialManageUrl: COLAB_OFFICIAL_URL,
             recommendedSteps: [
-              "短任务仅允许使用已核准的脚本模板、允许硬件白名单与充足回收余量。",
-              "每次任务结束后必须核对后端 sessions 释放证据，绝不误停其他来源实例。",
+              "仅放行可可靠监管的允许硬件与已核准的脚本/.ipynb 模板，素材未齐前绝不开机。",
+              "逼近停止时限或剩余 CU 阈值时自动保存最后可用检查点并释放，绝不因下载失败无限保留算力。",
             ],
           }
         : {
@@ -1852,6 +1854,7 @@ export class HubService {
           ? { colabReleasePendingAlerts: releasePendingAlerts }
           : {}),
         ...(recentShortJob ? { colabRecentShortJob: recentShortJob } : {}),
+        ...(activeLongJob ? { colabActiveLongJob: activeLongJob } : {}),
       };
 
       if (winVerified && plat.connectionStatus === "connected" && releasePendingAlerts.length === 0) {
@@ -2075,6 +2078,33 @@ export function formatSnapshotAsText(snapshot: HubSnapshot): string {
       if (sj.releaseEvidence) {
         lines.push(
           `  后端释放核验证据（${sj.releaseEvidence.verified ? "已核实释放" : "RELEASE_PENDING 待释放"}）：${sj.releaseEvidence.summary}`,
+        );
+      }
+    }
+    if (platform.colabActiveLongJob) {
+      const lj = platform.colabActiveLongJob;
+      const ckptText = lj.latestCheckpoint
+        ? `${lj.latestCheckpoint.fileName}（第 ${lj.latestCheckpoint.epoch ?? "?"} 轮 · step ${
+            lj.latestCheckpoint.trainStep ?? "?"
+          } · ${lj.latestCheckpoint.sizeBytes} B · SHA-256 ${lj.latestCheckpoint.shortSha256} · ${
+            lj.latestCheckpoint.digestMatched ? "摘要一致" : "摘要异常"
+          } · 保存于 ${lj.latestCheckpoint.savedAt}）`
+        : "尚无已归档检查点";
+      lines.push(
+        `  Colab 长任务监管：[${lj.sessionName}]（${lj.hardware} · ${lj.supervisionStateLabel}） · 进度 ${lj.progressPercent}%（${lj.currentStage}） · 已用 ${lj.elapsedDisplay} · 硬停止时限 ${lj.stopDeadlineAt} · 剩余 CU 估算 ${lj.estimatedRemainingCuDisplay}`,
+      );
+      lines.push(`  最新增量日志：${lj.latestLogSummary || "暂无"}`);
+      lines.push(`  最近检查点：${ckptText}`);
+      if (lj.trainingReportKindLabel) {
+        lines.push(
+          `  报告分类：【${lj.trainingReportKindLabel}】${
+            lj.trainingReportDisclaimer ? ` — ${lj.trainingReportDisclaimer}` : ""
+          }`,
+        );
+      }
+      if (lj.releaseEvidence) {
+        lines.push(
+          `  后端释放证据（${lj.releaseEvidence.verified ? "已核实释放" : "RELEASE_PENDING"}）：${lj.releaseEvidence.summary}`,
         );
       }
     }
@@ -2305,6 +2335,30 @@ export function formatSubmitResultAsText(outcome: SubmitJobOperationOutcome): st
         );
       }
     }
+    if (step.colabLongJob) {
+      const lj = step.colabLongJob;
+      lines.push(
+        `  Colab 长任务监管：[${lj.sessionName}] · ${lj.hardware} · ${lj.supervisionStateLabel} · 进度 ${lj.progressPercent}%（${lj.currentStage}） · 已用 ${lj.elapsedDisplay} · 硬停止时限 ${lj.stopDeadlineAt}`,
+      );
+      lines.push(`  最新日志摘要：${lj.latestLogSummary || "暂无"}`);
+      if (lj.latestCheckpoint) {
+        lines.push(
+          `  最近检查点：${lj.latestCheckpoint.fileName}（第 ${lj.latestCheckpoint.epoch ?? "?"} 轮 · step ${
+            lj.latestCheckpoint.trainStep ?? "?"
+          } · ${lj.latestCheckpoint.sizeBytes} B · SHA-256 ${lj.latestCheckpoint.shortSha256} · 摘要${
+            lj.latestCheckpoint.digestMatched ? "一致" : "不一致"
+          } · 保存于 ${lj.latestCheckpoint.savedAt}）`,
+        );
+      }
+      if (lj.trainingReportKindLabel) {
+        lines.push(`  报告分类：【${lj.trainingReportKindLabel}】${lj.trainingReportDisclaimer ?? ""}`);
+      }
+      if (lj.releaseEvidence) {
+        lines.push(
+          `  后端释放证据（${lj.releaseEvidence.verified ? "已核实释放" : "RELEASE_PENDING"}）：${lj.releaseEvidence.summary}`,
+        );
+      }
+    }
   }
   if (job.flowImageItems && job.flowImageItems.length > 0) {
     lines.push(`Flow 逐张图片成果与核验（${job.flowImageItems.length} 张）：`);
@@ -2386,6 +2440,20 @@ export function formatJobsResultAsText(outcome: ListJobsOperationOutcome): strin
       lines.push(
         `  官方核对入口：${job.officialVerifyUrls.map((u) => `${u.platform}: ${u.url}`).join(" | ")}`,
       );
+    }
+    for (const step of job.steps) {
+      if (step.colabLongJob) {
+        const lj = step.colabLongJob;
+        lines.push(
+          `  Colab 长任务 [${lj.sessionName}]：${lj.supervisionStateLabel} · 进度 ${lj.progressPercent}%（${lj.currentStage}） · 已用 ${lj.elapsedDisplay} · 硬停止时限 ${lj.stopDeadlineAt} · 最近检查点：${
+            lj.latestCheckpoint
+              ? `${lj.latestCheckpoint.fileName} (SHA-256 ${lj.latestCheckpoint.shortSha256}, 摘要${
+                  lj.latestCheckpoint.digestMatched ? "一致" : "不一致"
+                })`
+              : "无"
+          }${lj.trainingReportKindLabel ? ` · 报告分类：【${lj.trainingReportKindLabel}】` : ""}`,
+        );
+      }
     }
   }
   if (r.nextCursor) {

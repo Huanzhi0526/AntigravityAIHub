@@ -235,6 +235,7 @@ export type StepExecutionOutcome =
       confirmed: boolean;
       possibleCharge: boolean;
       actualCosts?: StepActualCostItem[];
+      artifacts?: SimulatedArtifactDraft[];
       reason: string;
       externalRealCallsDelta?: number;
     }
@@ -252,6 +253,7 @@ export type StepExecutionOutcome =
       nextAction: string;
       remoteRef?: string;
       actualCosts?: StepActualCostItem[];
+      artifacts?: SimulatedArtifactDraft[];
       externalRealCallsDelta?: number;
     }
   | {
@@ -365,6 +367,7 @@ export interface StepExecutionDriver {
   stopRuntime?(ctx: RuntimeStopContext): Promise<RuntimeStopResult>;
   lookupRemoteAttempt?(ctx: RemoteAttemptLookupContext): Promise<RemoteAttemptLookupResult>;
   downloadRemoteArtifact?(ctx: RemoteArtifactDownloadContext): Promise<RemoteArtifactDownloadResult>;
+  close?(): void;
 }
 
 export type DispatchMode = "sync" | "async";

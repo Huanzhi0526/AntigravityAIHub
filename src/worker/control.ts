@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import type { PlanStepInput } from "../policy/index.js";
+import { isColabLongJobStep, type PlanStepInput } from "../policy/index.js";
 import {
   HUB_ERROR_CODES,
   HubError,
@@ -345,8 +345,9 @@ export class SupervisionGuard {
     }
     return steps.some(
       (s) =>
-        s.maxDurationMinutes !== undefined &&
-        s.maxDurationMinutes > this.config.longTaskDurationThresholdMinutes,
+        isColabLongJobStep(s) ||
+        (s.maxDurationMinutes !== undefined &&
+          s.maxDurationMinutes > this.config.longTaskDurationThresholdMinutes),
     );
   }
 

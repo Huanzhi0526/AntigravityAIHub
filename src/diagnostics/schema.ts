@@ -612,6 +612,94 @@ export function listRemoteResourceOwnership(
     }
   }
 
+  // Merge T10 Colab long-job monitors (actively running / saving_checkpoint / stopping / release_pending)
+  if (tableExistsInConn(conn, "colab_long_job_monitors")) {
+    const monitorRows = options.onlyUnreleased
+      ? (conn
+          .prepare(
+            `SELECT runtime_id, session_name, endpoint, project_id, job_id, step_id,
+                    hardware, supervision_state, latest_log_summary, created_at, updated_at
+             FROM colab_long_job_monitors
+             WHERE project_id = ?
+               AND supervision_state IN ('preparing', 'running', 'saving_checkpoint', 'stopping', 'release_pending')
+             ORDER BY updated_at DESC, runtime_id ASC`,
+          )
+          .all(projectId) as Array<{
+          runtime_id: string;
+          session_name: string;
+          endpoint: string | null;
+          project_id: string;
+          job_id: string;
+          step_id: string;
+          hardware: string;
+          supervision_state: string;
+          latest_log_summary: string;
+          created_at: string;
+          updated_at: string;
+        }>)
+      : (conn
+          .prepare(
+            `SELECT runtime_id, session_name, endpoint, project_id, job_id, step_id,
+                    hardware, supervision_state, latest_log_summary, created_at, updated_at
+             FROM colab_long_job_monitors
+             WHERE project_id = ?
+             ORDER BY updated_at DESC, runtime_id ASC`,
+          )
+          .all(projectId) as Array<{
+          runtime_id: string;
+          session_name: string;
+          endpoint: string | null;
+          project_id: string;
+          job_id: string;
+          step_id: string;
+          hardware: string;
+          supervision_state: string;
+          latest_log_summary: string;
+          created_at: string;
+          updated_at: string;
+        }>);
+
+    for (const row of monitorRows) {
+      if (seenIds.has(row.runtime_id) || seenSessionRefs.has(row.session_name)) {
+        continue;
+      }
+      const remoteRef = row.endpoint?.trim() || row.session_name;
+      const releaseState: RemoteResourceReleaseState =
+        row.supervision_state === "release_pending"
+          ? "release_pending"
+          : row.supervision_state === "completed" ||
+              row.supervision_state === "interrupted_recovered" ||
+              row.supervision_state === "failed"
+            ? "released_verified"
+            : "running";
+      seenIds.add(row.runtime_id);
+      seenSessionRefs.add(remoteRef);
+      seenSessionRefs.add(row.session_name);
+      merged.push({
+        resourceId: row.runtime_id,
+        projectId: row.project_id,
+        jobId: row.job_id,
+        stepId: row.step_id,
+        platform: "colab",
+        resourceType: "colab_long_job_monitor",
+        remoteRef,
+        sessionName: row.session_name,
+        hardware: row.hardware,
+        ownership: "hub_owned",
+        releaseState,
+        officialVerifyUrl: "https://colab.research.google.com/",
+        note:
+          releaseState === "release_pending"
+            ? `Colab 长任务监管实例 [${row.session_name}] 处于 RELEASE_PENDING，清理历史严禁删除。`
+            : releaseState === "running"
+              ? `Colab 长任务监管实例 [${row.session_name}] 正在监管/保存检查点中，清理历史严禁删除。`
+              : row.latest_log_summary || "Colab 长任务实例已核实释放。",
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+      });
+    }
+  }
+
   // Merge T07 supervised job_runtimes (running / stopping / release_pending)
   if (tableExistsInConn(conn, "job_runtimes")) {
     const rtRows = options.onlyUnreleased

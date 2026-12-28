@@ -16,6 +16,9 @@ export type ColabCliLocateResult =
 export interface ColabCliExecOptions {
   timeoutMs: number;
   signal?: AbortSignal;
+  /** Optional streaming line callbacks for incremental long-job progress/log/checkpoint supervision. */
+  onStdoutLine?: (line: string) => void;
+  onStderrLine?: (line: string) => void;
 }
 
 export interface ColabCliExecResult {

@@ -128,11 +128,34 @@ export class ProcessColabExecRunner implements ColabCliRunner {
       let timedOut = false;
       let stdoutBytes = 0;
       let stderrBytes = 0;
+      let stdoutLineBuf = "";
+      let stderrLineBuf = "";
       const stdoutChunks: Buffer[] = [];
       const stderrChunks: Buffer[] = [];
       let mainTimer: NodeJS.Timeout | null = null;
       let hardResolveTimer: NodeJS.Timeout | null = null;
       let child: ChildProcess | null = null;
+
+      const emitStreamLines = (
+        text: string,
+        currentBuf: string,
+        handler?: (line: string) => void,
+      ): string => {
+        if (!handler) {
+          return "";
+        }
+        const combined = currentBuf + text;
+        const parts = combined.split(/\r?\n/);
+        const remainder = parts.pop() ?? "";
+        for (const line of parts) {
+          try {
+            handler(line);
+          } catch {
+            // Never let a listener error crash child process handling
+          }
+        }
+        return remainder;
+      };
 
       const onAbort = (): void => {
         if (settled || !child) {
@@ -167,6 +190,22 @@ export class ProcessColabExecRunner implements ColabCliRunner {
           hardResolveTimer = null;
         }
         options.signal?.removeEventListener("abort", onAbort);
+        if (options.onStdoutLine && stdoutLineBuf.length > 0) {
+          try {
+            options.onStdoutLine(stdoutLineBuf);
+          } catch {
+            // Ignore listener errors
+          }
+          stdoutLineBuf = "";
+        }
+        if (options.onStderrLine && stderrLineBuf.length > 0) {
+          try {
+            options.onStderrLine(stderrLineBuf);
+          } catch {
+            // Ignore listener errors
+          }
+          stderrLineBuf = "";
+        }
         resolve({
           args: safeArgs,
           stdout: Buffer.concat(stdoutChunks).toString("utf-8"),
@@ -207,6 +246,13 @@ export class ProcessColabExecRunner implements ColabCliRunner {
       options.signal?.addEventListener("abort", onAbort, { once: true });
 
       child.stdout?.on("data", (chunk: Buffer) => {
+        if (options.onStdoutLine) {
+          stdoutLineBuf = emitStreamLines(
+            chunk.toString("utf-8"),
+            stdoutLineBuf,
+            options.onStdoutLine,
+          );
+        }
         if (stdoutBytes >= MAX_CAPTURE_BYTES) {
           return;
         }
@@ -217,6 +263,13 @@ export class ProcessColabExecRunner implements ColabCliRunner {
       });
 
       child.stderr?.on("data", (chunk: Buffer) => {
+        if (options.onStderrLine) {
+          stderrLineBuf = emitStreamLines(
+            chunk.toString("utf-8"),
+            stderrLineBuf,
+            options.onStderrLine,
+          );
+        }
         if (stderrBytes >= MAX_CAPTURE_BYTES) {
           return;
         }

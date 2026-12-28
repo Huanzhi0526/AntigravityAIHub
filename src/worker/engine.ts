@@ -473,7 +473,13 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
     reason?: string,
     graceTimeoutMs = 5000,
   ): Promise<HostExitRecoverySummary> {
-    return await this.control.handleHostExiting(reason, graceTimeoutMs);
+    const summary = await this.control.handleHostExiting(reason, graceTimeoutMs);
+    this.driver.close?.();
+    return summary;
+  }
+
+  close(): void {
+    this.driver.close?.();
   }
 
   getSupervisionStatus(): SupervisionStatusSummary {
@@ -1772,6 +1778,19 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
         });
         completedStepIds.add(storedStep.step_id);
       } else if (execOutcome.outcome === "cancelled") {
+        // Persist any recovered checkpoints / interrupted delivery report produced before cancellation!
+        if (execOutcome.artifacts && execOutcome.artifacts.length > 0) {
+          this.reconciler.persistAndMaterializeStepArtifacts({
+            jobId,
+            stepId: storedStep.step_id,
+            attemptId: reserveDecision.attemptId,
+            projectId,
+            platform: spec.platform,
+            remoteRef: execOutcome.remoteRef ?? expectedRemoteRef,
+            artifacts: execOutcome.artifacts,
+            nowIso: this.clock().toISOString(),
+          });
+        }
         // Ensure idempotent settlement if driver reported actual partial cost and cancel/early_stop hasn't settled yet
         if (execOutcome.actualCosts && execOutcome.actualCosts.length > 0) {
           try {
@@ -1784,6 +1803,7 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
               markAttemptStatus: "failed_after_submit",
               errorCode: execOutcome.confirmed ? null : HUB_ERROR_CODES.RELEASE_PENDING,
               errorMessage: execOutcome.reason,
+              skipArtifactInsert: true,
             });
           } catch {
             // Already settled idempotently by cancel_job / early_stop_runtime.
@@ -1958,6 +1978,19 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
           simulationOverride: stepOverride,
         });
         const nowIso = this.clock().toISOString();
+        // Preserve any previously archived checkpoints & interrupted recovery report on bounded teardown!
+        if (execOutcome.artifacts && execOutcome.artifacts.length > 0) {
+          this.reconciler.persistAndMaterializeStepArtifacts({
+            jobId,
+            stepId: storedStep.step_id,
+            attemptId: reserveDecision.attemptId,
+            projectId,
+            platform: spec.platform,
+            remoteRef: execOutcome.remoteRef ?? expectedRemoteRef,
+            artifacts: execOutcome.artifacts,
+            nowIso,
+          });
+        }
         const releasePendingAfterFail = failStopSummary.pendingReleaseIds.length > 0;
         const effectiveFailCode = releasePendingAfterFail
           ? HUB_ERROR_CODES.RELEASE_PENDING
@@ -1974,6 +2007,7 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
             errorCode: effectiveFailCode,
             errorMessage: execOutcome.reason,
             nextAction: execOutcome.nextAction,
+            skipArtifactInsert: true,
           });
         } else {
           this.db.runInTransaction((tx) => {
@@ -4313,6 +4347,10 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
         s.platform === "colab" && this.colabRuntimeLedger
           ? this.colabRuntimeLedger.getByJobAndStep(jobId, s.step_id)
           : null;
+      const colabLongJob =
+        s.platform === "colab" && this.colabRuntimeLedger
+          ? this.colabRuntimeLedger.getLongJobMonitorByJobAndStep(jobId, s.step_id)
+          : null;
       return {
         stepId: s.step_id,
         stepOrder: Number(s.step_order),
@@ -4337,6 +4375,7 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
         ...(colabRow && this.colabRuntimeLedger
           ? { colabShortJob: this.colabRuntimeLedger.toStepSummary(colabRow) }
           : {}),
+        ...(colabLongJob ? { colabLongJob } : {}),
       };
     });
 

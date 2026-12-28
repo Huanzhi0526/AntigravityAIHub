@@ -1122,6 +1122,65 @@ textarea:focus-visible {
   overflow-wrap: anywhere;
   word-break: break-word;
 }
+.colab-long-job-box {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--hub-border);
+  background: var(--hub-surface-subtle);
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.colab-progress-track {
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--hub-border);
+  overflow: hidden;
+}
+
+.colab-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--hub-accent, #1a73e8);
+}
+
+.colab-ckpt-box,
+.colab-report-kind-box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--hub-border);
+  background: var(--hub-surface);
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.colab-log-tail {
+  list-style: none;
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--hub-border);
+  background: var(--hub-surface);
+  font-size: 11.5px;
+  color: var(--hub-text-muted);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
 .footer-bar {
   margin-top: auto;
   padding: 10px 12px;

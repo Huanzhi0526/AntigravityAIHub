@@ -206,6 +206,126 @@ export interface ColabReleasePendingAlertView {
   detectedAt: string;
 }
 
+export type ColabJobMode = "short" | "long_smoke_trial" | "long_full_training";
+
+export type ColabTemplateKind = "python_script" | "notebook_ipynb";
+
+export type ColabTrainingReportKind =
+  | "smoke_trial_passed"
+  | "full_training_completed"
+  | "interrupted_checkpoint_recovered";
+
+export const COLAB_TRAINING_REPORT_KIND_LABELS: Record<ColabTrainingReportKind, string> = {
+  smoke_trial_passed: "训练试跑通过",
+  full_training_completed: "完整训练完成",
+  interrupted_checkpoint_recovered: "中断检查点恢复",
+};
+
+export type ColabLongJobSupervisionState =
+  | "preparing"
+  | "running"
+  | "saving_checkpoint"
+  | "stopping"
+  | "completed"
+  | "interrupted_recovered"
+  | "release_pending"
+  | "failed";
+
+export const COLAB_LONG_JOB_STATE_LABELS: Record<ColabLongJobSupervisionState, string> = {
+  preparing: "准备与门禁核验",
+  running: "长任务监管运行中",
+  saving_checkpoint: "正在主动保存检查点",
+  stopping: "停机回收核验中",
+  completed: "已完成并核实释放",
+  interrupted_recovered: "中断检查点已恢复并释放",
+  release_pending: "待释放核实（RELEASE_PENDING）",
+  failed: "异常终止",
+};
+
+export type ColabLongJobStopReason =
+  | "completed_smoke_trial"
+  | "completed_full_training"
+  | "time_threshold_proactive_save"
+  | "cu_threshold_proactive_save"
+  | "manual_early_stop"
+  | "job_cancelled"
+  | "host_exiting"
+  | "heartbeat_lost"
+  | "sleep_clock_jump"
+  | "download_bounded_teardown"
+  | "script_failed";
+
+export type ColabCheckpointArchiveStatus =
+  | "archived_verified"
+  | "download_failed"
+  | "disk_full"
+  | "corrupted";
+
+export interface ColabCheckpointView {
+  checkpointId: string;
+  runtimeId: string;
+  jobId: string;
+  stepId: string;
+  fileName: string;
+  remotePath: string;
+  relativePath: string | null;
+  epoch: number | null;
+  trainStep: number | null;
+  sizeBytes: number;
+  remoteSha256: string | null;
+  localSha256: string | null;
+  shortSha256: string;
+  digestMatched: boolean;
+  archiveStatus: ColabCheckpointArchiveStatus;
+  note: string;
+  savedAt: string;
+}
+
+export interface ColabLongJobMonitorView {
+  runtimeId: string;
+  sessionName: string;
+  endpoint: string | null;
+  jobId: string;
+  stepId: string;
+  hardware: string;
+  templateKind: ColabTemplateKind;
+  templateLabel: string;
+  jobMode: "long_smoke_trial" | "long_full_training";
+  supervisionState: ColabLongJobSupervisionState;
+  supervisionStateLabel: string;
+  progressPercent: number;
+  currentStage: string;
+  currentEpoch: number;
+  totalEpochs: number | null;
+  currentTrainStep: number;
+  latestLogSummary: string;
+  recentLogs: string[];
+  startedAt: string;
+  elapsedSeconds: number;
+  elapsedDisplay: string;
+  stopDeadlineAt: string;
+  proactiveStopAt: string;
+  provisionMarginMinutes: number;
+  downloadMarginMinutes: number;
+  reclaimMarginMinutes: number;
+  reservedCuDisplay: string;
+  estimatedRemainingCuDisplay: string;
+  lastHeartbeatAt: string | null;
+  heartbeatMissedCount: number;
+  clockJumpDetected: boolean;
+  downloadFailureBoundedTeardown: boolean;
+  pausePreservesSupervisionNote: string | null;
+  latestCheckpoint: ColabCheckpointView | null;
+  checkpoints: ColabCheckpointView[];
+  unsavedProgressSummary: string;
+  trainingReportKind: ColabTrainingReportKind | null;
+  trainingReportKindLabel: string | null;
+  trainingReportDisclaimer: string | null;
+  stopTriggerReason: ColabLongJobStopReason | null;
+  releaseEvidence: ColabReleaseEvidenceView | null;
+  updatedAt: string;
+}
+
 export interface PlatformStatusSummary {
   id: PlatformId;
   displayName: string;
@@ -235,6 +355,7 @@ export interface PlatformStatusSummary {
   colabCalibration?: ColabCalibrationEntrySummary;
   colabReleasePendingAlerts?: ColabReleasePendingAlertView[];
   colabRecentShortJob?: ColabShortJobStepSummary | null;
+  colabActiveLongJob?: ColabLongJobMonitorView | null;
   flowImageItems?: FlowImageItemView[];
 }
 
@@ -882,6 +1003,7 @@ export interface JobStepView {
   reconcileNote?: string | null;
   externalBalanceNote?: string | null;
   colabShortJob?: ColabShortJobStepSummary;
+  colabLongJob?: ColabLongJobMonitorView;
   executionOrigin?: ExecutionOrigin;
   executionOriginLabel?: string;
   countSource?: MetricSource;

@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
@@ -5,6 +6,8 @@ import {
   AdapterRegistry,
   AiStudioAdapter,
   AiStudioStore,
+  ColabCombinedStepDriver,
+  ColabLongJobDriver,
   ColabRuntimeLedger,
   ColabShortJobDriver,
   FlowImageStepDriver,
@@ -12,7 +15,7 @@ import {
   createColabAdapter,
   createFlowAdapter,
 } from "../adapters/index.js";
-import { PolicyEngine } from "../policy/index.js";
+import { PolicyEngine, isColabLongJobStep } from "../policy/index.js";
 import { HubDatabase } from "../storage/index.js";
 import { CompositeStepDriver, SimulatedStepDriver } from "../worker/index.js";
 import { createHubMcpServer } from "./mcp-server.js";
@@ -20,15 +23,29 @@ import { HUB_VERSION, HubService } from "./snapshot.js";
 
 function resolveServiceClock(): (() => Date) | undefined {
   const rawIso = process.env.AI_HUB_TEST_CLOCK_ISO?.trim();
-  if (!rawIso) {
+  const offsetFile = process.env.AI_HUB_TEST_CLOCK_OFFSET_FILE?.trim();
+  if (!rawIso && !offsetFile) {
     return undefined;
   }
-  const parsedMs = Date.parse(rawIso);
-  if (!Number.isFinite(parsedMs)) {
-    return undefined;
-  }
+  const parsedMs = rawIso ? Date.parse(rawIso) : Date.now();
+  const baseMs = Number.isFinite(parsedMs) ? parsedMs : Date.now();
   const startedRealMs = Date.now();
-  return () => new Date(parsedMs + (Date.now() - startedRealMs));
+  return () => {
+    let extraOffsetMs = 0;
+    if (offsetFile && fs.existsSync(offsetFile)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(offsetFile, "utf-8")) as {
+          offsetMs?: unknown;
+        };
+        if (typeof parsed.offsetMs === "number" && Number.isFinite(parsed.offsetMs)) {
+          extraOffsetMs = parsed.offsetMs;
+        }
+      } catch {
+        // Ignore transient write while test updates offset file
+      }
+    }
+    return new Date(baseMs + (Date.now() - startedRealMs) + extraOffsetMs);
+  };
 }
 
 function parseOptionalPositiveIntEnv(name: string): number | undefined {
@@ -157,6 +174,30 @@ async function main(): Promise<void> {
     clock,
   });
 
+  const colabLongJobDriver = new ColabLongJobDriver({
+    db,
+    policyEngine,
+    runtimeLedger: colabRuntimeLedger,
+    runner: colabExecRunner,
+    stagingRootDir: path.join(config.dataDir, "colab-long-staging"),
+    targetPlatform,
+    controlTimeoutMs: parseOptionalPositiveIntEnv("AI_HUB_COLAB_CONTROL_TIMEOUT_MS"),
+    provisionTimeoutMs: parseOptionalPositiveIntEnv("AI_HUB_COLAB_PROVISION_TIMEOUT_MS"),
+    transferTimeoutMs: parseOptionalPositiveIntEnv("AI_HUB_COLAB_TRANSFER_TIMEOUT_MS"),
+    stopTimeoutMs: parseOptionalPositiveIntEnv("AI_HUB_COLAB_STOP_TIMEOUT_MS"),
+    heartbeatIntervalMs: parseOptionalPositiveIntEnv("AI_HUB_COLAB_HEARTBEAT_MS"),
+    gracefulSaveWindowMs: parseOptionalPositiveIntEnv("AI_HUB_COLAB_GRACEFUL_SAVE_MS"),
+    boundedDownloadWindowMs: parseOptionalPositiveIntEnv("AI_HUB_COLAB_BOUNDED_DOWNLOAD_MS"),
+    sleepJumpThresholdMs: parseOptionalPositiveIntEnv("AI_HUB_COLAB_SLEEP_JUMP_THRESHOLD_MS"),
+    clock,
+  });
+
+  const colabCombinedDriver = new ColabCombinedStepDriver({
+    shortDriver: colabShortJobDriver,
+    longDriver: colabLongJobDriver,
+    runtimeLedger: colabRuntimeLedger,
+  });
+
   const flowImageDriver = new FlowImageStepDriver({
     db,
     policyEngine,
@@ -166,7 +207,7 @@ async function main(): Promise<void> {
   const stepDriver = new CompositeStepDriver({
     fallback: simulatedFallback,
     drivers: {
-      colab: colabShortJobDriver,
+      colab: colabCombinedDriver,
       flow: flowImageDriver,
     },
     shouldRoute: ({ platform, projectId, step }) => {
@@ -177,7 +218,11 @@ async function main(): Promise<void> {
         if (step?.action && step.action !== "colab:run_script") {
           return false;
         }
-        if (step?.executionChannel === "colab_cli" || forceColabCliDriver) {
+        if (
+          step?.executionChannel === "colab_cli" ||
+          forceColabCliDriver ||
+          isColabLongJobStep(step)
+        ) {
           return true;
         }
         if (!projectId) {

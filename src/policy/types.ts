@@ -2,6 +2,8 @@ import type {
   AiStudioBillingStatus,
   BudgetCycleType,
   ColabHardware,
+  ColabJobMode,
+  ColabTemplateKind,
   FlowCreditPool,
   JobArtifactKind,
   PendingPolicyProposalView,
@@ -223,6 +225,17 @@ export interface PlanStepInput {
   reclaimMarginMinutes?: number;
   scriptTimeoutMinutes?: number;
   expectedRemoteOutputs?: ColabExpectedOutputSpec[];
+  /** T10: Colab long-job supervision & checkpoint configuration */
+  colabJobMode?: ColabJobMode;
+  templateKind?: ColabTemplateKind;
+  expectedTotalEpochs?: number;
+  checkpointIntervalSeconds?: number;
+  heartbeatIntervalMs?: number;
+  minRemainingCuThreshold?: number;
+  provisionMarginMinutes?: number;
+  downloadMarginMinutes?: number;
+  requiredInputsCount?: number;
+  allowOptionalDriveArchive?: boolean;
   modelId?: string;
   count?: number;
   creditPool?: FlowCreditPool;
@@ -324,6 +337,22 @@ export function createDefaultPolicyState(projectId: string, now: string): Stored
     revokedAt: null,
     updatedAt: now,
   };
+}
+
+export function isColabLongJobStep(step?: PlanStepInput): boolean {
+  if (!step || step.platform !== "colab" || step.action !== "colab:run_script") {
+    return false;
+  }
+  return (
+    step.colabJobMode === "long_smoke_trial" ||
+    step.colabJobMode === "long_full_training" ||
+    step.templateKind === "notebook_ipynb" ||
+    step.expectedTotalEpochs !== undefined ||
+    step.checkpointIntervalSeconds !== undefined ||
+    step.minRemainingCuThreshold !== undefined ||
+    step.provisionMarginMinutes !== undefined ||
+    step.downloadMarginMinutes !== undefined
+  );
 }
 
 export type PlanPreviewRecord = PlanPreviewResult;

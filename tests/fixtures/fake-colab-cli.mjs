@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 /**
- * Isolated fake `colab` CLI executable for T09 automated unit, stdio integration, and UI tests.
+ * Isolated fake `colab` CLI executable for T09 & T10 automated unit, stdio integration, and UI tests.
  * NEVER touches any real Google account, real Colab backend, or user's real `colab.exe`.
  * Driven entirely by a test-owned JSON state file via `process.env.FAKE_COLAB_STATE_FILE`.
  */
@@ -14,36 +14,158 @@ if (!stateFile) {
   process.exit(2);
 }
 
+function defaultState() {
+  return {
+    version: "0.8.1",
+    email: "synthetic.owner@example.com",
+    authProvider: "oauth2",
+    authError: null,
+    balanceCu: 42.5,
+    burnRatePerActive: 1.96,
+    execCuDeduction: 0.15,
+    nextEndpointSeq: 1,
+    sessions: [],
+    remoteFiles: {},
+    uploadedFiles: [],
+    invocations: [],
+    execCountBySession: {},
+    stoppedSessions: [],
+    unrelatedSessionsStopped: 0,
+    downloadAttempts: 0,
+    saveCheckpointFlags: {},
+    behaviors: {},
+  };
+}
+
 function loadState() {
-  if (!fs.existsSync(stateFile)) {
-    return {
-      version: "0.8.1",
-      email: "synthetic.owner@example.com",
-      authProvider: "oauth2",
-      authError: null,
-      balanceCu: 42.5,
-      burnRatePerActive: 1.96,
-      execCuDeduction: 0.15,
-      nextEndpointSeq: 1,
-      sessions: [],
-      remoteFiles: {},
-      uploadedFiles: [],
-      invocations: [],
-      execCountBySession: {},
-      stoppedSessions: [],
-      unrelatedSessionsStopped: 0,
-      downloadAttempts: 0,
-      behaviors: {},
-    };
+  for (let attempt = 0; attempt < 15; attempt += 1) {
+    try {
+      if (!fs.existsSync(stateFile)) {
+        return defaultState();
+      }
+      const raw = fs.readFileSync(stateFile, "utf-8");
+      if (!raw.trim()) {
+        throw new Error("empty state");
+      }
+      return JSON.parse(raw);
+    } catch {
+      const until = Date.now() + 15;
+      while (Date.now() < until) {
+        // Brief busy-wait for concurrent atomic rename on Windows
+      }
+    }
   }
-  return JSON.parse(fs.readFileSync(stateFile, "utf-8"));
+  return defaultState();
 }
 
 function saveState(state) {
   fs.mkdirSync(path.dirname(stateFile), { recursive: true });
-  const tmp = `${stateFile}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(state, null, 2), "utf-8");
-  fs.renameSync(tmp, stateFile);
+  const payload = JSON.stringify(state, null, 2);
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    const tmp = `${stateFile}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
+    try {
+      fs.writeFileSync(tmp, payload, "utf-8");
+      fs.renameSync(tmp, stateFile);
+      return;
+    } catch {
+      try {
+        if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
+      } catch {
+        // ignore
+      }
+      const until = Date.now() + 15 + attempt * 5;
+      while (Date.now() < until) {
+        // Brief backoff for Windows rename contention
+      }
+    }
+  }
+  // Last-resort direct write
+  fs.writeFileSync(stateFile, payload, "utf-8");
+}
+
+function withStateLock(fn) {
+  fs.mkdirSync(path.dirname(stateFile), { recursive: true });
+  const lockFile = `${stateFile}.lock`;
+  let fd = null;
+  const deadline = Date.now() + 4000;
+  while (Date.now() < deadline) {
+    try {
+      fd = fs.openSync(lockFile, "wx");
+      break;
+    } catch (err) {
+      if (err && err.code === "EEXIST") {
+        try {
+          const stat = fs.statSync(lockFile);
+          if (Date.now() - stat.mtimeMs > 3000) {
+            fs.unlinkSync(lockFile);
+            continue;
+          }
+        } catch {
+          // Lock vanished between check and stat
+        }
+        const until = Date.now() + 8;
+        while (Date.now() < until) {
+          // Brief spin wait
+        }
+        continue;
+      }
+      break;
+    }
+  }
+  try {
+    return fn();
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // ignore
+      }
+      try {
+        fs.unlinkSync(lockFile);
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
+function updateState(mutator) {
+  return withStateLock(() => {
+    const s = loadState();
+    const res = mutator(s);
+    saveState(s);
+    return { state: s, result: res };
+  });
+}
+
+function remoteFileSidecarPath(sessionName, remotePath) {
+  const key = crypto
+    .createHash("sha256")
+    .update(`${sessionName}:${remotePath}`)
+    .digest("hex")
+    .slice(0, 24);
+  return path.join(`${stateFile}.files`, `${key}.bin`);
+}
+
+function writeRemoteFileSidecar(sessionName, remotePath, bytes) {
+  const p = remoteFileSidecarPath(sessionName, remotePath);
+  fs.mkdirSync(path.dirname(p), { recursive: true });
+  const tmp = `${p}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, bytes);
+  fs.renameSync(tmp, p);
+}
+
+function readRemoteFileSidecar(sessionName, remotePath) {
+  const p = remoteFileSidecarPath(sessionName, remotePath);
+  if (fs.existsSync(p)) {
+    return fs.readFileSync(p);
+  }
+  return null;
+}
+
+function saveFlagSidecarPath(sessionName) {
+  return `${stateFile}.${sessionName.replace(/[^a-zA-Z0-9_-]/g, "_")}.saveflag`;
 }
 
 function stripGlobalFlags(argv) {
@@ -64,15 +186,199 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+async function runLongJobExec(sessionName, scriptFile, sess, initialState) {
+  const lj = initialState.behaviors.longJob;
+  const totalEpochs = Number(lj.totalEpochs || 4);
+  const stepsPerEpoch = Number(lj.stepsPerEpoch || 25);
+  const epochDelayMs = Number(lj.epochDelayMs ?? 160);
+  const checkpointEveryEpochs = Math.max(1, Number(lj.checkpointEveryEpochs || 1));
+  const cuPerEpoch = Number(lj.cuPerEpoch ?? 0.2);
+  const scriptBytes = fs.readFileSync(scriptFile);
+  const scriptSha = crypto.createHash("sha256").update(scriptBytes).digest("hex");
+  const flagSidecar = saveFlagSidecarPath(sessionName);
+
+  const emitCheckpoint = (fileName, epoch, trainStep, isFinal) => {
+    const remotePath = `/content/aihub/checkpoints/${sessionName}/${fileName}`;
+    const ckptPayload = Buffer.from(
+      JSON.stringify(
+        {
+          kind: "colab_long_job_checkpoint",
+          sessionName,
+          endpoint: sess.endpoint,
+          hardware: sess.hardware,
+          templateSha256: scriptSha,
+          epoch,
+          trainStep,
+          isFinal,
+          loss: Number((1.0 / (epoch + 1)).toFixed(4)),
+          savedAt: new Date().toISOString(),
+        },
+        null,
+        2,
+      ) + "\n",
+      "utf-8",
+    );
+    const ckptSha = crypto.createHash("sha256").update(ckptPayload).digest("hex");
+
+    writeRemoteFileSidecar(sessionName, remotePath, ckptPayload);
+    updateState((st) => {
+      st.remoteFiles = st.remoteFiles || {};
+      st.remoteFiles[sessionName] = st.remoteFiles[sessionName] || {};
+      st.remoteFiles[sessionName][remotePath] = ckptPayload.toString("base64");
+    });
+
+    process.stdout.write(
+      `AIHUB_CHECKPOINT_JSON:${JSON.stringify({
+        remotePath,
+        fileName,
+        epoch,
+        trainStep,
+        sha256: ckptSha,
+        sizeBytes: ckptPayload.byteLength,
+        isFinal,
+      })}\n`,
+    );
+  };
+
+  process.stdout.write(
+    `AIHUB_LOG:开始执行长任务模板 ${path.basename(scriptFile)}（总计 ${totalEpochs} 轮）\n`,
+  );
+
+  for (let epoch = 1; epoch <= totalEpochs; epoch += 1) {
+    const trainStep = epoch * stepsPerEpoch;
+    const progressPercent = Math.min(98, Math.round((epoch / totalEpochs) * 95));
+    const loss = Number((1.0 / (epoch + 1)).toFixed(4));
+
+    process.stdout.write(
+      `AIHUB_PROGRESS_JSON:${JSON.stringify({
+        epoch,
+        totalEpochs,
+        trainStep,
+        progressPercent,
+        stage: `第 ${epoch}/${totalEpochs} 轮训练中`,
+        loss,
+        unsavedNote: `第 ${epoch} 轮梯度缓冲`,
+      })}\n`,
+    );
+    process.stdout.write(
+      `AIHUB_LOG:完成第 ${epoch}/${totalEpochs} 轮前向与反向计算（step=${trainStep}, loss=${loss}）\n`,
+    );
+
+    // Optional fault triggers at a specific epoch
+    if (lj.triggerClockJumpAtEpoch === epoch && lj.clockOffsetFile && lj.clockJumpMs) {
+      fs.writeFileSync(
+        lj.clockOffsetFile,
+        JSON.stringify({ offsetMs: Number(lj.clockJumpMs) }),
+        "utf-8",
+      );
+    }
+    if (lj.triggerSessionsFailAtEpoch === epoch) {
+      updateState((st) => {
+        st.behaviors = st.behaviors || {};
+        if (lj.sessionsFailPermanentOnTrigger) {
+          st.behaviors.sessionsFailPermanent = true;
+        } else {
+          st.behaviors.sessionsFailNextN = Number(lj.sessionsFailCount || 2);
+        }
+      });
+    }
+
+    // Wait epochDelayMs in responsive 25ms slices so graceful save flag triggers quickly!
+    const sliceMs = 25;
+    let waited = 0;
+    while (waited < epochDelayMs) {
+      if (!lj.ignoreGracefulSaveFlag && fs.existsSync(flagSidecar)) {
+        emitCheckpoint(`ckpt_graceful_e${epoch}_s${trainStep}.json`, epoch, trainStep, true);
+        process.stdout.write(
+          `AIHUB_LOG:收到优雅保存检查点信号，已保存最终检查点 ckpt_graceful_e${epoch}_s${trainStep}.json 并安全收敛退出\n`,
+        );
+        updateState((st) => {
+          const live = (st.sessions || []).find((s) => s.sessionName === sessionName);
+          if (live) live.statusText = "IDLE";
+        });
+        return;
+      }
+      await sleep(Math.min(sliceMs, epochDelayMs - waited));
+      waited += sliceMs;
+    }
+
+    // Deduct CU for this epoch (or apply low-CU drop trigger)
+    updateState((st) => {
+      if (lj.cuDropAtEpoch === epoch && typeof lj.cuDropToValue === "number") {
+        st.balanceCu = Number(lj.cuDropToValue);
+      } else {
+        st.balanceCu = Math.max(0, Number((Number(st.balanceCu) - cuPerEpoch).toFixed(2)));
+      }
+    });
+
+    if (lj.failAtEpoch === epoch) {
+      process.stderr.write(`RuntimeError: synthetic training failure at epoch ${epoch}\n`);
+      process.exit(1);
+    }
+
+    if (epoch % checkpointEveryEpochs === 0) {
+      emitCheckpoint(`ckpt_epoch_${epoch}.json`, epoch, trainStep, epoch === totalEpochs);
+    }
+
+    // Check graceful save flag again immediately after epoch checkpoint
+    if (!lj.ignoreGracefulSaveFlag && fs.existsSync(flagSidecar)) {
+      emitCheckpoint(`ckpt_graceful_e${epoch}_s${trainStep}.json`, epoch, trainStep, true);
+      process.stdout.write(
+        `AIHUB_LOG:收到优雅保存检查点信号，已完成最终落盘并安全退出\n`,
+      );
+      updateState((st) => {
+        const live = (st.sessions || []).find((s) => s.sessionName === sessionName);
+        if (live) live.statusText = "IDLE";
+      });
+      return;
+    }
+  }
+
+  // Optional hold after epochs (for testing manual early stop / pause / clock jump / CU threshold!)
+  if (lj.holdMsAfterEpochs && Number(lj.holdMsAfterEpochs) > 0) {
+    const holdMax = Number(lj.holdMsAfterEpochs);
+    let held = 0;
+    while (held < holdMax) {
+      if (!lj.ignoreGracefulSaveFlag && fs.existsSync(flagSidecar)) {
+        emitCheckpoint(
+          `ckpt_graceful_final.json`,
+          totalEpochs,
+          totalEpochs * stepsPerEpoch + 10,
+          true,
+        );
+        process.stdout.write("AIHUB_LOG:收到优雅保存信号，已保存最终检查点并退出\n");
+        return;
+      }
+      await sleep(25);
+      held += 25;
+    }
+  }
+
+  updateState((st) => {
+    const live = (st.sessions || []).find((s) => s.sessionName === sessionName);
+    if (live) live.statusText = "IDLE";
+  });
+  process.stdout.write(
+    `AIHUB_PROGRESS_JSON:${JSON.stringify({
+      epoch: totalEpochs,
+      totalEpochs,
+      trainStep: totalEpochs * stepsPerEpoch,
+      progressPercent: 100,
+      stage: "全部训练轮次完成",
+    })}\n`,
+  );
+  process.stdout.write("AIHUB_LOG:长任务训练模板正常完成\n");
+}
+
 async function main() {
   const rawArgs = process.argv.slice(2);
   const args = stripGlobalFlags(rawArgs);
   const sub = (args[0] || "").toLowerCase();
 
-  const state = loadState();
-  state.invocations = state.invocations || [];
-  state.invocations.push({ args: rawArgs, sub, at: new Date().toISOString() });
-  saveState(state);
+  const { state } = updateState((st) => {
+    st.invocations = st.invocations || [];
+    st.invocations.push({ args: rawArgs, sub, at: new Date().toISOString() });
+  });
 
   if (sub === "version") {
     process.stdout.write(`Version: ${state.version || "0.8.1"}\n`);
@@ -110,6 +416,13 @@ async function main() {
       process.stderr.write(`${b.usageFailMessage}\n`);
       process.exit(1);
     }
+    if (Number(b.usageFailNextN || 0) > 0) {
+      updateState((st) => {
+        st.behaviors.usageFailNextN = Math.max(0, Number(st.behaviors.usageFailNextN || 0) - 1);
+      });
+      process.stderr.write("Transient network error while querying usage\n");
+      process.exit(1);
+    }
     const activeCount = (state.sessions || []).length;
     const rate =
       typeof state.overrideBurnRate === "number"
@@ -126,8 +439,18 @@ async function main() {
   }
 
   if (sub === "sessions") {
-    if (b.sessionsFailMode === "error") {
+    if (b.sessionsFailPermanent || b.sessionsFailMode === "error") {
       process.stderr.write("HTTP 503 Service Unavailable while querying sessions\n");
+      process.exit(1);
+    }
+    if (Number(b.sessionsFailNextN || 0) > 0) {
+      updateState((st) => {
+        st.behaviors.sessionsFailNextN = Math.max(
+          0,
+          Number(st.behaviors.sessionsFailNextN || 0) - 1,
+        );
+      });
+      process.stderr.write("ETIMEDOUT transient network error while querying sessions\n");
       process.exit(1);
     }
     if (b.sessionsFailMode === "timeout") {
@@ -180,29 +503,32 @@ async function main() {
       process.exit(Number(b.newFailExitCode));
     }
 
-    const seq = Number(state.nextEndpointSeq || 1);
-    state.nextEndpointSeq = seq + 1;
-    const endpoint = `m-s-hub-${String(seq).padStart(4, "0")}`;
-    state.sessions = state.sessions || [];
-    state.sessions.push({
-      sessionName,
-      endpoint,
-      hardware,
-      machineShape: "Standard",
-      variant,
-      hasLocalRecord: true,
-      isUnrelated: false,
-      statusText: "IDLE",
+    const { result: endpoint } = updateState((st) => {
+      const seq = Number(st.nextEndpointSeq || 1);
+      st.nextEndpointSeq = seq + 1;
+      const ep = `m-s-hub-${String(seq).padStart(4, "0")}`;
+      st.sessions = st.sessions || [];
+      st.sessions.push({
+        sessionName,
+        endpoint: ep,
+        hardware,
+        machineShape: "Standard",
+        variant,
+        hasLocalRecord: true,
+        isUnrelated: false,
+        statusText: "IDLE",
+      });
+      return ep;
     });
-    saveState(state);
 
     if (b.newTimeoutAfterCreate) {
-      // Simulate backend created the VM, then network dropped before CLI returned!
       await sleep(30_000);
       return;
     }
 
-    process.stdout.write(`[colab] Created session [${sessionName}] endpoint ${endpoint} (${hardware})\n`);
+    process.stdout.write(
+      `[colab] Created session [${sessionName}] endpoint ${endpoint} (${hardware})\n`,
+    );
     return;
   }
 
@@ -217,15 +543,23 @@ async function main() {
     }
     const content = fs.readFileSync(localFile);
     const sha256 = crypto.createHash("sha256").update(content).digest("hex");
-    state.uploadedFiles = state.uploadedFiles || [];
-    state.uploadedFiles.push({
-      sessionName,
-      fileName: path.basename(localFile),
-      remotePath,
-      sizeBytes: content.byteLength,
-      sha256,
+    updateState((st) => {
+      st.uploadedFiles = st.uploadedFiles || [];
+      st.uploadedFiles.push({
+        sessionName,
+        fileName: path.basename(localFile),
+        remotePath,
+        sizeBytes: content.byteLength,
+        sha256,
+      });
+      if (remotePath.endsWith("aihub_save_checkpoint.flag")) {
+        st.saveCheckpointFlags = st.saveCheckpointFlags || {};
+        st.saveCheckpointFlags[sessionName] = true;
+      }
     });
-    saveState(state);
+    if (remotePath.endsWith("aihub_save_checkpoint.flag")) {
+      fs.writeFileSync(saveFlagSidecarPath(sessionName), "1", "utf-8");
+    }
     process.stdout.write(`[colab] Uploaded ${path.basename(localFile)} -> ${remotePath}\n`);
     return;
   }
@@ -238,10 +572,18 @@ async function main() {
       process.stderr.write(`Session ${sessionName} not found\n`);
       process.exit(1);
     }
-    state.execCountBySession = state.execCountBySession || {};
-    state.execCountBySession[sessionName] = (state.execCountBySession[sessionName] || 0) + 1;
-    sess.statusText = `BUSY (${path.basename(scriptFile)})`;
-    saveState(state);
+    updateState((st) => {
+      st.execCountBySession = st.execCountBySession || {};
+      st.execCountBySession[sessionName] = (st.execCountBySession[sessionName] || 0) + 1;
+      const live = (st.sessions || []).find((s) => s.sessionName === sessionName);
+      if (live) live.statusText = `BUSY (${path.basename(scriptFile)})`;
+    });
+
+    // T10 long-job streaming mode (strictly opt-in via behaviors.longJob.enabled)
+    if (b.longJob && b.longJob.enabled) {
+      await runLongJobExec(sessionName, scriptFile, sess, state);
+      return;
+    }
 
     if (b.execDelayMs && Number(b.execDelayMs) > 0) {
       await sleep(Number(b.execDelayMs));
@@ -282,19 +624,22 @@ async function main() {
     );
     const outputSha = crypto.createHash("sha256").update(resultPayload).digest("hex");
 
-    const latestState = loadState();
-    latestState.remoteFiles = latestState.remoteFiles || {};
-    latestState.remoteFiles[sessionName] = latestState.remoteFiles[sessionName] || {};
-    latestState.remoteFiles[sessionName][outputRemotePath] = resultPayload.toString("base64");
-    latestState.balanceCu = Math.max(
-      0,
-      Number((Number(latestState.balanceCu) - Number(latestState.execCuDeduction ?? 0.15)).toFixed(2)),
-    );
-    const liveSess = (latestState.sessions || []).find((s) => s.sessionName === sessionName);
-    if (liveSess) {
-      liveSess.statusText = "IDLE";
-    }
-    saveState(latestState);
+    writeRemoteFileSidecar(sessionName, outputRemotePath, resultPayload);
+    updateState((latestState) => {
+      latestState.remoteFiles = latestState.remoteFiles || {};
+      latestState.remoteFiles[sessionName] = latestState.remoteFiles[sessionName] || {};
+      latestState.remoteFiles[sessionName][outputRemotePath] = resultPayload.toString("base64");
+      latestState.balanceCu = Math.max(
+        0,
+        Number(
+          (Number(latestState.balanceCu) - Number(latestState.execCuDeduction ?? 0.15)).toFixed(2),
+        ),
+      );
+      const liveSess = (latestState.sessions || []).find((s) => s.sessionName === sessionName);
+      if (liveSess) {
+        liveSess.statusText = "IDLE";
+      }
+    });
 
     process.stdout.write(
       `[short-script] completed cleanly\nAIHUB_OUTPUT_JSON:${JSON.stringify({
@@ -318,9 +663,36 @@ async function main() {
     const sessionName = args[2];
     const remotePath = args[3];
     const localDest = args[4];
-    state.downloadAttempts = Number(state.downloadAttempts || 0) + 1;
-    const attemptNum = state.downloadAttempts;
-    saveState(state);
+    const { result: attemptNum } = updateState((st) => {
+      st.downloadAttempts = Number(st.downloadAttempts || 0) + 1;
+      return st.downloadAttempts;
+    });
+
+    if (b.downloadDelayMs && Number(b.downloadDelayMs) > 0) {
+      await sleep(Number(b.downloadDelayMs));
+    }
+
+    if (b.downloadDiskFull) {
+      process.stderr.write("ENOSPC: no space left on device while saving checkpoint\n");
+      process.exit(1);
+    }
+    if (
+      typeof b.downloadDiskFullAfterN === "number" &&
+      attemptNum > Number(b.downloadDiskFullAfterN)
+    ) {
+      process.stderr.write("ENOSPC: no space left on device while saving checkpoint\n");
+      process.exit(1);
+    }
+    if (b.downloadFailAlways) {
+      process.stderr.write("Persistent remote download stream failure (502)\n");
+      process.exit(1);
+    }
+    if (b.downloadCorruptAlways) {
+      fs.mkdirSync(path.dirname(localDest), { recursive: true });
+      fs.writeFileSync(localDest, Buffer.from("corrupted-checkpoint-payload", "utf-8"));
+      process.stdout.write("[colab] Downloaded corrupted checkpoint bytes (simulated)\n");
+      return;
+    }
 
     const failFirstN = Number(b.downloadFailFirstN || 0);
     if (attemptNum <= failFirstN) {
@@ -334,12 +706,14 @@ async function main() {
       process.exit(1);
     }
 
-    const encoded = state.remoteFiles?.[sessionName]?.[remotePath];
-    if (!encoded) {
+    const latest = loadState();
+    const encoded = latest.remoteFiles?.[sessionName]?.[remotePath];
+    const sidecarBytes = encoded ? null : readRemoteFileSidecar(sessionName, remotePath);
+    if (!encoded && !sidecarBytes) {
       process.stderr.write(`Remote file not found: ${remotePath}\n`);
       process.exit(1);
     }
-    const bytes = Buffer.from(encoded, "base64");
+    const bytes = encoded ? Buffer.from(encoded, "base64") : sidecarBytes;
     fs.mkdirSync(path.dirname(localDest), { recursive: true });
     fs.writeFileSync(localDest, bytes);
     process.stdout.write(`[colab] Downloaded ${remotePath} (${bytes.byteLength} bytes)\n`);
@@ -348,29 +722,34 @@ async function main() {
 
   if (sub === "stop") {
     const sessionName = args[2];
-    state.stoppedSessions = state.stoppedSessions || [];
-    state.stoppedSessions.push(sessionName);
+    const { result: stopOutcome } = updateState((st) => {
+      st.stoppedSessions = st.stoppedSessions || [];
+      st.stoppedSessions.push(sessionName);
 
-    const target = (state.sessions || []).find((s) => s.sessionName === sessionName);
-    if (target && target.isUnrelated) {
-      state.unrelatedSessionsStopped = Number(state.unrelatedSessionsStopped || 0) + 1;
-    }
+      const target = (st.sessions || []).find((s) => s.sessionName === sessionName);
+      if (target && target.isUnrelated) {
+        st.unrelatedSessionsStopped = Number(st.unrelatedSessionsStopped || 0) + 1;
+      }
 
-    if (b.stopFailExitCode) {
-      saveState(state);
+      const beh = st.behaviors || {};
+      if (beh.stopFailExitCode) {
+        return { kind: "fail", code: Number(beh.stopFailExitCode) };
+      }
+      if (beh.stopLeavesRuntimeAlive) {
+        return { kind: "alive" };
+      }
+      st.sessions = (st.sessions || []).filter((s) => s.sessionName !== sessionName);
+      return { kind: "stopped" };
+    });
+
+    if (stopOutcome.kind === "fail") {
       process.stderr.write("HTTP 500 failed to stop runtime on backend\n");
-      process.exit(Number(b.stopFailExitCode));
+      process.exit(stopOutcome.code);
     }
-
-    if (b.stopLeavesRuntimeAlive) {
-      // Simulate `colab stop` exits 0, YET backend still shows the session alive!
-      saveState(state);
+    if (stopOutcome.kind === "alive") {
       process.stdout.write(`[colab] Stop request sent for ${sessionName}\n`);
       return;
     }
-
-    state.sessions = (state.sessions || []).filter((s) => s.sessionName !== sessionName);
-    saveState(state);
     process.stdout.write(`[colab] Stopped session [${sessionName}]\n`);
     return;
   }

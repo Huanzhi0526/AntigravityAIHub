@@ -63,6 +63,7 @@ import {
   UNIT_SCALES,
   createDefaultPolicyState,
   createEmptyTierLimits,
+  isColabLongJobStep,
   type AiStudioPolicyConfig,
   type ColabPolicyConfig,
   type ConfirmPolicyInput,
@@ -1091,12 +1092,25 @@ export class PolicyEngine implements PolicyProvider {
             });
           }
 
-          const isCliShortJob = step.executionChannel === "colab_cli";
+          const isLongColabJob = isColabLongJobStep(step);
+          const isCliControlled = step.executionChannel === "colab_cli" || isLongColabJob;
           const allowedHardware = policy.colab.allowedHardware ?? [];
           const minReclaimMargin =
             policy.colab.minReclaimMarginMinutes ?? DEFAULT_COLAB_MIN_RECLAIM_MARGIN_MINUTES;
 
-          if (isCliShortJob && !policy.colab.windowsExecutionVerified) {
+          if (isLongColabJob && step.requiredInputsCount !== undefined) {
+            const providedCount = step.inputs?.length ?? 0;
+            if (providedCount < step.requiredInputsCount) {
+              stepBlockers.push({
+                code: HUB_ERROR_CODES.POLICY_CONFLICT,
+                stepId,
+                message: `步骤「${step.title}」要求至少 ${step.requiredInputsCount} 份已就绪输入素材，当前仅提供 ${providedCount} 份；素材未齐前严禁提前开启云端算力实例。`,
+                nextAction: "请等待全部上游/本地素材齐全并可读后再重新预检与启动。",
+              });
+            }
+          }
+
+          if (isCliControlled && !policy.colab.windowsExecutionVerified) {
             stepBlockers.push({
               code: HUB_ERROR_CODES.READ_ONLY_BLOCKED,
               stepId,
@@ -1106,7 +1120,7 @@ export class PolicyEngine implements PolicyProvider {
             });
           }
 
-          if (step.hardware === "unknown" || (isCliShortJob && !step.hardware)) {
+          if (step.hardware === "unknown" || (isCliControlled && !step.hardware)) {
             stepBlockers.push({
               code: HUB_ERROR_CODES.AUTH_REQUIRED,
               stepId,
@@ -1115,7 +1129,7 @@ export class PolicyEngine implements PolicyProvider {
             });
           } else if (
             step.hardware &&
-            (isCliShortJob || allowedHardware.length > 0) &&
+            (isCliControlled || allowedHardware.length > 0) &&
             !allowedHardware.includes(step.hardware)
           ) {
             stepBlockers.push({
@@ -1128,6 +1142,11 @@ export class PolicyEngine implements PolicyProvider {
             });
           }
 
+          const provisionMargin = isLongColabJob ? (step.provisionMarginMinutes ?? 1) : 0;
+          const downloadMargin = isLongColabJob ? (step.downloadMarginMinutes ?? 1) : 0;
+          const effectiveReclaimMargin = step.reclaimMarginMinutes ?? minReclaimMargin;
+          const totalLifecycleOverhead = provisionMargin + downloadMargin + effectiveReclaimMargin;
+
           if (
             step.reclaimMarginMinutes !== undefined &&
             step.reclaimMarginMinutes < minReclaimMargin
@@ -1139,7 +1158,30 @@ export class PolicyEngine implements PolicyProvider {
               nextAction: `请确保 Colab 最长运行时长中至少预留 ${minReclaimMargin} 分钟回收余量。`,
             });
           } else if (
-            isCliShortJob &&
+            isLongColabJob &&
+            step.maxDurationMinutes !== undefined &&
+            step.maxDurationMinutes <= totalLifecycleOverhead
+          ) {
+            stepBlockers.push({
+              code: HUB_ERROR_CODES.BUDGET_BLOCKED,
+              stepId,
+              message: `步骤「${step.title}」全周期时长（${step.maxDurationMinutes} 分钟）不足以覆盖启动（${provisionMargin} 分钟）+ 检查点下载（${downloadMargin} 分钟）+ 回收余量（${effectiveReclaimMargin} 分钟）合计 ${totalLifecycleOverhead} 分钟，缺少有效运行窗口，已拦截。`,
+              nextAction: `请将 maxDurationMinutes 提高至大于 ${totalLifecycleOverhead} 分钟，确保完整覆盖启动、运行、下载与回收余量。`,
+            });
+          } else if (
+            isLongColabJob &&
+            step.scriptTimeoutMinutes !== undefined &&
+            step.maxDurationMinutes !== undefined &&
+            step.scriptTimeoutMinutes + totalLifecycleOverhead > step.maxDurationMinutes
+          ) {
+            stepBlockers.push({
+              code: HUB_ERROR_CODES.BUDGET_BLOCKED,
+              stepId,
+              message: `步骤「${step.title}」启动（${provisionMargin}m）+ 运行（${step.scriptTimeoutMinutes}m）+ 检查点下载（${downloadMargin}m）+ 回收余量（${effectiveReclaimMargin}m）合计超过最长占用时长 ${step.maxDurationMinutes} 分钟，已拦截。`,
+              nextAction: "请增大 maxDurationMinutes 或缩短运行窗口，确保预算覆盖全周期并保留回收余量。",
+            });
+          } else if (
+            isCliControlled &&
             step.maxDurationMinutes !== undefined &&
             step.maxDurationMinutes <= minReclaimMargin
           ) {
@@ -1259,6 +1301,10 @@ export class PolicyEngine implements PolicyProvider {
             } else {
               const cuMinor = Math.ceil((effectiveRateMinor * durationMinor) / 60);
               const rateDisplay = formatMinorUnits(effectiveRateMinor, UNIT_SCALES.colabCu, "CU/h");
+              const runWindowMin = Math.max(0, durationMinor - totalLifecycleOverhead);
+              const cuFormula = isLongColabJob
+                ? `全周期 ceil(${rateDisplay} × ${durationMinor}/60 h)（启动 ${provisionMargin}m + 运行 ≤${runWindowMin}m + 下载 ${downloadMargin}m + 回收 ${effectiveReclaimMargin}m）`
+                : `ceil(${rateDisplay} × ${durationMinor}/60 h)`;
               estimatedCosts.push({
                 platform: "colab",
                 unitKey: "cu",
@@ -1267,7 +1313,7 @@ export class PolicyEngine implements PolicyProvider {
                 minorUnits: cuMinor,
                 displayValue: formatMinorUnits(cuMinor, UNIT_SCALES.colabCu, "CU"),
                 source: quoteRateMinor !== null ? "quote_verified" : "caller_upper_bound",
-                formula: `ceil(${rateDisplay} × ${durationMinor}/60 h)`,
+                formula: cuFormula,
               });
               recordUnitEstimate({
                 platform: "colab",

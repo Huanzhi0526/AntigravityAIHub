@@ -9,4 +9,6 @@ export * from "./ownership.js";
 export * from "./cache.js";
 export * from "./runtime-ledger.js";
 export * from "./adapter.js";
+export * from "./checkpoint-inspector.js";
 export * from "./short-job-driver.js";
+export * from "./long-job-driver.js";

@@ -11,6 +11,7 @@ import {
   type BudgetLedgerEntryType,
   type CleanupExecuteResult,
   type CleanupPreviewResult,
+  type ColabLongJobMonitorView,
   type ColabReleaseEvidenceView,
   type ColabShortJobStepSummary,
   type DiagnosticsExportResult,
@@ -1107,8 +1108,16 @@ function renderGenericPlatformCard(
         </div>`
       : "";
 
+  const colabCardLongJobHtml =
+    platform.id === "colab" && platform.colabActiveLongJob
+      ? renderColabLongJobMonitorBox(state, platform.colabActiveLongJob, "colab-card-long-job")
+      : "";
+
   const colabCardShortJobHtml =
-    platform.id === "colab" && platform.colabRecentShortJob
+    platform.id === "colab" &&
+    platform.colabRecentShortJob &&
+    (!platform.colabActiveLongJob ||
+      platform.colabActiveLongJob.runtimeId !== platform.colabRecentShortJob.runtimeId)
       ? renderColabShortJobBox(state, platform.colabRecentShortJob, "colab-card-short-job")
       : "";
 
@@ -1157,7 +1166,8 @@ function renderGenericPlatformCard(
       : "";
 
   const expandedFlowClass =
-    platform.id === "flow" && platform.flowImageItems && platform.flowImageItems.length > 0
+    (platform.id === "flow" && platform.flowImageItems && platform.flowImageItems.length > 0) ||
+    (platform.id === "colab" && Boolean(platform.colabActiveLongJob))
       ? " card-span-full"
       : "";
 
@@ -1187,6 +1197,7 @@ function renderGenericPlatformCard(
       ${flowImagesHtml}
       ${balanceNoteHtml}
       ${runtimesHtml}
+      ${colabCardLongJobHtml}
       ${colabCardShortJobHtml}
       ${colabCalibrationHtml}
       ${capabilityDisclaimerHtml}
@@ -1842,6 +1853,171 @@ function renderColabReleaseEvidenceBox(
         }
         <span class="sub-text official-url">官方管理页：${escapeHtml(evidence.officialManageUrl)}</span>
       </div>
+    </div>
+  `;
+}
+
+function renderColabLongJobMonitorBox(
+  state: PanelViewState,
+  mon: ColabLongJobMonitorView,
+  testId: string,
+): string {
+  const stateBadgeClass =
+    mon.supervisionState === "completed"
+      ? "badge-ok"
+      : mon.supervisionState === "release_pending" || mon.supervisionState === "failed"
+        ? "badge-danger"
+        : "badge-warn";
+
+  const reportBadgeClass =
+    mon.trainingReportKind === "smoke_trial_passed" ||
+    mon.trainingReportKind === "full_training_completed"
+      ? "badge-ok"
+      : "badge-warn";
+
+  const latestCkptHtml = mon.latestCheckpoint
+    ? `<div class="colab-ckpt-box" data-testid="${escapeHtml(testId)}-checkpoint">
+        <div class="card-head">
+          <strong>最近已保存检查点：${escapeHtml(mon.latestCheckpoint.fileName)}</strong>
+          <span class="badge ${
+            mon.latestCheckpoint.archiveStatus === "archived_verified" &&
+            mon.latestCheckpoint.digestMatched
+              ? "badge-ok"
+              : "badge-danger"
+          }">${
+            mon.latestCheckpoint.archiveStatus === "archived_verified" &&
+            mon.latestCheckpoint.digestMatched
+              ? "摘要比对一致"
+              : mon.latestCheckpoint.archiveStatus === "disk_full"
+                ? "磁盘不足未落盘"
+                : "下载/校验异常"
+          }</span>
+        </div>
+        <div class="sub-text">
+          第 ${mon.latestCheckpoint.epoch ?? "?"} 轮 · step ${mon.latestCheckpoint.trainStep ?? "?"} · 大小 ${escapeHtml(
+            formatBytes(mon.latestCheckpoint.sizeBytes),
+          )} · 短 SHA-256 <code>${escapeHtml(mon.latestCheckpoint.shortSha256)}</code> · 保存于 ${escapeHtml(
+            formatShortTime(mon.latestCheckpoint.savedAt),
+          )}
+        </div>
+        <div class="sub-text">${escapeHtml(mon.latestCheckpoint.note)}</div>
+      </div>`
+    : `<div class="colab-ckpt-box" data-testid="${escapeHtml(
+        testId,
+      )}-checkpoint"><span class="sub-text">最近已保存检查点：尚无已归档检查点</span></div>`;
+
+  const logsHtml =
+    mon.recentLogs.length > 0
+      ? `<ul class="colab-log-tail" data-testid="${escapeHtml(testId)}-logs">${mon.recentLogs
+          .slice(-4)
+          .map((line) => `<li>${escapeHtml(line)}</li>`)
+          .join("")}</ul>`
+      : "";
+
+  const reportHtml = mon.trainingReportKindLabel
+    ? `<div class="colab-report-kind-box" data-testid="${escapeHtml(
+        testId,
+      )}-report-kind" data-report-kind="${escapeHtml(mon.trainingReportKind ?? "")}">
+        <div class="card-head">
+          <strong>交付报告分类</strong>
+          <span class="badge ${reportBadgeClass}">${escapeHtml(mon.trainingReportKindLabel)}</span>
+        </div>
+        ${
+          mon.trainingReportDisclaimer
+            ? `<div class="sub-text">${escapeHtml(mon.trainingReportDisclaimer)}</div>`
+            : ""
+        }
+      </div>`
+    : "";
+
+  const faultNotes: string[] = [];
+  if (mon.pausePreservesSupervisionNote) {
+    faultNotes.push(mon.pausePreservesSupervisionNote);
+  }
+  if (mon.clockJumpDetected) {
+    faultNotes.push("已检测并处理系统休眠/时钟跳变（唤醒先查后端 sessions 核实原实例）。");
+  }
+  if (mon.downloadFailureBoundedTeardown) {
+    faultNotes.push("已触发受限下载回收保护（本地磁盘不足或下载持续失败绝不无限占用云端算力）。");
+  }
+  if (mon.heartbeatMissedCount > 0) {
+    faultNotes.push(`累计心跳重试/失联计数：${mon.heartbeatMissedCount} 次。`);
+  }
+
+  const faultNoticeHtml =
+    faultNotes.length > 0
+      ? `<div class="card-callout card-callout-warn" data-testid="${escapeHtml(
+          testId,
+        )}-fault-notes">${faultNotes.map((n) => `<div>${escapeHtml(n)}</div>`).join("")}</div>`
+      : "";
+
+  const evidenceHtml = mon.releaseEvidence
+    ? renderColabReleaseEvidenceBox(
+        state,
+        mon.releaseEvidence,
+        `colab-long-release-evidence-${mon.runtimeId}`,
+      )
+    : "";
+
+  return `
+    <div class="colab-long-job-box" data-testid="${escapeHtml(testId)}" data-supervision-state="${escapeHtml(
+      mon.supervisionState,
+    )}">
+      <div class="card-head">
+        <strong>Colab 长任务监管（${escapeHtml(mon.templateLabel)}）</strong>
+        <div class="badge-group">
+          <span class="badge ${stateBadgeClass}" data-testid="${escapeHtml(
+            testId,
+          )}-state">${escapeHtml(mon.supervisionStateLabel)}</span>
+          <span class="badge badge-neutral" data-testid="${escapeHtml(
+            testId,
+          )}-progress">${mon.progressPercent}%</span>
+        </div>
+      </div>
+      <div class="colab-progress-track" role="progressbar" aria-valuenow="${
+        mon.progressPercent
+      }" aria-valuemin="0" aria-valuemax="100" aria-label="Colab 长任务运行进度">
+        <div class="colab-progress-fill" style="width: ${Math.max(
+          0,
+          Math.min(100, mon.progressPercent),
+        )}%"></div>
+      </div>
+      <div class="sub-text" data-testid="${escapeHtml(testId)}-stage">
+        阶段：<strong>${escapeHtml(mon.currentStage)}</strong> · 轮次 ${mon.currentEpoch}${
+          mon.totalEpochs !== null ? `/${mon.totalEpochs}` : ""
+        } · step ${mon.currentTrainStep} · 自建实例 [${escapeHtml(mon.sessionName)}]（${escapeHtml(
+          mon.hardware,
+        )}）
+      </div>
+      <div class="tier-grid">
+        <div class="tier-cell" data-testid="${escapeHtml(testId)}-elapsed">
+          <span>已用时间</span>
+          <strong>${escapeHtml(mon.elapsedDisplay)}</strong>
+        </div>
+        <div class="tier-cell" data-testid="${escapeHtml(testId)}-deadline">
+          <span>硬停止时限 (stopDeadline)</span>
+          <strong>${escapeHtml(formatShortTime(mon.stopDeadlineAt))}</strong>
+        </div>
+        <div class="tier-cell">
+          <span>剩余 CU 估算 / 预留</span>
+          <strong>${escapeHtml(mon.estimatedRemainingCuDisplay)} / ${escapeHtml(
+            mon.reservedCuDisplay,
+          )}</strong>
+        </div>
+      </div>
+      <div class="sub-text">
+        全周期余量：启动 ${mon.provisionMarginMinutes}m · 下载 ${mon.downloadMarginMinutes}m · 回收 ${
+          mon.reclaimMarginMinutes
+        }m · 主动保存线 ${escapeHtml(formatShortTime(mon.proactiveStopAt))}
+      </div>
+      <div class="sub-text" data-testid="${escapeHtml(testId)}-latest-log">
+        <strong>最新日志摘要：</strong>${escapeHtml(mon.latestLogSummary || "暂无增量日志")}
+      </div>
+      ${logsHtml}
+      ${latestCkptHtml}
+      ${faultNoticeHtml}
+      ${reportHtml}
+      ${evidenceHtml}
     </div>
   `;
 }
@@ -2715,13 +2891,19 @@ function renderJobCard(state: PanelViewState, job: JobDetailView): string {
               : ""
           }
           ${
-            step.colabShortJob
-              ? renderColabShortJobBox(
+            step.colabLongJob
+              ? renderColabLongJobMonitorBox(
                   state,
-                  step.colabShortJob,
-                  `colab-short-job-${step.stepId}`,
+                  step.colabLongJob,
+                  `colab-long-job-${step.stepId}`,
                 )
-              : ""
+              : step.colabShortJob
+                ? renderColabShortJobBox(
+                    state,
+                    step.colabShortJob,
+                    `colab-short-job-${step.stepId}`,
+                  )
+                : ""
           }
           ${
             stepActions.length > 0

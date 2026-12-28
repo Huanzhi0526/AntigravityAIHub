@@ -281,4 +281,11 @@ export class CompositeStepDriver implements StepExecutionDriver {
       nextAction: "请到平台官方页面手动核对原产物。",
     };
   }
+
+  close(): void {
+    this.fallback.close?.();
+    for (const driver of Object.values(this.drivers)) {
+      driver?.close?.();
+    }
+  }
 }
