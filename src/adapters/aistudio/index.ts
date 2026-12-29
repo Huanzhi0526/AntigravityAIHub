@@ -38,6 +38,8 @@ export * from "./attachments.js";
 export * from "./auto-playground-driver.js";
 // V19 (#39): Multi-turn Gemini chat engine with authorized attachments
 export * from "./gemini-chat.js";
+// V20 (#40): AI Studio Nano Banana image generation & iterative editing
+export * from "./nano-banana-studio.js";
 export * from "./handoff-step-driver.js";
 export * from "./loopback-http-bridge.js";
 export * from "./result-importer.js";

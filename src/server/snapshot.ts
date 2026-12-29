@@ -13,6 +13,9 @@ import {
   type FlowImageEditDriver,
   // V19 (#39)
   GeminiChatEngine,
+  // V20 (#40)
+  AiStudioNanoBananaStudio,
+  type AiStudioImageControlledDriver,
   listColabHardwareOptions,
   // V11 (#31)
   ColabFileBrowserService,
@@ -108,6 +111,11 @@ import {
   type AiStudioChatSessionSummary,
   type AiStudioChatShareReplyResult,
   type AiStudioChatTurnView,
+  // V20 (#40)
+  type AiStudioImageInspectResult,
+  type AiStudioImagePreviewResult,
+  type AiStudioImageRunMode,
+  type AiStudioImageVersionView,
   type AiStudioDraftDetail,
   type AiStudioDraftSummary,
   type AiStudioHandoffStepStatus,
@@ -278,6 +286,14 @@ export type AiStudioHandoffAction =
   | "chat_save_reply"
   | "chat_share_reply"
   | "chat_fork_session"
+  // V20 (#40) AI Studio Nano Banana image & iterative edit actions
+  | "image_inspect"
+  | "image_generate"
+  | "image_edit"
+  | "image_import"
+  | "image_list_versions"
+  | "image_select_version"
+  | "image_preview"
   // V12 (#32) Manual Colab runtime -> Agent reuse handoff actions
   | "colab_reuse_runtime"
   | "colab_list_handoffs";
@@ -368,6 +384,19 @@ export interface AiStudioHandoffInput {
   forkSession?: boolean;
   saveFormat?: "md" | "txt";
   remoteMessageRef?: string;
+  // V20 (#40) AI Studio Nano Banana image & iterative edit fields
+  imageVersionId?: string;
+  parentVersionId?: string;
+  targetVersionId?: string;
+  imageChainId?: string;
+  imageModelId?: string;
+  imageAspectRatio?: string;
+  imageCount?: number;
+  imageMode?: AiStudioImageRunMode;
+  imageProvider?: string;
+  imageBytesBase64?: string;
+  localImagePath?: string;
+  verifyAspectRatio?: boolean;
   // V12 (#32) Manual Colab runtime reuse handoff fields
   reuseRuntimeId?: string;
   scriptId?: string;
@@ -420,6 +449,17 @@ export interface AiStudioHandoffResult {
   chatSaveResult?: AiStudioChatSaveReplyResult;
   chatShareResult?: AiStudioChatShareReplyResult;
   chatForkedFromSessionId?: string | null;
+  // V20 (#40) AI Studio Nano Banana image & iterative edit result fields
+  imageInspect?: AiStudioImageInspectResult;
+  imageVersion?: AiStudioImageVersionView;
+  imageParentVersion?: AiStudioImageVersionView | null;
+  imageVersions?: AiStudioImageVersionView[];
+  imagePreview?: AiStudioImagePreviewResult;
+  originalUntouchedVerified?: boolean;
+  blockedByBilling?: boolean;
+  flowFallbackCount?: 0;
+  paidApiFallbackCount?: 0;
+  providerLocked?: "aistudio_web";
   // V12 (#32) Manual Colab runtime reuse handoff results
   colabHandoff?: import("../shared/index.js").ColabRuntimeHandoffView;
   colabHandoffs?: import("../shared/index.js").ColabRuntimeHandoffView[];
@@ -726,6 +766,8 @@ export class HubService {
   readonly aiStudio: AiStudioAdapter;
   // V19 (#39)
   readonly geminiChat: GeminiChatEngine;
+  // V20 (#40)
+  readonly nanoBananaStudio: AiStudioNanoBananaStudio;
   readonly colabRuntimeLedger: ColabRuntimeLedger;
   // V10 (#30)
   private readonly colabStandaloneDriver?: ColabStandaloneRuntimeDriver;
@@ -804,6 +846,10 @@ export class HubService {
     }
     // V19 (#39): Co-located idempotent multi-turn Gemini chat engine
     this.geminiChat = new GeminiChatEngine(this.aiStudio.store, { clock: this.clock });
+    // V20 (#40): Co-located idempotent AI Studio Nano Banana image engine
+    this.nanoBananaStudio = new AiStudioNanoBananaStudio(this.aiStudio.store, {
+      clock: this.clock,
+    });
 
     this.adapters =
       deps.adapters ??
@@ -873,6 +919,11 @@ export class HubService {
   // V19 (#39): Register/clear controlled local responder (never calls live online APIs!)
   setAiStudioChatControlledResponder(responder: GeminiChatControlledResponder | null): void {
     this.geminiChat.setControlledResponder(responder);
+  }
+
+  // V20 (#40): Register/clear controlled local Nano Banana image driver (never calls live APIs or Flow!)
+  setAiStudioImageControlledDriver(driver: AiStudioImageControlledDriver | null): void {
+    this.nanoBananaStudio.setControlledDriver(driver);
   }
 
   markPanelConnected(rawSessionId?: string): string {
@@ -2944,6 +2995,329 @@ export class HubService {
     let resolvedProject: ActiveProjectSummary | null = null;
 
     try {
+      // V20 (#40) AI Studio Nano Banana image generation & iterative editing
+      if (
+        input.action === "image_inspect" ||
+        input.action === "image_generate" ||
+        input.action === "image_edit" ||
+        input.action === "image_import" ||
+        input.action === "image_list_versions" ||
+        input.action === "image_select_version" ||
+        input.action === "image_preview"
+      ) {
+        if (callerRole === "panel") {
+          this.markPanelConnected(sessionId);
+        }
+        const activeProj = input.projectId
+          ? this.db.getProjectById(input.projectId)
+          : (existingSession?.activeProjectId
+              ? this.db.getProjectById(existingSession.activeProjectId)
+              : null) ?? this.db.ensureGlobalToolboxProject();
+        if (!activeProj) {
+          throw new HubError({
+            code: HUB_ERROR_CODES.PROJECT_NOT_FOUND,
+            message: "未找到指定的项目或全局工具箱上下文。",
+            retryable: false,
+            possibleCharge: false,
+            nextAction: "请刷新侧栏或传入有效的 projectId。",
+          });
+        }
+        resolvedProject = activeProj;
+        const overview = this.aiStudio.getOverviewDetail(activeProj.projectId);
+
+        if (input.action === "image_inspect") {
+          const imageInspect = this.nanoBananaStudio.inspectCapabilities(
+            {
+              projectId: activeProj.projectId,
+              modelId: input.imageModelId ?? input.targetModel,
+              aspectRatio: input.imageAspectRatio,
+              count: input.imageCount,
+              referencePaths: input.attachmentPaths,
+              provider: input.imageProvider,
+            },
+            overview,
+          );
+          const imageVersions = this.nanoBananaStudio.listVersions(activeProj.projectId, {
+            chainId: input.imageChainId,
+            limit: 30,
+          });
+          const snapshot = await this.buildSnapshot({
+            sessionId,
+            activeProject: activeProj,
+            reusedExistingSession,
+            refresh: false,
+            host,
+            reason: `已核验 AI Studio 图像模型「${imageInspect.activeModel.displayName}」（渠道：ai_studio_web，Flow 回退：0，付费 API 回退：0）。`,
+            callerRole,
+          });
+          const result: AiStudioHandoffResult = {
+            ok: true,
+            action: input.action,
+            platform: "aistudio",
+            projectId: activeProj.projectId,
+            summary: `模型：${imageInspect.activeModel.displayName} · 账号：${imageInspect.accountAlias} · 渠道：ai_studio_web（已锁定）· 计费：${imageInspect.billingStateLabel} · 自动提交：${imageInspect.canAutoSubmit ? "受控就绪" : "已拦截（仅草稿或网页接手）"} · Flow 回退 0 / 付费 API 回退 0。`,
+            aistudio: overview,
+            imageInspect,
+            imageVersions,
+            flowFallbackCount: 0,
+            paidApiFallbackCount: 0,
+            providerLocked: "aistudio_web",
+            counters: overview.counters,
+            snapshot,
+          };
+          assertNoSensitiveLeakage(result);
+          return { result, isError: false };
+        }
+
+        if (input.action === "image_generate") {
+          const outcome = await this.nanoBananaStudio.generateInitial(
+            {
+              projectId: activeProj.projectId,
+              modelId: input.imageModelId ?? input.targetModel,
+              prompt: input.promptText ?? "",
+              aspectRatio: input.imageAspectRatio,
+              count: input.imageCount,
+              referencePaths: input.attachmentPaths,
+              accountAlias: input.accountAlias ?? input.expectedAccountAlias,
+              mode: input.imageMode,
+              provider: input.imageProvider,
+              verifyAspectRatio: input.verifyAspectRatio,
+            },
+            overview,
+          );
+          const imageVersions = this.nanoBananaStudio.listVersions(activeProj.projectId, { limit: 30 });
+          const snapshot = await this.buildSnapshot({
+            sessionId,
+            activeProject: activeProj,
+            reusedExistingSession,
+            refresh: false,
+            host,
+            reason: `AI Studio 图像版本 v${outcome.version.revisionIndex}（${outcome.version.executionOriginLabel}）。`,
+            callerRole,
+          });
+          const isFailed = outcome.version.executionOrigin === "failed";
+          const result: AiStudioHandoffResult = {
+            ok: !isFailed,
+            action: input.action,
+            platform: "aistudio",
+            projectId: activeProj.projectId,
+            summary: `版本 ${outcome.version.versionId}（链路 ${outcome.version.chainId} · v${outcome.version.revisionIndex}）· 来源：${outcome.version.executionOriginLabel} · 模型：${outcome.version.modelId} · 渠道：ai_studio_web · Flow 回退 0 / 付费 API 回退 0${outcome.errorMessage ? ` · 说明：${outcome.errorMessage}` : ""}`,
+            aistudio: overview,
+            imageVersion: outcome.version,
+            imageParentVersion: outcome.parentVersion,
+            imageVersions,
+            originalUntouchedVerified: outcome.originalUntouchedVerified,
+            blockedByBilling: outcome.blockedByBilling,
+            flowFallbackCount: 0,
+            paidApiFallbackCount: 0,
+            providerLocked: "aistudio_web",
+            counters: overview.counters,
+            snapshot,
+          };
+          assertNoSensitiveLeakage(result);
+          return { result, isError: isFailed };
+        }
+
+        if (input.action === "image_edit") {
+          const parentId = input.parentVersionId ?? input.imageVersionId ?? "";
+          const outcome = await this.nanoBananaStudio.editFromVersion(
+            {
+              projectId: activeProj.projectId,
+              parentVersionId: parentId,
+              modelId: input.imageModelId ?? input.targetModel,
+              prompt: input.promptText ?? "",
+              aspectRatio: input.imageAspectRatio,
+              count: input.imageCount,
+              referencePaths: input.attachmentPaths,
+              accountAlias: input.accountAlias ?? input.expectedAccountAlias,
+              mode: input.imageMode,
+              provider: input.imageProvider,
+              verifyAspectRatio: input.verifyAspectRatio,
+            },
+            overview,
+          );
+          const imageVersions = this.nanoBananaStudio.listVersions(activeProj.projectId, { limit: 30 });
+          const snapshot = await this.buildSnapshot({
+            sessionId,
+            activeProject: activeProj,
+            reusedExistingSession,
+            refresh: false,
+            host,
+            reason: `AI Studio 连续改图 v${outcome.version.revisionIndex}（父版本 ${outcome.version.parentVersionId}，原件未覆盖）。`,
+            callerRole,
+          });
+          const isFailed = outcome.version.executionOrigin === "failed";
+          const result: AiStudioHandoffResult = {
+            ok: !isFailed,
+            action: input.action,
+            platform: "aistudio",
+            projectId: activeProj.projectId,
+            summary: `连续改图 ${outcome.version.versionId}（链路 ${outcome.version.chainId} · v${outcome.version.revisionIndex} ← ${outcome.version.parentVersionId}）· 来源：${outcome.version.executionOriginLabel} · 原件未覆盖：已核验 · Flow 回退 0 / 付费 API 回退 0${outcome.errorMessage ? ` · 说明：${outcome.errorMessage}` : ""}`,
+            aistudio: overview,
+            imageVersion: outcome.version,
+            imageParentVersion: outcome.parentVersion,
+            imageVersions,
+            originalUntouchedVerified: outcome.originalUntouchedVerified,
+            blockedByBilling: outcome.blockedByBilling,
+            flowFallbackCount: 0,
+            paidApiFallbackCount: 0,
+            providerLocked: "aistudio_web",
+            counters: overview.counters,
+            snapshot,
+          };
+          assertNoSensitiveLeakage(result);
+          return { result, isError: isFailed };
+        }
+
+        if (input.action === "image_import") {
+          const outcome = this.nanoBananaStudio.importWebHandoffImage(
+            {
+              projectId: activeProj.projectId,
+              targetVersionId: input.targetVersionId,
+              parentVersionId: input.parentVersionId,
+              modelId: input.imageModelId ?? input.targetModel,
+              prompt: input.promptText,
+              aspectRatio: input.imageAspectRatio,
+              referencePaths: input.attachmentPaths,
+              accountAlias: input.accountAlias ?? input.expectedAccountAlias,
+              imageBytesBase64: input.imageBytesBase64,
+              localImagePath: input.localImagePath,
+              provider: input.imageProvider,
+              verifyAspectRatio: input.verifyAspectRatio,
+            },
+            overview,
+          );
+          const imageVersions = this.nanoBananaStudio.listVersions(activeProj.projectId, { limit: 30 });
+          const snapshot = await this.buildSnapshot({
+            sessionId,
+            activeProject: activeProj,
+            reusedExistingSession,
+            refresh: false,
+            host,
+            reason: `已导入网页接手图像 v${outcome.version.revisionIndex}（已通过真实字节校验）。`,
+            callerRole,
+          });
+          const result: AiStudioHandoffResult = {
+            ok: true,
+            action: input.action,
+            platform: "aistudio",
+            projectId: activeProj.projectId,
+            summary: `网页接手导入 ${outcome.version.versionId}（链路 ${outcome.version.chainId} · v${outcome.version.revisionIndex}）· 来源：${outcome.version.executionOriginLabel} · 格式：${outcome.version.format} · 尺寸：${outcome.version.width}×${outcome.version.height} · SHA-256 ${outcome.version.sha256?.slice(0, 12)}…`,
+            aistudio: overview,
+            imageVersion: outcome.version,
+            imageParentVersion: outcome.parentVersion,
+            imageVersions,
+            originalUntouchedVerified: outcome.originalUntouchedVerified,
+            flowFallbackCount: 0,
+            paidApiFallbackCount: 0,
+            providerLocked: "aistudio_web",
+            counters: overview.counters,
+            snapshot,
+          };
+          assertNoSensitiveLeakage(result);
+          return { result, isError: false };
+        }
+
+        if (input.action === "image_list_versions") {
+          const imageVersions = this.nanoBananaStudio.listVersions(activeProj.projectId, {
+            chainId: input.imageChainId,
+            limit: 50,
+          });
+          const snapshot = await this.buildSnapshot({
+            sessionId,
+            activeProject: activeProj,
+            reusedExistingSession,
+            refresh: false,
+            host,
+            reason: `已列出 AI Studio 图像版本（${imageVersions.length} 条）。`,
+            callerRole,
+          });
+          const result: AiStudioHandoffResult = {
+            ok: true,
+            action: input.action,
+            platform: "aistudio",
+            projectId: activeProj.projectId,
+            summary: `当前项目共有 ${imageVersions.length} 条 AI Studio 图像版本记录（渠道：ai_studio_web，Flow 回退 0 / 付费 API 回退 0）。`,
+            aistudio: overview,
+            imageVersions,
+            flowFallbackCount: 0,
+            paidApiFallbackCount: 0,
+            providerLocked: "aistudio_web",
+            counters: overview.counters,
+            snapshot,
+          };
+          assertNoSensitiveLeakage(result);
+          return { result, isError: false };
+        }
+
+        if (input.action === "image_select_version") {
+          const version = this.nanoBananaStudio.selectVersion(
+            activeProj.projectId,
+            input.imageVersionId ?? input.targetVersionId ?? "",
+          );
+          const imageVersions = this.nanoBananaStudio.listVersions(activeProj.projectId, { limit: 30 });
+          const snapshot = await this.buildSnapshot({
+            sessionId,
+            activeProject: activeProj,
+            reusedExistingSession,
+            refresh: false,
+            host,
+            reason: `已选用图像版本 v${version.revisionIndex}（${version.versionId}）用于后续复用。`,
+            callerRole,
+          });
+          const result: AiStudioHandoffResult = {
+            ok: true,
+            action: input.action,
+            platform: "aistudio",
+            projectId: activeProj.projectId,
+            summary: `已选用版本 ${version.versionId}（链路 ${version.chainId} · v${version.revisionIndex} · SHA-256 ${version.sha256?.slice(0, 12)}…）。`,
+            aistudio: overview,
+            imageVersion: version,
+            imageVersions,
+            flowFallbackCount: 0,
+            paidApiFallbackCount: 0,
+            providerLocked: "aistudio_web",
+            counters: overview.counters,
+            snapshot,
+          };
+          assertNoSensitiveLeakage(result);
+          return { result, isError: false };
+        }
+
+        // image_preview
+        const imagePreview = this.nanoBananaStudio.getPreviewDataUrl(
+          activeProj.projectId,
+          input.imageVersionId ?? input.targetVersionId ?? "",
+        );
+        const imageVersions = this.nanoBananaStudio.listVersions(activeProj.projectId, { limit: 30 });
+        const snapshot = await this.buildSnapshot({
+          sessionId,
+          activeProject: activeProj,
+          reusedExistingSession,
+          refresh: false,
+          host,
+          reason: `已读取图像版本 v${imagePreview.revisionIndex} 预览。`,
+          callerRole,
+        });
+        const result: AiStudioHandoffResult = {
+          ok: true,
+          action: input.action,
+          platform: "aistudio",
+          projectId: activeProj.projectId,
+          summary: `已加载版本 ${imagePreview.versionId}（${imagePreview.width}×${imagePreview.height} · ${imagePreview.mimeType} · SHA-256 ${imagePreview.sha256.slice(0, 12)}…）。`,
+          aistudio: overview,
+          imagePreview,
+          imageVersions,
+          flowFallbackCount: 0,
+          paidApiFallbackCount: 0,
+          providerLocked: "aistudio_web",
+          counters: overview.counters,
+          snapshot,
+        };
+        assertNoSensitiveLeakage(result);
+        return { result, isError: false };
+      }
+
       // V19 (#39) Multi-turn Gemini chat with authorized attachments
       if (
         input.action === "chat_create_session" ||
@@ -5185,6 +5559,15 @@ export class HubService {
         ? {
             aistudioChatSessions: this.geminiChat.listSessions(activeProject.projectId, 20),
           }
+        : {}),
+      // V20 (#40) Compact AI Studio Nano Banana image versions summary
+      ...(activeProject
+        ? (() => {
+            const imgVersions = this.nanoBananaStudio.listVersions(activeProject.projectId, {
+              limit: 20,
+            });
+            return imgVersions.length > 0 ? { aistudioImageVersions: imgVersions } : {};
+          })()
         : {}),
       // V16 (#36)
       flowVideoScenes: buildFlowVideoScenesSummary(

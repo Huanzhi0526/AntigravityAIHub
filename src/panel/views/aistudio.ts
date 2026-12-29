@@ -1,6 +1,7 @@
 import { evaluateCapabilityCatalog, searchCapabilities } from "../../capabilities/index.js";
 import { renderIcon, type IconName } from "../icons.js";
 import { AISTUDIO_TOOLS, type AiStudioToolDef, type PanelViewState } from "../types.js";
+import { renderAiStudioImageView } from "./aistudio-image.js";
 import { escapeHtml, getPlatformSummary, safeRenderPlatformSection } from "../utils.js";
 import {
   AI_STUDIO_CHAT_CHANNEL_LABELS,
@@ -409,6 +410,10 @@ function renderAiStudioToolEditor(state: PanelViewState, snapshot: HubSnapshot, 
   // V19 (#39): Upgrade ONLY the `chat` tool view; keep the other 8 tools untouched for Wave 4B.
   if (toolId === "chat") {
     return renderAiStudioChatView(state, snapshot);
+  }
+  // V20 (#40): Upgrade ONLY the `image` tool view via dedicated module
+  if (toolId === "image") {
+    return renderAiStudioImageView(state, snapshot);
   }
   const tool = getToolDefForId(toolId);
   const aiEntries = getAiStudioCapabilityEntries(snapshot);
