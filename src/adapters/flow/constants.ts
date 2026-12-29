@@ -41,6 +41,8 @@ export const FLOW_ENV_KEYS = {
 } as const;
 
 export const ALLOWED_FLOW_IMAGE_MODELS = [
+  "nano-banana",
+  "nano-banana-pro",
   "nano3",
   "nano-3",
   "nano_banana_3",
@@ -54,6 +56,35 @@ export const ALLOWED_FLOW_IMAGE_MODELS = [
 export type AllowedFlowImageModel = (typeof ALLOWED_FLOW_IMAGE_MODELS)[number];
 
 export const DEFAULT_FLOW_IMAGE_MODEL: AllowedFlowImageModel = "nano3";
+
+// V13 (#33): Canonical model alias normalization shared by Flow tab UI, PolicyEngine, and FlowImageStepDriver.
+export const FLOW_IMAGE_MODEL_ALIAS_MAP: Readonly<Record<string, AllowedFlowImageModel>> = {
+  "nano banana": "nano-banana",
+  "nano-banana": "nano-banana",
+  "nano_banana": "nano-banana",
+  "nano banana pro": "nano-banana-pro",
+  "nano-banana-pro": "nano-banana-pro",
+  "nano_banana_pro": "nano-banana-pro",
+  "imagen 4": "imagen-4",
+  "imagen-4": "imagen-4",
+  "imagen_4": "imagen-4",
+  "imagen 3": "imagen-3",
+  "imagen-3": "imagen-3",
+  "imagen_3": "imagen-3",
+  "nano3": "nano3",
+  "nano-3": "nano-3",
+  "nano_banana_3": "nano_banana_3",
+  "nano2": "nano2",
+  "nano2-lite": "nano2-lite",
+  "flow-image-default": "flow-image-default",
+};
+
+export function normalizeFlowImageModelAlias(raw: string): string {
+  const collapsed = raw.trim().toLowerCase().replace(/\s+/g, " ");
+  return FLOW_IMAGE_MODEL_ALIAS_MAP[collapsed] ?? collapsed;
+}
+
+export const MAX_FLOW_IMAGE_COUNT_PER_REQUEST = 8;
 
 export const ALLOWED_FLOW_ASPECT_RATIOS = [
   "1:1",

@@ -370,6 +370,9 @@ function ingestSnapshotFromStructuredContent(
     // V05 (#25): Isolate copy feedback & storage errors when switching workspace/project context
     state.artifactCopyFeedback = {};
     state.toolboxStorageError = null;
+    // V13 (#33): Isolate Flow Image zero-spend estimate when switching workspace/project context
+    state.flowImageLastPlan = null;
+    state.flowImageEstimateError = null;
     resetAiStudioDraftEditor(state, candidate.aistudio?.selectedModel ?? "gemini-2.5-pro");
     resetDiagnosticsUiState(state);
   }
@@ -806,6 +809,162 @@ async function callPublicHandoffTool(
   }
 }
 
+// V13 (#33): Browser-safe Flow image helpers & dual-entry hub_plan / hub_app_submit_manual callers
+function normalizeFlowModelAliasClient(raw: string): string {
+  const norm = raw.trim().toLowerCase().replace(/\s+/g, " ");
+  if (norm === "nano banana" || norm === "nano-banana" || norm === "nano_banana") return "nano-banana";
+  if (norm === "nano banana pro" || norm === "nano-banana-pro" || norm === "nano_banana_pro") return "nano-banana-pro";
+  if (norm === "imagen 4" || norm === "imagen-4" || norm === "imagen_4") return "imagen-4";
+  return norm || "nano-banana";
+}
+
+function parseFlowImageCountClient(raw: string): number {
+  const match = /(\d+)/.exec(raw);
+  const parsed = match ? Number.parseInt(match[1]!, 10) : 1;
+  return Number.isInteger(parsed) && parsed >= 1 && parsed <= 8 ? parsed : 1;
+}
+
+async function runFlowImageZeroSpendEstimate(): Promise<void> {
+  if (!state.canCallServerTools) return;
+  const prompt = state.flowPromptDraft.trim();
+  if (!prompt) {
+    state.flowImageEstimateError = "请先输入画面描述，再预估用量。";
+    state.flowImageLastPlan = null;
+    state.liveMessage = state.flowImageEstimateError;
+    render("#flow-prompt-input");
+    return;
+  }
+
+  const count = parseFlowImageCountClient(state.flowImageCount);
+  const modelId = normalizeFlowModelAliasClient(state.flowImageModel);
+  const refPaths = state.flowImageRefsDraft
+    .split(/\r?\n|,/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  const perItemRaw = state.flowCreditsPerItemDraft.trim();
+  let creditsPerItemUpperBound: number | undefined;
+  if (perItemRaw !== "") {
+    const parsed = Number(perItemRaw);
+    if (!Number.isFinite(parsed) || parsed < 0) {
+      state.flowImageEstimateError = "单张报价上界必须为非负数字（留空视为未知报价）。";
+      state.flowImageLastPlan = null;
+      state.liveMessage = state.flowImageEstimateError;
+      render("#flow-credits-per-item");
+      return;
+    }
+    creditsPerItemUpperBound = parsed;
+  }
+
+  const stepPayload: Record<string, unknown> = {
+    stepId: "flow_img_batch",
+    title: `Flow 生成 ${count} 张图片（${state.flowImageModel}）`,
+    platform: "flow",
+    action: "flow:generate_image",
+    modelId,
+    aspectRatio: state.flowAspectRatio,
+    count,
+    creditPool: state.flowCreditPool,
+    prompt,
+    expandPerImage: true,
+    ...(refPaths.length > 0 ? { inputs: refPaths } : {}),
+    ...(creditsPerItemUpperBound !== undefined ? { creditsPerItemUpperBound } : {}),
+  };
+
+  state.busy = true;
+  state.flowImageEstimateError = null;
+  state.flowPreviewMessage = null;
+  render("#btn-flow-image-estimate");
+  try {
+    const result = await app.callServerTool({
+      name: "hub_plan",
+      arguments: {
+        goal: `Flow 图片生成预估：${prompt.slice(0, 60)}`,
+        expandPerImage: true,
+        steps: [stepPayload],
+      },
+    });
+    const structured = result.structuredContent as
+      | {
+          plan?: PanelViewState["flowImageLastPlan"];
+          error?: { message?: string };
+          snapshot?: unknown;
+        }
+      | undefined;
+    if (structured?.snapshot) {
+      ingestSnapshotFromStructuredContent(structured.snapshot);
+    }
+    if (result.isError || structured?.error || !structured?.plan) {
+      state.flowImageLastPlan = null;
+      state.flowImageEstimateError = structured?.error?.message ?? "预估失败，请稍后重试。";
+      state.liveMessage = state.flowImageEstimateError;
+    } else {
+      state.flowImageLastPlan = structured.plan;
+      state.flowImageEstimateError = null;
+      state.liveMessage = structured.plan.canDispatch
+        ? `零消费预估通过（${count} 张），可点击「生成图片」启动。`
+        : "零消费预估已拦截，请查看阻塞原因。";
+    }
+  } catch (error) {
+    state.flowImageLastPlan = null;
+    state.flowImageEstimateError = `调用零消费预估失败：${error instanceof Error ? error.message : String(error)}`;
+    state.liveMessage = state.flowImageEstimateError;
+  } finally {
+    state.busy = false;
+    render("#btn-flow-image-estimate");
+  }
+}
+
+async function submitFlowImageManualPlan(): Promise<void> {
+  if (!state.canCallServerTools) return;
+  const plan = state.flowImageLastPlan;
+  if (!plan || !plan.canDispatch) {
+    state.flowImageEstimateError = "请先完成零消费预估并通过校验后再生成图片。";
+    render("#btn-flow-image-estimate");
+    return;
+  }
+
+  state.busy = true;
+  state.flowImageEstimateError = null;
+  render("#btn-flow-image-generate");
+  try {
+    const result = await app.callServerTool({
+      name: "hub_app_submit_manual",
+      arguments: {
+        planId: plan.planId,
+        policyVersion: plan.policyVersion,
+        requestKey: `panel-flow-img-${plan.planId}-v${plan.policyVersion}`,
+        manualSingleRun: true,
+        source: "panel",
+      },
+    });
+    const structured = result.structuredContent as
+      | {
+          result?: { message?: string };
+          error?: { message?: string; nextAction?: string };
+          snapshot?: unknown;
+        }
+      | undefined;
+    if (structured?.snapshot) {
+      ingestSnapshotFromStructuredContent(structured.snapshot);
+    }
+    if (result.isError || structured?.error) {
+      state.flowImageEstimateError = `${structured?.error?.message ?? "生成启动失败。"}${
+        structured?.error?.nextAction ? `（${structured.error.nextAction}）` : ""
+      }`;
+      state.liveMessage = state.flowImageEstimateError;
+    } else {
+      state.flowImageLastPlan = null;
+      state.liveMessage = structured?.result?.message ?? "已启动 Flow 逐张图片生成。";
+    }
+  } catch (error) {
+    state.flowImageEstimateError = `启动生成失败：${error instanceof Error ? error.message : String(error)}`;
+    state.liveMessage = state.flowImageEstimateError;
+  } finally {
+    state.busy = false;
+    render("#btn-flow-image-estimate");
+  }
+}
+
 async function callServerToolSafe(
   name: string,
   args: Record<string, unknown>,
@@ -1107,6 +1266,17 @@ rootEl.addEventListener("click", (event) => {
         : `${state.flowImageModel} · ${state.flowAspectRatio} · ${state.flowImageCount}`;
     state.flowPreviewMessage = `已保留输入（${detail}）。当前为本地预估草稿，不会上传或扣用积分；请在设置中核对连接与预算上限后再发起执行。`;
     render("#btn-flow-preview");
+    return;
+  }
+
+  // V13 (#33): Flow Image mode zero-spend estimate & manual single-run submit
+  if (action === "flow-image-estimate") {
+    void runFlowImageZeroSpendEstimate();
+    return;
+  }
+
+  if (action === "flow-image-generate") {
+    void submitFlowImageManualPlan();
     return;
   }
 
@@ -1804,6 +1974,22 @@ rootEl.addEventListener("input", (event) => {
   }
   if (target.dataset.flowPrompt === "true") {
     state.flowPromptDraft = target.value;
+    // V13 (#33): Invalidate previous estimate when prompt changes
+    state.flowImageLastPlan = null;
+    state.flowImageEstimateError = null;
+    return;
+  }
+  // V13 (#33): Flow Image reference paths & per-item quote input
+  if (target.dataset.flowRefs === "true") {
+    state.flowImageRefsDraft = target.value;
+    state.flowImageLastPlan = null;
+    state.flowImageEstimateError = null;
+    return;
+  }
+  if (target.dataset.flowCreditsPerItem === "true") {
+    state.flowCreditsPerItemDraft = target.value;
+    state.flowImageLastPlan = null;
+    state.flowImageEstimateError = null;
     return;
   }
   const toolDraftId = target.dataset.aistudioToolDraft;
@@ -1918,10 +2104,26 @@ rootEl.addEventListener("change", (event) => {
       return;
     }
     const flowParam = target.dataset.flowParam;
-    if (flowParam === "imageModel") state.flowImageModel = target.value;
-    else if (flowParam === "aspectRatio") state.flowAspectRatio = target.value;
-    else if (flowParam === "imageCount") state.flowImageCount = target.value;
-    else if (flowParam === "videoModel") state.flowVideoModel = target.value;
+    if (flowParam === "imageModel") {
+      state.flowImageModel = target.value;
+      state.flowImageLastPlan = null;
+      state.flowImageEstimateError = null;
+    } else if (flowParam === "aspectRatio") {
+      state.flowAspectRatio = target.value;
+      state.flowImageLastPlan = null;
+      state.flowImageEstimateError = null;
+    } else if (flowParam === "imageCount") {
+      state.flowImageCount = target.value;
+      state.flowImageLastPlan = null;
+      state.flowImageEstimateError = null;
+    } else if (flowParam === "creditPool") {
+      // V13 (#33)
+      if (target.value === "daily_flow_credits" || target.value === "monthly_flow_credits") {
+        state.flowCreditPool = target.value;
+      }
+      state.flowImageLastPlan = null;
+      state.flowImageEstimateError = null;
+    } else if (flowParam === "videoModel") state.flowVideoModel = target.value;
     else if (flowParam === "videoDuration") state.flowVideoDuration = target.value;
     else if (flowParam === "videoMode") state.flowVideoMode = target.value;
 

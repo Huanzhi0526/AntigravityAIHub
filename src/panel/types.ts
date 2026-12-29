@@ -7,6 +7,7 @@ import type {
   HubSnapshot,
   HubTabId,
   LifecyclePreflightResult,
+  PlanPreviewResult,
 } from "../shared/types.js";
 
 export type SettingsSectionId = "budget" | "diagnostics" | "maintenance" | "project";
@@ -62,6 +63,12 @@ export interface PanelViewState {
   flowVideoDuration: string;
   flowVideoMode: string;
   flowPreviewMessage: string | null;
+  // V13 (#33) Flow Image mode zero-spend estimate & authorized reference inputs
+  flowImageRefsDraft: string;
+  flowCreditPool: "daily_flow_credits" | "monthly_flow_credits";
+  flowCreditsPerItemDraft: string;
+  flowImageLastPlan: PlanPreviewResult | null;
+  flowImageEstimateError: string | null;
   aiStudioSearchQuery: string;
   selectedAiStudioToolId: string | null;
   aiStudioToolDrafts: Record<string, string>;

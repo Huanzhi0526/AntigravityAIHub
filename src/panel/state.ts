@@ -106,6 +106,12 @@ export function createInitialViewState(): PanelViewState {
     flowVideoDuration: "4 秒",
     flowVideoMode: "文字",
     flowPreviewMessage: null,
+    // V13 (#33)
+    flowImageRefsDraft: "",
+    flowCreditPool: "daily_flow_credits",
+    flowCreditsPerItemDraft: "",
+    flowImageLastPlan: null,
+    flowImageEstimateError: null,
     aiStudioSearchQuery: "",
     selectedAiStudioToolId: null,
     aiStudioToolDrafts: {},

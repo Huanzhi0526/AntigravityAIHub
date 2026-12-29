@@ -1,5 +1,14 @@
 # Antigravity AI Hub 项目交接
 
+## 2026-12-29 · V13（#33）在 Flow 预估并逐张生成图片（`feat/v02-33`）
+
+完成 0.2 **V13（#33）** 在独立工作树（`feat/v02-33`，Schema 保持 v5，零 `src/storage/migrations.ts` 修改，仅升级 Flow 图片模式未重写视频模式）的实现与受控验收（报告见 [`docs/tickets/V13-issue-33.md`](./docs/tickets/V13-issue-33.md)）：
+
+- 统一模型别名映射（`Nano Banana` → `nano-banana`、`Nano Banana Pro` → `nano-banana-pro`、`imagen-4`），`PolicyEngine` 与 `FlowImageStepDriver` 共享 `normalizeFlowImageModelAlias`。
+- 强化积分不足/跨池（`ai_credits`）/跨平台（`platform_swap`、`fallback_platform`）硬拦截，部分失败时完整保留前序已核验成功图片与远端引用，零换池、零切平台、零第三方付费回退。
+- 升级 Flow Tab 图片模式：顶部每日/月度/其他 AI 积分（不自动补扣）/图片次数限制条；提示词、授权参考图路径、模型/画幅/数量/积分池与单张报价上界输入；`type="button"` 零消费「预估用量」（`hub_plan`, `expandPerImage: true`）与校验通过后方可点击的「生成图片」（`hub_app_submit_manual`）；内联预估回显与逐张原图列表（可解码、像素尺寸、短 SHA-256、保存路径、部分失败保留提示）。
+- 验证：`typecheck` / `build` / `validate:plugin`（0 errors, 0 warnings）全通过；新增 V13 单元（2/2）、stdio 集成（1/1）、无头 Chromium UI（1/1）及既有 Flow 回归（9/9）全部通过。真实桌面交互、5 用户试用与真实线上 Flow 消费保持 `NOT_RUN`。
+
 ## 2026-12-29 15:41 +08:00 · Wave 2 全量合入主干（V04/#24 + V05/#25 + V06/#26 + V07/#27 + V09/#29 + V25/#45）
 
 已完成 0.2 **Wave 2** 全部 6 张工单的本地实现、独立验收与主干合入（Schema 保持 v5，零核心迁移冲突，全部新扩展表均幂等自举）：
