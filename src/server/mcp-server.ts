@@ -973,7 +973,8 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
     },
     async (args, ctx): Promise<CallToolResult> => {
       const host = extractHostDiagnostics(server, ctx);
-      const outcome = await service.submitJob(args, host);
+      // V06 (#26): Public hub_submit is ALWAYS Agent-scoped (cannot self-grant manualSingleRun)
+      const outcome = await service.submitJob(args, host, "agent");
       const modelSafeSnapshot = redactSnapshotForModel(outcome.snapshot);
       return {
         isError: outcome.isError,
@@ -982,6 +983,53 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
           ...(outcome.result ? { result: outcome.result, job: outcome.result.job } : {}),
           ...(outcome.error ? { error: outcome.error } : {}),
           snapshot: modelSafeSnapshot,
+        },
+      };
+    },
+  );
+
+  // V06 (#26): Panel-only one-shot manual submission tool (visibility: ["app"], never exposed to model)
+  // Allows a user in the sidebar to run a SINGLE preflighted plan within configured budgets
+  // without widening project_policies or granting Agent permissions.
+  registerAppTool(
+    server,
+    "hub_app_submit_manual",
+    {
+      title: "面板单次手动提交执行",
+      description:
+        "仅限右侧栏本人界面调用（模型不可见）：在已配置预算上限内单次执行已预检计划，可携带 manualSingleRun=true 仅授权本次手动提交，绝不修改 project_policies、绝不递增策略版本、绝不扩大 Agent 后续权限。",
+      inputSchema: HUB_SUBMIT_INPUT_SCHEMA.extend({
+        manualSingleRun: z.boolean().optional(),
+      }).strict(),
+      annotations: {
+        readOnlyHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: {
+          visibility: ["app"],
+        },
+      },
+    },
+    async (args, ctx): Promise<CallToolResult> => {
+      const host = extractHostDiagnostics(server, ctx);
+      service.markPanelConnected(args.sessionId);
+      const outcome = await service.submitJob(
+        {
+          ...args,
+          manualSingleRun: args.manualSingleRun === true,
+        },
+        host,
+        "panel",
+      );
+      return {
+        isError: outcome.isError,
+        content: [{ type: "text", text: formatSubmitResultAsText(outcome) }],
+        structuredContent: {
+          ...(outcome.result ? { result: outcome.result, job: outcome.result.job } : {}),
+          ...(outcome.error ? { error: outcome.error } : {}),
+          snapshot: outcome.snapshot,
         },
       };
     },

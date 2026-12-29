@@ -762,8 +762,11 @@ export class HubService {
     host: HostDiagnostics,
   ): Promise<PolicyOperationOutcome> {
     const sessionId = normalizeSessionId(input.sessionId);
-    const resolvedProjectId = this.resolveTargetProjectId(input.projectId, sessionId);
-    const activeProject = resolvedProjectId ? this.db.getProjectById(resolvedProjectId) : null;
+    // V06 (#26): Default to Global Toolbox when no projectId/session project exists (no project wizard!)
+    const resolvedProjectId =
+      this.resolveTargetProjectId(input.projectId, sessionId) ??
+      this.db.ensureGlobalToolboxProject().projectId;
+    const activeProject = this.db.getProjectById(resolvedProjectId);
 
     try {
       const result = this.policyEngine.handlePolicyRequest(
@@ -870,8 +873,11 @@ export class HubService {
     host: HostDiagnostics,
   ): Promise<PlanOperationOutcome> {
     const sessionId = normalizeSessionId(input.sessionId);
-    const resolvedProjectId = this.resolveTargetProjectId(input.projectId, sessionId);
-    const activeProject = resolvedProjectId ? this.db.getProjectById(resolvedProjectId) : null;
+    // V06 (#26): Default to Global Toolbox when no projectId/session project exists (zero-spend preview without project!)
+    const resolvedProjectId =
+      this.resolveTargetProjectId(input.projectId, sessionId) ??
+      this.db.ensureGlobalToolboxProject().projectId;
+    const activeProject = this.db.getProjectById(resolvedProjectId);
 
     try {
       if (!resolvedProjectId) {
@@ -927,14 +933,28 @@ export class HubService {
       dispatchMode?: DispatchMode;
       unattendedLongTask?: boolean;
       simulation?: SubmitSimulationOptions;
+      manualSingleRun?: boolean;
     },
     host: HostDiagnostics,
+    trustedCallerRole: "agent" | "panel" = "agent",
   ): Promise<SubmitJobOperationOutcome> {
     const sessionId = normalizeSessionId(input.sessionId);
-    const resolvedProjectId = this.resolveTargetProjectId(input.projectId, sessionId);
-    const activeProject = resolvedProjectId ? this.db.getProjectById(resolvedProjectId) : null;
+    // V06 (#26): Default to Global Toolbox when no projectId/session project exists
+    const resolvedProjectId =
+      this.resolveTargetProjectId(input.projectId, sessionId) ??
+      this.db.ensureGlobalToolboxProject().projectId;
+    const activeProject = this.db.getProjectById(resolvedProjectId);
 
     try {
+      if (input.manualSingleRun === true && trustedCallerRole !== "panel") {
+        throw new HubError({
+          code: HUB_ERROR_CODES.CONFIRMATION_REQUIRED,
+          message: "单次手动执行授权（manualSingleRun）仅限本人在右侧栏发起，Agent 不可自行授予。",
+          retryable: false,
+          possibleCharge: false,
+          nextAction: "请由本人在右侧栏发起单次手动执行，或通过 hub_policy 提交变更提案等待本人确认。",
+        });
+      }
       if (!resolvedProjectId) {
         throw new HubError({
           code: HUB_ERROR_CODES.PROJECT_REQUIRED,
@@ -945,17 +965,21 @@ export class HubService {
         });
       }
 
-      const result = await this.workerEngine.submitPlan({
-        projectId: resolvedProjectId,
-        planId: input.planId,
-        ...(input.policyVersion !== undefined ? { policyVersion: input.policyVersion } : {}),
-        requestKey: input.requestKey,
-        ...(input.dispatchMode !== undefined ? { dispatchMode: input.dispatchMode } : {}),
-        ...(input.unattendedLongTask !== undefined
-          ? { unattendedLongTask: input.unattendedLongTask }
-          : {}),
-        ...(input.simulation ? { simulation: input.simulation } : {}),
-      });
+      const result = await this.workerEngine.submitPlan(
+        {
+          projectId: resolvedProjectId,
+          planId: input.planId,
+          ...(input.policyVersion !== undefined ? { policyVersion: input.policyVersion } : {}),
+          requestKey: input.requestKey,
+          ...(input.dispatchMode !== undefined ? { dispatchMode: input.dispatchMode } : {}),
+          ...(input.unattendedLongTask !== undefined
+            ? { unattendedLongTask: input.unattendedLongTask }
+            : {}),
+          ...(input.manualSingleRun !== undefined ? { manualSingleRun: input.manualSingleRun } : {}),
+          ...(input.simulation ? { simulation: input.simulation } : {}),
+        },
+        { trustedCallerRole },
+      );
       const refreshedProject = this.db.getProjectById(result.job.projectId);
       const snapshot = await this.buildSnapshot({
         sessionId,
@@ -3706,9 +3730,20 @@ export function formatPlanPreviewAsText(outcome: PlanOperationOutcome): string {
   if (plan.costSummaryByUnit.length > 0) {
     lines.push("各平台独立单位上界核算（绝不跨单位换算）：");
     for (const unit of plan.costSummaryByUnit) {
+      const bottleneckSuffix = unit.effectiveBottleneckLabel
+        ? ` · 限制来源：${unit.effectiveBottleneckLabel}`
+        : "";
+      const suggestionSuffix =
+        unit.shortfallMinor > 0 && unit.shortfallSuggestions && unit.shortfallSuggestions.length > 0
+          ? `（建议：${unit.shortfallSuggestions.join(" / ")}）`
+          : "";
       lines.push(
-        `- ${unit.platformLabel} · ${unit.unitLabel}：预估上界 ${unit.estimatedUpperBoundDisplay} · 可再分配 ${unit.effectiveAllocatableDisplay} · 状态：${
-          unit.withinBudget ? "预算内" : unit.unknownCost ? "费用上界未知" : `超限（缺口 ${unit.shortfallDisplay}）`
+        `- ${unit.platformLabel} · ${unit.unitLabel}：预估上界 ${unit.estimatedUpperBoundDisplay} · 可再分配 ${unit.effectiveAllocatableDisplay}${bottleneckSuffix} · 状态：${
+          unit.withinBudget
+            ? "预算内"
+            : unit.unknownCost
+              ? "费用上界未知"
+              : `超限（${unit.shortfallHintDisplay ?? `缺口 ${unit.shortfallDisplay}`}）${suggestionSuffix}`
         }`,
       );
     }

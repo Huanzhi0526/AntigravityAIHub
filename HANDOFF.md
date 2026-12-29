@@ -1,5 +1,15 @@
 # Antigravity AI Hub 项目交接
 
+## 2026-12-29 · V06（#26）统一两端预算、零消费预估和本人授权（分支 `feat/v02-26`）
+
+已在独立分支 `feat/v02-26` 完成 [Issue #26](https://github.com/Huanzhi0526/AntigravityAIHub/issues/26)（验收报告见 [`docs/tickets/V06-issue-26.md`](./docs/tickets/V06-issue-26.md)），零 SQL 迁移升级（保持 Schema v5）：
+
+- 全局工具箱（`proj_000000000000`）可直接配置预算并零消费预估（`hub_policy`/`hub_plan`/`hub_submit` 未传项目时默认归入全局工具箱）；修复工作区项目配置收紧上限时误清空全局共享 `account_cycle_budgets` 周期上限的问题。
+- 新增 `effectiveBottleneck` / `effectiveBottleneckLabel`（含 `safety_margin` 吞噬与 `unconfigured`）、`shortfallHintDisplay`（如 `还差 3 积分`）、`shortfallSuggestions`（`减少用量` / `调整上限`）、跨日未决预留结转告警以及提案 `scopeLabel` / `cycleKey` / `inFlightReservedSummary`。
+- 预检与提交之间账号切换返回 `ACCOUNT_MISMATCH`；新增面板专用工具 `hub_app_submit_manual`（`visibility: ["app"]`）强制 `trustedCallerRole` 边界，`manualSingleRun: true` 仅单次在预算内执行，不改 `project_policies`、不升 `policyVersion`、不放宽 Agent 后续权限。
+- 侧栏 `settings.ts` 仅更新预算区块：展示 `可用 / 已用 / 待结算 / 安全余量 / 限制来源`、跨日未决提示、提案范围与在途摘要、零消费预估表单（直连 `hub_plan`）与缺口快捷按钮。
+- 验证：`npm run typecheck`、`npm run build`、`npm run validate:plugin`（0 错误 0 警告）及 15 / 15 项 V06 新增与回归测试（含双独立 Node stdio 进程争用最后额度竞态与无头 Chromium 320/375/860px 验收）全部通过；真实桌面重装交互、5 用户试用与真实外部云端消费保持 `NOT_RUN`。
+
 ## 2026-12-29 15:22 +08:00 · Wave 1 全量合入主干（V01/#21 + V02/#22 + V03/#23）
 
 已完成 0.2 **Wave 1** 全部 3 张基础工单合入本地 `main` 与联合集成回归：

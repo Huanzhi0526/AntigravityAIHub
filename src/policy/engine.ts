@@ -13,12 +13,15 @@ import {
   type StepChannelInspector,
 } from "../worker/execution-channel.js";
 import {
+  BUDGET_BOTTLENECK_LABELS,
   FLOW_CREDIT_POOL_LABELS,
   HUB_ERROR_CODES,
   HubError,
   PLAN_ACTION_LABELS,
+  isGlobalToolboxId,
   sanitizeDisplayText,
   validateProjectId,
+  type BudgetBottleneckSource,
   type BudgetCycleType,
   type PendingPolicyProposalView,
   type PlanAction,
@@ -49,6 +52,7 @@ import {
   computePolicyDiff,
   computeUnitBudgetAvailability,
   formatMinorUnits,
+  formatShortfallHintDisplay,
   isTierConfigured,
   mergeTierLimits,
   toEstimateMinorCeil,
@@ -187,6 +191,9 @@ interface UsageCounters {
   accountReservedMinor: number;
   projectUsedMinor: number;
   projectReservedMinor: number;
+  // V06 (#26): track cross-day unsettled reservations explicitly
+  crossDayUnsettledReservedMinor: number;
+  crossDayCycleKey: string | null;
 }
 
 interface UnitSpec {
@@ -456,7 +463,7 @@ export class PolicyEngine implements PolicyProvider {
       candidate.policyVersion = nextVersion;
 
       this.db.runInTransaction(() => {
-        this.persistPolicyStateInTx(candidate, current.accountAlias, now, true);
+        this.persistPolicyStateInTx(candidate, current.accountAlias, now, true, current);
         this.supersedePendingProposalsInTx(projectId, nowIso);
         this.insertChangeHistoryInTx({
           projectId,
@@ -519,6 +526,12 @@ export class PolicyEngine implements PolicyProvider {
       )
       .digest("hex");
 
+    const cycleKeyForProposal = computeBudgetCycleKey(current.timeZone, current.cycleType, now);
+    const inFlightReservedSummary = this.buildInFlightReservedSummary(current, now);
+    const scopeLabel = isGlobalToolboxId(projectId)
+      ? "全局工具箱"
+      : `工作区/项目 · ${project.alias}`;
+
     const proposal: PendingPolicyProposalView = {
       proposalId,
       projectId,
@@ -533,6 +546,11 @@ export class PolicyEngine implements PolicyProvider {
       createdAt: nowIso,
       expiresAt,
       resolvedAt: null,
+      // V06 (#26)
+      scopeLabel,
+      cycleKey: cycleKeyForProposal,
+      cycleType: current.cycleType,
+      inFlightReservedSummary,
     };
 
     this.db.runInTransaction(() => {
@@ -810,7 +828,7 @@ export class PolicyEngine implements PolicyProvider {
     proposedState.updatedAt = nowIso;
 
     this.db.runInTransaction(() => {
-      this.persistPolicyStateInTx(proposedState, current.accountAlias, now, true);
+      this.persistPolicyStateInTx(proposedState, current.accountAlias, now, true, current);
       conn
         .prepare("UPDATE policy_proposals SET status = 'approved', resolved_at = ? WHERE proposal_id = ?")
         .run(nowIso, row.proposal_id);
@@ -1819,10 +1837,27 @@ export class PolicyEngine implements PolicyProvider {
       const estimatedUpperBoundMinor = acc.unknownCost ? null : acc.totalMinor;
       let withinBudget = false;
       let shortfallMinor = 0;
+      let effectiveBottleneck: BudgetBottleneckSource = availability.effectiveBottleneck;
+      let shortfallSuggestions: string[] | undefined;
+
+      // V06 (#26): surface cross-day unsettled reservations requiring re-verification
+      if (usage.crossDayUnsettledReservedMinor > 0) {
+        unknownItems.push(
+          `${PLATFORM_LABELS[acc.platform]} · ${acc.unitLabel} 存在跨周期（${
+            usage.crossDayCycleKey ?? "上一周期"
+          }）未决在途预留 ${formatMinorUnits(
+            usage.crossDayUnsettledReservedMinor,
+            acc.scale,
+            acc.unitLabel,
+          )}，已结转扣减可用额度并须重新核实。`,
+        );
+      }
 
       if (!availability.configured) {
         withinBudget = false;
         shortfallMinor = estimatedUpperBoundMinor ?? 0;
+        effectiveBottleneck = "unconfigured";
+        shortfallSuggestions = ["调整上限", "减少用量"];
         if (budgetConfigured) {
           // Only add unit-specific missing limit blocker if global "no budget configured at all" wasn't already added
           budgetBlockers.push({
@@ -1837,6 +1872,14 @@ export class PolicyEngine implements PolicyProvider {
       } else if (estimatedUpperBoundMinor > availability.effectiveAllocatableMinor) {
         withinBudget = false;
         shortfallMinor = estimatedUpperBoundMinor - availability.effectiveAllocatableMinor;
+        shortfallSuggestions = ["减少用量", "调整上限"];
+        if (
+          tier.safetyMarginMinor > 0 &&
+          estimatedUpperBoundMinor <= availability.minApplicableRemainingMinor
+        ) {
+          effectiveBottleneck = "safety_margin";
+        }
+        const hintText = formatShortfallHintDisplay(shortfallMinor, acc.scale, acc.unitLabel);
         budgetBlockers.push({
           code: HUB_ERROR_CODES.BUDGET_BLOCKED,
           message: `${PLATFORM_LABELS[acc.platform]} · ${acc.unitLabel} 预估上界 ${formatMinorUnits(
@@ -1847,8 +1890,8 @@ export class PolicyEngine implements PolicyProvider {
             availability.effectiveAllocatableMinor,
             acc.scale,
             acc.unitLabel,
-          )}（缺口 ${formatMinorUnits(shortfallMinor, acc.scale, acc.unitLabel)}）。`,
-          nextAction: "请缩小任务规模，或由本人在右侧栏「预算」页核对并确认提额。",
+          )}（${hintText}，限制来源：${BUDGET_BOTTLENECK_LABELS[effectiveBottleneck]}）。`,
+          nextAction: "请减少用量，或在右侧栏「预算」页调整上限并由本人确认生效。",
         });
       } else {
         withinBudget = true;
@@ -1880,6 +1923,16 @@ export class PolicyEngine implements PolicyProvider {
         shortfallMinor,
         shortfallDisplay:
           shortfallMinor > 0 ? formatMinorUnits(shortfallMinor, acc.scale, acc.unitLabel) : "0",
+        // V06 (#26)
+        effectiveBottleneck,
+        effectiveBottleneckLabel: BUDGET_BOTTLENECK_LABELS[effectiveBottleneck],
+        ...(shortfallMinor > 0
+          ? { shortfallHintDisplay: formatShortfallHintDisplay(shortfallMinor, acc.scale, acc.unitLabel) }
+          : {}),
+        ...(shortfallSuggestions ? { shortfallSuggestions } : {}),
+        ...(usage.crossDayUnsettledReservedMinor > 0
+          ? { crossDayUnsettledReservedMinor: usage.crossDayUnsettledReservedMinor }
+          : {}),
       });
     }
 
@@ -1954,6 +2007,8 @@ export class PolicyEngine implements PolicyProvider {
             steps: effectiveSteps,
             stopConditions: input.stopConditions,
             ...(input.expandPerImage !== undefined ? { expandPerImage: input.expandPerImage } : {}),
+            // V06 (#26): record previewed account alias for drift protection at submit time
+            _previewAccountAlias: policy.accountAlias,
           }),
           nowIso,
         );
@@ -1996,7 +2051,7 @@ export class PolicyEngine implements PolicyProvider {
   getStoredPlan(
     projectId: string,
     planId: string,
-  ): { preview: PlanPreviewResult; input: HubPlanInput | null } | null {
+  ): { preview: PlanPreviewResult; input: (HubPlanInput & { _previewAccountAlias?: string | null }) | null } | null {
     const validProjectId = validateProjectId(projectId);
     const trimmedPlanId = planId.trim();
     if (!trimmedPlanId) {
@@ -2712,6 +2767,7 @@ export class PolicyEngine implements PolicyProvider {
     previousAccountAlias: string | null,
     now: Date,
     syncAccountLimits: boolean,
+    previousState?: StoredProjectPolicyState,
   ): void {
     const conn = this.db.getConnection();
     const nowIso = state.updatedAt;
@@ -2864,8 +2920,14 @@ export class PolicyEngine implements PolicyProvider {
             item.limitMinor,
             nowIso,
           );
-        } else if (previousAccountAlias === state.accountAlias) {
-          clearAcctLimit.run(nowIso, state.accountAlias, item.platform, item.unitKey);
+        } else if (previousAccountAlias === state.accountAlias && previousState) {
+          // V06 (#26): ONLY clear shared account limit when THIS policy previously held a non-null
+          // accountCycleLimitMinor for the unit (never wipe shared global limits when a workspace
+          // project configures a tightening-only task/project cap without touching account limits!).
+          const prevTier = this.resolveTierForUnit(previousState, item.platform, item.unitKey);
+          if (prevTier.accountCycleLimitMinor !== null) {
+            clearAcctLimit.run(nowIso, state.accountAlias, item.platform, item.unitKey);
+          }
         }
       }
     }
@@ -2918,6 +2980,8 @@ export class PolicyEngine implements PolicyProvider {
     const conn = this.db.getConnection();
     let accountUsedMinor = 0;
     let accountReservedMinor = 0;
+    let crossDayUnsettledReservedMinor = 0;
+    let crossDayCycleKey: string | null = null;
 
     if (policy.accountAlias) {
       const acctRow = conn
@@ -2931,6 +2995,10 @@ export class PolicyEngine implements PolicyProvider {
         accountUsedMinor = acctRow.cycle_key === currentCycleKey ? Number(acctRow.used_minor) : 0;
         // Pending reservations ALWAYS carry across cycle boundaries until reconciled!
         accountReservedMinor = Number(acctRow.reserved_minor);
+        if (acctRow.cycle_key !== currentCycleKey && accountReservedMinor > 0) {
+          crossDayUnsettledReservedMinor = accountReservedMinor;
+          crossDayCycleKey = acctRow.cycle_key;
+        }
       }
     }
 
@@ -2947,7 +3015,34 @@ export class PolicyEngine implements PolicyProvider {
       accountReservedMinor,
       projectUsedMinor: projRow ? Number(projRow.used_minor) : 0,
       projectReservedMinor: projRow ? Number(projRow.reserved_minor) : 0,
+      crossDayUnsettledReservedMinor,
+      crossDayCycleKey,
     };
+  }
+
+  // V06 (#26): Human-readable summary of current in-flight reserved units for proposal confirmation
+  private buildInFlightReservedSummary(
+    state: StoredProjectPolicyState,
+    now: Date,
+  ): string {
+    const cycleKey = computeBudgetCycleKey(state.timeZone, state.cycleType, now);
+    const parts: string[] = [];
+    for (const spec of this.listUnitSpecs(state)) {
+      const usage = this.getUsageCounters(state, spec.platform, spec.unitKey, cycleKey);
+      if (usage.accountReservedMinor > 0) {
+        const suffix = usage.crossDayUnsettledReservedMinor > 0 ? "（含跨日未决）" : "";
+        parts.push(
+          `${PLATFORM_LABELS[spec.platform].replace("Google ", "")} ${formatMinorUnits(
+            usage.accountReservedMinor,
+            spec.scale,
+            spec.unitLabel,
+          )}${suffix}`,
+        );
+      }
+    }
+    return parts.length > 0
+      ? `当前在途待结算：${parts.join("、")}`
+      : "当前无在途待结算预留（0）";
   }
 
   private hasAnyConfiguredBudget(state: StoredProjectPolicyState): boolean {
@@ -3110,6 +3205,26 @@ export class PolicyEngine implements PolicyProvider {
           ? formatMinorUnits(avail.effectiveAllocatableMinor, spec.scale, spec.unitLabel)
           : "未设定上限",
         ...(spec.poolNote ? { poolNote: spec.poolNote } : {}),
+        // V06 (#26): per-cycle, remaining, bottleneck & cross-day unsettled warnings
+        cycleKey,
+        cycleType: state.cycleType,
+        accountCycleRemainingMinor: avail.accountCycleRemainingMinor,
+        accountCycleRemainingDisplay:
+          avail.accountCycleRemainingMinor !== null
+            ? formatMinorUnits(avail.accountCycleRemainingMinor, spec.scale, spec.unitLabel)
+            : "未设定",
+        effectiveBottleneck: avail.effectiveBottleneck,
+        effectiveBottleneckLabel: avail.effectiveBottleneckLabel,
+        ...(usage.crossDayUnsettledReservedMinor > 0
+          ? {
+              crossDayUnsettledReservedMinor: usage.crossDayUnsettledReservedMinor,
+              crossDayUnsettledWarning: `跨日未决待结算 ${formatMinorUnits(
+                usage.crossDayUnsettledReservedMinor,
+                spec.scale,
+                spec.unitLabel,
+              )}（源自 ${usage.crossDayCycleKey ?? "上一周期"}），已结转扣减可用额度，需重新核实。`,
+            }
+          : {}),
       };
     });
 
@@ -3329,6 +3444,14 @@ export class PolicyEngine implements PolicyProvider {
       resolved_at: string | null;
     }>;
 
+    const projectRow = this.db.getProjectById(projectId);
+    const stateForProps = this.loadProjectPolicyState(projectId, now);
+    const propCycleKey = computeBudgetCycleKey(stateForProps.timeZone, stateForProps.cycleType, now);
+    const propInFlightSummary = this.buildInFlightReservedSummary(stateForProps, now);
+    const propScopeLabel = isGlobalToolboxId(projectId)
+      ? "全局工具箱"
+      : `工作区/项目 · ${projectRow?.alias ?? projectId}`;
+
     const results: PendingPolicyProposalView[] = [];
     for (const row of rows) {
       if (now.getTime() > Date.parse(row.expires_at)) {
@@ -3348,6 +3471,11 @@ export class PolicyEngine implements PolicyProvider {
         createdAt: row.created_at,
         expiresAt: row.expires_at,
         resolvedAt: row.resolved_at,
+        // V06 (#26)
+        scopeLabel: propScopeLabel,
+        cycleKey: propCycleKey,
+        cycleType: stateForProps.cycleType,
+        inFlightReservedSummary: propInFlightSummary,
       });
     }
     return results;

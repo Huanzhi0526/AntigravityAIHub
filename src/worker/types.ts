@@ -435,6 +435,8 @@ export interface HubSubmitInput {
   dispatchMode?: DispatchMode;
   unattendedLongTask?: boolean;
   simulation?: SubmitSimulationOptions;
+  // V06 (#26): one-shot manual execution flag — ONLY accepted from trusted panel caller role!
+  manualSingleRun?: boolean;
 }
 
 export interface HubSubmitResult {

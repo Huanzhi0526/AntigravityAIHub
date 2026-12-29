@@ -147,6 +147,14 @@ export function createInitialViewState(): PanelViewState {
     globalDraftPlatform: "general",
     globalDraftShared: false,
     globalDraftError: null,
+    // V06 (#26)
+    showQuickPreviewForm: false,
+    quickPreviewPlatform: "flow",
+    quickPreviewGoal: "快速零消费预检",
+    quickPreviewCount: "2",
+    quickPreviewUnitUpperBound: "2",
+    quickPreviewModelId: "gemini-2.5-pro",
+    quickPreviewError: null,
   };
 }
 
