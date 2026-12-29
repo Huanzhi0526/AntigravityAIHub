@@ -1,5 +1,10 @@
 import type { PlanStepInput } from "../policy/index.js";
-import type { PlatformId } from "../shared/index.js";
+import type { PlatformId, StepExecutionChannelInfo } from "../shared/index.js";
+import {
+  buildDefaultStepExecutionChannel,
+  type StepChannelInspectContext,
+  type StepChannelInspector,
+} from "./execution-channel.js";
 import type {
   RemoteArtifactDownloadContext,
   RemoteArtifactDownloadResult,
@@ -24,6 +29,12 @@ export type StepRoutePredicate = (params: {
   simulationOverride?: StepSimulationOverride;
 }) => boolean;
 
+export type StepChannelResolver = (params: {
+  ctx: StepChannelInspectContext;
+  selectedDriver: StepExecutionDriver;
+  routedToPlatformDriver: boolean;
+}) => StepExecutionChannelInfo;
+
 export interface CompositeStepDriverOptions {
   /** Fallback driver (typically SimulatedStepDriver) used for platforms without an active real driver. */
   fallback: StepExecutionDriver;
@@ -34,6 +45,11 @@ export interface CompositeStepDriverOptions {
    * vs falling back to `fallback`. Defaults to `true` whenever a platform driver is registered.
    */
   shouldRoute?: StepRoutePredicate;
+  /**
+   * Optional live channel inspector callback returning truthful per-step channel metadata
+   * (driver readiness, identity/billing checks, possible real charge).
+   */
+  resolveChannelInfo?: StepChannelResolver;
 }
 
 /**
@@ -41,11 +57,12 @@ export interface CompositeStepDriverOptions {
  * Routes platform-specific steps (e.g. `step.platform === "colab"` -> `ColabShortJobDriver`)
  * while seamlessly falling back to `SimulatedStepDriver` for other platforms and simulated flows.
  */
-export class CompositeStepDriver implements StepExecutionDriver {
+export class CompositeStepDriver implements StepExecutionDriver, StepChannelInspector {
   readonly mode: "simulated" | "real";
   private readonly fallback: StepExecutionDriver;
   private readonly drivers: Partial<Record<PlatformId, StepExecutionDriver>>;
   private readonly shouldRoute?: StepRoutePredicate;
+  private readonly resolveChannelInfo?: StepChannelResolver;
   /** Remembers which driver handled a given attemptId / runtimeId so cancel/stop/reconcile/redownload route consistently! */
   private readonly attemptDriverMap = new Map<string, StepExecutionDriver>();
   private readonly runtimeDriverMap = new Map<string, StepExecutionDriver>();
@@ -54,6 +71,7 @@ export class CompositeStepDriver implements StepExecutionDriver {
     this.fallback = options.fallback;
     this.drivers = { ...(options.drivers ?? {}) };
     this.shouldRoute = options.shouldRoute;
+    this.resolveChannelInfo = options.resolveChannelInfo;
     this.mode = options.fallback.mode;
   }
 
@@ -76,6 +94,12 @@ export class CompositeStepDriver implements StepExecutionDriver {
       if (rememberedAtt) {
         return rememberedAtt;
       }
+    }
+
+    // HARD ISOLATION (V02): Explicit simulated demo steps MUST NEVER route to real platform drivers,
+    // even when real CLIs, windowsExecutionVerified, or loopback bridges are configured!
+    if (params.step?.executionChannel === "simulated" || params.step?.executionChannel === "draft_only") {
+      return this.fallback;
     }
 
     const platformDriver = this.drivers[params.platform];
@@ -103,12 +127,52 @@ export class CompositeStepDriver implements StepExecutionDriver {
     step: PlanStepInput,
     simulationOverride?: StepSimulationOverride,
   ): "simulated" | "real" {
-    return this.pickDriver({
+    if (step.executionChannel === "simulated" || step.executionChannel === "draft_only" || step.executionChannel === "readonly") {
+      return "simulated";
+    }
+    const target = this.pickDriver({
       platform: step.platform,
       projectId,
       step,
       simulationOverride,
-    }).mode;
+    });
+    return target.resolveStepMode
+      ? target.resolveStepMode(projectId, step, simulationOverride)
+      : target.mode;
+  }
+
+  inspectStepChannel(ctx: StepChannelInspectContext): StepExecutionChannelInfo {
+    const selectedDriver = this.pickDriver({
+      platform: ctx.step.platform,
+      projectId: ctx.projectId,
+      step: ctx.step,
+      simulationOverride: ctx.simulationOverride,
+    });
+    const routedToPlatformDriver = selectedDriver !== this.fallback;
+
+    // Explicit simulated / readonly / draft_only isolation always takes precedence.
+    if (
+      ctx.step.executionChannel === "simulated" ||
+      ctx.step.executionChannel === "readonly" ||
+      ctx.step.executionChannel === "draft_only" ||
+      ctx.step.action === "colab:inspect"
+    ) {
+      return buildDefaultStepExecutionChannel(ctx);
+    }
+
+    if (this.resolveChannelInfo) {
+      return this.resolveChannelInfo({
+        ctx,
+        selectedDriver,
+        routedToPlatformDriver,
+      });
+    }
+
+    if (selectedDriver.inspectStepChannel) {
+      return selectedDriver.inspectStepChannel(ctx);
+    }
+
+    return buildDefaultStepExecutionChannel(ctx);
   }
 
   supportsPerImageExpansionForStep(step: PlanStepInput): boolean {
@@ -252,6 +316,17 @@ export class CompositeStepDriver implements StepExecutionDriver {
   }
 
   async lookupRemoteAttempt(ctx: RemoteAttemptLookupContext): Promise<RemoteAttemptLookupResult> {
+    if (ctx.step.executionChannel === "simulated") {
+      if (this.fallback.lookupRemoteAttempt) {
+        return this.fallback.lookupRemoteAttempt(ctx);
+      }
+      return {
+        state: "unknown",
+        remoteTaskId: ctx.remoteRef,
+        note: "当前模拟执行驱动不支持远端尝试查询。",
+      };
+    }
+
     // Route colab:// or rt_colab_ / aihub- records directly to colab driver after restart!
     const isColabCliRef =
       ctx.platform === "colab" &&
@@ -297,6 +372,18 @@ export class CompositeStepDriver implements StepExecutionDriver {
   async downloadRemoteArtifact(
     ctx: RemoteArtifactDownloadContext,
   ): Promise<RemoteArtifactDownloadResult> {
+    if (ctx.remoteArtifactRef.startsWith("sim://")) {
+      if (this.fallback.downloadRemoteArtifact) {
+        return this.fallback.downloadRemoteArtifact(ctx);
+      }
+      return {
+        ok: false,
+        code: "ADAPTER_UNAVAILABLE",
+        reason: "当前模拟驱动不支持原产物补下载。",
+        nextAction: "请刷新任务状态并核对本地模拟产物。",
+      };
+    }
+
     const isColabCliArtifact =
       ctx.platform === "colab" &&
       Boolean(this.drivers.colab && ctx.remoteArtifactRef.startsWith("colab://"));

@@ -168,7 +168,9 @@ const PLAN_STEP_INPUT_SCHEMA = z
     maxDurationMinutes: z.number().positive().max(10080).optional(),
     cuRateUpperBound: z.number().positive().max(10000).optional(),
     concurrency: z.number().int().min(1).max(100).optional(),
-    executionChannel: z.enum(["simulated", "colab_cli", "playground_auto"]).optional(),
+    executionChannel: z
+      .enum(["simulated", "readonly", "draft_only", "web_handoff", "colab_cli", "playground_auto"])
+      .optional(),
     reclaimMarginMinutes: z.number().min(0).max(120).optional(),
     scriptTimeoutMinutes: z.number().positive().max(10080).optional(),
     expectedRemoteOutputs: z.array(COLAB_EXPECTED_OUTPUT_SCHEMA).max(10).optional(),

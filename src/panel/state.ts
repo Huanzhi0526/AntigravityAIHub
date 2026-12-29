@@ -1,5 +1,6 @@
 import {
   FLOW_CREDIT_POOL_LABELS,
+  JOB_EXECUTION_MODE_LABELS,
   METRIC_FRESHNESS_LABELS,
   METRIC_SOURCE_LABELS,
   SETTLEMENT_SOURCE_LABELS,
@@ -35,6 +36,7 @@ import {
   type PolicyChangeHistoryEntry,
   type PolicyUnitBudgetView,
   type SettlementSource,
+  type StepExecutionChannelInfo,
 } from "../shared/types.js";
 
 export interface PolicyFormDraft {
@@ -158,6 +160,91 @@ function settlementBadgeClass(source: SettlementSource | undefined): string {
   if (source === "platform_verified") return "badge-ok";
   if (source === "estimated" || source === "unknown") return "badge-warn";
   return "badge-neutral";
+}
+
+function executionChannelBadgeClass(info: StepExecutionChannelInfo): string {
+  if (info.blockingCode) return "badge-danger";
+  if (info.channelKind === "real_exec") return info.possibleCharge ? "badge-danger" : "badge-warn";
+  if (info.channelKind === "web_handoff") return "badge-warn";
+  if (info.channelKind === "simulated") return "badge-neutral";
+  return "badge-ok";
+}
+
+function planTruthBadgeClass(plan: PlanPreviewResult): string {
+  const truth = plan.executionTruth;
+  if (!truth) return "badge-neutral";
+  if (truth.overallMode === "blocked") return "badge-danger";
+  if (truth.mayIncurRealCharge) return "badge-danger";
+  if (truth.overallMode === "mixed" || truth.overallMode === "web_handoff") return "badge-warn";
+  if (truth.overallMode === "simulated_only") return "badge-neutral";
+  return "badge-ok";
+}
+
+function getPlanSubmitButtonLabel(plan: PlanPreviewResult, compact: boolean): string {
+  const truth = plan.executionTruth;
+  if (!truth || truth.overallMode === "simulated_only") {
+    return compact ? "在预算内模拟执行" : "在预算内模拟执行该计划";
+  }
+  if (truth.overallMode === "real_exec") {
+    return truth.mayIncurRealCharge
+      ? compact
+        ? "提交真实执行（可能扣用）"
+        : "提交真实执行计划（可能产生真实扣用）"
+      : compact
+        ? "提交真实渠道执行"
+        : "提交真实渠道执行计划";
+  }
+  if (truth.overallMode === "mixed") {
+    return truth.mayIncurRealCharge
+      ? compact
+        ? "提交混合计划（含真实扣用）"
+        : "提交混合渠道计划（含真实扣用步骤）"
+      : compact
+        ? "提交混合渠道计划"
+        : "提交混合渠道计划";
+  }
+  if (truth.overallMode === "web_handoff") {
+    return compact ? "开始网页人工接手" : "开始网页人工接手流程";
+  }
+  if (truth.overallMode === "readonly_only") {
+    return compact ? "执行只读检查" : "执行只读检查计划";
+  }
+  if (truth.overallMode === "draft_only") {
+    return compact ? "保存草稿计划" : "仅保存本地草稿";
+  }
+  return compact ? "提交已核验计划" : "提交已核验计划";
+}
+
+function getPlanSubmitModeAttr(plan: PlanPreviewResult): string {
+  return plan.executionTruth?.overallMode ?? "simulated_only";
+}
+
+function renderPlanStepChannelsHtml(plan: PlanPreviewResult): string {
+  const stepsWithChannel = plan.steps.filter((s) => s.executionChannelInfo);
+  if (stepsWithChannel.length === 0) {
+    return "";
+  }
+  return `
+    <ul class="step-list" data-testid="plan-step-channels-${escapeHtml(plan.planId)}">
+      ${stepsWithChannel
+        .map((step) => {
+          const ch = step.executionChannelInfo!;
+          return `
+            <li class="step-item" data-testid="plan-step-channel-${escapeHtml(plan.planId)}-${escapeHtml(step.stepId)}">
+              <div class="card-head">
+                <span><strong>${escapeHtml(step.stepId)}</strong> · ${escapeHtml(PLATFORM_LABELS[step.platform])} / ${escapeHtml(step.actionLabel)}</span>
+                <div class="badge-group">
+                  <span class="badge ${executionChannelBadgeClass(ch)}">${escapeHtml(ch.channelLabel)}</span>
+                  <span class="badge ${ch.possibleCharge ? "badge-danger" : "badge-ok"}">${ch.possibleCharge ? "可能真实扣用" : "零真实扣用"}</span>
+                </div>
+              </div>
+              <div class="sub-text">${escapeHtml(ch.chargeSummary)}</div>
+            </li>
+          `;
+        })
+        .join("")}
+    </ul>
+  `;
 }
 
 function flowImageStatusBadgeClass(status: FlowImageItemStatus): string {
@@ -2062,7 +2149,7 @@ function renderTasksPanel(state: PanelViewState, snapshot: HubSnapshot): string 
       ? `
         <section class="card" data-testid="tasks-recent-plans" aria-labelledby="tasks-plans-title">
           <div class="card-head">
-            <h3 id="tasks-plans-title" class="card-title">最近预检计划（可模拟执行）</h3>
+            <h3 id="tasks-plans-title" class="card-title">最近预检计划</h3>
             <span class="badge badge-neutral">策略 v${snapshot.policy.policyVersion}</span>
           </div>
           <div class="panel-stack">
@@ -2093,12 +2180,19 @@ function renderTasksPanel(state: PanelViewState, snapshot: HubSnapshot): string 
     ? renderTasksHistoryCleanupCard(state, snapshot)
     : "";
 
+  const hasRealOrMixedJobs = snapshot.tasks.recentJobs.some(
+    (j) => j.safetyAudit.executionMode !== "simulated",
+  );
+  const modeSummaryBadgeText = hasRealOrMixedJobs
+    ? `多渠道核验模式 · 真实外部提交 ${snapshot.tasks.externalSubmissionCount}`
+    : `受控模拟模式 · 真实外部提交 ${snapshot.tasks.externalSubmissionCount}`;
+
   return `
     <section id="panel-tasks" role="tabpanel" aria-labelledby="tab-tasks" class="panel-stack">
       <div class="card">
         <div class="card-head">
           <h2 class="card-title">项目任务与自主调度摘要</h2>
-          <span class="badge badge-ok">受控模拟模式 · 真实外部提交 ${snapshot.tasks.externalSubmissionCount}</span>
+          <span class="badge ${hasRealOrMixedJobs ? "badge-warn" : "badge-ok"}">${escapeHtml(modeSummaryBadgeText)}</span>
         </div>
         <div class="stat-strip">
           <div class="metric-box">
@@ -3637,6 +3731,14 @@ function renderJobCard(state: PanelViewState, job: JobDetailView): string {
             )}">${escapeHtml(step.settlementSourceLabel)}</span>`
           : "";
 
+      const channelBadge = step.executionChannelInfo
+        ? `<span class="badge ${executionChannelBadgeClass(step.executionChannelInfo)}" data-testid="step-channel-${escapeHtml(
+            step.stepId,
+          )}">${escapeHtml(step.executionChannelInfo.channelLabel)} · ${
+            step.executionChannelInfo.possibleCharge ? "可能扣用" : "零真实扣用"
+          }</span>`
+        : "";
+
       const originBadge =
         step.executionOrigin === "manual_handoff"
           ? `<span class="badge badge-warn" data-testid="step-origin-${escapeHtml(
@@ -3766,6 +3868,7 @@ function renderJobCard(state: PanelViewState, job: JobDetailView): string {
             )})</span></span>
             <div class="badge-group">
               <span class="badge ${stepBadge}">${escapeHtml(step.statusLabel)}</span>
+              ${channelBadge}
               ${originBadge}
               ${verificationSourceBadge}
               ${countSourceBadge}
@@ -4032,6 +4135,15 @@ function renderJobCard(state: PanelViewState, job: JobDetailView): string {
           <span class="badge ${statusBadgeClass}" data-testid="job-status-${escapeHtml(job.jobId)}">${escapeHtml(
             job.statusLabel,
           )}</span>
+          <span class="badge ${
+            job.safetyAudit.executionMode === "simulated"
+              ? "badge-neutral"
+              : job.executionTruth?.mayIncurRealCharge
+                ? "badge-danger"
+                : "badge-warn"
+          }" data-testid="job-mode-${escapeHtml(job.jobId)}">${escapeHtml(
+            JOB_EXECUTION_MODE_LABELS[job.safetyAudit.executionMode] ?? job.safetyAudit.executionMode,
+          )}</span>
           ${pausePendingBadge}
           <span class="badge badge-neutral">控制 v${job.controlVersion}</span>
           <span class="badge badge-neutral">进度 ${job.completedSteps}/${job.totalSteps}</span>
@@ -4122,6 +4234,15 @@ function renderCompactPlanCard(
   plan: PlanPreviewResult,
   currentPolicyVersion: number,
 ): string {
+  const submitLabel = getPlanSubmitButtonLabel(plan, true);
+  const submitMode = getPlanSubmitModeAttr(plan);
+  const truthBadgeHtml = plan.executionTruth
+    ? `<span class="badge ${planTruthBadgeClass(plan)}" data-testid="compact-plan-truth-${escapeHtml(
+        plan.planId,
+      )}">${escapeHtml(plan.executionTruth.overallLabel)}${
+        plan.executionTruth.mayIncurRealCharge ? " · 可能真实扣用" : " · 零真实扣用"
+      }</span>`
+    : "";
   const submitBtn =
     state.canCallServerTools && plan.canDispatch
       ? `<div class="header-actions">
@@ -4131,8 +4252,10 @@ function renderCompactPlanCard(
             data-action="submit-plan"
             data-plan-id="${escapeHtml(plan.planId)}"
             data-policy-version="${currentPolicyVersion}"
+            data-overall-mode="${escapeHtml(submitMode)}"
+            data-may-charge="${plan.executionTruth?.mayIncurRealCharge ? "true" : "false"}"
             ${state.busy ? "disabled" : ""}
-          >在预算内模拟执行</button>
+          >${escapeHtml(submitLabel)}</button>
         </div>`
       : "";
 
@@ -4140,9 +4263,12 @@ function renderCompactPlanCard(
     <div class="budget-slot" data-testid="compact-plan-${escapeHtml(plan.planId)}">
       <div class="card-head">
         <strong>${escapeHtml(plan.planId)}</strong>
-        <span class="badge ${plan.canDispatch ? "badge-ok" : "badge-warn"}">
-          ${plan.canDispatch ? "核验可派发" : `已拦截（${plan.blockers.length} 项阻塞）`}
-        </span>
+        <div class="badge-group">
+          ${truthBadgeHtml}
+          <span class="badge ${plan.canDispatch ? "badge-ok" : "badge-warn"}">
+            ${plan.canDispatch ? "核验可派发" : `已拦截（${plan.blockers.length} 项阻塞）`}
+          </span>
+        </div>
       </div>
       <div class="sub-text">目标：${escapeHtml(plan.goal)}</div>
       <div class="sub-text">拓扑：${escapeHtml(plan.topologicalOrder.join(" → "))} · 策略 v${plan.policyVersion}</div>
@@ -4580,6 +4706,16 @@ function renderFullPlanPreviewCard(
           .join("")}</ul>`
       : `<div class="sub-text">无阻塞项，已满足当前策略 v${plan.policyVersion} 预检条件（未触发执行）。</div>`;
 
+  const submitLabel = getPlanSubmitButtonLabel(plan, false);
+  const submitMode = getPlanSubmitModeAttr(plan);
+  const truthBadgeHtml = plan.executionTruth
+    ? `<span class="badge ${planTruthBadgeClass(plan)}" data-testid="plan-truth-${escapeHtml(
+        plan.planId,
+      )}">${escapeHtml(plan.executionTruth.overallLabel)}${
+        plan.executionTruth.mayIncurRealCharge ? " · 可能真实扣用" : " · 零真实扣用"
+      }</span>`
+    : "";
+  const planStepChannelsHtml = renderPlanStepChannelsHtml(plan);
   const submitBtnHtml =
     state.canCallServerTools && plan.canDispatch
       ? `<div class="header-actions">
@@ -4589,8 +4725,10 @@ function renderFullPlanPreviewCard(
             data-action="submit-plan"
             data-plan-id="${escapeHtml(plan.planId)}"
             data-policy-version="${currentPolicyVersion}"
+            data-overall-mode="${escapeHtml(submitMode)}"
+            data-may-charge="${plan.executionTruth?.mayIncurRealCharge ? "true" : "false"}"
             ${state.busy ? "disabled" : ""}
-          >在预算内模拟执行该计划</button>
+          >${escapeHtml(submitLabel)}</button>
         </div>`
       : "";
 
@@ -4599,6 +4737,7 @@ function renderFullPlanPreviewCard(
       <div class="card-head">
         <strong>${escapeHtml(plan.planId)}</strong>
         <div class="badge-group">
+          ${truthBadgeHtml}
           <span class="badge ${plan.canDispatch ? "badge-ok" : "badge-warn"}">
             ${plan.canDispatch ? "可派发" : "已拦截（仅草稿）"}
           </span>
@@ -4619,6 +4758,7 @@ function renderFullPlanPreviewCard(
         plan.topologicalOrder.join(" → "),
       )}</div>
       <div class="sub-text">零消费审计：已建任务 0 · 预算预留 0 · 外部生成/上传/开机 0</div>
+      ${planStepChannelsHtml}
       <div class="panel-stack">${unitRows}</div>
       ${submitBtnHtml}
       <div class="sub-section-label">阻塞原因</div>

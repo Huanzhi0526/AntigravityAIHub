@@ -1109,10 +1109,27 @@ rootEl.addEventListener("click", (event) => {
   if (action === "submit-plan") {
     const planId = target.dataset.planId;
     const policyVersionRaw = target.dataset.policyVersion;
+    const overallMode = target.dataset.overallMode;
+    const mayCharge = target.dataset.mayCharge === "true";
     if (planId) {
       const policyVersion =
         policyVersionRaw !== undefined ? Number.parseInt(policyVersionRaw, 10) : undefined;
       const requestKey = `panel-run-${planId}-v${policyVersion ?? 0}`;
+      const planTruth = state.snapshot?.policy.recentPlans.find((p) => p.planId === planId)?.executionTruth;
+      const modeLabel =
+        overallMode === "real_exec"
+          ? "真实执行计划"
+          : overallMode === "mixed"
+            ? "混合渠道计划"
+            : overallMode === "web_handoff"
+              ? "网页人工接手计划"
+              : overallMode === "readonly_only"
+                ? "只读检查计划"
+                : overallMode === "draft_only"
+                  ? "本地草稿计划"
+                  : planTruth?.overallLabel ?? "模拟任务";
+      const chargeNote =
+        mayCharge || planTruth?.mayIncurRealCharge ? "（可能产生真实扣用）" : "（零真实扣用）";
       state.activeTab = "tasks";
       void callServerToolSafe(
         "hub_submit",
@@ -1122,7 +1139,7 @@ rootEl.addEventListener("click", (event) => {
           requestKey,
         },
         {
-          liveMessage: `已提交模拟任务（计划 ${planId}）。`,
+          liveMessage: `已提交${modeLabel}${chargeNote}（计划 ${planId}）。`,
           focusAfter: "#tab-tasks",
         },
       );

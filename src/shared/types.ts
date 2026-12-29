@@ -562,6 +562,80 @@ export interface PlanStepScriptCheck {
   reason: string;
 }
 
+export type ExecutionChannelKind =
+  | "simulated"
+  | "readonly"
+  | "draft_only"
+  | "web_handoff"
+  | "real_exec";
+
+export const EXECUTION_CHANNEL_KIND_LABELS: Record<ExecutionChannelKind, string> = {
+  simulated: "模拟演示",
+  readonly: "只读检查",
+  draft_only: "仅本地草稿",
+  web_handoff: "网页人工接手",
+  real_exec: "真实执行",
+};
+
+export type PlanExecutionOverallMode =
+  | "simulated_only"
+  | "readonly_only"
+  | "draft_only"
+  | "web_handoff"
+  | "real_exec"
+  | "mixed"
+  | "blocked";
+
+export const PLAN_EXECUTION_OVERALL_MODE_LABELS: Record<PlanExecutionOverallMode, string> = {
+  simulated_only: "纯模拟演示",
+  readonly_only: "纯只读检查",
+  draft_only: "仅本地草稿",
+  web_handoff: "网页人工接手",
+  real_exec: "真实执行",
+  mixed: "混合渠道",
+  blocked: "渠道阻塞",
+};
+
+export type JobExecutionMode = "simulated" | "real" | "mixed" | "handoff";
+
+export const JOB_EXECUTION_MODE_LABELS: Record<JobExecutionMode, string> = {
+  simulated: "模拟演示",
+  real: "真实执行",
+  mixed: "混合渠道",
+  handoff: "网页人工接手",
+};
+
+export interface StepExecutionChannelInfo {
+  stepId: string;
+  platform: PlatformId;
+  action: PlanAction;
+  channelKind: ExecutionChannelKind;
+  channelLabel: string;
+  driverId: string;
+  possibleCharge: boolean;
+  chargeSummary: string;
+  channelVerified: boolean;
+  identityVerified: boolean;
+  billingVerified: boolean;
+  blockingCode?: HubErrorCode;
+  blockingReason?: string;
+  checkedAt: string;
+}
+
+export interface PlanExecutionTruthSummary {
+  overallMode: PlanExecutionOverallMode;
+  overallLabel: string;
+  mayIncurRealCharge: boolean;
+  realExecStepCount: number;
+  handoffStepCount: number;
+  simulatedStepCount: number;
+  readonlyStepCount: number;
+  draftOnlyStepCount: number;
+  blockedStepCount: number;
+  stepChannels: Record<string, StepExecutionChannelInfo>;
+  warnings: string[];
+}
+
 export interface PlanStepPreview {
   stepId: string;
   title: string;
@@ -572,6 +646,7 @@ export interface PlanStepPreview {
   estimatedCosts: PlanStepCostEstimate[];
   inputChecks: PlanStepInputCheck[];
   scriptCheck?: PlanStepScriptCheck;
+  executionChannelInfo?: StepExecutionChannelInfo;
   blockers: PlanBlocker[];
 }
 
@@ -602,6 +677,11 @@ export interface ZeroSpendAudit {
   externalGenerateCalls: 0;
   externalUploadCalls: 0;
   externalRuntimeCreateCalls: 0;
+  uploads?: 0;
+  reservations?: 0;
+  realSubmissions?: 0;
+  jobsCreated?: 0;
+  externalCalls?: 0;
 }
 
 export interface PlanPreviewResult {
@@ -621,6 +701,7 @@ export interface PlanPreviewResult {
   stopConditions: string[];
   blockers: PlanBlocker[];
   zeroSpendAudit: ZeroSpendAudit;
+  executionTruth?: PlanExecutionTruthSummary;
   workflowSummary?: ThreePlatformWorkflowPreviewSummary;
 }
 
@@ -1170,10 +1251,11 @@ export interface JobStepView {
   completedAt?: string | null;
   handoff?: AiStudioHandoffStepView | null;
   autoPermit?: AiStudioStepPermitView | null;
+  executionChannelInfo?: StepExecutionChannelInfo;
 }
 
 export interface JobSafetyAudit {
-  executionMode: "simulated" | "real";
+  executionMode: JobExecutionMode;
   externalRealCalls: number;
   paidApiFallbacks: number;
   autoTopups: number;
@@ -1338,6 +1420,7 @@ export interface JobDetailView {
   waitingHandoffSteps?: AiStudioHandoffStepView[];
   workflowContext?: WorkflowStageContextView | null;
   deliveryManifest?: WorkflowDeliveryManifest | null;
+  executionTruth?: PlanExecutionTruthSummary;
 }
 
 export interface HubControlResult {
@@ -1844,7 +1927,7 @@ export interface DiagnosticsJobEntry {
   planId: string;
   status: JobStatus;
   statusLabel: string;
-  executionMode: "simulated" | "real";
+  executionMode: JobExecutionMode;
   submittedPolicyVersion: number;
   effectivePolicyVersion: number;
   goalCharCount: number;

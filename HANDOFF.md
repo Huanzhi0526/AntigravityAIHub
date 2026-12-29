@@ -1,5 +1,13 @@
 # Antigravity AI Hub 项目交接
 
+## 2026-12-29 · V02（Issue #22）完成 · 执行渠道真值与防模拟误提交
+
+已在独立工作树分支 `feat/v02-22` 完成 [Issue #22](https://github.com/Huanzhi0526/AntigravityAIHub/issues/22) 本地实现与验收（报告见 [docs/tickets/V02-issue-22.md](./docs/tickets/V02-issue-22.md)）。未修改 `src/storage/migrations.ts`（零 DB 迁移），未修改主目录插件配置，未推送或合并。
+
+- **核心落地**：新增 `src/worker/execution-channel.ts`（5 类渠道 `simulated`/`readonly`/`draft_only`/`web_handoff`/`real_exec`、计划级 `executionTruth`、严格提交前渠道/身份/计费复核）；新增错误码 `CHANNEL_CHANGED` 与 `CHANNEL_UNAVAILABLE`；`CompositeStepDriver` 与 `src/server/index.ts` 对显式演示步骤强制隔离（配置真实 CLI 也不触发真实调用）；`PolicyEngine` / `WorkerEngine` / `HubService` 共享单一渠道检测源；文本摘要与侧栏预检/任务卡片与提交文案按 `executionTruth` 如实展示，杜绝混合/真实任务误标“模拟”。
+- **验证状态**：`typecheck`、`build`、`validate:plugin`（0 错误 0 警告）、新增 V02 测试（unit 5/5、stdio 2/2、UI 1/1）及全量回归（unit 108/108、plugin 3/3、UI 19/19、integration 36/36 含复测）全部 PASS。真实桌面交互、5 位用户试用与真实线上平台消费实测为 `NOT_RUN`。
+- **集成提示**：与 `#21` 无 SQL 迁移冲突；与 `#23` 合并时保留 `src/panel/state.ts` 与 `src/panel/main.ts` 中由 `plan.executionTruth` 驱动的逐步渠道徽章与提交确认文案。
+
 ## 2026-12-29 14:38 +08:00 · 0.2 文档与原型共同基线
 
 用户要求将文档和两版原型提交并推送到 GitHub main。以 f877e3d 为父版本，本批 11 个文件包含 0.2 方案、两版离线 HTML 和预览图、派工指南、README、协作规则及交接等文档。以原生风格稿为准，首轮稿仅供对比。下方历史记录中的“只在主工作树”“未提交”不再适用于含本条记录的提交。未改插件代码，未安装、分派开发任务或运行云端资源。

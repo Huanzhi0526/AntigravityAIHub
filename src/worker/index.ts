@@ -32,6 +32,7 @@ export class DefaultReadOnlyWorkerProvider implements WorkerStatusProvider {
 }
 
 export * from "./types.js";
+export * from "./execution-channel.js";
 export * from "./reconcile.js";
 export * from "./simulated-driver.js";
 export * from "./composite-driver.js";
