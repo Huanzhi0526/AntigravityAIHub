@@ -2,12 +2,21 @@
 
 面向 Windows 桌面版 Antigravity App 的原生插件，旨在让对话中的 Agent 与原生会话右侧栏共享同一套本地任务与状态接口，在用户明确设定的授权与预算边界内统一管理 Google Colab、Flow 和 AI Studio 的会员权益。
 
-- [唯一主方案](./反重力三平台插件制造方案.md)
+## 0.2 开发入口
+
+0.2 的目标是提供全局工具箱，支持右栏手动操作与 Agent 自动化，按需关联工作区。以下为设计与派工资料，当前插件实现仍以 0.1.0 为准。
+
+- [总规格 #20](https://github.com/Huanzhi0526/AntigravityAIHub/issues/20) · [迭代方案](./AI-Hub-0.2-迭代方案.md) · [27 张子票和多 Agent 派工指南](./AI-Hub-0.2-多Agent派工指南.md)
+- [原生风格预览](./方案附件/AI-Hub-0.2-原生风格预览.png) · [离线交互稿](./方案附件/AI-Hub-0.2-原生风格体验稿.html)（下载后用浏览器打开，示例不连接平台）
+
+## 项目资料
+
+- [初版制造方案](./反重力三平台插件制造方案.md)
 - [项目交接记录](./HANDOFF.md)
 - [技术选型与复用依据](./方案附件/技术选型与复用依据.md)
 - [第三方开源组件与许可声明](./THIRD_PARTY_NOTICES.md)
 - [本地安装、升级、回退与卸载手册](./docs/INSTALL_UPGRADE_ROLLBACK.md)
-- [GitHub 总规格 Issue #1](https://github.com/Huanzhi0526/AntigravityAIHub/issues/1)
+- [0.1 历史规格 Issue #1](https://github.com/Huanzhi0526/AntigravityAIHub/issues/1)
 
 ## 当前进展（全部 18/18 工单本地闭环：T01–T18 / Issues #2–#19）
 

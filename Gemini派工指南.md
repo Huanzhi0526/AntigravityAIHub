@@ -1,5 +1,7 @@
 # 给 Gemini 派发 Antigravity AI Hub 开发任务
 
+> 本文为 0.1 已关闭工单的历史派工记录。0.2 请使用[多 Agent 派工指南](./AI-Hub-0.2-多Agent派工指南.md)与 [总规格 #20](https://github.com/Huanzhi0526/AntigravityAIHub/issues/20)，不要重新执行以下首单指令。
+
 ## 第一次从这里开始
 
 1. 在 Antigravity 桌面 App 中用现有文件夹 `<WORKSPACE_ROOT>` 建立或打开本地项目。若有工作区选项，先选 Local。当前规划材料就在这个文件夹。发布任务时 GitHub 只有 Issues，没有可检出的代码分支。

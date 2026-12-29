@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>AI Hub 0.2 · 侧栏体验稿</title>
+<style>
+*{box-sizing:border-box}
+:root{--bg:#edf1f5;--paper:#fff;--fg:#162638;--sub:#516277;--line:#e1e7ed;--soft:#f4f7fa;--accent:#066961;--on:#fff;--mint:#e3f5ef;--warn:#8d450e;--sand:#fff2dd;--violet:#6548bc;--lav:#f0eaff;--sky:#e2f2ff;--blue:#205fa6;--edge:#cbd6df}
+:root.dark{color-scheme:dark;--bg:#10161d;--paper:#19232e;--fg:#f3f7fb;--sub:#b0c2d3;--line:#334455;--soft:#222f3d;--accent:#76dfca;--mint:#123e3c;--on:#092e29;--warn:#ffc481;--sand:#433123;--violet:#cab7ff;--lav:#372e55;--sky:#253e58;--blue:#9fd2ff;--edge:#455666}
+body{background:var(--bg);color:var(--fg);font:15px/1.55 "Segoe UI","Microsoft YaHei UI","Microsoft YaHei",sans-serif;margin:0 auto;max-width:1336px;padding:28px 32px 36px;font-variant-numeric:tabular-nums}
+button,input,textarea{font:inherit;color:inherit;border:0;border-radius:10px;background:transparent}
+button{padding:7px 12px;display:inline-flex;gap:6px;align-items:center;justify-content:center;cursor:pointer;min-height:36px;font-size:14px;font-weight:600;line-height:1.35}
+button:hover{background:var(--soft);box-shadow:inset 0 0 0 1px var(--edge)}
+button:focus-visible,input:focus-visible,textarea:focus-visible,summary:focus-visible{outline:3px solid #3886ec;outline-offset:2px}
+button:active{transform:translateY(1px)}
+svg{width:19px;height:19px;flex:none;display:block}
+.row,.top,header,nav,.pair,.unit{display:flex;align-items:center;gap:10px}
+.row,.top,header{justify-content:space-between}
+.top{margin-bottom:22px;flex-wrap:wrap}
+h1,h2,h3,p{margin:0}
+h1{font-size:22px;letter-spacing:-.6px}
+.top .pair{gap:12px;flex-wrap:wrap}
+.top button,.secondary{border:1px solid var(--edge);background:var(--paper)}
+.top span,p,.sub{color:var(--sub);font-size:14px}
+main{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:22px}
+section{min-width:0}
+.label{display:flex;align-items:center;gap:9px;font-size:15px;font-weight:600;margin-bottom:10px}
+.label b{color:var(--accent);font:600 13px/1.2 Consolas,monospace}
+article{height:766px;overflow:auto;overscroll-behavior:contain;background:var(--paper);border-radius:18px;box-shadow:0 9px 25px #1f35430b,0 1px 3px #1f35430f;border:1px solid var(--line);container-type:inline-size;scrollbar-width:thin}
+header{height:62px;padding:0 16px 0 20px;gap:2px}
+.logo{display:flex;align-items:center;gap:8px;font-weight:700;letter-spacing:-.4px;font-size:18px;white-space:nowrap}
+.logo svg{width:29px;height:29px}
+header button{padding:6px;color:var(--sub)}
+header .pair{gap:3px}
+nav{border-bottom:1px solid var(--line);padding:0 18px;gap:12px;position:sticky;top:0;background:var(--paper);z-index:1}
+nav button{flex:1;border-radius:0;padding:8px 0 12px;color:var(--sub);border-bottom:3px solid transparent;font-size:15px}
+nav [aria-pressed=true]{color:var(--accent);border-color:currentColor}
+.content{padding:20px;overflow-wrap:anywhere}
+.hero,.box,.note{border-radius:14px;padding:17px}
+.hero{background:var(--mint);position:relative}
+.hero p{margin:7px 0 17px;color:var(--fg);line-height:1.65}
+.hero .row{justify-content:flex-start;flex-wrap:wrap;gap:8px}
+.hero .ghost{color:var(--accent)}
+h2{font-size:21px;line-height:1.4;letter-spacing:-.5px}
+h3{font-size:16px}
+.primary{background:var(--accent);color:var(--on);min-height:40px;padding:9px 15px}
+.primary:hover{background:var(--accent);filter:brightness(1.1)}
+.link{color:var(--accent);padding:6px}
+.title{margin:22px 0 7px}
+.small,small{font-size:13px;color:var(--sub);font-weight:400}
+.unit{width:100%;text-align:left;justify-content:flex-start;padding:15px 0;gap:12px;border-radius:0;line-height:1.55;font-size:16px}
+.unit+.unit,.line+.line{border-top:1px solid var(--line)}
+.unit:hover{box-shadow:none}
+.unit span:nth-child(2){flex:1;min-width:0}
+.unit small{display:block;margin-top:2px;font-size:14px}
+.unit .go{display:flex;align-items:center;gap:2px;font-size:14px;color:var(--accent)}
+.tile{display:grid;place-items:center;background:var(--mint);color:var(--accent);height:40px;width:40px;border-radius:12px;flex:none}
+.tile svg{width:23px;height:23px}
+.flow{background:var(--lav);color:var(--violet)}
+.studio{background:var(--sky);color:var(--blue)}
+.colab,.amber{background:var(--sand);color:var(--warn)}
+.hint{border-top:1px solid var(--line);margin-top:6px;padding-top:15px;font-size:14px}
+.hint p{margin-top:5px}
+.tag{font-size:13px;padding:4px 9px;display:inline-flex;gap:5px;align-items:center;border-radius:8px;font-weight:600}
+.green{background:var(--mint);color:var(--accent)}
+.tag svg{width:15px;height:15px}
+.headline{margin:12px 0 4px}
+.steps{margin:19px 0;display:flex;gap:6px}
+.steps i{height:6px;border-radius:6px;background:var(--line);flex:1}
+.steps .done{background:var(--accent)}
+.steps .busy{background:var(--mint);border:1px dashed var(--accent)}
+.box{border:1px solid var(--line);margin:17px 0}
+.box p,.note p{margin-top:6px}
+.note{background:var(--soft);margin:14px 0}
+.note.amber{background:var(--sand)}
+.note.amber p{color:var(--fg)}
+.thumbs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:10px 0}
+.pic{padding:0;border-radius:9px;overflow:hidden;aspect-ratio:4/5;width:100%;display:grid;place-items:center;background:var(--soft);color:var(--sub);min-height:0}
+.pic svg:not(.art){width:22px;height:22px}
+.pic.hot{background:var(--sand);color:var(--warn)}
+.art{width:100%;height:100%}
+.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:17px}
+.actions button{flex:auto}
+.line{display:flex;align-items:center;justify-content:space-between;padding:11px 0;gap:8px;font-size:14px}
+.line strong{font-weight:600;text-align:right}
+summary{font-size:14px;cursor:pointer;color:var(--sub);padding:9px 0}
+details p{padding:4px 0}
+input,textarea{border:1px solid var(--edge);background:var(--paper);width:100%;padding:10px;margin:6px 0 12px;display:block}
+textarea{resize:vertical}
+label{display:block;margin-top:14px;font-size:14px}
+.back{padding-left:0;color:var(--accent);margin-bottom:10px}
+.large{width:100%;margin-top:15px}
+.big{font-size:26px;font-weight:650}
+#picker{display:none}
+@container(max-width:348px){.content{padding:16px 13px}.hero,.box,.note{padding:14px}header{padding:0 10px}.unit{gap:8px}.unit .go{font-size:13px}.unit small{font-size:13px}.tile{width:34px;height:34px}.tag{padding:4px 6px}}
+@media(max-width:1120px){body{padding:18px}main{gap:12px}}
+@media(max-width:979px){body{max-width:500px;padding:14px 10px}.top{margin-bottom:12px}.top .pair{gap:6px}h1{font-size:18px}.top span{font-size:13px}#picker{display:flex;gap:3px;margin-bottom:10px}#picker button{flex:1;padding:5px}#picker [aria-pressed=true]{background:var(--paper);color:var(--accent)}main{display:block}section:not(.selected),.label{display:none}article{height:auto;min-height:620px;overflow:visible}}
+</style>
+<div class="top"><div class="pair"><h1>AI Hub <span>0.2</span>　侧栏体验稿</h1></div><div class="pair"><span>离线示例 · 所有操作仅在本页生效</span><button id="theme">深色</button><button id="reset">重置</button></div></div>
+<div id="picker"></div><main></main>
+<script>
+const icons={
+down:'M6 9l6 6 6-6',right:'M9 5l7 7-7 7',back:'M19 12H5m6-6-6 6 6 6',
+more:'M5 12h.1M12 12h.1M19 12h.1',refresh:'M20 11a8 8 0 1 0-2 6m2-12v6h-6',
+colab:'M9 8a5 5 0 1 0 0 8M15 8a5 5 0 1 1 0 8M14 6l-4 12',
+flow:'M3 16L8 6h4L7 16zm7 2 6-12h5l-6 12z',
+studio:'M11 3Q12 12 21 13Q12 14 11 22Q10 14 2 13Q10 12 11 3ZM19 2v5m-2.5-2.5h5',
+pause:'M8 5v14M16 5v14',clock:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l4 2',
+check:'m4 13 5 5L20 6',alert:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v6m0 3v.2',
+search:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0m-2 5 6 6',plus:'M5 12h14m-7-7v14',
+play:'m7 4 12 8-12 8z',list:'M8 6h13M8 12h13M8 18h13M3 6h.1M3 12h.1M3 18h.1'
+};
+const icon=k=>'<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="'+(k==='more'?3.8:2)+'" stroke-linecap="round" stroke-linejoin="round"><path d="'+icons[k]+'"/></svg>';
+const logo='<svg aria-hidden="true" viewBox="0 0 32 32"><rect width="32" height="32" rx="10" fill="#086b65"/><path d="M7 23 16 7l9 16M12 19h8" stroke="white" fill="none" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/><circle cx="24" cy="8" r="3" fill="#99f4cd"/></svg>';
+const art=i=>{let c=[['#ffb66b','#fff1bc','#db6940','#854444','#243e43'],['#9bcdd0','#fffacb','#4c9393','#226972','#193648'],['#aca4d8','#ffe2bf','#74618e','#604871','#302f54'],['#f69374','#ffeaad','#bd5868','#733f5b','#392e4b']][i];
+return '<svg class="art" viewBox="0 0 100 125" role="img" aria-label="露营海报 '+(i+1)+'"><rect width="100" height="125" fill="'+c[0]+'"/><circle cx="'+[70,31,63,38][i]+'" cy="32" r="19" fill="'+c[1]+'"/><path fill="'+c[2]+'" d="M0 67 30 32 49 58 75 42 100 68V125H0Z"/><path fill="'+c[3]+'" d="M0 67 23 56 57 76 100 51V125H0Z"/><path fill="'+c[4]+'" d="M0 85Q60 98 100 78V125H0ZM12 51 4 73H9L0 90H24L15 73H20ZM88 61 78 90H98Z"/><path d="M24 99 47 69 73 98Z" fill="'+c[1]+'"/><path d="M47 69 73 98H47Z" fill="'+c[0]+'"/><path d="M38 99 47 79V99Z" fill="'+c[4]+'"/><path stroke="'+c[1]+'" d="M14 15h19M14 19h12M38 111h24"/></svg>'};
+const titles=['初次打开','任务进行中','需要你处理'],tabs=['总览','任务','预算'],keys=['home','jobs','budget'];
+const $=q=>document.querySelector(q);
+const btn=(key,label,cl='primary',ic='')=>'<button class="'+cl+'" data-a="'+key+'">'+(ic?icon(ic):'')+label+'</button>';
+const line=(a,b)=>'<div class="line"><span>'+a+'</span><strong>'+b+'</strong></div>';
+const actions=(...b)=>'<div class="actions">'+b.join('')+'</div>';
+const unit=(k,title,sub,go,a=k)=>'<button class="unit" data-a="'+a+'"><span class="tile '+k+'">'+icon(k)+'</span><span>'+title+'<small>'+sub+'</small></span><span class="go">'+go+icon('right')+'</span></button>';
+const heading=(t,desc='')=>'<h2>'+t+'</h2><p style="margin-top:6px">'+desc+'</p>';
+const lead=(title,action='')=>'<div class="row title"><h3>'+title+'</h3>'+action+'</div>';
+let data,selected=0;
+const esc=t=>String(t).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
+function home(d){
+let active=d.stage!=='empty';
+return (active?task(d,true):'<div class="hero"><h2>'+(d.bound?'想让 Agent 做什么？':'把任务交给 Agent')+'</h2><p>对话里说需求，这里查额度、管进度。</p><div class="row">'+(d.bound?btn('plan','预估任务','primary','plus')+btn('example','看对话示例','ghost'):btn('project','选择项目')+btn('demo','体验示例','ghost','play'))+'</div></div>')+
+lead('我的权益',btn('refresh',d.fresh?'刚刚更新':'刷新','link','refresh'))+
+unit('colab','Colab','128 CU · 只读','查看用量')+
+unit('flow','Flow',d.ready?'图片与视频 · 已连接':'图片与视频 · 未连接',d.ready?'查看额度':'连接指南')+
+unit('studio','AI Studio','分析素材 · 需网页运行','准备草稿')+
+'<div class="hint"><strong>'+(d.bound?'当前项目 · 露营企划':'只看额度，无需选择项目')+'</strong><p>'+(d.bound?(d.cap?'Flow 今日上限 '+d.cap+' 积分':'还没设预算，可以先预估任务。'):'选好项目后，可设置预算和跟踪任务。')+'</p></div>'}
+function task(d,compact=false){
+let s=d.stage;
+if(!d.bound||s==='empty')return heading(d.bound?'还没有任务':'选择项目后查看任务',d.bound?'在对话里交代需求，或先从这里预估用量。':'任务和结果按项目分开保存。')+actions(d.bound?btn('plan','预估任务'):btn('project','选择项目'),btn('example','看对话示例','secondary'));
+let alert=s==='lost',paused=s==='paused',found=s==='found',end=s==='end',n=end?4:found?3:2;
+let [state,ic,desc]=({run:['生成中','clock','正在生成第 3 张'],paused:['已暂停后续提交','pause','第 3 张已提交，仍可能产生用量。'],lost:['待核对','alert','第 3 张提交后没有收到回执。'],found:['已找回','check','已下载原图，没有重复生成。'],end:['已完成','check','4 张海报已保存到项目。']})[s];
+let title='<div class="row"><b class="tag '+(alert?'amber':'green')+'">'+icon(ic)+state+'</b><span class="small">Flow · '+n+' / 4 张已保存</span></div><h2 class="headline">'+esc(d.name)+'</h2>';
+let detail=alert?'<div class="note amber"><h3>第 3 张可能已扣积分</h3><p>提交后连接中断。已保留 2 积分，第 4 张先不提交。</p>'+actions(btn('find','核对原任务','primary','search'))+'</div>':'<p>'+desc+'</p>';
+let controls=alert?'':actions(end?btn('pic0','查看海报'):found?(d.cap<8?btn('budget','预算不足，查看上限'):btn('finish','继续生成第 4 张')):paused?(d.cap<8?btn('budget','预算不足，查看上限'):btn('resume','恢复后续提交','primary','play')):btn('pause','暂停后续提交','secondary','pause'),s==='run'?btn('lost','模拟断线','link'):btn('budget','查看预算','link'));
+if(compact)return '<div class="box" style="margin-top:0">'+title+detail+actions(btn('jobs','查看任务'))+'</div>';
+return title+detail+'<div class="steps" aria-hidden="true">'+[0,1,2,3].map(i=>'<i class="'+(i<n?'done':i===n&&s==='run'?'busy':'')+'"></i>').join('')+'</div>'+
+lead('海报预览','<span class="small">点击图片放大</span>')+'<div class="thumbs">'+[0,1,2,3].map(i=>i<n?btn('pic'+i,art(i),'pic'):'<div class="pic '+(alert&&i===2?'hot':'')+'">'+(i===2?icon(alert?'alert':'clock'):'04')+'</div>').join('')+'</div>'+controls+
+'<div class="box">'+(alert?'<h3>核对后会怎样？</h3><p>找到原任务就取回图片。查不到时保留已保存的两张，等待你处理。</p>':'<div class="row"><h3>本次用量</h3><span class="small">Flow 积分</span></div>'+line('已用',n*2+' 积分')+line('等待结算',(n===2?2:0)+' 积分')+line('本次上限','8 积分'))+'</div>'+
+'<details><summary>任务记录与文件位置</summary><p>露营企划 / 海报 · 每张 2 积分<br>已保存 '+n+' 张。'+desc+'</p></details>'}
+function budget(d){
+if(!d.bound)return heading('设置 Agent 可用的额度','先选择项目，再按平台设置上限。')+actions(btn('project','选择项目'));
+let n=d.stage==='end'?8:d.stage==='found'?6:d.stage==='empty'?0:4,hold=n===4?2:0;
+return heading('项目预算','露营企划 · 每日上限')+'<div class="box"><div class="row"><h3>Flow 积分</h3>'+btn('edit',d.cap?'调整上限':'设置上限','link')+'</div>'+(d.cap?'<span class="big">'+Math.max(0,d.cap-n-hold)+'</span> 积分可用'+line('今日上限',d.cap)+line('已用',n)+line('待结算',hold)+(d.cap<n+hold?'<p>已超出新上限，停止新增提交。</p>':''):'<p>未设上限，只能预估。</p>')+'</div>'+unit('colab','Colab','只读 · 未授权执行','看详情')+unit('studio','AI Studio','网页运行 · 未授权自动提交','看详情')+'<p class="hint">这里只显示本项目的示例用量。</p>'}
+function view(d){
+let v=d.v;
+if(v==='home')return home(d);
+if(v==='jobs')return task(d);
+if(v==='budget')return budget(d);
+let b=btn('back','返回','back','back'),bound=d.bound;
+if(v.startsWith('pic'))return b+heading('海报 '+(Number(v.at(-1))+1),'露营企划 · 已保存')+'<div style="width:78%;margin:20px auto">'+art(Number(v.at(-1)))+'</div>';
+let flow=d.ready;
+return b+({
+project:heading('选择项目','本页只提供一个演示项目。')+unit('list','露营企划',bound?'当前项目':'查看任务、设置预算','进入','bind'),
+colab:heading('Colab 算力','只读 · 账号总量 · 示例数据')+'<div class="box"><span class="big">128 CU</span>'+line('当前速度','0 CU/h')+line('运行实例','0 个')+'</div><p>账号总量可能包含不同来源的算力。此项目暂未启用云端运行。</p>'+actions(btn('refresh',d.fresh?'刚刚更新':'刷新用量')),
+flow:flow?heading('Flow 图片与视频','示例账号已连接。')+line('每日积分池','可用 36 积分')+line('月度积分池','未授权')+actions(btn('budget','看项目预算')):heading('连接 Flow','本机尚未检测到 Flow 连接工具。')+'<div class="note"><h3>先配置，再检查连接</h3><p>1. 了解非官方工具 gflow-cli 的访问范围。<br>2. 单独安装，在工具内登录。<br>3. 回到这里检查连接。</p></div><p>演示不安装工具，也不会登录。</p>'+actions(btn('connect','模拟连接成功')),
+studio:heading('准备分析草稿','内容留在本页，未发送到网页。')+(bound?'<label>分析要求<textarea rows="4" name="draft">'+esc(d.draft)+'</textarea></label>'+btn('save',d.saved?'已保存到本页':'保存草稿')+'<div class="note">网页计费方式尚未确认。可编辑草稿，不能自动提交。</div>':actions(btn('project','选择项目'))),
+more:heading('更多')+unit('list','对话示例','试试如何交代任务','查看','example')+unit('search','连接诊断','查看平台状态和版本','打开','diag'),
+diag:heading('连接诊断','AI Hub 0.2 · 离线体验稿')+line('宿主连接','未接入')+line('平台查询','全部为示例')+line('真实提交','0 次'),
+example:heading('可以这样对 Agent 说')+'<div class="note">用 Flow 生成 4 张露营海报。先告诉我预计用多少积分，暂时别提交。</div><p>在对话里说出目标，回侧栏看预估。</p>'+actions(btn('demo','体验示例任务')),
+plan:heading('预估任务','只看用量，不会提交。')+'<label>Flow 画面描述<textarea rows="3" name="prompt">'+esc(d.prompt)+'</textarea></label>'+line('数量','4 张')+line('用途','露营海报')+actions(btn('estimate','查看预估')),
+estimate:heading('预估用量','Flow · 4 张图片')+'<div class="box">'+line('预计用量',flow?'最多 8 积分':'连接后可查')+line('项目每日上限',d.cap?d.cap+' 积分':'未设置')+'</div>'+(flow?(d.cap>=8?'<p>预算充足，可体验运行过程。</p>'+actions(btn('run','模拟开始')):'<p>需要至少 8 积分。</p>'+actions(btn('edit','设置上限'))):'<p>连接 Flow 后才能核对报价。</p>'+actions(btn('flow','查看连接指南'))),
+edit:heading('调整 Flow 上限','露营企划 · 每日积分')+'<label>每日上限<input name="cap" type="number" min="0" max="9999" step="1" required value="'+(d.proposed??d.cap??'')+'"></label><p>只调整本页示例，其他额度保持不变。</p>'+actions(btn('review','查看变更')),
+review:heading('确认变更','露营企划 · Flow')+line('每日上限',(d.cap??'未设置')+' → '+d.proposed+' 积分')+'<p>已提交的任务仍可能产生用量。</p>'+actions(btn('confirm','确认示例变更'),btn('back','返回修改','secondary'))
+})[v]}
+function render(i){
+let d=data[i],p=document.querySelectorAll('article')[i];
+p.innerHTML='<header><span class="logo">'+logo+' AI Hub</span><div class="pair">'+btn('project',(d.bound?'露营企划':'未选项目')+icon('down'),'')+'<button data-a="more" aria-label="更多">'+icon('more')+'</button></div></header><nav aria-label="主导航">'+tabs.map((t,j)=>'<button aria-pressed="'+(d.tab===keys[j])+'" data-a="'+keys[j]+'">'+t+'</button>').join('')+'</nav><div class="content">'+view(d)+'</div>';
+p.scrollTop=0}
+function pick(i){selected=i;document.querySelectorAll('section').forEach((p,j)=>p.classList.toggle('selected',i===j));$('#picker').innerHTML=titles.map((t,j)=>'<button aria-pressed="'+(j===i)+'" data-scene="'+j+'">'+t+'</button>').join('')}
+function reset(){
+data=titles.map((t,i)=>({tab:i?'jobs':'home',v:i?'jobs':'home',bound:!!i,ready:!!i,stage:['empty','run','lost'][i],cap:i?12:null,stack:[],draft:'请提取画面的配色、光线和构图。',prompt:'山谷里的帐篷，落日与松林，复古旅行海报',name:'生成 4 张露营海报'}));
+$('main').innerHTML=titles.map((t,i)=>'<section><div class="label"><b>0'+(i+1)+'</b>'+t+'</div><article aria-label="'+t+'"></article></section>').join('');
+titles.forEach((t,i)=>render(i));pick(0)}
+$('#picker').onclick=e=>{if(e.target.closest('button'))pick(+e.target.closest('button').dataset.scene)};
+$('main').onclick=e=>{
+let el=e.target.closest('button');if(!el)return;
+let p=el.closest('article'),i=[...document.querySelectorAll('article')].indexOf(p),d=data[i],a=el.dataset.a;
+let goto=v=>{if(keys.includes(v)){d.tab=v;d.stack=[]}else d.stack.push(d.v);d.v=v};
+for(let x of p.querySelectorAll('textarea'))d[x.name]=x.value;
+switch(a){
+case 'back':d.v=d.stack.pop()||d.tab;break;
+case 'bind':d.bound=true;d.v=d.stack.pop()||d.tab;break;
+case 'save':d.saved=true;break;
+case 'connect':d.ready=true;d.v=d.stack.pop()||'home';break;
+case 'refresh':d.fresh=true;break;
+case 'demo':Object.assign(d,{stage:'run',bound:true,ready:true,cap:12});goto('jobs');break;
+case 'pause':d.stage='paused';break;
+case 'resume':if(d.cap>=8)d.stage='run';else goto('budget');break;
+case 'lost':d.stage='lost';break;
+case 'find':d.stage='found';break;
+case 'finish':if(d.cap>=8)d.stage='end';else goto('budget');break;
+case 'run':d.stage='run';goto('jobs');break;
+case 'review':{let c=p.querySelector('input');if(!c.reportValidity())return;d.proposed=c.valueAsNumber;goto('review');break}
+case 'confirm':d.cap=d.proposed;d.proposed=null;if(d.cap<8&&d.stage==='run')d.stage='paused';goto(d.stack.includes('estimate')?'home':'budget');if(d.tab==='home')goto('estimate');break;
+default:goto(a)}
+render(i);let focus=p.querySelector('.content h2')||p.querySelector('.content');focus.tabIndex=-1;focus.focus({preventScroll:true})
+};
+$('#theme').onclick=()=>{$('#theme').textContent=document.documentElement.classList.toggle('dark')?'浅色':'深色'};
+$('#reset').onclick=reset;reset()
+</script></html>
