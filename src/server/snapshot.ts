@@ -43,6 +43,8 @@ import {
   isHubError,
   normalizeAndValidateWorkspacePath,
   sanitizeDisplayText,
+  type ArtifactCopyConflictStrategy,
+  type ArtifactCopyResultView,
   type ActiveProjectSummary,
   type AiStudioActionCounters,
   type AiStudioAttachmentManifestItem,
@@ -65,6 +67,9 @@ import {
   type HubControlAction,
   type HubControlResult,
   type HubDiagnosticsAction,
+  type TaskWorkspaceBindingInput,
+  type TaskWorkspaceBindingView,
+  type ToolboxStorageConfigView,
   type HubErrorPayload,
   type HubScopeMode,
   type HubSnapshot,
@@ -80,6 +85,23 @@ import {
   type PlatformStatusSummary,
 } from "../shared/index.js";
 import { HubDatabase, normalizeHubTab } from "../storage/index.js";
+// V05 (#25) Global storage, one-time copy & per-task workspace binding
+import {
+  attachBindingToJob,
+  copyArtifactToTarget,
+  ensureWorkspaceSchema,
+  getTaskWorkspaceBinding,
+  getTaskWorkspaceBindingRealPath,
+  getToolboxStorageConfig,
+  getWorkspaceStorageSnapshotSummary,
+  listArtifactCopyRecords,
+  listTaskWorkspaceBindings,
+  persistTaskWorkspaceBinding,
+  revokeTaskWorkspaceBinding,
+  setDefaultSaveDir,
+  validateStepInputAgainstDraft,
+  validateTaskWorkspaceBindingInput,
+} from "../workspace/index.js";
 import {
   WorkerEngine,
   isEarlyStopConfirmationRequiredError,
@@ -309,6 +331,54 @@ export interface ListArtifactsOperationOutcome {
   error?: HubErrorPayload;
 }
 
+// V05 (#25) Extended hub_artifacts actions
+export type HubArtifactsAction =
+  | "list"
+  | "get_storage_config"
+  | "set_default_dir"
+  | "copy_to_workspace"
+  | "save_as"
+  | "bind_task_workspace"
+  | "get_task_binding"
+  | "revoke_task_binding";
+
+export interface HubArtifactsActionInput {
+  action?: HubArtifactsAction;
+  projectId?: string;
+  sessionId?: string;
+  jobId?: string;
+  cursor?: string;
+  limit?: number;
+  // Storage & copy fields
+  defaultDir?: string;
+  artifactId?: string;
+  targetDir?: string;
+  targetFileName?: string;
+  conflictStrategy?: ArtifactCopyConflictStrategy;
+  // Per-task workspace binding fields
+  bindingId?: string;
+  planId?: string;
+  workspacePath?: string;
+  allowedInputPaths?: string[];
+  outputSubdir?: string;
+  targetAccountAlias?: string;
+  targetPlatform?: PlatformId | "multi";
+}
+
+export interface HubArtifactsActionOutcome {
+  isError: boolean;
+  action: HubArtifactsAction;
+  result?: HubArtifactsQueryResult;
+  storageConfig?: ToolboxStorageConfigView;
+  copyResult?: ArtifactCopyResultView;
+  copyRecords?: ReturnType<typeof listArtifactCopyRecords>;
+  binding?: TaskWorkspaceBindingView | null;
+  bindings?: TaskWorkspaceBindingView[];
+  summary?: string;
+  error?: HubErrorPayload;
+  snapshot?: HubSnapshot;
+}
+
 export interface PolicyOperationOutcome {
   isError: boolean;
   result?: HubPolicyActionResult;
@@ -412,6 +482,8 @@ export class HubService {
 
   constructor(deps: HubServiceDependencies) {
     this.db = deps.db;
+    // V05 (#25) Idempotent workspace storage & task binding schema bootstrap
+    ensureWorkspaceSchema(deps.db);
     this.colabRuntimeLedger = deps.colabRuntimeLedger ?? new ColabRuntimeLedger(deps.db);
     if (deps.aiStudio) {
       this.aiStudio = deps.aiStudio;
@@ -866,6 +938,8 @@ export class HubService {
       stopConditions?: string[];
       expandPerImage?: boolean;
       expandPerVideo?: boolean;
+      // V05 (#25) optional per-task trusted workspace binding
+      taskWorkspaceBinding?: TaskWorkspaceBindingInput;
     },
     host: HostDiagnostics,
   ): Promise<PlanOperationOutcome> {
@@ -883,15 +957,60 @@ export class HubService {
           nextAction: "请先选择项目或传入有效的 projectId。",
         });
       }
+
+      // V05 (#25): Validate explicit per-task workspace binding & step inputs BEFORE creating any plan.
+      let bindingDraft: ReturnType<typeof validateTaskWorkspaceBindingInput> | null = null;
+      if (input.taskWorkspaceBinding) {
+        const policyOverview = this.policy.getOverview(resolvedProjectId);
+        const inferredPlatform: PlatformId | "multi" =
+          new Set(input.steps.map((s) => s.platform)).size === 1
+            ? (input.steps[0]!.platform)
+            : "multi";
+        bindingDraft = validateTaskWorkspaceBindingInput({
+          input: input.taskWorkspaceBinding,
+          targetAccountAlias:
+            input.taskWorkspaceBinding.targetAccountAlias ?? policyOverview.accountAlias ?? null,
+          targetPlatform: input.taskWorkspaceBinding.targetPlatform ?? inferredPlatform,
+        });
+
+        for (const step of input.steps) {
+          for (const rawInputPath of step.inputs ?? []) {
+            const check = validateStepInputAgainstDraft(bindingDraft, rawInputPath);
+            if (!check.allowed) {
+              throw new HubError({
+                code: check.code ?? HUB_ERROR_CODES.PATH_FORBIDDEN,
+                message: `步骤「${sanitizeDisplayText(step.title, 48)}」的输入未通过工作区绑定安全校验：${check.reason}`,
+                retryable: false,
+                possibleCharge: false,
+                nextAction: "请仅引用本任务显式授权且非敏感的工作区文件，禁止链接逃逸或越界外发。",
+              });
+            }
+          }
+        }
+      }
+
       const plan = await this.policyEngine.previewPlan({
         projectId: resolvedProjectId,
         goal: input.goal,
-        outputDir: input.outputDir,
+        outputDir: input.outputDir ?? (bindingDraft ? bindingDraft.outputSubdir.replace(/\/+$/, "") : undefined),
         steps: input.steps,
         stopConditions: input.stopConditions,
         expandPerImage: input.expandPerImage,
         expandPerVideo: input.expandPerVideo,
       });
+
+      // V05 (#25): Persist binding strictly for this single planId (never mutates global default mode or other tasks).
+      let bindingView: TaskWorkspaceBindingView | null = null;
+      if (bindingDraft) {
+        bindingView = persistTaskWorkspaceBinding({
+          db: this.db,
+          projectId: resolvedProjectId,
+          planId: plan.planId,
+          draft: bindingDraft,
+        });
+        plan.taskWorkspaceBinding = bindingView;
+      }
+
       const refreshedProject = this.db.getProjectById(plan.projectId);
       const snapshot = await this.buildSnapshot({
         sessionId,
@@ -899,7 +1018,9 @@ export class HubService {
         reusedExistingSession: Boolean(this.db.getSession(sessionId)?.openCount),
         refresh: false,
         host,
-        reason: `已完成零消费任务预检 ${plan.planId}（可否派发：${plan.canDispatch ? "可派发" : "已拦截"}）。`,
+        reason: bindingView
+          ? `已完成零消费任务预检 ${plan.planId}（已仅绑定本任务工作区：${bindingView.scopeSummary}）。`
+          : `已完成零消费任务预检 ${plan.planId}（可否派发：${plan.canDispatch ? "可派发" : "已拦截"}）。`,
       });
       return { isError: false, plan, snapshot };
     } catch (error) {
@@ -945,6 +1066,20 @@ export class HubService {
         });
       }
 
+      // V05 (#25): Block new submission immediately if the plan's task-workspace binding was revoked.
+      const preBinding = getTaskWorkspaceBinding(this.db, resolvedProjectId, {
+        planId: input.planId,
+      });
+      if (preBinding && preBinding.status === "revoked") {
+        throw new HubError({
+          code: HUB_ERROR_CODES.AUTH_REQUIRED,
+          message: "该计划绑定的工作区授权已被撤销，已立即阻止新任务提交。",
+          retryable: false,
+          possibleCharge: false,
+          nextAction: "如需继续，请重新发起预检并显式绑定有效工作区。",
+        });
+      }
+
       const result = await this.workerEngine.submitPlan({
         projectId: resolvedProjectId,
         planId: input.planId,
@@ -956,6 +1091,19 @@ export class HubService {
           : {}),
         ...(input.simulation ? { simulation: input.simulation } : {}),
       });
+
+      // V05 (#25): Attach plan's workspace binding strictly to the submitted jobId.
+      if (preBinding) {
+        const attached = attachBindingToJob(
+          this.db,
+          resolvedProjectId,
+          input.planId,
+          result.job.jobId,
+        );
+        if (attached) {
+          result.job.taskWorkspaceBinding = attached;
+        }
+      }
       const refreshedProject = this.db.getProjectById(result.job.projectId);
       const snapshot = await this.buildSnapshot({
         sessionId,
@@ -1178,6 +1326,308 @@ export class HubService {
       return { isError: false, result };
     } catch (error) {
       return { isError: true, error: this.toErrorPayload(error) };
+    }
+  }
+
+  // V05 (#25): Extended hub_artifacts handler for global storage config, safe one-time copy / save-as, and per-task workspace bindings.
+  async handleArtifacts(
+    input: HubArtifactsActionInput,
+    host: HostDiagnostics,
+  ): Promise<HubArtifactsActionOutcome> {
+    const action: HubArtifactsAction = input.action ?? "list";
+    const sessionId = normalizeSessionId(input.sessionId);
+    const resolvedProjectId = this.resolveTargetProjectId(input.projectId, sessionId);
+
+    const buildMaybeSnapshot = async (reason: string, error?: HubErrorPayload): Promise<HubSnapshot> => {
+      const activeProject = resolvedProjectId
+        ? this.db.getProjectById(resolvedProjectId)
+        : this.db.ensureGlobalToolboxProject();
+      return this.buildSnapshot({
+        sessionId,
+        activeProject,
+        reusedExistingSession: Boolean(this.db.getSession(sessionId)?.openCount),
+        refresh: false,
+        host,
+        reason,
+        ...(error ? { error } : {}),
+      });
+    };
+
+    if (action === "list") {
+      const listed = await this.listArtifacts({
+        projectId: input.projectId,
+        sessionId: input.sessionId,
+        jobId: input.jobId,
+        cursor: input.cursor,
+        limit: input.limit,
+      });
+      return {
+        isError: listed.isError,
+        action,
+        ...(listed.result ? { result: listed.result } : {}),
+        ...(listed.error ? { error: listed.error } : {}),
+      };
+    }
+
+    try {
+      if (action === "get_storage_config") {
+        const storageConfig = getToolboxStorageConfig(this.db);
+        const bindings = resolvedProjectId
+          ? listTaskWorkspaceBindings(this.db, resolvedProjectId, 10)
+          : [];
+        const copyRecords = resolvedProjectId
+          ? listArtifactCopyRecords(this.db, resolvedProjectId, input.artifactId, 10)
+          : [];
+        const snapshot = await buildMaybeSnapshot(
+          `当前默认保存位置：${storageConfig.defaultSaveDirLabel}（${storageConfig.configuredCustomDir ? "已自定义" : "工具箱默认"}）。`,
+        );
+        return {
+          isError: false,
+          action,
+          storageConfig,
+          copyRecords,
+          bindings,
+          summary: `当前工具箱默认保存位置：${storageConfig.defaultSaveDirLabel}；已保存副本记录 ${storageConfig.recentCopiesCount} 条，活动任务工作区关联 ${storageConfig.recentBindingsCount} 条。`,
+          snapshot,
+        };
+      }
+
+      if (action === "set_default_dir") {
+        if (!input.defaultDir || !input.defaultDir.trim()) {
+          throw new HubError({
+            code: HUB_ERROR_CODES.INVALID_INPUT,
+            message: "请提供要配置的默认保存目录路径（defaultDir）。",
+            retryable: false,
+            possibleCharge: false,
+            nextAction: "请输入合法、可写的本地绝对目录路径。",
+          });
+        }
+        const storageConfig = setDefaultSaveDir(this.db, input.defaultDir);
+        const summary = `已更新全局工具箱默认保存位置为：${storageConfig.defaultSaveDirLabel}（无需绑定工作区）。`;
+        const snapshot = await buildMaybeSnapshot(summary);
+        return {
+          isError: false,
+          action,
+          storageConfig,
+          summary,
+          snapshot,
+        };
+      }
+
+      if (!resolvedProjectId) {
+        throw new HubError({
+          code: HUB_ERROR_CODES.PROJECT_REQUIRED,
+          message: "尚未确认当前上下文，无法执行产物复制或任务关联操作。",
+          retryable: false,
+          possibleCharge: false,
+          nextAction: "请先打开全局工具箱或显式传入 projectId。",
+        });
+      }
+
+      if (action === "copy_to_workspace" || action === "save_as") {
+        const artifactId = input.artifactId?.trim();
+        if (!artifactId) {
+          throw new HubError({
+            code: HUB_ERROR_CODES.INVALID_INPUT,
+            message: "请提供要复制或另存的产物标识（artifactId）。",
+            retryable: false,
+            possibleCharge: false,
+            nextAction: "请先通过 hub_artifacts 查询并选中具体产物。",
+          });
+        }
+
+        // Locate artifact strictly inside the current project/toolbox scope (zero cross-project leakage).
+        const queryRes = this.workerEngine.queryArtifacts({
+          projectId: resolvedProjectId,
+          jobId: input.jobId,
+          limit: 50,
+        });
+        const artifact = queryRes.artifacts.find((a) => a.artifactId === artifactId);
+        if (!artifact) {
+          throw new HubError({
+            code: HUB_ERROR_CODES.JOB_NOT_FOUND,
+            message: "未在当前上下文中找到指定产物（严格隔离）。",
+            retryable: false,
+            possibleCharge: false,
+            nextAction: "请核对 artifactId 是否属于当前任务或工具箱范围。",
+          });
+        }
+
+        let targetDir = input.targetDir?.trim() ?? "";
+        let workspaceBoundaryRealPath: string | null = null;
+        if (action === "copy_to_workspace") {
+          const explicitWs = input.workspacePath?.trim();
+          const boundWs = getTaskWorkspaceBindingRealPath(this.db, resolvedProjectId, {
+            jobId: artifact.jobId,
+          });
+          const wsRoot =
+            explicitWs ||
+            boundWs?.realPath ||
+            this.db.getProjectWorkspaceRealPath(resolvedProjectId) ||
+            this.trustedWorkspaceEnv?.trim() ||
+            null;
+          if (wsRoot) {
+            workspaceBoundaryRealPath = wsRoot;
+          }
+          if (!targetDir) {
+            if (!wsRoot) {
+              throw new HubError({
+                code: HUB_ERROR_CODES.PATH_FORBIDDEN,
+                message: "尚未识别或指定目标工作区目录，无法执行单次复制到工作区（原件已保留）。",
+                retryable: false,
+                possibleCharge: false,
+                nextAction: "请显式传入 targetDir，或使用「另存副本」指定任意可写目录。",
+              });
+            }
+            targetDir = path.join(wsRoot, "AIHub", "copies");
+          }
+        } else if (!targetDir) {
+          throw new HubError({
+            code: HUB_ERROR_CODES.INVALID_INPUT,
+            message: "另存副本必须显式指定目标目录（targetDir）。",
+            retryable: false,
+            possibleCharge: false,
+            nextAction: "请输入合法、可写的目标绝对目录路径。",
+          });
+        }
+
+        const copyResult = copyArtifactToTarget({
+          db: this.db,
+          projectId: resolvedProjectId,
+          artifact,
+          copyKind: action,
+          targetDir,
+          targetFileName: input.targetFileName,
+          conflictStrategy: input.conflictStrategy ?? "rename",
+          workspaceBoundaryRealPath,
+        });
+        const snapshot = await buildMaybeSnapshot(copyResult.message);
+        return {
+          isError: false,
+          action,
+          copyResult,
+          storageConfig: copyResult.storageConfig,
+          summary: copyResult.message,
+          snapshot,
+        };
+      }
+
+      if (action === "bind_task_workspace") {
+        if (!input.workspacePath?.trim()) {
+          throw new HubError({
+            code: HUB_ERROR_CODES.INVALID_INPUT,
+            message: "请提供要绑定的可信工作区目录路径（workspacePath）。",
+            retryable: false,
+            possibleCharge: false,
+            nextAction: "请传入真实存在的本地实体工作区绝对路径。",
+          });
+        }
+        const policyOverview = this.policy.getOverview(resolvedProjectId);
+        const draft = validateTaskWorkspaceBindingInput({
+          input: {
+            workspacePath: input.workspacePath,
+            allowedInputPaths: input.allowedInputPaths,
+            outputSubdir: input.outputSubdir,
+            targetAccountAlias: input.targetAccountAlias,
+            targetPlatform: input.targetPlatform,
+          },
+          taskRef: input.jobId ?? input.planId,
+          targetAccountAlias: input.targetAccountAlias ?? policyOverview.accountAlias ?? null,
+          targetPlatform: input.targetPlatform ?? null,
+        });
+        const binding = persistTaskWorkspaceBinding({
+          db: this.db,
+          projectId: resolvedProjectId,
+          planId: input.planId ?? null,
+          jobId: input.jobId ?? null,
+          draft,
+        });
+        const summary = `已为指定任务关联工作区（不影响全局默认模式或其他任务）：${binding.scopeSummary}`;
+        const snapshot = await buildMaybeSnapshot(summary);
+        return {
+          isError: false,
+          action,
+          binding,
+          storageConfig: getToolboxStorageConfig(this.db),
+          summary,
+          snapshot,
+        };
+      }
+
+      if (action === "get_task_binding") {
+        const binding = getTaskWorkspaceBinding(this.db, resolvedProjectId, {
+          bindingId: input.bindingId,
+          planId: input.planId,
+          jobId: input.jobId,
+        });
+        const bindings = listTaskWorkspaceBindings(this.db, resolvedProjectId, 20);
+        const snapshot = await buildMaybeSnapshot(
+          binding
+            ? `任务工作区关联：${binding.scopeSummary}`
+            : "当前查询条件未关联特定工作区（使用全局默认保存位置）。",
+        );
+        return {
+          isError: false,
+          action,
+          binding,
+          bindings,
+          storageConfig: getToolboxStorageConfig(this.db),
+          summary: binding
+            ? `已获取任务工作区关联：${binding.scopeSummary}`
+            : `未找到匹配的单任务工作区关联（当前共有 ${bindings.length} 条记录）。`,
+          snapshot,
+        };
+      }
+
+      if (action === "revoke_task_binding") {
+        const bindingId = input.bindingId?.trim();
+        if (!bindingId) {
+          throw new HubError({
+            code: HUB_ERROR_CODES.INVALID_INPUT,
+            message: "请提供要撤销的任务工作区关联标识（bindingId）。",
+            retryable: false,
+            possibleCharge: false,
+            nextAction: "请先通过 get_task_binding 获取 bindingId。",
+          });
+        }
+        const revoked = revokeTaskWorkspaceBinding(this.db, resolvedProjectId, bindingId);
+        if (!revoked) {
+          throw new HubError({
+            code: HUB_ERROR_CODES.JOB_NOT_FOUND,
+            message: "未找到指定的任务工作区关联记录。",
+            retryable: false,
+            possibleCharge: false,
+            nextAction: "请核对 bindingId 是否属于当前上下文。",
+          });
+        }
+        const summary = `已撤销任务工作区关联 ${bindingId}：已停止新增外发，已提交任务保留原归属与输出位置。`;
+        const snapshot = await buildMaybeSnapshot(summary);
+        return {
+          isError: false,
+          action,
+          binding: revoked,
+          storageConfig: getToolboxStorageConfig(this.db),
+          summary,
+          snapshot,
+        };
+      }
+
+      throw new HubError({
+        code: HUB_ERROR_CODES.INVALID_INPUT,
+        message: `不支持的产物操作：${sanitizeDisplayText(String(action), 48)}`,
+        retryable: false,
+        possibleCharge: false,
+        nextAction: "请使用有效的 hub_artifacts action。",
+      });
+    } catch (error) {
+      const payload = this.toErrorPayload(error);
+      const snapshot = await buildMaybeSnapshot(payload.message, payload);
+      return {
+        isError: true,
+        action,
+        error: payload,
+        snapshot,
+      };
     }
   }
 
@@ -2660,6 +3110,18 @@ export class HubService {
     const aistudio = this.aiStudio.getOverviewDetail(projectId);
     const policy = this.policy.getOverview(projectId);
     const tasks = this.worker.getOverview(projectId, recentEvents);
+    // V05 (#25): Attach per-task workspace binding summaries to recent jobs & expose toolbox storage summary
+    const workspaceStorage = getWorkspaceStorageSnapshotSummary(this.db);
+    if (projectId && tasks.recentJobs.length > 0) {
+      for (const job of tasks.recentJobs) {
+        const binding =
+          getTaskWorkspaceBinding(this.db, projectId, { jobId: job.jobId }) ??
+          getTaskWorkspaceBinding(this.db, projectId, { planId: job.planId });
+        if (binding) {
+          job.taskWorkspaceBinding = binding;
+        }
+      }
+    }
 
     const panelBridge = this.getPanelBridgeStatus(params.sessionId, params.host);
     const sessionTargets = this.getSessionTargets(params.sessionId);
@@ -2854,6 +3316,8 @@ export class HubService {
       panelBridge,
       lifecycle,
       autonomyVerdict: lifecycle.autonomyVerdict,
+      // V05 (#25)
+      workspaceStorage,
       warnings,
       ...(params.error ? { error: params.error } : {}),
     };
@@ -3593,6 +4057,36 @@ export function formatArtifactsResultAsText(outcome: ListArtifactsOperationOutco
     lines.push(`下一页游标：${r.nextCursor}`);
   }
   return lines.join("\n");
+}
+
+// V05 (#25): Text formatter for extended hub_artifacts actions
+export function formatArtifactsOperationAsText(outcome: HubArtifactsActionOutcome): string {
+  if (outcome.action === "list") {
+    return formatArtifactsResultAsText({
+      isError: outcome.isError,
+      result: outcome.result,
+      error: outcome.error,
+    });
+  }
+  if (outcome.isError || outcome.error) {
+    const err = outcome.error;
+    return `存储/工作区操作失败 [${err?.code ?? "INTERNAL_ERROR"}]：${err?.message ?? "未知错误"}（下一步：${
+      err?.nextAction ?? "请检查目标目录权限与输入参数。"
+    }）`;
+  }
+  const lines: string[] = [];
+  if (outcome.summary) {
+    lines.push(outcome.summary);
+  }
+  if (outcome.copyResult) {
+    lines.push(
+      `原件保留：是 · 全局默认目录未变更：是（当前默认：${outcome.copyResult.defaultSaveDirLabel}）`,
+    );
+  }
+  if (outcome.binding) {
+    lines.push(`任务工作区绑定：${outcome.binding.scopeSummary}`);
+  }
+  return lines.join("\n") || `已完成操作：${outcome.action}`;
 }
 
 export function formatPolicyResultAsText(outcome: PolicyOperationOutcome): string {

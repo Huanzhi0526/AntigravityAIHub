@@ -1,5 +1,15 @@
 # Antigravity AI Hub 项目交接
 
+## 2026-12-29 · V05（#25）全局保存、单次复制与按任务关联工作区（`feat/v02-25`）
+
+已完成 0.2 工单 **V05（#25）** 全部代码与离线验收（报告见 [`docs/tickets/V05-issue-25.md`](./docs/tickets/V05-issue-25.md)）：
+
+- 新增 `src/workspace/`（`schema.ts`、`storage-manager.ts`、`task-binding.ts`、`index.ts`），采用幂等 `CREATE TABLE IF NOT EXISTS` 创建 `artifact_copy_records` 与 `task_workspace_bindings`（`HUB_MIGRATIONS` 维持 v5）。
+- 支持无工作区配置全局默认保存目录（`hub_meta.toolbox_default_save_dir`），原子 `.part` + SHA-256 校验单次复制/另存副本（保留原件、不改默认位置、重名自动重命名/可选失败、不可写安全报错），并记录复制历史。
+- 支持单任务可信工作区绑定（`planId`/`jobId` 隔离，展示别名/指纹/输入范围/账号/平台/输出目录；拦截越界、`..`、软链接/联接逃逸、敏感文件及未授权外发；撤权阻断新提交；探测失败容错且不合并同名项目）。
+- 扩展 `hub_artifacts`（默认 `list` 兼容）与 `hub_plan.taskWorkspaceBinding`，补充 `snapshot.workspaceStorage`；在设置→项目（不改动预算/诊断/维护区）与任务中心落地配置与复制交互（修复无 `allow-forms` 沙盒 iframe 下表单提交拦截）。
+- 验证：`npm run typecheck`、`npm run build`、`npm run validate:plugin`（0 错误 0 警告）及 46/46 自动化测试（含 V05 单元/打包 stdio/无头 Chromium 沙盒 UI 及 Wave 1/核心回归）全数通过；真实桌面重装、5 用户试用与真实平台在线消费保持 `NOT_RUN`。
+
 ## 2026-12-29 15:22 +08:00 · Wave 1 全量合入主干（V01/#21 + V02/#22 + V03/#23）
 
 已完成 0.2 **Wave 1** 全部 3 张基础工单合入本地 `main` 与联合集成回归：

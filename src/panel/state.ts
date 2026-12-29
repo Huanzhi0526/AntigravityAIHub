@@ -147,6 +147,12 @@ export function createInitialViewState(): PanelViewState {
     globalDraftPlatform: "general",
     globalDraftShared: false,
     globalDraftError: null,
+    // V05 (#25)
+    toolboxDefaultDirDraft: "",
+    toolboxStorageMessage: null,
+    toolboxStorageError: null,
+    artifactCopyTargetDraft: "",
+    artifactCopyFeedback: {},
   };
 }
 

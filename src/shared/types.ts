@@ -782,6 +782,8 @@ export interface PlanPreviewResult {
   zeroSpendAudit: ZeroSpendAudit;
   executionTruth?: PlanExecutionTruthSummary;
   workflowSummary?: ThreePlatformWorkflowPreviewSummary;
+  // V05 (#25)
+  taskWorkspaceBinding?: TaskWorkspaceBindingView | null;
 }
 
 export interface PolicyOverviewSummary {
@@ -1500,6 +1502,8 @@ export interface JobDetailView {
   workflowContext?: WorkflowStageContextView | null;
   deliveryManifest?: WorkflowDeliveryManifest | null;
   executionTruth?: PlanExecutionTruthSummary;
+  // V05 (#25)
+  taskWorkspaceBinding?: TaskWorkspaceBindingView | null;
 }
 
 export interface HubControlResult {
@@ -1854,6 +1858,8 @@ export interface HubSnapshot {
   panelBridge?: PanelBridgeStatus;
   lifecycle?: LifecycleSnapshotSummary;
   autonomyVerdict?: AutonomyVerificationVerdict;
+  // V05 (#25)
+  workspaceStorage?: WorkspaceStorageSnapshotSummary;
   warnings: string[];
   error?: HubErrorPayload;
 }
@@ -2564,4 +2570,85 @@ export interface WorkflowDeliveryManifest {
     sensitiveLeakCount: 0;
     verifiedAt: string;
   };
+}
+
+// ============================================================
+// V05 (#25) Global save, one-time copy & per-task workspace binding
+// ============================================================
+
+export type ArtifactCopyKind = "save_as" | "copy_to_workspace";
+
+export type ArtifactCopyConflictStrategy = "rename" | "fail";
+
+export type TaskWorkspaceBindingStatus = "active" | "revoked";
+
+export interface ToolboxStorageConfigView {
+  defaultSaveDirLabel: string;
+  configuredCustomDir: boolean;
+  defaultDirFingerprint: string | null;
+  recentCopiesCount: number;
+  recentBindingsCount: number;
+}
+
+export interface WorkspaceStorageSnapshotSummary {
+  defaultSaveDirLabel: string;
+  configuredCustomDir: boolean;
+  recentBindingsCount: number;
+  recentCopiesCount: number;
+}
+
+export interface ArtifactCopyRecordView {
+  copyId: string;
+  artifactId: string;
+  jobId: string;
+  copyKind: ArtifactCopyKind;
+  targetScope: string;
+  targetDirFingerprint: string;
+  targetFileName: string;
+  relativeLabel: string;
+  sha256: string;
+  sizeBytes: number;
+  renamedOnConflict: boolean;
+  createdAt: string;
+}
+
+export interface ArtifactCopyResultView {
+  copyRecord: ArtifactCopyRecordView;
+  originalPreserved: true;
+  globalDefaultDirUnchanged: true;
+  defaultSaveDirLabel: string;
+  storageConfig: ToolboxStorageConfigView;
+  message: string;
+}
+
+export interface TaskWorkspaceBindingInput {
+  workspacePath: string;
+  allowedInputPaths?: string[];
+  outputSubdir?: string;
+  targetAccountAlias?: string;
+  targetPlatform?: PlatformId | "multi";
+}
+
+export interface TaskWorkspaceBindingInputScopeItem {
+  label: string;
+  kind: "file" | "dir";
+  fingerprint: string;
+}
+
+export interface TaskWorkspaceBindingView {
+  bindingId: string;
+  projectId: string;
+  planId: string | null;
+  jobId: string | null;
+  workspaceAlias: string;
+  workspaceFingerprint: string;
+  allowedInputs: TaskWorkspaceBindingInputScopeItem[];
+  outputSubdir: string;
+  targetAccountAlias: string | null;
+  targetPlatform: PlatformId | "multi" | null;
+  status: TaskWorkspaceBindingStatus;
+  revokedAt: string | null;
+  scopeSummary: string;
+  createdAt: string;
+  updatedAt: string;
 }

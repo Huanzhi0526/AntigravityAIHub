@@ -103,6 +103,12 @@ export interface PanelViewState {
   globalDraftPlatform: "general" | "colab" | "flow" | "aistudio";
   globalDraftShared: boolean;
   globalDraftError: string | null;
+  // V05 (#25) global toolbox storage & artifact copy state
+  toolboxDefaultDirDraft: string;
+  toolboxStorageMessage: string | null;
+  toolboxStorageError: string | null;
+  artifactCopyTargetDraft: string;
+  artifactCopyFeedback: Record<string, { ok: boolean; text: string }>;
 }
 
 export interface AiStudioToolDef {
