@@ -75,6 +75,8 @@ import {
   CAPABILITY_LEVEL_LABELS,
   COLAB_USAGE_STATE_LABELS,
   CONNECTION_STATUS_LABELS,
+  // V26 (#46)
+  CROSS_PLATFORM_ORIGIN_LABELS,
   GLOBAL_TOOLBOX_ALIAS,
   GLOBAL_TOOLBOX_PROJECT_ID,
   HUB_ERROR_CODES,
@@ -5980,6 +5982,25 @@ export function formatJobsResultAsText(outcome: ListJobsOperationOutcome): strin
         `  三平台交付清单：${dm.manifestRelativePath}（${dm.integrationLevelLabel} · 试跑结论：${dm.trialConclusion.label} · 人工 ${dm.stepExecutionBreakdown.manualStepsCount} / 自动 ${dm.stepExecutionBreakdown.automatedStepsCount} 步 · 产物 ${dm.artifacts.length} 项 · 释放：${dm.resourceReleaseEvidence.summary}）`,
       );
       lines.push(`  双层终验裁决：${dm.autonomyVerdict.dualLayerSummaryBanner}`);
+      // V26 (#46): Honest 4-tier verification & selective/reuse summary in hub_jobs text view
+      if (dm.crossPlatformVerification) {
+        lines.push(`  四级验证分级：${dm.crossPlatformVerification.summaryBanner}`);
+      }
+      if (dm.executionOriginsPresent && dm.executionOriginsPresent.length > 0) {
+        lines.push(
+          `  执行来源：${dm.executionOriginsPresent
+            .map((o) => CROSS_PLATFORM_ORIGIN_LABELS[o] ?? o)
+            .join(" / ")}`,
+        );
+      }
+      if (dm.selectiveHandoffEvidence) {
+        lines.push(
+          `  受限选图交接 [${dm.selectiveHandoffEvidence.shareRef}]：仅交接 ${dm.selectiveHandoffEvidence.transferredArtifactIds.length}/${dm.selectiveHandoffEvidence.totalAvailableArtifacts} 项（未选暴露 ${dm.selectiveHandoffEvidence.unselectedExposedCount} · 不隐含新消费授权）`,
+        );
+      }
+      if (dm.runtimeReuseEvidence) {
+        lines.push(`  Colab 实例复用：${dm.runtimeReuseEvidence.summary}`);
+      }
       if (dm.autonomyVerdict.realAutonomyBlockers.length > 0) {
         lines.push(
           `  真实在线自主阻塞项（realOnlineAutonomousVerified=${dm.autonomyVerdict.realOnlineAutonomousVerified}）：${dm.autonomyVerdict.realAutonomyBlockers.join("；")}`,

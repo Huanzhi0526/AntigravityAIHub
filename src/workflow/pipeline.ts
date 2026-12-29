@@ -976,6 +976,22 @@ export function countColabInstancesCreatedForJob(params: {
   colabRuntimeLedger?: ColabRuntimeLedger;
 }): number {
   const uniqueRuntimeIds = new Set<string>();
+  // V26 (#46): Collect runtimeIds explicitly reused via V12 `reuseRuntimeId` so reused
+  // manually-launched VMs are NEVER miscounted as newly created instances!
+  const reusedRuntimeIds = new Set<string>();
+  try {
+    const stepRows = params.conn
+      .prepare("SELECT step_spec_json FROM job_steps WHERE job_id = ? AND platform = 'colab'")
+      .all(params.jobId) as Array<{ step_spec_json: string }>;
+    for (const s of stepRows) {
+      const spec = safeJsonParse<Partial<PlanStepInput>>(s.step_spec_json, {});
+      if (typeof spec.reuseRuntimeId === "string" && spec.reuseRuntimeId.trim().length > 0) {
+        reusedRuntimeIds.add(spec.reuseRuntimeId.trim());
+      }
+    }
+  } catch {
+    // Ignore when job_steps table is unavailable in isolated unit call
+  }
 
   if (params.colabRuntimeLedger) {
     const ownedRows = params.conn
@@ -984,7 +1000,7 @@ export function countColabInstancesCreatedForJob(params: {
       )
       .all(params.jobId) as Array<{ runtime_id: string; status: string }>;
     for (const r of ownedRows) {
-      if (r.status !== "not_created") {
+      if (r.status !== "not_created" && !reusedRuntimeIds.has(r.runtime_id)) {
         uniqueRuntimeIds.add(r.runtime_id);
       }
     }
@@ -996,7 +1012,9 @@ export function countColabInstancesCreatedForJob(params: {
     )
     .all(params.jobId) as Array<{ runtime_id: string }>;
   for (const r of jobRuntimeRows) {
-    uniqueRuntimeIds.add(r.runtime_id);
+    if (!reusedRuntimeIds.has(r.runtime_id)) {
+      uniqueRuntimeIds.add(r.runtime_id);
+    }
   }
 
   return uniqueRuntimeIds.size;

@@ -1,9 +1,14 @@
 import {
+  CROSS_PLATFORM_VERIFICATION_TIER_LABELS,
   WORKFLOW_INTEGRATION_LEVEL_LABELS,
   sanitizeDisplayText,
   type AutonomyPlatformEvidenceTier,
   type AutonomyVerificationVerdict,
+  type CrossPlatformTierEntry,
+  type CrossPlatformVerificationSummary,
+  type CrossPlatformVerificationTier,
   type JobStatus,
+  type PlatformId,
   type RealAutonomyPrerequisiteItem,
   type WorkflowIntegrationLevel,
 } from "../shared/index.js";
@@ -38,6 +43,17 @@ export interface RealOnlineEvidenceClaim {
     usedFakeCli: boolean;
     backendReleaseVerified: boolean;
     windowsExecutionVerified: boolean;
+  };
+  // V26 (#46): Optional explicit single-platform real verification claim (hard-gated against mock/fake signals)
+  claimedRealSinglePlatform?: boolean;
+  realSinglePlatform?: {
+    platform: PlatformId;
+    verified: boolean;
+    usedFakeCli: boolean;
+    observedOrigin?: string;
+    officialActivityVerified?: boolean;
+    backendReleaseVerified?: boolean;
+    windowsExecutionVerified?: boolean;
   };
 }
 
@@ -370,6 +386,17 @@ export function evaluateAutonomyVerificationVerdict(
     ? `已降级：需人工接手的管理版三平台工作流（管理版全部功能可用 · 付费 API 回退 ${input.paidApiFallbacks}） ｜ ${realOnlineAutonomousStatusLabel}`
     : `${controlledAutomatedStatusLabel} ｜ ${realOnlineAutonomousStatusLabel}`;
 
+  // V26 (#46): Honest 4-tier cross-platform verification summary
+  const crossPlatformVerification = evaluateCrossPlatformVerificationTier({
+    hasWebHandoff: hasManualHandoff,
+    controlledPassed: controlledAutomatedSuitePassed || (input.isThreePlatform && input.jobStatus === "completed" && !hasManualHandoff && input.paidApiFallbacks === 0),
+    realOnlineAutonomousVerified,
+    mockSignals: signals,
+    realOnlineClaim: claim,
+    forgedRealClaimRejected,
+    nowIso: input.nowIso,
+  });
+
   return {
     integrationLevel,
     integrationLevelLabel: WORKFLOW_INTEGRATION_LEVEL_LABELS[integrationLevel],
@@ -387,7 +414,190 @@ export function evaluateAutonomyVerificationVerdict(
     dualLayerSummaryBanner,
     prerequisites,
     realAutonomyBlockers,
+    forgedRealClaimRejected: forgedRealClaimRejected || crossPlatformVerification.forgedRealClaimRejected,
+    evaluatedAt: input.nowIso,
+    crossPlatformVerification,
+  };
+}
+
+// V26 (#46): Independent 4-tier honest cross-platform verification classifier with anti-forgery guards
+export interface EvaluateCrossPlatformTierInput {
+  hasWebHandoff: boolean;
+  controlledPassed: boolean;
+  realOnlineAutonomousVerified?: boolean;
+  mockSignals?: LocalRuntimeMockSignals;
+  realOnlineClaim?: RealOnlineEvidenceClaim;
+  forgedRealClaimRejected?: boolean;
+  nowIso: string;
+}
+
+export function evaluateCrossPlatformVerificationTier(
+  input: EvaluateCrossPlatformTierInput,
+): CrossPlatformVerificationSummary {
+  const signals = input.mockSignals ?? detectLocalMockOrFakeCliSignals();
+  const claim = input.realOnlineClaim;
+  let forgedRealClaimRejected = Boolean(input.forgedRealClaimRejected);
+
+  const anyMockSignalActive =
+    signals.usesLoopbackPlaygroundBridge ||
+    signals.usesFakeFlowCli ||
+    signals.usesFakeColabCli ||
+    signals.hasAnySimulatedArtifact;
+
+  const budgetClaim = claim?.independentTestBudget;
+  const budgetSatisfied = Boolean(
+    budgetClaim &&
+      budgetClaim.authorized === true &&
+      budgetClaim.confirmedByUser === true &&
+      budgetClaim.isDemoOrExampleValue !== true &&
+      typeof budgetClaim.budgetRecordId === "string" &&
+      budgetClaim.budgetRecordId.trim().length > 0,
+  );
+
+  // Check single-platform real evidence strictly (never auto-promoted from offline/mock/fake CLI)
+  let singlePlatformRealVerified = false;
+  const spClaim = claim?.realSinglePlatform;
+  if (spClaim) {
+    if (spClaim.platform === "aistudio") {
+      singlePlatformRealVerified = Boolean(
+        !anyMockSignalActive &&
+          !signals.usesLoopbackPlaygroundBridge &&
+          budgetSatisfied &&
+          spClaim.verified === true &&
+          spClaim.usedFakeCli === false &&
+          isStrictRealAiStudioOrigin(spClaim.observedOrigin),
+      );
+    } else if (spClaim.platform === "flow") {
+      singlePlatformRealVerified = Boolean(
+        !anyMockSignalActive &&
+          !signals.usesFakeFlowCli &&
+          budgetSatisfied &&
+          spClaim.verified === true &&
+          spClaim.usedFakeCli === false &&
+          spClaim.officialActivityVerified === true,
+      );
+    } else if (spClaim.platform === "colab") {
+      singlePlatformRealVerified = Boolean(
+        !anyMockSignalActive &&
+          !signals.usesFakeColabCli &&
+          budgetSatisfied &&
+          spClaim.verified === true &&
+          spClaim.usedFakeCli === false &&
+          spClaim.backendReleaseVerified === true &&
+          spClaim.windowsExecutionVerified === true,
+      );
+    }
+    if (spClaim.verified && !singlePlatformRealVerified) {
+      forgedRealClaimRejected = true;
+    }
+  }
+  if (claim?.claimedRealSinglePlatform === true && !singlePlatformRealVerified) {
+    forgedRealClaimRejected = true;
+  }
+
+  // Real three-platform autonomous strictly requires caller passed full 4-prereq gate + zero mock + zero web handoff
+  const threePlatformRealVerified = Boolean(
+    input.realOnlineAutonomousVerified === true &&
+      !anyMockSignalActive &&
+      !input.hasWebHandoff &&
+      budgetSatisfied &&
+      !forgedRealClaimRejected,
+  );
+  if (claim?.claimedRealOnlineAutonomous === true && !threePlatformRealVerified) {
+    forgedRealClaimRejected = true;
+  }
+
+  const realSinglePlatformStatus: "passed" | "not_run" =
+    singlePlatformRealVerified || threePlatformRealVerified ? "passed" : "not_run";
+  const realThreePlatformAutonomousStatus: "passed" | "not_run" = threePlatformRealVerified
+    ? "passed"
+    : "not_run";
+
+  let activeTier: CrossPlatformVerificationTier;
+  if (threePlatformRealVerified) {
+    activeTier = "real_three_platform_autonomous";
+  } else if (singlePlatformRealVerified) {
+    activeTier = "real_single_platform";
+  } else if (input.hasWebHandoff) {
+    activeTier = "web_handoff_verification";
+  } else {
+    activeTier = "controlled_verification";
+  }
+
+  const controlledStatus: "passed" | "not_run" | "not_applicable" = input.controlledPassed
+    ? "passed"
+    : input.hasWebHandoff
+      ? "not_applicable"
+      : "not_run";
+  const webHandoffStatus: "passed" | "not_run" | "not_applicable" = input.hasWebHandoff
+    ? "passed"
+    : "not_applicable";
+
+  const tiers: CrossPlatformTierEntry[] = [
+    {
+      tier: "controlled_verification",
+      label: CROSS_PLATFORM_VERIFICATION_TIER_LABELS.controlled_verification,
+      status: controlledStatus,
+      evidenceNote:
+        controlledStatus === "passed"
+          ? "已通过受控离线/本地多进程验证（不代表真实在线云端消费通过）。"
+          : input.hasWebHandoff
+            ? "当前记录包含人工网页接手，已归类为网页接手验证层级。"
+            : "受控验证尚未完成或被门禁拦截。",
+      blockerReason: null,
+    },
+    {
+      tier: "web_handoff_verification",
+      label: CROSS_PLATFORM_VERIFICATION_TIER_LABELS.web_handoff_verification,
+      status: webHandoffStatus,
+      evidenceNote: input.hasWebHandoff
+        ? "已通过人工网页接手并经四重校验导入完成对应阶段，严禁冒充全程自动执行。"
+        : "本轮未经过人工网页接手导入路径。",
+      blockerReason: null,
+    },
+    {
+      tier: "real_single_platform",
+      label: CROSS_PLATFORM_VERIFICATION_TIER_LABELS.real_single_platform,
+      status: realSinglePlatformStatus,
+      evidenceNote:
+        realSinglePlatformStatus === "passed"
+          ? "已核实非模拟的真实单平台最小预算在线闭环实测。"
+          : "NOT_RUN（离线模拟、假 CLI、回环 DOM 或网页接手均不得晋升为真实单平台实测）。",
+      blockerReason:
+        realSinglePlatformStatus === "passed"
+          ? null
+          : "待单独授权独立测试预算并在真实在线平台完成非模拟最小闭环实测（NOT_RUN）。",
+    },
+    {
+      tier: "real_three_platform_autonomous",
+      label: CROSS_PLATFORM_VERIFICATION_TIER_LABELS.real_three_platform_autonomous,
+      status: realThreePlatformAutonomousStatus,
+      evidenceNote:
+        realThreePlatformAutonomousStatus === "passed"
+          ? "已核实三平台真实在线零人工接手自主闭环与释放。"
+          : "NOT_RUN（受控验证与网页接手验证均不得冒充真实三平台自主通过）。",
+      blockerReason:
+        realThreePlatformAutonomousStatus === "passed"
+          ? null
+          : "待独立测试预算与 AI Studio / Flow / Colab 三平台真实在线最小闭环全部核实通过（NOT_RUN）。",
+    },
+  ];
+
+  const activeTierLabel = CROSS_PLATFORM_VERIFICATION_TIER_LABELS[activeTier];
+  const summaryBanner = `验证层级：${activeTierLabel} ｜ 真实单平台：${
+    realSinglePlatformStatus === "passed" ? "已实测通过" : "NOT_RUN"
+  } ｜ 真实三平台自主：${
+    realThreePlatformAutonomousStatus === "passed" ? "已实测通过" : "NOT_RUN"
+  }`;
+
+  return {
+    activeTier,
+    activeTierLabel,
+    tiers,
+    realSinglePlatformStatus,
+    realThreePlatformAutonomousStatus,
     forgedRealClaimRejected,
+    summaryBanner,
     evaluatedAt: input.nowIso,
   };
 }
@@ -421,8 +631,15 @@ export function buildHubLevelAutonomyVerdict(params: {
 }): AutonomyVerificationVerdict {
   const m = params.latestManifest;
   if (m?.autonomyVerdict) {
-    // Re-enforce hard code gate even on deserialized persisted manifests so tampered JSON can NEVER forge realOnlineAutonomousVerified!
-    if (m.autonomyVerdict.realOnlineAutonomousVerified) {
+    // Re-enforce hard code gate even on deserialized persisted manifests so tampered JSON can NEVER forge realOnlineAutonomousVerified or 4-tier real claims!
+    const cp = m.autonomyVerdict.crossPlatformVerification;
+    const tamperedRealClaim =
+      m.autonomyVerdict.realOnlineAutonomousVerified ||
+      cp?.realSinglePlatformStatus === "passed" ||
+      cp?.realThreePlatformAutonomousStatus === "passed" ||
+      cp?.activeTier === "real_single_platform" ||
+      cp?.activeTier === "real_three_platform_autonomous";
+    if (tamperedRealClaim) {
       return evaluateAutonomyVerificationVerdict({
         isThreePlatform: m.integrationLevel !== "single_or_partial_workflow",
         requestedZeroHandoff: m.integrationLevel === "zero_handoff_autonomous_three_platform",
@@ -434,7 +651,10 @@ export function buildHubLevelAutonomyVerdict(params: {
         hasReleasePending: m.resourceReleaseEvidence.hasReleasePending,
         pendingVerificationItemsCount: m.pendingVerificationItems.length,
         paidApiFallbacks: m.gateAudit.paidApiFallbacks,
-        realOnlineClaim: { claimedRealOnlineAutonomous: true },
+        realOnlineClaim: {
+          claimedRealOnlineAutonomous: true,
+          claimedRealSinglePlatform: true,
+        },
         nowIso: params.nowIso,
       });
     }

@@ -27,6 +27,10 @@ import {
   type WorkflowDeliveryUsageEntry,
   type WorkflowIntegrationLevel,
   type WorkflowTrialConclusionStatus,
+  // V26 (#46)
+  type CrossPlatformExecutionOrigin,
+  type CrossPlatformHumanInterventionEntry,
+  type CrossPlatformRuntimeReuseEvidence,
 } from "../shared/index.js";
 import type { HubDatabase } from "../storage/index.js";
 import {
@@ -458,11 +462,79 @@ export function generateAndPersistDeliveryManifest(params: {
   }
 
   // 5. Backend resource release evidence (Colab runtimes & release verification!)
+  // V26 (#46): Detect reused manually-launched runtimes (V12 `reuseRuntimeId` / `colab_runtime_handoffs`)
+  // so `keep_for_user` honors original scheduledStopAt without false RELEASE_PENDING,
+  // and reused runtimes report `colabNewRuntimeCalls = 0`!
+  const reusedRuntimeById = new Map<
+    string,
+    {
+      runtimeId: string;
+      sessionName: string | null;
+      postRunPolicy: "keep_for_user" | "release_after_run";
+      originalScheduledStopAt: string | null;
+      releaseStatus: string | null;
+    }
+  >();
+  for (const row of stepSpecRows) {
+    if (row.platform !== "colab") continue;
+    const spec = safeJsonParse<Partial<PlanStepInput>>(row.step_spec_json, {});
+    if (typeof spec.reuseRuntimeId === "string" && spec.reuseRuntimeId.trim().length > 0) {
+      const rtId = spec.reuseRuntimeId.trim();
+      const policy: "keep_for_user" | "release_after_run" =
+        spec.postRunPolicy === "keep_for_user" ? "keep_for_user" : "release_after_run";
+      reusedRuntimeById.set(rtId, {
+        runtimeId: rtId,
+        sessionName: null,
+        postRunPolicy: policy,
+        originalScheduledStopAt: null,
+        releaseStatus: null,
+      });
+    }
+  }
+  try {
+    const handoffTbl = conn
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'colab_runtime_handoffs'")
+      .get() as { name: string } | undefined;
+    if (handoffTbl) {
+      const hRows = conn
+        .prepare(
+          `SELECT runtime_id, session_name, post_run_policy, original_scheduled_stop_at, release_status
+           FROM colab_runtime_handoffs
+           WHERE job_id = ? ORDER BY updated_at DESC`,
+        )
+        .all(job.jobId) as Array<{
+        runtime_id: string;
+        session_name: string;
+        post_run_policy: "keep_for_user" | "release_after_run";
+        original_scheduled_stop_at: string;
+        release_status: string;
+      }>;
+      for (const h of hRows) {
+        reusedRuntimeById.set(h.runtime_id, {
+          runtimeId: h.runtime_id,
+          sessionName: h.session_name,
+          postRunPolicy: h.post_run_policy,
+          originalScheduledStopAt: h.original_scheduled_stop_at,
+          releaseStatus: h.release_status,
+        });
+      }
+    }
+  } catch {
+    // Table absent in standalone legacy runs — safe no-op
+  }
+
   const releaseEntries: WorkflowDeliveryReleaseEntry[] = [];
   const seenRuntimeIds = new Set<string>();
 
   for (const rt of job.runtimes) {
     seenRuntimeIds.add(rt.runtimeId);
+    const reusedInfo = reusedRuntimeById.get(rt.runtimeId);
+    if (reusedInfo && !reusedInfo.sessionName) {
+      reusedInfo.sessionName = rt.sessionName;
+    }
+    if (reusedInfo && !reusedInfo.originalScheduledStopAt && rt.scheduledStopAt) {
+      reusedInfo.originalScheduledStopAt = rt.scheduledStopAt;
+    }
     const ev = rt.releaseEvidence ?? null;
     const verified = ev ? ev.verified : rt.stopConfirmed && rt.status !== "running" && rt.status !== "release_pending";
     const statusStr = ev ? ev.status : rt.status;
@@ -481,10 +553,12 @@ export function generateAndPersistDeliveryManifest(params: {
       remainingBackendSessionsCount: ev?.remainingBackendSessionsCount ?? null,
       unrelatedSessionsPreservedCount: ev?.unrelatedSessionsPreservedCount ?? null,
       summary: sanitizeDisplayText(
-        ev?.summary ??
-          (verified
-            ? `自建实例 [${rt.sessionName}] 已按规程停止并确认释放。`
-            : `自建实例 [${rt.sessionName}] 释放尚未经后端核实（状态：${rt.statusLabel}）。`),
+        reusedInfo && reusedInfo.postRunPolicy === "keep_for_user" && !verified
+          ? `复用实例 [${rt.sessionName}] 已按 keep_for_user 策略保留供用户继续使用（原回收期限 ${reusedInfo.originalScheduledStopAt ?? rt.scheduledStopAt ?? "未变更"} 未延长）。`
+          : ev?.summary ??
+            (verified
+              ? `自建实例 [${rt.sessionName}] 已按规程停止并确认释放。`
+              : `自建实例 [${rt.sessionName}] 释放尚未经后端核实（状态：${rt.statusLabel}）。`),
         240,
       ),
       officialManageUrl: ev?.officialManageUrl ?? PLATFORM_OFFICIAL_VERIFY_URLS[rt.platform],
@@ -550,39 +624,70 @@ export function generateAndPersistDeliveryManifest(params: {
     }
   }
 
+  const newlyCreatedReleaseEntriesCount = releaseEntries.filter(
+    (r) => !reusedRuntimeById.has(r.runtimeId),
+  ).length;
   const colabInstancesCreatedCount = Math.max(
-    releaseEntries.length,
+    newlyCreatedReleaseEntriesCount,
     countColabInstancesCreatedForJob({
       conn,
       jobId: job.jobId,
       colabRuntimeLedger,
     }),
   );
-  const hasReleasePending = releaseEntries.some((r) => !r.verified);
+  const isKeptByUserPolicy = (r: WorkflowDeliveryReleaseEntry): boolean => {
+    const info = reusedRuntimeById.get(r.runtimeId);
+    return Boolean(info && info.postRunPolicy === "keep_for_user" && info.releaseStatus !== "release_pending");
+  };
+  const unverifiedPendingEntries = releaseEntries.filter((r) => !r.verified && !isKeptByUserPolicy(r));
+  const hasReleasePending = unverifiedPendingEntries.length > 0;
   const allOwnedRuntimesReleasedVerified = !hasReleasePending;
 
-  for (const r of releaseEntries) {
-    if (!r.verified) {
-      pendingVerificationItems.push({
-        scope: "runtime",
-        platform: "colab",
-        targetId: r.runtimeId,
-        code: "RELEASE_PENDING",
-        reason: `Colab 自建实例 [${r.sessionName}] 停机尚未经后端 sessions 核实释放，严禁记为成功！`,
-        officialVerifyUrl: r.officialManageUrl,
-        nextAction: `请立即前往 Colab 官方管理页（${r.officialManageUrl}）核实并停止实例 [${r.sessionName}]。`,
-      });
-    }
+  for (const r of unverifiedPendingEntries) {
+    pendingVerificationItems.push({
+      scope: "runtime",
+      platform: "colab",
+      targetId: r.runtimeId,
+      code: "RELEASE_PENDING",
+      reason: `Colab 自建实例 [${r.sessionName}] 停机尚未经后端 sessions 核实释放，严禁记为成功！`,
+      officialVerifyUrl: r.officialManageUrl,
+      nextAction: `请立即前往 Colab 官方管理页（${r.officialManageUrl}）核实并停止实例 [${r.sessionName}]。`,
+    });
   }
 
+  const firstReused = reusedRuntimeById.values().next().value ?? null;
+  const firstReusedReleaseEntry = firstReused
+    ? releaseEntries.find((r) => r.runtimeId === firstReused.runtimeId) ?? null
+    : null;
+  const runtimeReuseEvidence: CrossPlatformRuntimeReuseEvidence | null = firstReused
+    ? {
+        reusedExistingRuntime: true,
+        reusedRuntimeId: firstReused.runtimeId,
+        sessionName: firstReused.sessionName ?? firstReusedReleaseEntry?.sessionName ?? null,
+        colabNewRuntimeCalls: colabInstancesCreatedCount,
+        postRunPolicy: firstReused.postRunPolicy,
+        originalScheduledStopAt: firstReused.originalScheduledStopAt,
+        scheduledStopUnextended: true,
+        releaseVerified: Boolean(
+          firstReused.releaseStatus === "released_verified" || firstReusedReleaseEntry?.verified,
+        ),
+        summary:
+          firstReused.postRunPolicy === "keep_for_user"
+            ? `复用已有实例 [${firstReused.sessionName ?? firstReused.runtimeId}]（新建实例 ${colabInstancesCreatedCount} 次），按 keep_for_user 保留且原回收期限未延长。`
+            : firstReused.releaseStatus === "released_verified" || firstReusedReleaseEntry?.verified
+              ? `复用已有实例 [${firstReused.sessionName ?? firstReused.runtimeId}]（新建实例 ${colabInstancesCreatedCount} 次），用后已按 release_after_run 经后端 sessions 核实释放。`
+              : `复用已有实例 [${firstReused.sessionName ?? firstReused.runtimeId}]（新建实例 ${colabInstancesCreatedCount} 次），等待 release_after_run 释放核实。`,
+      }
+    : null;
+
   const releaseSummary =
-    colabInstancesCreatedCount === 0
-      ? "全程未创建任何 Colab 算力实例（开机次数 = 0），无云端计费资源残留。"
-      : allOwnedRuntimesReleasedVerified
-        ? `已对全部 ${releaseEntries.length} 个 Hub 自建 Colab 实例完成 stop 回收并经后端 sessions 核实消失（无关实例零触碰）。`
-        : `[RELEASE_PENDING] 存在 ${
-            releaseEntries.filter((r) => !r.verified).length
-          } 个自建实例释放未获后端证实，严禁将任务记为成功！`;
+    firstReused && colabInstancesCreatedCount === 0
+      ? runtimeReuseEvidence!.summary
+      : colabInstancesCreatedCount === 0
+        ? "全程未创建任何 Colab 算力实例（开机次数 = 0），无云端计费资源残留。"
+        : allOwnedRuntimesReleasedVerified
+          ? `已对全部 ${releaseEntries.length} 个 Hub 自建 Colab 实例完成 stop 回收并经后端 sessions 核实消失（无关实例零触碰）。`
+          : `[RELEASE_PENDING] 存在 ${unverifiedPendingEntries.length} 个自建实例释放未获后端证实，严禁将任务记为成功！`;
 
   // 6. Honest trial conclusion (ONLY `smoke_trial_passed` / `"训练试跑通过"` when Colab succeeded AND release verified AND zero pending!)
   const colabRunSteps = job.steps.filter(
@@ -627,18 +732,49 @@ export function generateAndPersistDeliveryManifest(params: {
 
   // 7. Anomalies & human interventions timeline
   const anomaliesAndInterventions: string[] = [];
+  const humanInterventions: CrossPlatformHumanInterventionEntry[] = [];
   for (const log of job.logs) {
     if (log.level !== "info" || log.category === "control" || log.category === "handoff") {
-      anomaliesAndInterventions.push(
-        `[${log.category}/${log.level}] ${sanitizeDisplayText(log.message, 200)}`,
-      );
+      const safeMsg = sanitizeDisplayText(log.message, 200);
+      anomaliesAndInterventions.push(`[${log.category}/${log.level}] ${safeMsg}`);
+      humanInterventions.push({
+        at: log.createdAt,
+        category: log.category,
+        origin:
+          log.category === "handoff"
+            ? "web_handoff"
+            : log.category === "control"
+              ? "manual"
+              : "automated",
+        summary: safeMsg,
+      });
     }
   }
   for (const recLog of job.reconcileSummary?.recentLogs ?? []) {
-    anomaliesAndInterventions.push(
-      `[reconcile/${recLog.action}] ${sanitizeDisplayText(recLog.note, 200)}`,
-    );
+    const safeRec = sanitizeDisplayText(recLog.note, 200);
+    anomaliesAndInterventions.push(`[reconcile/${recLog.action}] ${safeRec}`);
+    humanInterventions.push({
+      at: recLog.createdAt,
+      category: `reconcile/${recLog.action}`,
+      origin: "automated",
+      summary: safeRec,
+    });
   }
+
+  // V26 (#46): Collect normalized execution origins across job trigger, steps & logs
+  const originSet = new Set<CrossPlatformExecutionOrigin>();
+  if (job.triggerSource === "manual") originSet.add("manual");
+  if (job.triggerSource === "agent") originSet.add("agent");
+  for (const s of stepEntries) {
+    if (s.executionOrigin === "manual_handoff") {
+      originSet.add("web_handoff");
+    } else {
+      originSet.add("automated");
+    }
+  }
+  if (job.logs.some((l) => l.category === "handoff")) originSet.add("web_handoff");
+  if (job.logs.some((l) => l.category === "control")) originSet.add("manual");
+  const executionOriginsPresent = Array.from(originSet);
 
   const requiredImages =
     stageCtx?.requiredReferenceImages ??
@@ -786,6 +922,11 @@ export function generateAndPersistDeliveryManifest(params: {
       sensitiveLeakCount: 0,
       verifiedAt: nowIso,
     },
+    // V26 (#46)
+    crossPlatformVerification: autonomyVerdict.crossPlatformVerification,
+    executionOriginsPresent,
+    humanInterventions: humanInterventions.slice(0, 30),
+    runtimeReuseEvidence,
   };
 
   // Enforce strict zero-credential / zero-personal-path redaction BEFORE writing to disk!

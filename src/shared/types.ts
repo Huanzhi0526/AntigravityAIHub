@@ -2767,6 +2767,8 @@ export interface AutonomyVerificationVerdict {
   realAutonomyBlockers: string[];
   forgedRealClaimRejected: boolean;
   evaluatedAt: string;
+  // V26 (#46): Honest 4-tier cross-platform verification summary
+  crossPlatformVerification?: CrossPlatformVerificationSummary;
 }
 
 export type WorkflowTrialConclusionStatus =
@@ -2975,6 +2977,12 @@ export interface WorkflowDeliveryManifest {
     sensitiveLeakCount: 0;
     verifiedAt: string;
   };
+  // V26 (#46): Additive cross-platform delivery & 4-tier honest verification fields
+  crossPlatformVerification?: CrossPlatformVerificationSummary;
+  executionOriginsPresent?: CrossPlatformExecutionOrigin[];
+  humanInterventions?: CrossPlatformHumanInterventionEntry[];
+  runtimeReuseEvidence?: CrossPlatformRuntimeReuseEvidence | null;
+  selectiveHandoffEvidence?: CrossPlatformSelectiveHandoffEvidence | null;
 }
 
 // ============================================================================
@@ -3832,4 +3840,124 @@ export interface FlowRecoverySummary {
   officialVerifyUrl: string;
   continuationGuard: FlowContinuationGuardView;
   items: FlowRecoveryItemDecisionView[];
+}
+
+// ============================================================================
+// V26 (#46) Cross-Platform Orchestration, Delivery & 4-Tier Honest Verdict Types
+// ============================================================================
+
+export type CrossPlatformVerificationTier =
+  | "controlled_verification"
+  | "web_handoff_verification"
+  | "real_single_platform"
+  | "real_three_platform_autonomous";
+
+export const CROSS_PLATFORM_VERIFICATION_TIER_LABELS: Record<
+  CrossPlatformVerificationTier,
+  string
+> = {
+  controlled_verification: "受控验证（离线模拟/受控驱动）",
+  web_handoff_verification: "网页接手验证（人工导入核验）",
+  real_single_platform: "真实单平台实测",
+  real_three_platform_autonomous: "真实三平台自主闭环",
+};
+
+export type CrossPlatformExecutionOrigin =
+  | "manual"
+  | "agent"
+  | "web_handoff"
+  | "automated";
+
+export const CROSS_PLATFORM_ORIGIN_LABELS: Record<CrossPlatformExecutionOrigin, string> = {
+  manual: "手动",
+  agent: "Agent",
+  web_handoff: "网页接手",
+  automated: "自动执行",
+};
+
+export type CrossPlatformFlowKind =
+  | "reverse_handoff"
+  | "autonomous_three_platform"
+  | "fault_recovery";
+
+export interface CrossPlatformTierEntry {
+  tier: CrossPlatformVerificationTier;
+  label: string;
+  status: "passed" | "not_run" | "not_applicable";
+  evidenceNote: string;
+  blockerReason: string | null;
+}
+
+export interface CrossPlatformVerificationSummary {
+  activeTier: CrossPlatformVerificationTier;
+  activeTierLabel: string;
+  tiers: CrossPlatformTierEntry[];
+  realSinglePlatformStatus: "passed" | "not_run";
+  realThreePlatformAutonomousStatus: "passed" | "not_run";
+  forgedRealClaimRejected: boolean;
+  summaryBanner: string;
+  evaluatedAt: string;
+}
+
+export interface CrossPlatformHumanInterventionEntry {
+  at: string;
+  category: string;
+  origin: CrossPlatformExecutionOrigin;
+  summary: string;
+}
+
+export interface CrossPlatformRuntimeReuseEvidence {
+  reusedExistingRuntime: boolean;
+  reusedRuntimeId: string | null;
+  sessionName: string | null;
+  colabNewRuntimeCalls: number;
+  postRunPolicy: "keep_for_user" | "release_after_run" | null;
+  originalScheduledStopAt: string | null;
+  scheduledStopUnextended: boolean;
+  releaseVerified: boolean;
+  summary: string;
+}
+
+export interface CrossPlatformSelectiveHandoffEvidence {
+  shareRef: string;
+  shareId: string;
+  totalAvailableArtifacts: number;
+  selectedArtifactIds: string[];
+  transferredArtifactIds: string[];
+  excludedArtifactIds: string[];
+  unselectedExposedCount: number;
+  unselectedTransferredCount: number;
+  grantsNewSpendAuth: false;
+}
+
+export interface CrossPlatformFaultRecoveryReport {
+  jobId: string;
+  sameJobIdPreserved: boolean;
+  webHandoffRecovered: boolean;
+  flowDisconnectRedownloadOnly: boolean;
+  manualPauseResumed: boolean;
+  coldRestartRecovered: boolean;
+  regenerationCount: number;
+  unsettledBlindResubmits: number;
+  extraApprovalPromptsCount: number;
+  allFourFaultsRecovered: boolean;
+  summary: string;
+}
+
+export interface CrossPlatformRunRecordView {
+  runId: string;
+  projectId: string;
+  flowKind: CrossPlatformFlowKind;
+  jobId: string;
+  shareRef: string | null;
+  chatSessionId: string | null;
+  reusedRuntimeId: string | null;
+  postRunPolicy: "keep_for_user" | "release_after_run" | null;
+  verificationTier: CrossPlatformVerificationTier;
+  verificationTierLabel: string;
+  manifestRelativePath: string | null;
+  manifestSha256: string | null;
+  summary: string;
+  createdAt: string;
+  updatedAt: string;
 }
