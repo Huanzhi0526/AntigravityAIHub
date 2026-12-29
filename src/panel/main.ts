@@ -757,6 +757,92 @@ async function copyPromptToClipboardSafe(handoffRef: string): Promise<boolean> {
   return false;
 }
 
+// V08 (#28): Selective object handoff helpers
+async function copyShareRefToClipboardSafe(shareRef: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      await navigator.clipboard.writeText(shareRef);
+      return true;
+    }
+  } catch {
+    // Fallback below
+  }
+  const inputEl = rootEl.querySelector<HTMLInputElement>(
+    `[data-testid="share-ref-input-${CSS.escape(shareRef)}"]`,
+  );
+  if (inputEl) {
+    try {
+      inputEl.focus();
+      inputEl.select();
+      document.execCommand("copy");
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+async function callAgentShareTool(
+  args: Record<string, unknown>,
+  options: { jobId?: string; focusAfter?: string | null } = {},
+): Promise<void> {
+  if (!state.canCallServerTools) return;
+  const requestProjectId = state.loadedProjectId;
+  state.busy = true;
+  state.agentShareError = null;
+  render(options.focusAfter ?? null);
+  try {
+    const result = await app.callServerTool({ name: "hub_app_agent_share", arguments: args });
+    const structured = result.structuredContent as
+      | {
+          ok?: boolean;
+          summary?: string;
+          agentShare?: { shareRef?: string; items?: unknown[] };
+          error?: { message?: string; nextAction?: string };
+          snapshot?: unknown;
+        }
+      | undefined;
+
+    if (structured?.snapshot) {
+      ingestSnapshotFromStructuredContent(structured.snapshot, {
+        liveMessage: structured.summary,
+      });
+    }
+
+    if (requestProjectId !== state.loadedProjectId) {
+      return;
+    }
+
+    if (result.isError || structured?.error) {
+      const msg = `${structured?.error?.message ?? "受限交接操作失败。"}${
+        structured?.error?.nextAction ? `（${structured.error.nextAction}）` : ""
+      }`;
+      state.agentShareError = msg;
+      state.liveMessage = msg;
+    } else {
+      const msg = structured?.summary ?? "已完成受限交接操作。";
+      state.agentShareError = null;
+      state.agentShareFeedback = msg;
+      state.liveMessage = msg;
+      if (args.action === "create_agent_share") {
+        state.agentShareOpenJobId = null;
+        state.agentSharePurposeDraft = "";
+        if (options.jobId) {
+          state.agentShareSelectedByJob[options.jobId] = [];
+        }
+      }
+    }
+  } catch (error) {
+    const msg = `受限交接请求失败：${error instanceof Error ? error.message : String(error)}`;
+    state.agentShareError = msg;
+    state.liveMessage = msg;
+  } finally {
+    state.busy = false;
+    render(options.focusAfter ?? null);
+  }
+}
+
 async function callPublicHandoffTool(
   args: Record<string, unknown>,
   options: { handoffRef: string; focusAfter?: string | null },
@@ -1729,6 +1815,120 @@ rootEl.addEventListener("click", (event) => {
     return;
   }
 
+  // V08 (#28): Selective object handoff actions (artifacts -> Agent)
+  if (action === "open-agent-share") {
+    const jobId = target.dataset.jobId;
+    if (jobId) {
+      state.agentShareOpenJobId = state.agentShareOpenJobId === jobId ? null : jobId;
+      state.agentShareError = null;
+      state.agentShareFeedback = null;
+      render(
+        state.agentShareOpenJobId
+          ? `#agent-share-purpose-${CSS.escape(jobId)}`
+          : `[data-testid="btn-open-agent-share-${CSS.escape(jobId)}"]`,
+      );
+    }
+    return;
+  }
+
+  if (action === "close-agent-share") {
+    state.agentShareOpenJobId = null;
+    state.agentShareError = null;
+    render("#btn-tasks-back");
+    return;
+  }
+
+  if (action === "create-agent-share") {
+    const jobId = target.dataset.jobId;
+    if (!jobId) return;
+    const selectedIds = state.agentShareSelectedByJob[jobId] ?? [];
+    if (selectedIds.length === 0) {
+      state.agentShareError = "请先勾选至少 1 个产物后再生成受限交接。";
+      render(`[data-testid="btn-confirm-agent-share-${CSS.escape(jobId)}"]`);
+      return;
+    }
+    const purpose = state.agentSharePurposeDraft.trim() || "仅分析当前所选对象";
+    void callAgentShareTool(
+      {
+        action: "create_agent_share",
+        jobId,
+        artifactIds: selectedIds,
+        purpose,
+      },
+      { jobId, focusAfter: `[data-testid="btn-open-agent-share-${CSS.escape(jobId)}"]` },
+    );
+    return;
+  }
+
+  if (action === "reclaim-agent-share") {
+    const shareRef = target.dataset.shareRef;
+    const shareId = target.dataset.shareId;
+    if (shareRef || shareId) {
+      void callAgentShareTool(
+        {
+          action: "reclaim_agent_share",
+          ...(shareRef ? { shareRef } : {}),
+          ...(shareId ? { shareId } : {}),
+        },
+        { focusAfter: "#btn-tasks-back" },
+      );
+    }
+    return;
+  }
+
+  if (action === "copy-agent-share-ref") {
+    const shareRef = target.dataset.shareRef;
+    if (shareRef) {
+      void copyShareRefToClipboardSafe(shareRef).then((copied) => {
+        state.copiedShareRef = shareRef;
+        state.agentShareFeedback = copied
+          ? `已复制受限引用 ${shareRef}，请粘贴到对话中交给 Agent（仅含所选对象，不隐含新消费授权）。`
+          : `请手动复制受限引用 ${shareRef} 粘贴到对话中交给 Agent（仅含所选对象）。`;
+        state.liveMessage = state.agentShareFeedback;
+        render(`[data-testid="btn-copy-agent-share-${CSS.escape(shareRef)}"]`);
+      });
+    }
+    return;
+  }
+
+  if (action === "send-agent-share-message") {
+    const shareRef = target.dataset.shareRef;
+    if (shareRef) {
+      const shareBundle = state.snapshot?.agentShares?.bundles.find(
+        (b) => b.shareRef === shareRef,
+      );
+      const itemCount = shareBundle?.items.length ?? 0;
+      const purpose = shareBundle?.purpose ?? "分析所选对象";
+      const text = `请通过 hub_handoff(action="receive_agent_share", shareRef="${shareRef}") 接收我仅选定的 ${itemCount} 项对象（用途：${purpose}）。此引用不隐含任何新的消费、上传或运行授权。`;
+      if (state.canSendMessages && typeof app.sendMessage === "function") {
+        void app
+          .sendMessage({
+            role: "user",
+            content: [{ type: "text", text }],
+          })
+          .then((res) => {
+            if (res?.isError) {
+              state.agentShareFeedback = `宿主未能直发消息；请复制受限引用 ${shareRef} 手动粘贴给 Agent。`;
+            } else {
+              state.agentShareFeedback = `已将受限引用 ${shareRef} 发送到当前对话（仅含所选对象，不隐含新消费授权）。`;
+            }
+            state.liveMessage = state.agentShareFeedback;
+            render(`[data-testid="btn-send-agent-share-${CSS.escape(shareRef)}"]`);
+          })
+          .catch(() => {
+            state.agentShareFeedback = `宿主暂不支持直发消息；请复制受限引用 ${shareRef} 手动粘贴给 Agent。`;
+            state.liveMessage = state.agentShareFeedback;
+            render(`[data-testid="btn-copy-agent-share-${CSS.escape(shareRef)}"]`);
+          });
+      } else {
+        state.agentShareFeedback = `当前宿主不支持直发对话；请复制受限引用 ${shareRef} 粘贴给 Agent。`;
+        state.liveMessage = state.agentShareFeedback;
+        render(`[data-testid="btn-copy-agent-share-${CSS.escape(shareRef)}"]`);
+      }
+    }
+    return;
+  }
+
   if (action === "open-link") {
     const url = target.dataset.url;
     if (url && state.canOpenLinks) {
@@ -1822,6 +2022,11 @@ rootEl.addEventListener("input", (event) => {
   }
   if (target.dataset.artifactCopyTarget === "true") {
     state.artifactCopyTargetDraft = target.value;
+    return;
+  }
+  // V08 (#28)
+  if (target.dataset.agentSharePurpose !== undefined) {
+    state.agentSharePurposeDraft = target.value;
     return;
   }
   if (target.id === "global-draft-title") {
@@ -1937,6 +2142,23 @@ rootEl.addEventListener("change", (event) => {
   }
 
   if (target.type !== "checkbox") return;
+  // V08 (#28): Selective artifact checkbox toggle for Agent share
+  if (target.dataset.action === "toggle-share-artifact") {
+    const jobId = target.dataset.jobId;
+    const artifactId = target.dataset.artifactId;
+    if (jobId && artifactId) {
+      const current = new Set(state.agentShareSelectedByJob[jobId] ?? []);
+      if (target.checked) {
+        current.add(artifactId);
+      } else {
+        current.delete(artifactId);
+      }
+      state.agentShareSelectedByJob[jobId] = Array.from(current);
+      state.agentShareError = null;
+      render(`[data-testid="chk-share-artifact-${CSS.escape(artifactId)}"]`);
+    }
+    return;
+  }
   if (target.dataset.action === "toggle-global-draft-shared") {
     state.globalDraftShared = target.checked;
     return;
@@ -2117,6 +2339,8 @@ async function bootstrap(): Promise<void> {
     const hostCaps = app.getHostCapabilities();
     state.canCallServerTools = Boolean(hostCaps?.serverTools ?? true);
     state.canOpenLinks = Boolean(hostCaps?.openLinks);
+    // V08 (#28): Detect SEP-1865 host message dispatch capability
+    state.canSendMessages = Boolean(hostCaps?.message);
 
     // Notify server immediately so panelBridge.liveConnected becomes true even when
     // initial data arrived via ontoolresult, and hydrate if no initial result was pushed.

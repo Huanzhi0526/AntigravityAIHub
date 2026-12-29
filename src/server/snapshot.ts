@@ -23,6 +23,15 @@ import {
   searchCapabilities,
 } from "../capabilities/index.js";
 import { DiagnosticsService } from "../diagnostics/index.js";
+// V08 (#28) Selective object handoff (artifacts/messages -> Agent)
+import {
+  createAgentShare,
+  ensureAgentShareSchema,
+  getAgentShareSummary,
+  listAgentShares,
+  receiveAgentShare,
+  reclaimOrRevokeAgentShare,
+} from "../handoff/index.js";
 import { buildLifecycleSnapshotSummary } from "../lifecycle/uninstall-guard.js";
 import {
   PolicyEngine,
@@ -52,6 +61,11 @@ import {
   type ArtifactCopyConflictStrategy,
   type ArtifactCopyResultView,
   type ActiveProjectSummary,
+  // V08 (#28)
+  type AgentShareBundleView,
+  type AgentShareMessageInput,
+  type AgentShareReceiveResult,
+  type AgentShareStatus,
   type AiStudioActionCounters,
   type AiStudioAttachmentManifestItem,
   type AiStudioDraftDetail,
@@ -193,7 +207,13 @@ export type AiStudioHandoffAction =
   | "report_auto_disconnect"
   | "complete_auto_readback"
   | "reconcile_auto_result"
-  | "list_permits";
+  | "list_permits"
+  // V08 (#28) Selective object handoff actions
+  | "create_agent_share"
+  | "list_agent_shares"
+  | "receive_agent_share"
+  | "reclaim_agent_share"
+  | "revoke_agent_share";
 
 export interface AiStudioHandoffInput {
   platform?: "aistudio";
@@ -260,6 +280,17 @@ export interface AiStudioHandoffInput {
   autoRunEnabled?: boolean;
   remoteSessionRef?: string;
   completedAt?: string;
+  // V08 (#28) Selective object handoff fields
+  shareId?: string;
+  shareRef?: string;
+  artifactIds?: string[];
+  messages?: AgentShareMessageInput[];
+  purpose?: string;
+  targetSummary?: string;
+  expectedWorkspaceFingerprint?: string;
+  expectedSourceJobId?: string;
+  shareStatus?: AgentShareStatus;
+  expiresInSeconds?: number;
 }
 
 export interface AiStudioHandoffResult {
@@ -294,6 +325,10 @@ export interface AiStudioHandoffResult {
   policyVersionAfter?: number;
   job?: JobDetailView;
   controlResult?: HubControlResult;
+  // V08 (#28) Selective object handoff result fields
+  agentShare?: AgentShareBundleView;
+  agentShares?: AgentShareBundleView[];
+  agentShareReceive?: AgentShareReceiveResult;
   counters: AiStudioActionCounters;
   snapshot: HubSnapshot;
   error?: HubErrorPayload;
@@ -488,6 +523,8 @@ export class HubService {
   private readonly worker: WorkerStatusProvider;
   private readonly trustedWorkspaceEnv?: string;
   private readonly getFlowVideoDisabledState?: () => { disabled: boolean; reason?: string };
+  // V08 (#28)
+  private readonly clock: () => Date;
   private readonly panelConnections = new Map<string, string>();
   private readonly sessionTargets = new Map<string, SessionTargetRecord>();
 
@@ -495,6 +532,9 @@ export class HubService {
     this.db = deps.db;
     // V05 (#25) Idempotent workspace storage & task binding schema bootstrap
     ensureWorkspaceSchema(deps.db);
+    // V08 (#28) Idempotent selective agent share schema bootstrap
+    ensureAgentShareSchema(deps.db);
+    this.clock = deps.clock ?? (() => new Date());
     this.colabRuntimeLedger = deps.colabRuntimeLedger ?? new ColabRuntimeLedger(deps.db);
     if (deps.aiStudio) {
       this.aiStudio = deps.aiStudio;
@@ -2029,6 +2069,221 @@ export class HubService {
     let resolvedProject: ActiveProjectSummary | null = null;
 
     try {
+      // V08 (#28) Selective object handoff (artifacts/messages -> Agent)
+      if (
+        input.action === "create_agent_share" ||
+        input.action === "list_agent_shares" ||
+        input.action === "receive_agent_share" ||
+        input.action === "reclaim_agent_share" ||
+        input.action === "revoke_agent_share"
+      ) {
+        if (callerRole === "panel") {
+          this.markPanelConnected(sessionId);
+        }
+        const activeProj = input.projectId
+          ? this.db.getProjectById(input.projectId)
+          : (existingSession?.activeProjectId
+              ? this.db.getProjectById(existingSession.activeProjectId)
+              : null) ?? this.db.ensureGlobalToolboxProject();
+        if (!activeProj) {
+          throw new HubError({
+            code: HUB_ERROR_CODES.PROJECT_NOT_FOUND,
+            message: "未找到指定的项目或全局工具箱上下文。",
+            retryable: false,
+            possibleCharge: false,
+            nextAction: "请刷新侧栏或传入有效的 projectId。",
+          });
+        }
+        resolvedProject = activeProj;
+        const overview = this.aiStudio.getOverviewDetail(activeProj.projectId);
+
+        if (input.action === "create_agent_share") {
+          const sourceJobId = input.jobId?.trim() || null;
+          let availableArtifacts: JobArtifactView[] = [];
+          if ((input.artifactIds ?? []).length > 0) {
+            const artQuery = this.workerEngine.queryArtifacts({
+              projectId: activeProj.projectId,
+              ...(sourceJobId ? { jobId: sourceJobId } : {}),
+              limit: 50,
+            });
+            availableArtifacts = artQuery.artifacts;
+          }
+          const explicitWsFingerprint = input.workspacePath?.trim()
+            ? normalizeAndValidateWorkspacePath(input.workspacePath.trim()).workspaceFingerprint
+            : input.expectedWorkspaceFingerprint?.trim() || null;
+
+          const bundle = createAgentShare({
+            db: this.db,
+            projectId: activeProj.projectId,
+            callerRole,
+            sourceJobId,
+            artifactIds: input.artifactIds,
+            availableArtifacts,
+            messages: input.messages,
+            workspaceFingerprint: explicitWsFingerprint,
+            purpose: input.purpose,
+            targetSummary: input.targetSummary,
+            expiresInSeconds: input.expiresInSeconds,
+            clock: this.clock,
+          });
+          const agentShares = listAgentShares({
+            db: this.db,
+            projectId: activeProj.projectId,
+            callerRole,
+            sourceJobId,
+            clock: this.clock,
+          });
+          const snapshot = await this.buildSnapshot({
+            sessionId,
+            activeProject: activeProj,
+            reusedExistingSession,
+            refresh: false,
+            host,
+            reason: `已创建受限交接 ${bundle.shareRef}（共 ${bundle.items.length} 项对象；${bundle.authBoundaryNotice}）。`,
+            callerRole,
+          });
+          const result: AiStudioHandoffResult = {
+            ok: true,
+            action: input.action,
+            platform: "aistudio",
+            projectId: activeProj.projectId,
+            summary: `已生成受限交接 ${bundle.shareRef}（共 ${bundle.items.length} 项；${bundle.authBoundaryNotice}）。`,
+            aistudio: overview,
+            agentShare: bundle,
+            agentShares,
+            counters: overview.counters,
+            snapshot,
+          };
+          assertNoSensitiveLeakage(result);
+          return { result, isError: false };
+        }
+
+        if (input.action === "list_agent_shares") {
+          const agentShares = listAgentShares({
+            db: this.db,
+            projectId: activeProj.projectId,
+            callerRole,
+            sourceJobId: input.jobId?.trim() || null,
+            status: input.shareStatus,
+            clock: this.clock,
+          });
+          const snapshot = await this.buildSnapshot({
+            sessionId,
+            activeProject: activeProj,
+            reusedExistingSession,
+            refresh: false,
+            host,
+            reason: `已读取受限交接清单（${agentShares.length} 条）。`,
+            callerRole,
+          });
+          const result: AiStudioHandoffResult = {
+            ok: true,
+            action: input.action,
+            platform: "aistudio",
+            projectId: activeProj.projectId,
+            summary:
+              agentShares.length > 0
+                ? `当前可见 ${agentShares.length} 条受限交接（均不隐含新的消费授权）。`
+                : "当前暂无可见的受限交接。",
+            aistudio: overview,
+            agentShares,
+            counters: overview.counters,
+            snapshot,
+          };
+          assertNoSensitiveLeakage(result);
+          return { result, isError: false };
+        }
+
+        if (input.action === "receive_agent_share") {
+          const wsFingerprint = input.expectedWorkspaceFingerprint?.trim()
+            ? input.expectedWorkspaceFingerprint.trim()
+            : input.workspacePath?.trim()
+              ? normalizeAndValidateWorkspacePath(input.workspacePath.trim()).workspaceFingerprint
+              : null;
+
+          const receiveRes = receiveAgentShare({
+            db: this.db,
+            shareRef: input.shareRef,
+            shareId: input.shareId,
+            projectId: input.projectId ? activeProj.projectId : undefined,
+            expectedSourceJobId: input.expectedSourceJobId?.trim() || input.jobId?.trim() || null,
+            expectedWorkspaceFingerprint: wsFingerprint,
+            clock: this.clock,
+          });
+          const snapshot = await this.buildSnapshot({
+            sessionId,
+            activeProject: activeProj,
+            reusedExistingSession,
+            refresh: false,
+            host,
+            reason: receiveRes.idempotentReplay
+              ? `幂等重放受限交接 ${receiveRes.bundle.shareRef}（无重复运行或文件复制）。`
+              : `已核验并接收受限交接 ${receiveRes.bundle.shareRef}（文件 ${receiveRes.verifiedFilesCount} / 消息 ${receiveRes.verifiedMessagesCount}）。`,
+            callerRole,
+          });
+          const result: AiStudioHandoffResult = {
+            ok: true,
+            action: input.action,
+            platform: "aistudio",
+            projectId: activeProj.projectId,
+            summary: receiveRes.idempotentReplay
+              ? `已幂等返回受限交接 ${receiveRes.bundle.shareRef}（不重复运行、不复制无关文件；${receiveRes.bundle.authBoundaryNotice}）。`
+              : `已核验并接收受限交接 ${receiveRes.bundle.shareRef}（文件 ${receiveRes.verifiedFilesCount} 个、消息 ${receiveRes.verifiedMessagesCount} 条；${receiveRes.bundle.authBoundaryNotice}）。`,
+            aistudio: overview,
+            agentShare: receiveRes.bundle,
+            agentShareReceive: receiveRes,
+            idempotent: receiveRes.idempotentReplay,
+            counters: overview.counters,
+            snapshot,
+          };
+          assertNoSensitiveLeakage(result);
+          return { result, isError: false };
+        }
+
+        // reclaim_agent_share / revoke_agent_share
+        const targetStatus =
+          input.action === "reclaim_agent_share" ? "reclaimed" : "revoked";
+        const updatedBundle = reclaimOrRevokeAgentShare({
+          db: this.db,
+          callerRole,
+          targetStatus,
+          shareRef: input.shareRef,
+          shareId: input.shareId,
+          projectId: input.projectId ? activeProj.projectId : undefined,
+          clock: this.clock,
+        });
+        const agentShares = listAgentShares({
+          db: this.db,
+          projectId: activeProj.projectId,
+          callerRole,
+          sourceJobId: updatedBundle.sourceJobId,
+          clock: this.clock,
+        });
+        const snapshot = await this.buildSnapshot({
+          sessionId,
+          activeProject: activeProj,
+          reusedExistingSession,
+          refresh: false,
+          host,
+          reason: `已${targetStatus === "reclaimed" ? "收回" : "撤销"}受限交接 ${updatedBundle.shareRef}（原文件保留未动）。`,
+          callerRole,
+        });
+        const result: AiStudioHandoffResult = {
+          ok: true,
+          action: input.action,
+          platform: "aistudio",
+          projectId: activeProj.projectId,
+          summary: `已${targetStatus === "reclaimed" ? "收回" : "撤销"}受限交接 ${updatedBundle.shareRef}，后续 Agent 读取将被阻止（原文件未删除）。`,
+          aistudio: overview,
+          agentShare: updatedBundle,
+          agentShares,
+          counters: overview.counters,
+          snapshot,
+        };
+        assertNoSensitiveLeakage(result);
+        return { result, isError: false };
+      }
+
       // V01 Global Toolbox draft operations (strict cross-session & Agent privacy isolation)
       if (
         input.action === "save_global_draft" ||
@@ -3396,6 +3651,15 @@ export class HubService {
       ...(capabilitySearchResults !== undefined ? { capabilitySearchResults } : {}),
       // V05 (#25)
       workspaceStorage,
+      // V08 (#28)
+      ...(activeProject
+        ? {
+            agentShares: getAgentShareSummary(this.db, activeProject.projectId, {
+              callerRole: params.callerRole ?? "panel",
+              clock: this.clock,
+            }),
+          }
+        : {}),
       warnings,
       ...(params.error ? { error: params.error } : {}),
     };
@@ -4490,6 +4754,32 @@ export function formatAiStudioHandoffAsText(result: AiStudioHandoffResult): stri
     for (const att of result.attachments) {
       lines.push(
         `- ${att.fileName} (${att.mimeType}, ${att.sizeBytes} B, SHA-256: ${att.sha256.slice(0, 16)}…, 状态：仅本地预检未上传)`,
+      );
+    }
+  }
+
+  if (result.agentShare) {
+    const s = result.agentShare;
+    lines.push(
+      `受限交接 [${s.shareRef}]（状态=${s.statusLabel} · 来源任务=${s.sourceJobId ?? "单条消息"} · 对象=${s.items.length} 项 · 授出新消费权限=${s.grantsNewSpendAuth ? "是" : "否"}）：${s.purpose}`,
+    );
+    lines.push(`  授权边界：${s.authBoundaryNotice}`);
+    for (const item of s.items) {
+      lines.push(
+        `  - [${item.itemKind === "artifact" ? "文件" : "消息"}] ${item.title}（SHA-256 ${item.sha256.slice(0, 12)}… · 来源：${item.originLabel}）`,
+      );
+    }
+  }
+
+  if (result.agentShareReceive?.idempotentReplay) {
+    lines.push("幂等接收：已返回相同核验结果，未重复运行或复制无关文件。");
+  }
+
+  if (result.agentShares && result.agentShares.length > 0 && !result.agentShare) {
+    lines.push(`受限交接清单（${result.agentShares.length} 条）：`);
+    for (const s of result.agentShares) {
+      lines.push(
+        `- [${s.shareRef}] ${s.statusLabel} · ${s.items.length} 项 · ${s.purpose}（不隐含新消费授权）`,
       );
     }
   }

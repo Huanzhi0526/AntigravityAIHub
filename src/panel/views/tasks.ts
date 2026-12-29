@@ -8,6 +8,7 @@ import type {
 } from "../types.js";
 import { escapeHtml, formatBytes, formatShortTimeWithSeconds } from "../utils.js";
 import type {
+  AgentShareBundleView,
   AiStudioHandoffStepView,
   BudgetLedgerBasis,
   BudgetLedgerEntryType,
@@ -22,6 +23,7 @@ import type {
   PlatformId,
 } from "../../shared/types.js";
 import {
+  AGENT_SHARE_AUTH_BOUNDARY_NOTICE,
   HUB_SCOPE_MODE_LABELS,
   JOB_EXECUTION_MODE_LABELS,
   JOB_TRIGGER_SOURCE_LABELS,
@@ -326,7 +328,65 @@ function renderJobFlowVideos(state: PanelViewState, items: readonly FlowVideoIte
   `;
 }
 
-function renderJobCard(state: PanelViewState, job: JobDetailView): string {
+// V08 (#28): Render existing selective share bundles (used per-job and for standalone message shares)
+function renderAgentShareBundleItem(state: PanelViewState, bundle: AgentShareBundleView): string {
+  const isActive = bundle.status === "active" || bundle.status === "received";
+  const tagClass =
+    bundle.status === "active" || bundle.status === "received"
+      ? "tag tag-ok"
+      : bundle.status === "reclaimed" || bundle.status === "revoked"
+        ? "tag tag-warn"
+        : "tag tag-danger";
+  const copied = state.copiedShareRef === bundle.shareRef;
+  return `
+    <li class="flat-item flat-item-subtle" data-testid="agent-share-bundle-${escapeHtml(bundle.shareRef)}" data-share-status="${escapeHtml(bundle.status)}">
+      <div class="row-nowrap">
+        <strong>受限引用 · ${escapeHtml(bundle.shareRef)}</strong>
+        <span class="${tagClass}" data-testid="agent-share-status-${escapeHtml(bundle.shareRef)}">${escapeHtml(bundle.statusLabel)}</span>
+      </div>
+      <div class="sub-text">目标：${escapeHtml(bundle.targetSummary)} · 用途：${escapeHtml(bundle.purpose)} · 共 ${bundle.items.length} 项</div>
+      <ul class="flat-list" data-testid="agent-share-items-${escapeHtml(bundle.shareRef)}">
+        ${bundle.items
+          .map(
+            (item) =>
+              `<li class="sub-text">[${item.itemKind === "artifact" ? "文件" : "消息"}] ${escapeHtml(item.title)} · SHA-256 ${escapeHtml(item.sha256.slice(0, 12))}</li>`,
+          )
+          .join("")}
+      </ul>
+      <div class="sub-text">${escapeHtml(bundle.authBoundaryNotice)}（不隐含新消费授权）</div>
+      ${
+        isActive
+          ? `
+            <input
+              type="text"
+              class="field-input mono-text"
+              readonly
+              aria-label="受限交接引用"
+              data-testid="share-ref-input-${escapeHtml(bundle.shareRef)}"
+              value="${escapeHtml(bundle.shareRef)}"
+            />
+            <div class="action-row">
+              ${
+                state.canSendMessages
+                  ? `<button type="button" class="btn-solid" data-action="send-agent-share-message" data-share-ref="${escapeHtml(bundle.shareRef)}" data-testid="btn-send-agent-share-${escapeHtml(bundle.shareRef)}" ${state.busy ? "disabled" : ""}>发送到对话</button>`
+                  : ""
+              }
+              <button type="button" class="btn-outline" data-action="copy-agent-share-ref" data-share-ref="${escapeHtml(bundle.shareRef)}" data-testid="btn-copy-agent-share-${escapeHtml(bundle.shareRef)}">${copied ? "已复制受限引用" : "复制受限引用"}</button>
+              <button type="button" class="btn-danger" data-action="reclaim-agent-share" data-share-ref="${escapeHtml(bundle.shareRef)}" data-share-id="${escapeHtml(bundle.shareId)}" data-testid="btn-reclaim-agent-share-${escapeHtml(bundle.shareRef)}" ${state.busy ? "disabled" : ""}>收回交接</button>
+            </div>
+            ${
+              !state.canSendMessages
+                ? `<div class="sub-text" data-testid="agent-share-fallback-hint-${escapeHtml(bundle.shareRef)}">当前宿主暂不支持从侧栏直发对话；请复制受限引用 ${escapeHtml(bundle.shareRef)} 粘贴给 Agent（仅可读所选对象）。</div>`
+                : ""
+            }
+          `
+          : `<div class="sub-text">该交接已不可读取，原文件未删除。</div>`
+      }
+    </li>
+  `;
+}
+
+function renderJobCard(state: PanelViewState, job: JobDetailView, allShares: readonly AgentShareBundleView[] = []): string {
   const statusTagClass =
     job.status === "completed"
       ? "tag tag-ok"
@@ -535,11 +595,87 @@ function renderJobCard(state: PanelViewState, job: JobDetailView): string {
     `
     : "";
 
+  // V08 (#28): Selective artifact/message handoff state for this job
+  const selectedShareIds = state.agentShareSelectedByJob[job.jobId] ?? [];
+  const selectedShareSet = new Set(selectedShareIds);
+  const selectedArtifactsForPreview = job.artifacts.filter((a) => selectedShareSet.has(a.artifactId));
+  const sharePreviewOpen = state.agentShareOpenJobId === job.jobId;
+  const jobShares = allShares.filter((s) => s.sourceJobId === job.jobId);
+
+  const sharePreviewHtml = sharePreviewOpen
+    ? `
+      <div class="notice" data-patch-key="agent-share-preview-${escapeHtml(job.jobId)}" data-testid="agent-share-preview-${escapeHtml(job.jobId)}">
+        <div class="row-nowrap">
+          <strong>确认仅共享所选对象给 Agent</strong>
+          <span class="tag">${selectedArtifactsForPreview.length} 项</span>
+        </div>
+        <div class="sub-text">接收目标：当前对话 Agent（受限只读引用）</div>
+        <div class="sub-text" data-testid="agent-share-boundary-${escapeHtml(job.jobId)}">授权边界：${escapeHtml(AGENT_SHARE_AUTH_BOUNDARY_NOTICE)}（不隐含新消费授权）</div>
+        ${
+          selectedArtifactsForPreview.length > 0
+            ? `<ul class="flat-list" data-testid="agent-share-preview-items-${escapeHtml(job.jobId)}">
+                ${selectedArtifactsForPreview
+                  .map(
+                    (a) =>
+                      `<li class="sub-text" data-testid="agent-share-preview-item-${escapeHtml(a.artifactId)}">[文件] ${escapeHtml(a.title)} · ${escapeHtml(a.sha256.slice(0, 12))}</li>`,
+                  )
+                  .join("")}
+              </ul>`
+            : `<div class="sub-text">尚未勾选任何产物，请先在上方列表中勾选要共享的文件。</div>`
+        }
+        <div class="field-stack">
+          <label class="field-label" for="agent-share-purpose-${escapeHtml(job.jobId)}">用途说明</label>
+          <input
+            type="text"
+            id="agent-share-purpose-${escapeHtml(job.jobId)}"
+            class="field-input"
+            data-agent-share-purpose="${escapeHtml(job.jobId)}"
+            data-testid="agent-share-purpose-${escapeHtml(job.jobId)}"
+            value="${escapeHtml(state.agentSharePurposeDraft)}"
+            placeholder="例如：仅分析选中的 2 张参考图"
+            maxlength="200"
+          />
+        </div>
+        ${state.agentShareError ? `<div class="notice notice-danger" role="alert" data-testid="agent-share-error-${escapeHtml(job.jobId)}">${escapeHtml(state.agentShareError)}</div>` : ""}
+        <div class="action-row">
+          <button
+            type="button"
+            class="btn-solid"
+            data-action="create-agent-share"
+            data-job-id="${escapeHtml(job.jobId)}"
+            data-testid="btn-confirm-agent-share-${escapeHtml(job.jobId)}"
+            ${selectedArtifactsForPreview.length === 0 || state.busy ? "disabled" : ""}
+          >确认生成交接</button>
+          <button type="button" class="btn-outline" data-action="close-agent-share">取消</button>
+        </div>
+      </div>
+    `
+    : "";
+
+  const jobSharesHtml =
+    jobShares.length > 0
+      ? `
+        <div class="section-group" data-testid="job-agent-shares-${escapeHtml(job.jobId)}">
+          <div class="sub-text"><strong>已创建的受限交接（${jobShares.length}）</strong></div>
+          <ul class="flat-list">
+            ${jobShares.map((s) => renderAgentShareBundleItem(state, s)).join("")}
+          </ul>
+        </div>
+      `
+      : "";
+
   const artifactsHtml =
     job.artifacts.length > 0
       ? `
         <div class="section-group" data-testid="job-artifacts-${escapeHtml(job.jobId)}">
-          <div class="sub-text"><strong>已保存产物（${job.artifacts.length}）</strong> · 单次复制或另存保留原件且不改全局默认位置</div>
+          <div class="row-nowrap">
+            <div class="sub-text"><strong>已保存产物（${job.artifacts.length}）</strong> · 单次复制或另存保留原件且不改全局默认位置</div>
+            ${
+              state.canCallServerTools
+                ? `<button type="button" class="btn-outline" data-action="open-agent-share" data-job-id="${escapeHtml(job.jobId)}" data-testid="btn-open-agent-share-${escapeHtml(job.jobId)}" ${state.busy ? "disabled" : ""}>交给 Agent${selectedArtifactsForPreview.length > 0 ? `（${selectedArtifactsForPreview.length}）` : ""}</button>`
+                : ""
+            }
+          </div>
           ${
             state.canCallServerTools
               ? `<input type="text" class="field-input" data-artifact-copy-target="true" data-testid="artifact-copy-target-${escapeHtml(job.jobId)}" value="${escapeHtml(state.artifactCopyTargetDraft)}" placeholder="目标目录路径（留空复制至已绑定/检测工作区）" maxlength="512" />`
@@ -550,10 +686,18 @@ function renderJobCard(state: PanelViewState, job: JobDetailView): string {
               .slice(0, 10)
               .map((art) => {
                 const fb = state.artifactCopyFeedback[art.artifactId];
+                const isSelected = selectedShareSet.has(art.artifactId);
                 return `
                   <li class="flat-item flat-item-subtle" data-testid="job-artifact-${escapeHtml(art.artifactId)}">
                     <div class="row-nowrap">
-                      <strong>${escapeHtml(art.title)}</strong>
+                      <label class="check-label">
+                        ${
+                          state.canCallServerTools
+                            ? `<input type="checkbox" data-action="toggle-share-artifact" data-job-id="${escapeHtml(job.jobId)}" data-artifact-id="${escapeHtml(art.artifactId)}" data-testid="chk-share-artifact-${escapeHtml(art.artifactId)}" ${isSelected ? "checked" : ""} />`
+                            : ""
+                        }
+                        <strong>${escapeHtml(art.title)}</strong>
+                      </label>
                       <span class="sub-text">${formatBytes(art.sizeBytes)}</span>
                     </div>
                     <div class="sub-text mono-text">${escapeHtml(art.relativePath)} · ${escapeHtml(art.sha256.slice(0, 12))}</div>
@@ -575,9 +719,11 @@ function renderJobCard(state: PanelViewState, job: JobDetailView): string {
               })
               .join("")}
           </ul>
+          ${sharePreviewHtml}
+          ${jobSharesHtml}
         </div>
       `
-      : "";
+      : jobSharesHtml;
 
   return `
     <article class="card-section" data-patch-key="job-${escapeHtml(job.jobId)}" data-testid="job-card-${escapeHtml(job.jobId)}">
@@ -630,6 +776,12 @@ export function renderTasksView(state: PanelViewState, snapshot: HubSnapshot): s
   const projCtrl = snapshot.tasks.projectControl;
   const jobs = snapshot.tasks.recentJobs;
   const filteredJobs = jobs.filter((job) => matchesAllFilters(state, job));
+  // V08 (#28): All shares visible in current snapshot & standalone message-only shares
+  const allShares = snapshot.agentShares?.bundles ?? [];
+  const displayedJobIds = new Set(filteredJobs.map((j) => j.jobId));
+  const standaloneShares = allShares.filter(
+    (s) => !s.sourceJobId || !displayedJobIds.has(s.sourceJobId),
+  );
   const isErrorState = Boolean(state.taskListError) || snapshot.tasks.listState === "error";
 
   const filters: ReadonlyArray<{ id: TaskFilterId; label: string }> = [
@@ -766,7 +918,23 @@ export function renderTasksView(state: PanelViewState, snapshot: HubSnapshot): s
             </div>
           </div>
         `
-        : `<div class="section-group" data-testid="job-list">${filteredJobs.map((j) => renderJobCard(state, j)).join("")}</div>`;
+        : `<div class="section-group" data-testid="job-list">${filteredJobs.map((j) => renderJobCard(state, j, allShares)).join("")}</div>`;
+
+  // V08 (#28): Show standalone (e.g. single message) shares so users can copy/reclaim them
+  const standaloneSharesHtml =
+    standaloneShares.length > 0
+      ? `
+        <section class="card-section" data-patch-key="standalone-agent-shares" data-testid="standalone-agent-shares">
+          <div class="row-nowrap">
+            <strong>其他受限交接（${standaloneShares.length}）</strong>
+            <span class="sub-text">仅含所选对象 · 不隐含新消费授权</span>
+          </div>
+          <ul class="flat-list">
+            ${standaloneShares.map((s) => renderAgentShareBundleItem(state, s)).join("")}
+          </ul>
+        </section>
+      `
+      : "";
 
   const eventsHtml =
     snapshot.tasks.recentEvents.length > 0
@@ -805,7 +973,9 @@ export function renderTasksView(state: PanelViewState, snapshot: HubSnapshot): s
       </div>
       ${dispatchBar}
       ${jobs.length > 0 ? filterBar : ""}
+      ${state.agentShareFeedback ? `<div class="notice notice-ok" role="status" data-testid="agent-share-feedback">${escapeHtml(state.agentShareFeedback)}</div>` : ""}
       ${jobsBody}
+      ${standaloneSharesHtml}
       ${eventsHtml}
     </div>
   `;
