@@ -5,6 +5,8 @@ import { renderIcon, type IconName } from "../icons.js";
 import { renderAiStudioAudioView } from "./aistudio-audio.js";
 // V21 (#41): Dedicated speech synthesis panel view
 import { renderAiStudioSpeechView } from "./aistudio-speech.js";
+// V23 (#43)
+import { renderAiStudioReasoningView } from "./aistudio-reasoning.js";
 import { AISTUDIO_TOOLS, type AiStudioToolDef, type PanelViewState } from "../types.js";
 import { renderAiStudioImageView } from "./aistudio-image.js";
 import { escapeHtml, getPlatformSummary, safeRenderPlatformSection } from "../utils.js";
@@ -427,6 +429,10 @@ function renderAiStudioToolEditor(state: PanelViewState, snapshot: HubSnapshot, 
   // V20 (#40): Upgrade ONLY the `image` tool view via dedicated module
   if (toolId === "image") {
     return renderAiStudioImageView(state, snapshot);
+  }
+  // V23 (#43): Model-based reasoning, scoring & developer tools dedicated panel view
+  if (toolId === "reasoning" || toolId === "tools") {
+    return renderAiStudioReasoningView(state, snapshot, toolId);
   }
   const tool = getToolDefForId(toolId);
   const aiEntries = getAiStudioCapabilityEntries(snapshot);

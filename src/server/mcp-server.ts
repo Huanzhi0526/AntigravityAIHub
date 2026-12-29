@@ -675,6 +675,12 @@ const AISTUDIO_HANDOFF_ACTION_ENUM = z.enum([
   "image_list_versions",
   "image_select_version",
   "image_preview",
+  // V23 (#43) Model-based reasoning, scoring & developer tools actions
+  "reasoning_models",
+  "reasoning_reconcile_config",
+  "reasoning_run",
+  "reasoning_export",
+  "reasoning_list_runs",
   // V12 (#32) Manual Colab runtime -> Agent reuse handoff actions
   "colab_reuse_runtime",
   "colab_list_handoffs",
@@ -706,6 +712,56 @@ const AISTUDIO_EXPERIMENT_MEDIA_KIND_ENUM = z.enum([
 
 // V19 (#39) Chat mode enum
 const AISTUDIO_CHAT_MODE_ENUM = z.enum(["direct_controlled", "web_handoff", "local_draft"]);
+
+// V23 (#43) Reasoning, scoring & developer tools zod schemas
+const AISTUDIO_REASONING_MODE_ENUM = z.enum([
+  "general_reasoning",
+  "dedicated_decision",
+  "developer_tools",
+]);
+const AISTUDIO_REASONING_TOOL_ENUM = z.enum([
+  "structured_output",
+  "google_search",
+  "function_calling",
+  "code_execution",
+]);
+const AISTUDIO_REASONING_CONFIG_SCHEMA = z
+  .object({
+    thinkingBudget: z.number().int().min(0).max(32768).nullable().optional(),
+    temperature: z.number().min(0).max(2).nullable().optional(),
+    decisionMatrixMode: z.enum(["weighted", "pairwise", "threshold"]).nullable().optional(),
+    structuredOutputSchema: z.record(z.string(), z.unknown()).nullable().optional(),
+    enabledTools: z.array(AISTUDIO_REASONING_TOOL_ENUM).max(10).optional(),
+  })
+  .strict();
+const AISTUDIO_REASONING_CRITERION_SCHEMA = z
+  .object({
+    key: z.string().min(1).max(64).optional(),
+    label: z.string().min(1).max(120).optional(),
+    weight: z.number().min(0).max(100).optional(),
+    evidenceRule: z.string().max(200).optional(),
+  })
+  .strict();
+const AISTUDIO_REASONING_CITATION_SCHEMA = z
+  .object({
+    sourceRef: z.string().min(1).max(160),
+    excerpt: z.string().min(1).max(400),
+    claimLink: z.string().max(160).optional(),
+  })
+  .strict();
+const AISTUDIO_TOOL_PROPOSAL_SCHEMA = z
+  .object({
+    proposalId: z.string().min(1).max(64).optional(),
+    toolName: z.string().min(1).max(80),
+    args: z.record(z.string(), z.unknown()).optional(),
+    policyConflict: z.boolean().optional(),
+  })
+  .strict();
+const AISTUDIO_REASONING_BILLING_OVERRIDE_ENUM = z.enum([
+  "free_tier_verified",
+  "paid_key_detected",
+  "billing_unknown",
+]);
 
 // V22 (#42) Audio segment input schema
 const AISTUDIO_AUDIO_FORMAT_ENUM = z.enum(["wav", "mp3", "m4a", "ogg", "flac"]);
@@ -892,6 +948,21 @@ const HUB_HANDOFF_INPUT_SCHEMA = z
     imageBytesBase64: z.string().max(24_000_000).optional(),
     localImagePath: z.string().min(1).max(512).optional(),
     verifyAspectRatio: z.boolean().optional(),
+    // V23 (#43) Model-based reasoning, scoring & developer tools fields
+    reasoningRunId: z.string().min(1).max(64).optional(),
+    reasoningMode: AISTUDIO_REASONING_MODE_ENUM.optional(),
+    fromModelId: z.string().min(1).max(120).nullable().optional(),
+    reasoningConfig: AISTUDIO_REASONING_CONFIG_SCHEMA.optional(),
+    reasoningConditions: z.array(z.string().max(200)).max(20).optional(),
+    reasoningEvidenceCriteria: z.array(z.string().max(200)).max(20).optional(),
+    reasoningScoringRubric: z.array(AISTUDIO_REASONING_CRITERION_SCHEMA).max(20).optional(),
+    reasoningMissingItems: z.array(z.string().max(200)).max(20).optional(),
+    reasoningCitations: z.array(AISTUDIO_REASONING_CITATION_SCHEMA).max(30).optional(),
+    reasoningToolProposals: z.array(AISTUDIO_TOOL_PROPOSAL_SCHEMA).max(20).optional(),
+    reasoningAllowedTools: z.array(z.string().min(1).max(80)).max(20).optional(),
+    reasoningRawOutput: z.union([z.string().max(200_000), z.record(z.string(), z.unknown())]).nullable().optional(),
+    reasoningBillingStateOverride: AISTUDIO_REASONING_BILLING_OVERRIDE_ENUM.optional(),
+    reasoningExportDir: z.string().min(1).max(512).optional(),
     // V12 (#32) Manual Colab runtime reuse handoff fields
     reuseRuntimeId: z.string().min(1).max(64).optional(),
     scriptId: z.string().min(1).max(64).optional(),
@@ -1144,6 +1215,39 @@ const HUB_APP_AISTUDIO_IMAGE_INPUT_SCHEMA = z
     imageBytesBase64: z.string().max(24_000_000).optional(),
     localImagePath: z.string().min(1).max(512).optional(),
     verifyAspectRatio: z.boolean().optional(),
+  })
+  .strict();
+
+// V23 (#43) App-only reasoning, scoring & developer tools schema (visibility: ["app"])
+const HUB_APP_AISTUDIO_REASONING_INPUT_SCHEMA = z
+  .object({
+    action: z.enum([
+      "reasoning_models",
+      "reasoning_reconcile_config",
+      "reasoning_run",
+      "reasoning_export",
+      "reasoning_list_runs",
+    ]),
+    projectId: z.string().min(1).max(64).optional(),
+    sessionId: z.string().min(1).max(64).optional(),
+    jobId: z.string().min(1).max(64).optional(),
+    title: z.string().min(1).max(160).optional(),
+    promptText: z.string().max(20000).optional(),
+    targetModel: z.string().min(1).max(120).optional(),
+    fromModelId: z.string().min(1).max(120).nullable().optional(),
+    reasoningRunId: z.string().min(1).max(64).optional(),
+    reasoningMode: AISTUDIO_REASONING_MODE_ENUM.optional(),
+    reasoningConfig: AISTUDIO_REASONING_CONFIG_SCHEMA.optional(),
+    reasoningConditions: z.array(z.string().max(200)).max(20).optional(),
+    reasoningEvidenceCriteria: z.array(z.string().max(200)).max(20).optional(),
+    reasoningScoringRubric: z.array(AISTUDIO_REASONING_CRITERION_SCHEMA).max(20).optional(),
+    reasoningMissingItems: z.array(z.string().max(200)).max(20).optional(),
+    reasoningCitations: z.array(AISTUDIO_REASONING_CITATION_SCHEMA).max(30).optional(),
+    reasoningToolProposals: z.array(AISTUDIO_TOOL_PROPOSAL_SCHEMA).max(20).optional(),
+    reasoningAllowedTools: z.array(z.string().min(1).max(80)).max(20).optional(),
+    reasoningRawOutput: z.union([z.string().max(200_000), z.record(z.string(), z.unknown())]).nullable().optional(),
+    reasoningBillingStateOverride: AISTUDIO_REASONING_BILLING_OVERRIDE_ENUM.optional(),
+    reasoningExportDir: z.string().min(1).max(512).optional(),
   })
   .strict();
 
@@ -2183,6 +2287,45 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
       description:
         "仅限右侧栏界面调用：核验 AI Studio 图像模型（Nano Banana / Nano Banana Pro）、画幅与参考图限制，锁定 ai_studio_web 渠道（零 Flow / 付费 API 回退），执行受控生图、基于指定版本连续改图（不覆盖原件）、网页接手导入真伪核验、版本选用与预览。",
       inputSchema: HUB_APP_AISTUDIO_IMAGE_INPUT_SCHEMA,
+      annotations: {
+        readOnlyHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: {
+          visibility: ["app"],
+        },
+      },
+    },
+    async (args, ctx): Promise<CallToolResult> => {
+      const host = extractHostDiagnostics(server, ctx);
+      service.markPanelConnected(args.sessionId);
+      const { result, isError } = await service.handleAiStudioHandoff(
+        {
+          platform: "aistudio",
+          ...args,
+        },
+        host,
+        "panel",
+      );
+      return {
+        isError,
+        content: [{ type: "text", text: formatAiStudioHandoffAsText(result) }],
+        structuredContent: result as unknown as Record<string, unknown>,
+      };
+    },
+  );
+
+  // V23 (#43) App-only model-based reasoning, scoring & developer tools (panel -> Hub, visibility: ["app"])
+  registerAppTool(
+    server,
+    "hub_app_aistudio_reasoning",
+    {
+      title: "面板模型推理、评分与开发工具",
+      description:
+        "仅限右侧栏界面调用：列出普通推理与专门决策模型（Gemini Decision 仅作示例不设发布门槛），切换模型时自动移除不兼容参数与工具，校验结构化输出并追踪引用，严格阻止越权工具调用、无效格式阻断下游与计费未知转接网页。",
+      inputSchema: HUB_APP_AISTUDIO_REASONING_INPUT_SCHEMA,
       annotations: {
         readOnlyHint: false,
         idempotentHint: false,

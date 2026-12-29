@@ -17,6 +17,11 @@ import type {
   AiStudioImagePreviewResult,
   AiStudioImageRunMode,
   AiStudioImageVersionView,
+  // V23 (#43)
+  AiStudioReasoningModelSpec,
+  AiStudioReasoningRunDetail,
+  AiStudioReasoningToolId,
+  AiStudioReconciledToolConfig,
   CleanupExecuteResult,
   CleanupPreviewResult,
   DiagnosticsExportResult,
@@ -188,6 +193,24 @@ export interface PanelViewState {
   aiStudioImagePreview: AiStudioImagePreviewResult | null;
   aiStudioImageFeedback: string | null;
   aiStudioImageError: string | null;
+  // V23 (#43): Model-based reasoning, scoring & developer tools panel state
+  aiStudioReasoningModelId: string;
+  aiStudioReasoningThinkingBudget: string;
+  aiStudioReasoningTemperature: string;
+  aiStudioReasoningMatrixMode: "weighted" | "pairwise" | "threshold";
+  aiStudioReasoningEnabledTools: AiStudioReasoningToolId[];
+  aiStudioReasoningConditionsDraft: string;
+  aiStudioReasoningEvidenceDraft: string;
+  aiStudioReasoningRubricDraft: string;
+  aiStudioReasoningMissingDraft: string;
+  aiStudioReasoningSchemaDraft: string;
+  aiStudioReasoningRawOutputDraft: string;
+  aiStudioReasoningProposalDraft: string;
+  aiStudioReasoningModels: AiStudioReasoningModelSpec[];
+  aiStudioReasoningReconciled: AiStudioReconciledToolConfig | null;
+  aiStudioReasoningActiveRun: AiStudioReasoningRunDetail | null;
+  aiStudioReasoningFeedback: string | null;
+  aiStudioReasoningError: string | null;
   panelConnected: boolean;
   showProjectSwitcher: boolean;
   showPolicyForm: boolean;

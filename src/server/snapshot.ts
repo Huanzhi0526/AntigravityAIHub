@@ -16,6 +16,8 @@ import {
   // V20 (#40)
   AiStudioNanoBananaStudio,
   type AiStudioImageControlledDriver,
+  // V23 (#43)
+  AiStudioReasoningEngine,
   // V22 (#42)
   AudioTranscriberEngine,
   // V24 (#44)
@@ -147,6 +149,18 @@ import {
   type AiStudioImagePreviewResult,
   type AiStudioImageRunMode,
   type AiStudioImageVersionView,
+  // V23 (#43)
+  type AiStudioBillingState,
+  type AiStudioReasoningCitation,
+  type AiStudioReasoningConfigInput,
+  type AiStudioReasoningCriterion,
+  type AiStudioReasoningExportResult,
+  type AiStudioReasoningMode,
+  type AiStudioReasoningModelSpec,
+  type AiStudioReasoningRunDetail,
+  type AiStudioReasoningRunSummary,
+  type AiStudioReconciledToolConfig,
+  type AiStudioToolProposalInput,
   type AiStudioDraftSummary,
   type AiStudioHandoffStepStatus,
   type AiStudioHandoffStepView,
@@ -336,6 +350,12 @@ export type AiStudioHandoffAction =
   | "image_list_versions"
   | "image_select_version"
   | "image_preview"
+  // V23 (#43) Model-based reasoning, scoring & developer tools actions
+  | "reasoning_models"
+  | "reasoning_reconcile_config"
+  | "reasoning_run"
+  | "reasoning_export"
+  | "reasoning_list_runs"
   // V12 (#32) Manual Colab runtime -> Agent reuse handoff actions
   | "colab_reuse_runtime"
   | "colab_list_handoffs"
@@ -474,6 +494,21 @@ export interface AiStudioHandoffInput {
   imageBytesBase64?: string;
   localImagePath?: string;
   verifyAspectRatio?: boolean;
+  // V23 (#43) Model-based reasoning, scoring & developer tools fields
+  reasoningRunId?: string;
+  reasoningMode?: AiStudioReasoningMode;
+  fromModelId?: string | null;
+  reasoningConfig?: AiStudioReasoningConfigInput;
+  reasoningConditions?: string[];
+  reasoningEvidenceCriteria?: string[];
+  reasoningScoringRubric?: Partial<AiStudioReasoningCriterion>[];
+  reasoningMissingItems?: string[];
+  reasoningCitations?: Partial<AiStudioReasoningCitation>[];
+  reasoningToolProposals?: AiStudioToolProposalInput[];
+  reasoningAllowedTools?: string[];
+  reasoningRawOutput?: string | Record<string, unknown> | null;
+  reasoningBillingStateOverride?: AiStudioBillingState;
+  reasoningExportDir?: string;
   // V12 (#32) Manual Colab runtime reuse handoff fields
   reuseRuntimeId?: string;
   scriptId?: string;
@@ -570,6 +605,12 @@ export interface AiStudioHandoffResult {
   flowFallbackCount?: 0;
   paidApiFallbackCount?: 0;
   providerLocked?: "aistudio_web";
+  // V23 (#43) Model-based reasoning, scoring & developer tools result fields
+  reasoningModels?: AiStudioReasoningModelSpec[];
+  reasoningReconciled?: AiStudioReconciledToolConfig;
+  reasoningRun?: AiStudioReasoningRunDetail;
+  reasoningRuns?: AiStudioReasoningRunSummary[];
+  reasoningExport?: AiStudioReasoningExportResult;
   // V12 (#32) Manual Colab runtime reuse handoff results
   colabHandoff?: import("../shared/index.js").ColabRuntimeHandoffView;
   colabHandoffs?: import("../shared/index.js").ColabRuntimeHandoffView[];
@@ -884,6 +925,8 @@ export class HubService {
   readonly geminiChat: GeminiChatEngine;
   // V20 (#40)
   readonly nanoBananaStudio: AiStudioNanoBananaStudio;
+  // V23 (#43)
+  readonly aiStudioReasoning: AiStudioReasoningEngine;
   // V22 (#42)
   readonly audioTranscriber: AudioTranscriberEngine;
   // V24 (#44)
@@ -971,6 +1014,14 @@ export class HubService {
     // V20 (#40): Co-located idempotent AI Studio Nano Banana image engine
     this.nanoBananaStudio = new AiStudioNanoBananaStudio(this.aiStudio.store, {
       clock: this.clock,
+    });
+    // V23 (#43): Co-located idempotent reasoning, scoring & developer tools engine
+    const defaultReasoningExportDir =
+      deps.db.dbPath === ":memory:"
+        ? null
+        : path.join(path.dirname(deps.db.dbPath), "reasoning-exports");
+    this.aiStudioReasoning = new AiStudioReasoningEngine(this.aiStudio.store, {
+      defaultExportDir: defaultReasoningExportDir,
     });
     // V22 (#42): Co-located idempotent audio transcription & timestamp engine
     this.audioTranscriber = new AudioTranscriberEngine(this.aiStudio.store, { clock: this.clock });
@@ -3656,6 +3707,230 @@ export class HubService {
           };
           assertNoSensitiveLeakage(result);
           return { result, isError: false };
+        }
+      }
+
+      // V23 (#43) Model-based reasoning, scoring & developer tools
+      if (
+        input.action === "reasoning_models" ||
+        input.action === "reasoning_reconcile_config" ||
+        input.action === "reasoning_run" ||
+        input.action === "reasoning_export" ||
+        input.action === "reasoning_list_runs"
+      ) {
+        if (callerRole === "panel") {
+          this.markPanelConnected(sessionId);
+        }
+        const activeProj = input.projectId
+          ? this.db.getProjectById(input.projectId)
+          : (existingSession?.activeProjectId
+              ? this.db.getProjectById(existingSession.activeProjectId)
+              : null) ?? this.db.ensureGlobalToolboxProject();
+        if (!activeProj) {
+          throw new HubError({
+            code: HUB_ERROR_CODES.PROJECT_NOT_FOUND,
+            message: "未找到指定的项目或全局工具箱上下文。",
+            retryable: false,
+            possibleCharge: false,
+            nextAction: "请刷新侧栏或传入有效的 projectId。",
+          });
+        }
+        resolvedProject = activeProj;
+        const overview = this.aiStudio.getOverviewDetail(activeProj.projectId);
+
+        if (input.action === "reasoning_models") {
+          const reasoningModels = this.aiStudioReasoning.listModels();
+          const snapshot = await this.buildSnapshot({
+            sessionId,
+            activeProject: activeProj,
+            reusedExistingSession,
+            refresh: false,
+            host,
+            reason: `已获取 ${reasoningModels.length} 个推理与专门决策模型能力矩阵。`,
+            callerRole,
+          });
+          const result: AiStudioHandoffResult = {
+            ok: true,
+            action: input.action,
+            platform: "aistudio",
+            projectId: activeProj.projectId,
+            summary: `已列出 ${reasoningModels.length} 个可用模型（区分普通推理与专门决策示例）。`,
+            aistudio: overview,
+            reasoningModels,
+            counters: overview.counters,
+            snapshot,
+          };
+          assertNoSensitiveLeakage(result);
+          return { result, isError: false };
+        }
+
+        if (input.action === "reasoning_reconcile_config") {
+          const toModelId = input.targetModel ?? input.selectedModel;
+          if (!toModelId) {
+            throw new HubError({
+              code: HUB_ERROR_CODES.INVALID_INPUT,
+              message: "缺少目标模型 targetModel。",
+              retryable: false,
+              possibleCharge: false,
+              nextAction: "请传入 targetModel 后重新校验配置。",
+            });
+          }
+          const reasoningReconciled = this.aiStudioReasoning.reconcileConfig({
+            fromModelId: input.fromModelId ?? null,
+            toModelId,
+            config: input.reasoningConfig,
+          });
+          const snapshot = await this.buildSnapshot({
+            sessionId,
+            activeProject: activeProj,
+            reusedExistingSession,
+            refresh: false,
+            host,
+            reason: `已按模型 ${reasoningReconciled.toModelId} 过滤不兼容参数与工具。`,
+            callerRole,
+          });
+          const result: AiStudioHandoffResult = {
+            ok: true,
+            action: input.action,
+            platform: "aistudio",
+            projectId: activeProj.projectId,
+            summary: `模型已切换至 ${reasoningReconciled.toModelId}：移除参数 ${reasoningReconciled.strippedParams.length} 项、工具 ${reasoningReconciled.strippedTools.length} 项。`,
+            aistudio: overview,
+            reasoningReconciled,
+            counters: overview.counters,
+            snapshot,
+          };
+          assertNoSensitiveLeakage(result);
+          return { result, isError: false };
+        }
+
+        if (input.action === "reasoning_list_runs") {
+          const reasoningRuns = this.aiStudioReasoning.listRuns(activeProj.projectId);
+          const snapshot = await this.buildSnapshot({
+            sessionId,
+            activeProject: activeProj,
+            reusedExistingSession,
+            refresh: false,
+            host,
+            reason: `已读取 ${reasoningRuns.length} 条推理与开发工具运行记录。`,
+            callerRole,
+          });
+          const result: AiStudioHandoffResult = {
+            ok: true,
+            action: input.action,
+            platform: "aistudio",
+            projectId: activeProj.projectId,
+            summary: `共 ${reasoningRuns.length} 条推理/评分/工具运行记录。`,
+            aistudio: overview,
+            reasoningRuns,
+            counters: overview.counters,
+            snapshot,
+          };
+          assertNoSensitiveLeakage(result);
+          return { result, isError: false };
+        }
+
+        if (input.action === "reasoning_export") {
+          if (!input.reasoningRunId) {
+            throw new HubError({
+              code: HUB_ERROR_CODES.INVALID_INPUT,
+              message: "缺少 reasoningRunId。",
+              retryable: false,
+              possibleCharge: false,
+              nextAction: "请传入要导出的 reasoningRunId。",
+            });
+          }
+          const reasoningExport = this.aiStudioReasoning.exportRun(
+            activeProj.projectId,
+            input.reasoningRunId,
+            input.reasoningExportDir,
+          );
+          const reasoningRun = this.aiStudioReasoning.getRun(
+            activeProj.projectId,
+            input.reasoningRunId,
+          );
+          const reasoningRuns = this.aiStudioReasoning.listRuns(activeProj.projectId);
+          const snapshot = await this.buildSnapshot({
+            sessionId,
+            activeProject: activeProj,
+            reusedExistingSession,
+            refresh: false,
+            host,
+            reason: `已导出结构化推理结果 ${reasoningExport.fileName}。`,
+            callerRole,
+          });
+          const result: AiStudioHandoffResult = {
+            ok: true,
+            action: input.action,
+            platform: "aistudio",
+            projectId: activeProj.projectId,
+            summary: `已导出 ${reasoningExport.fileName}（SHA-256 ${reasoningExport.sha256.slice(0, 12)}…）。`,
+            aistudio: overview,
+            reasoningExport,
+            reasoningRun,
+            reasoningRuns,
+            counters: overview.counters,
+            snapshot,
+          };
+          assertNoSensitiveLeakage(result);
+          return { result, isError: false };
+        }
+
+        if (input.action === "reasoning_run") {
+          const modelId = input.targetModel ?? input.selectedModel ?? "gemini-2.5-pro";
+          const reasoningRun = this.aiStudioReasoning.runTask(
+            {
+              projectId: activeProj.projectId,
+              jobId: input.jobId ?? null,
+              title: input.title,
+              promptText: input.promptText,
+              mode: input.reasoningMode,
+              fromModelId: input.fromModelId ?? null,
+              modelId,
+              config: input.reasoningConfig,
+              conditions: input.reasoningConditions,
+              evidenceCriteria: input.reasoningEvidenceCriteria,
+              scoringRubric: input.reasoningScoringRubric,
+              missingItems: input.reasoningMissingItems,
+              rawOutput: input.reasoningRawOutput ?? input.rawResultText,
+              citations: input.reasoningCitations,
+              toolProposals: input.reasoningToolProposals,
+              allowedTools: input.reasoningAllowedTools,
+              billingStateOverride: input.reasoningBillingStateOverride,
+            },
+            overview,
+          );
+          const reasoningRuns = this.aiStudioReasoning.listRuns(activeProj.projectId);
+          const snapshot = await this.buildSnapshot({
+            sessionId,
+            activeProject: activeProj,
+            reusedExistingSession,
+            refresh: false,
+            host,
+            reason: reasoningRun.downstreamBlocked
+              ? `推理运行 ${reasoningRun.runId} 已阻断下游（${reasoningRun.errorCode ?? reasoningRun.executionRoute}）。`
+              : `已完成受控推理运行 ${reasoningRun.runId}（模型：${reasoningRun.modelId}）。`,
+            callerRole,
+          });
+          const result: AiStudioHandoffResult = {
+            ok: !reasoningRun.downstreamBlocked || reasoningRun.executionRoute === "web_handoff",
+            action: input.action,
+            platform: "aistudio",
+            projectId: activeProj.projectId,
+            summary: reasoningRun.downstreamBlocked
+              ? `推理运行 ${reasoningRun.runId} 已拦截/转接：路由=${reasoningRun.executionRouteLabel}${reasoningRun.errorCode ? ` · 错误码=${reasoningRun.errorCode}` : ""} · 付费 API 回退=0。`
+              : `已完成推理运行 ${reasoningRun.runId}（${reasoningRun.modelCategoryLabel} · ${reasoningRun.modelId} · 移除参数=${reasoningRun.strippedParamsCount} · 引用=${reasoningRun.citationsCount}）。`,
+            aistudio: overview,
+            reasoningRun,
+            reasoningRuns,
+            counters: overview.counters,
+            snapshot,
+          };
+          assertNoSensitiveLeakage(result);
+          return {
+            result,
+            isError: Boolean(reasoningRun.errorCode && reasoningRun.executionRoute === "direct_controlled"),
+          };
         }
       }
 
@@ -6436,6 +6711,8 @@ export class HubService {
       ...(activeProject
         ? {
             aistudioChatSessions: this.geminiChat.listSessions(activeProject.projectId, 20),
+            // V23 (#43) Compact reasoning, scoring & developer tools runs summary
+            aistudioReasoningRuns: this.aiStudioReasoning.listRuns(activeProject.projectId, 20),
           }
         : {}),
       // V22 (#42) Compact audio transcription & timestamped summaries
@@ -7714,6 +7991,31 @@ export function formatAiStudioHandoffAsText(result: AiStudioHandoffResult): stri
     lines.push(
       `语音任务 [${run.runId}]（job=${run.jobId}）：${run.statusLabel} · 来源=${run.executionOriginLabel} · 可播放=${run.playableVerified ? "是" : "否"} · 路径=${run.audioPath ?? "无"} · 音质审计=NOT_RUN`,
     );
+  }
+
+  // V23 (#43) Model-based reasoning, scoring & developer tools summary
+  if (result.reasoningModels) {
+    lines.push(
+      `模型能力矩阵（共 ${result.reasoningModels.length} 个）：${result.reasoningModels
+        .map((m) => `${m.modelId}(${m.categoryLabel}${m.isOptionalExample ? "/可选示例" : ""})`)
+        .join("、")}`,
+    );
+  }
+  if (result.reasoningReconciled) {
+    const rc = result.reasoningReconciled;
+    lines.push(
+      `模型配置对齐：${rc.fromModelId ?? "当前"} -> ${rc.toModelId} · 保留工具=[${rc.effectiveTools.join(",")}] · 移除参数=${rc.strippedParams.length} · 移除工具=${rc.strippedTools.length}`,
+    );
+  }
+  if (result.reasoningRun) {
+    const rr = result.reasoningRun;
+    lines.push(
+      `推理运行 [${rr.runId}]：模型=${rr.modelId}（${rr.modelCategoryLabel}） · 路由=${rr.executionRouteLabel} · Schema=${rr.schemaValid ? "通过" : "失败"} · 引用=${rr.citationsCount} · 下游阻断=${rr.downstreamBlocked} · 扩权=false · 付费API回退=0`,
+    );
+  }
+  if (result.reasoningExport) {
+    const ex = result.reasoningExport;
+    lines.push(`已导出推理结果：${ex.fileName}（${ex.sizeBytes} B · SHA-256 ${ex.sha256.slice(0, 12)}…）`);
   }
 
   lines.push(

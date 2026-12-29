@@ -2263,6 +2263,8 @@ export interface HubSnapshot {
   aistudioSpeechRuns?: AiStudioSpeechRunView[];
   // V20 (#40) Compact AI Studio Nano Banana image versions summary
   aistudioImageVersions?: AiStudioImageVersionView[];
+  // V23 (#43) Model-based reasoning, scoring & developer tools runs summary
+  aistudioReasoningRuns?: AiStudioReasoningRunSummary[];
   // V16 (#36)
   flowVideoScenes?: FlowVideoScenesSnapshotSummary;
   // V24 (#44) AI Studio music, video, live & experimental availability matrix
@@ -4419,4 +4421,202 @@ export interface AiStudioImagePreviewResult {
   originalSha256: string | null;
   executionOrigin: AiStudioImageExecutionOrigin;
   dataUrl: string;
+}
+
+// V23 (#43): Model-Based Reasoning, Scoring & Developer Tools
+export type AiStudioReasoningMode =
+  | "general_reasoning"
+  | "dedicated_decision"
+  | "developer_tools";
+
+export type AiStudioReasoningModelCategory =
+  | "general_reasoning"
+  | "dedicated_decision";
+
+export type AiStudioReasoningToolId =
+  | "structured_output"
+  | "google_search"
+  | "function_calling"
+  | "code_execution";
+
+export type AiStudioReasoningParamId =
+  | "thinkingBudget"
+  | "temperature"
+  | "decisionMatrixMode"
+  | "structuredOutputSchema";
+
+export type AiStudioDecisionMatrixMode = "weighted" | "pairwise" | "threshold";
+
+export type AiStudioReasoningExecutionRoute =
+  | "direct_controlled"
+  | "web_handoff"
+  | "local_draft";
+
+export type AiStudioReasoningExecutionOrigin =
+  | "controlled_local"
+  | "web_handoff"
+  | "local_draft";
+
+export const AI_STUDIO_REASONING_MODE_LABELS: Readonly<Record<AiStudioReasoningMode, string>> = {
+  general_reasoning: "普通推理与比较",
+  dedicated_decision: "专门决策模型（可选示例）",
+  developer_tools: "开发与工具调用",
+};
+
+export const AI_STUDIO_REASONING_CATEGORY_LABELS: Readonly<
+  Record<AiStudioReasoningModelCategory, string>
+> = {
+  general_reasoning: "普通推理模型",
+  dedicated_decision: "专门决策模型",
+};
+
+export const AI_STUDIO_REASONING_TOOL_LABELS: Readonly<Record<AiStudioReasoningToolId, string>> = {
+  structured_output: "结构化输出",
+  google_search: "搜索核验",
+  function_calling: "函数调用",
+  code_execution: "代码执行",
+};
+
+export const AI_STUDIO_REASONING_PARAM_LABELS: Readonly<Record<AiStudioReasoningParamId, string>> = {
+  thinkingBudget: "思考预算",
+  temperature: "采样温度",
+  decisionMatrixMode: "决策矩阵模式",
+  structuredOutputSchema: "JSON Schema",
+};
+
+export const AI_STUDIO_REASONING_ROUTE_LABELS: Readonly<
+  Record<AiStudioReasoningExecutionRoute, string>
+> = {
+  direct_controlled: "受控本地验证",
+  web_handoff: "转网页接手",
+  local_draft: "仅本地草稿",
+};
+
+export interface AiStudioReasoningModelSpec {
+  modelId: string;
+  displayName: string;
+  category: AiStudioReasoningModelCategory;
+  categoryLabel: string;
+  isOptionalExample: boolean;
+  isReleaseGate: boolean;
+  note: string;
+  supportedParams: AiStudioReasoningParamId[];
+  supportedTools: AiStudioReasoningToolId[];
+  description: string;
+}
+
+export interface AiStudioReasoningConfigInput {
+  thinkingBudget?: number | null;
+  temperature?: number | null;
+  decisionMatrixMode?: AiStudioDecisionMatrixMode | null;
+  structuredOutputSchema?: Record<string, unknown> | null;
+  enabledTools?: AiStudioReasoningToolId[];
+}
+
+export interface AiStudioStrippedItem {
+  name: string;
+  reason: string;
+}
+
+export interface AiStudioReconciledToolConfig {
+  fromModelId: string | null;
+  toModelId: string;
+  modelSpec: AiStudioReasoningModelSpec;
+  effectiveParams: {
+    thinkingBudget?: number;
+    temperature?: number;
+    decisionMatrixMode?: AiStudioDecisionMatrixMode;
+    structuredOutputSchema?: Record<string, unknown>;
+  };
+  effectiveTools: AiStudioReasoningToolId[];
+  strippedParams: AiStudioStrippedItem[];
+  strippedTools: AiStudioStrippedItem[];
+}
+
+export interface AiStudioReasoningCriterion {
+  key: string;
+  label: string;
+  weight: number;
+  evidenceRule?: string;
+}
+
+export interface AiStudioReasoningCitation {
+  sourceRef: string;
+  excerpt: string;
+  claimLink: string;
+}
+
+export interface AiStudioToolProposalInput {
+  proposalId?: string;
+  toolName: string;
+  args?: Record<string, unknown>;
+  policyConflict?: boolean;
+}
+
+export interface AiStudioToolProposal {
+  proposalId: string;
+  toolName: string;
+  args: Record<string, unknown>;
+  allowed: boolean;
+  grantsNewSpendAuth: false;
+  errorCode: "UNAUTHORIZED_TOOL_CALL" | "POLICY_CONFLICT" | null;
+  reason: string;
+}
+
+export interface AiStudioReasoningRunSummary {
+  runId: string;
+  projectId: string;
+  jobId: string | null;
+  mode: AiStudioReasoningMode;
+  modeLabel: string;
+  modelId: string;
+  modelCategory: AiStudioReasoningModelCategory;
+  modelCategoryLabel: string;
+  isOptionalExample: boolean;
+  isReleaseGate: boolean;
+  enabledTools: AiStudioReasoningToolId[];
+  strippedParamsCount: number;
+  strippedToolsCount: number;
+  schemaValid: boolean;
+  citationsCount: number;
+  rejectedToolProposalsCount: number;
+  downstreamBlocked: boolean;
+  errorCode: string | null;
+  executionRoute: AiStudioReasoningExecutionRoute;
+  executionRouteLabel: string;
+  billingState: AiStudioBillingState;
+  paidApiFallbackCount: 0;
+  grantsNewSpendAuth: false;
+  executionOrigin: AiStudioReasoningExecutionOrigin;
+  exportedPath: string | null;
+  exportedSha256: string | null;
+  createdAt: string;
+}
+
+export interface AiStudioReasoningRunDetail extends AiStudioReasoningRunSummary {
+  title: string;
+  promptPreview: string;
+  modelNote: string;
+  conditions: string[];
+  evidenceCriteria: string[];
+  scoringRubric: AiStudioReasoningCriterion[];
+  missingItems: string[];
+  strippedParams: AiStudioStrippedItem[];
+  strippedTools: AiStudioStrippedItem[];
+  effectiveParams: Record<string, unknown>;
+  structuredSchema: Record<string, unknown> | null;
+  output: Record<string, unknown> | null;
+  schemaErrors: string[];
+  citations: AiStudioReasoningCitation[];
+  toolProposals: AiStudioToolProposal[];
+}
+
+export interface AiStudioReasoningExportResult {
+  runId: string;
+  filePath: string;
+  fileName: string;
+  sha256: string;
+  sizeBytes: number;
+  schemaValid: boolean;
+  exportedAt: string;
 }
