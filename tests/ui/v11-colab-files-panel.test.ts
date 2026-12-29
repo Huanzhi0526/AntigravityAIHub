@@ -12,6 +12,7 @@ import { RESOURCE_MIME_TYPE } from "@modelcontextprotocol/ext-apps";
 import { chromium } from "playwright-core";
 import {
   AdapterRegistry,
+  AiStudioStore,
   ColabCombinedStepDriver,
   ColabFileBrowserService,
   ColabLongJobDriver,
@@ -260,14 +261,17 @@ describe("V11 (#31) Colab runtime file browser panel UI (headless Chromium)", ()
       runner,
       targetPlatform: "win32",
     });
+    const aiStudioStore = new AiStudioStore(tmpDir);
+    const aiStudioAdapter = createAiStudioAdapter(aiStudioStore);
     const adapters = new AdapterRegistry([
       new ColabReadOnlyAdapter({ runner, ownedRuntimeLookup: runtimeLedger.asOwnedRuntimeLookup() }),
       createFlowAdapter(),
-      createAiStudioAdapter(tmpDir),
+      aiStudioAdapter,
     ]);
     const service = new HubService({
       db,
       adapters,
+      aiStudio: aiStudioAdapter,
       policyEngine,
       colabRuntimeLedger: runtimeLedger,
       colabStandaloneDriver: standaloneDriver,
@@ -377,6 +381,7 @@ describe("V11 (#31) Colab runtime file browser panel UI (headless Chromium)", ()
       await client.close().catch(() => undefined);
       await server.close().catch(() => undefined);
       service.close();
+      aiStudioStore.close();
       db.close();
       try {
         fs.rmSync(tmpDir, { recursive: true, force: true });
