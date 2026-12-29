@@ -218,6 +218,16 @@ export function createInitialViewState(): PanelViewState {
     colabFilesUploadLocalPath: "",
     colabFilesUploadRemotePath: "/content/",
     colabFilesFeedback: null,
+    // V14 (#34)
+    flowEditSourceArtifactId: "",
+    flowEditParentVersionId: "",
+    flowEditOperation: "reference_edit",
+    flowEditInstruction: "",
+    flowEditExtraRefsDraft: "",
+    flowEditHandoffRefDraft: "",
+    flowEditImportPathDraft: "",
+    flowEditCapability: null,
+    flowEditFeedback: null,
   };
 }
 

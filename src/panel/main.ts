@@ -9,6 +9,9 @@ import type {
   CleanupExecuteResult,
   CleanupPreviewResult,
   DiagnosticsExportResult,
+  // V14 (#34)
+  FlowImageEditCapabilityView,
+  FlowImageEditOperation,
   GlobalDraftDetail,
   HubSnapshot,
   HubTabId,
@@ -1141,6 +1144,216 @@ async function submitFlowImageManualPlan(): Promise<void> {
   }
 }
 
+// V14 (#34): Flow Image Edit, Upscale & Asset Extraction tool callers
+function getSelectedFlowEditSourceId(): string {
+  if (state.flowEditParentVersionId.trim()) return state.flowEditParentVersionId.trim();
+  if (state.flowEditSourceArtifactId.trim()) return state.flowEditSourceArtifactId.trim();
+  const snap = state.snapshot;
+  const flowPlat = snap?.platforms.find((p) => p.id === "flow");
+  const firstImg = flowPlat?.flowImageItems?.find(
+    (img) => img.status === "completed" && Boolean(img.relativePath),
+  );
+  if (firstImg) return firstImg.itemId;
+  const firstVer = (flowPlat?.flowImageVersions ?? snap?.flowImageVersions ?? []).find(
+    (v) => v.status === "completed",
+  );
+  return firstVer?.versionId ?? "";
+}
+
+async function runFlowImageEditInspect(): Promise<void> {
+  if (!state.canCallServerTools) return;
+  const sourceId = getSelectedFlowEditSourceId();
+  const extraRefs = state.flowEditExtraRefsDraft
+    .split(/\r?\n|,/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  state.busy = true;
+  state.flowEditFeedback = null;
+  render("#btn-flow-edit-inspect");
+  try {
+    const result = await app.callServerTool({
+      name: "hub_artifacts",
+      arguments: {
+        action: "flow_inspect_image_edit",
+        editOperation: state.flowEditOperation,
+        ...(sourceId ? { sourceArtifactId: sourceId } : {}),
+        ...(extraRefs.length > 0 ? { extraReferencePaths: extraRefs } : {}),
+        creditPool: state.flowCreditPool,
+      },
+    });
+    const structured = result.structuredContent as
+      | {
+          editCapability?: FlowImageEditCapabilityView;
+          error?: { message?: string };
+          snapshot?: unknown;
+        }
+      | undefined;
+    if (structured?.snapshot) {
+      ingestSnapshotFromStructuredContent(structured.snapshot);
+    }
+    if (result.isError || structured?.error || !structured?.editCapability) {
+      state.flowEditFeedback = {
+        ok: false,
+        text: structured?.error?.message ?? "核验编辑能力失败。",
+      };
+    } else {
+      state.flowEditCapability = structured.editCapability;
+      state.flowEditFeedback = {
+        ok: structured.editCapability.channel !== "blocked",
+        text: `${structured.editCapability.operationLabel}：${structured.editCapability.channelLabel} · ${structured.editCapability.reason}`,
+      };
+    }
+    state.liveMessage = state.flowEditFeedback.text;
+  } catch (error) {
+    state.flowEditFeedback = {
+      ok: false,
+      text: `核验失败：${error instanceof Error ? error.message : String(error)}`,
+    };
+  } finally {
+    state.busy = false;
+    render("#btn-flow-edit-inspect");
+  }
+}
+
+async function runFlowImageEditExecute(): Promise<void> {
+  if (!state.canCallServerTools) return;
+  const sourceId = getSelectedFlowEditSourceId();
+  if (!sourceId) {
+    state.flowEditFeedback = { ok: false, text: "请先选择要编辑的 Flow 原图或版本。" };
+    render("#flow-edit-source");
+    return;
+  }
+  const extraRefs = state.flowEditExtraRefsDraft
+    .split(/\r?\n|,/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  state.busy = true;
+  state.flowEditFeedback = null;
+  render("#btn-flow-edit-execute");
+  try {
+    const result = await app.callServerTool({
+      name: "hub_artifacts",
+      arguments: {
+        action: "flow_edit_image",
+        sourceArtifactId: sourceId,
+        ...(state.flowEditParentVersionId ? { parentVersionId: state.flowEditParentVersionId } : {}),
+        editOperation: state.flowEditOperation,
+        instruction: state.flowEditInstruction,
+        ...(extraRefs.length > 0 ? { extraReferencePaths: extraRefs } : {}),
+        creditPool: state.flowCreditPool,
+      },
+    });
+    const structured = result.structuredContent as
+      | {
+          editCapability?: FlowImageEditCapabilityView;
+          editResult?: {
+            ok?: boolean;
+            channel?: string;
+            reason?: string;
+            handoffRef?: string;
+          };
+          error?: { message?: string };
+          snapshot?: unknown;
+        }
+      | undefined;
+    if (structured?.snapshot) {
+      ingestSnapshotFromStructuredContent(structured.snapshot);
+    }
+    if (structured?.editCapability) {
+      state.flowEditCapability = structured.editCapability;
+    }
+    if (result.isError || structured?.error || !structured?.editResult?.ok) {
+      state.flowEditFeedback = {
+        ok: false,
+        text:
+          structured?.editResult?.reason ??
+          structured?.error?.message ??
+          "执行或准备编辑失败（原图未受影响）。",
+      };
+    } else {
+      if (structured.editResult.handoffRef) {
+        state.flowEditHandoffRefDraft = structured.editResult.handoffRef;
+      }
+      state.flowEditFeedback = {
+        ok: true,
+        text: structured.editResult.reason ?? "已完成编辑准备或执行。",
+      };
+    }
+    state.liveMessage = state.flowEditFeedback.text;
+  } catch (error) {
+    state.flowEditFeedback = {
+      ok: false,
+      text: `执行编辑失败：${error instanceof Error ? error.message : String(error)}`,
+    };
+  } finally {
+    state.busy = false;
+    render("#btn-flow-edit-execute");
+  }
+}
+
+async function runFlowImageEditImport(): Promise<void> {
+  if (!state.canCallServerTools) return;
+  const handoffRef = state.flowEditHandoffRefDraft.trim();
+  const importPath = state.flowEditImportPathDraft.trim();
+  const sourceId = getSelectedFlowEditSourceId();
+  if (!importPath) {
+    state.flowEditFeedback = { ok: false, text: "请先输入已授权导出的图片路径。" };
+    render("#flow-edit-import-path");
+    return;
+  }
+
+  state.busy = true;
+  state.flowEditFeedback = null;
+  render("#btn-flow-edit-import");
+  try {
+    const result = await app.callServerTool({
+      name: "hub_artifacts",
+      arguments: {
+        action: "flow_import_edited_image",
+        ...(handoffRef ? { handoffRef } : {}),
+        ...(sourceId ? { sourceArtifactId: sourceId } : {}),
+        filePath: importPath,
+        editOperation: state.flowEditOperation,
+        instruction: state.flowEditInstruction,
+      },
+    });
+    const structured = result.structuredContent as
+      | {
+          importResult?: { summary?: string };
+          error?: { message?: string };
+          snapshot?: unknown;
+        }
+      | undefined;
+    if (structured?.snapshot) {
+      ingestSnapshotFromStructuredContent(structured.snapshot);
+    }
+    if (result.isError || structured?.error) {
+      state.flowEditFeedback = {
+        ok: false,
+        text: structured?.error?.message ?? "导入网页编辑结果失败。",
+      };
+    } else {
+      state.flowEditHandoffRefDraft = "";
+      state.flowEditImportPathDraft = "";
+      state.flowEditFeedback = {
+        ok: true,
+        text: structured?.importResult?.summary ?? "已校验并导入网页编辑结果。",
+      };
+    }
+    state.liveMessage = state.flowEditFeedback.text;
+  } catch (error) {
+    state.flowEditFeedback = {
+      ok: false,
+      text: `导入失败：${error instanceof Error ? error.message : String(error)}`,
+    };
+  } finally {
+    state.busy = false;
+    render("#btn-flow-edit-import");
+  }
+}
+
 async function callServerToolSafe(
   name: string,
   args: Record<string, unknown>,
@@ -1453,6 +1666,35 @@ rootEl.addEventListener("click", (event) => {
 
   if (action === "flow-image-generate") {
     void submitFlowImageManualPlan();
+    return;
+  }
+
+  // V14 (#34): Flow Image Edit, Upscale & Asset Extraction handlers
+  if (action === "flow-edit-continue") {
+    const versionId = target.dataset.versionId ?? "";
+    const sourceArtId = target.dataset.sourceArtifactId ?? "";
+    state.flowEditParentVersionId = versionId;
+    state.flowEditSourceArtifactId = sourceArtId || versionId;
+    state.flowEditFeedback = {
+      ok: true,
+      text: `已选中版本 ${versionId} 作为父版本继续编辑（原图 ${sourceArtId} 保持不变）。`,
+    };
+    render("#flow-edit-instruction");
+    return;
+  }
+
+  if (action === "flow-edit-inspect") {
+    void runFlowImageEditInspect();
+    return;
+  }
+
+  if (action === "flow-edit-execute") {
+    void runFlowImageEditExecute();
+    return;
+  }
+
+  if (action === "flow-edit-import") {
+    void runFlowImageEditImport();
     return;
   }
 
@@ -3045,6 +3287,24 @@ rootEl.addEventListener("input", (event) => {
     state.flowImageEstimateError = null;
     return;
   }
+  // V14 (#34): Flow Image Edit text inputs
+  const editInputKey = target.dataset.flowEditInput;
+  if (editInputKey === "instruction") {
+    state.flowEditInstruction = target.value;
+    return;
+  }
+  if (editInputKey === "extraRefs") {
+    state.flowEditExtraRefsDraft = target.value;
+    return;
+  }
+  if (editInputKey === "handoffRef") {
+    state.flowEditHandoffRefDraft = target.value;
+    return;
+  }
+  if (editInputKey === "importPath") {
+    state.flowEditImportPathDraft = target.value;
+    return;
+  }
   // V15 (#35): Flow video file path inputs (clear stale estimate when attachments change)
   const videoInputKey = target.dataset.flowVideoInput;
   if (videoInputKey === "startFramePath") {
@@ -3245,7 +3505,25 @@ rootEl.addEventListener("change", (event) => {
       }
       state.flowImageLastPlan = null;
       state.flowImageEstimateError = null;
-    } else if (flowParam === "videoModel") {
+    }
+    // V14 (#34): Flow Image Edit select controls
+    const flowEditParam = target.dataset.flowEditParam;
+    if (flowEditParam === "sourceArtifactId") {
+      state.flowEditSourceArtifactId = target.value;
+      state.flowEditParentVersionId = target.value;
+      state.flowEditCapability = null;
+      state.flowEditFeedback = null;
+      render("#flow-edit-source");
+      return;
+    }
+    if (flowEditParam === "operation") {
+      state.flowEditOperation = target.value as FlowImageEditOperation;
+      state.flowEditCapability = null;
+      state.flowEditFeedback = null;
+      render("#flow-edit-operation");
+      return;
+    }
+    if (flowParam === "videoModel") {
       // V15 (#35)
       state.flowVideoModel = target.value;
       state.flowVideoEstimate = null;

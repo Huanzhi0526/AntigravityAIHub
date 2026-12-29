@@ -429,6 +429,8 @@ export interface PlatformStatusSummary {
   // V11 (#31)
   colabFileTransfers?: ColabFileTransferView[];
   colabDriveArchiveAuthorized?: boolean;
+  // V14 (#34)
+  flowImageVersions?: FlowImageVersionView[];
 }
 
 // V11 (#31): Verified Colab runtime file browser & transfer types
@@ -2140,6 +2142,8 @@ export interface HubSnapshot {
   workspaceStorage?: WorkspaceStorageSnapshotSummary;
   // V08 (#28)
   agentShares?: AgentShareSnapshotSummary;
+  // V14 (#34)
+  flowImageVersions?: FlowImageVersionView[];
   warnings: string[];
   error?: HubErrorPayload;
 }
@@ -3156,4 +3160,141 @@ export interface AgentShareSnapshotSummary {
   receivedCount: number;
   reclaimedCount: number;
   bundles: AgentShareBundleView[];
+}
+
+// V14 (#34): Flow Image Edit, Upscale & Asset Extraction lineage types
+export const FLOW_IMAGE_EDIT_OPERATIONS = [
+  "reference_edit",
+  "inpaint_local",
+  "upscale",
+  "extract_asset",
+  "svg_edit",
+] as const;
+
+export type FlowImageEditOperation = (typeof FLOW_IMAGE_EDIT_OPERATIONS)[number];
+
+export const FLOW_IMAGE_EDIT_OPERATION_LABELS: Record<FlowImageEditOperation, string> = {
+  reference_edit: "参考改图",
+  inpaint_local: "局部修改",
+  upscale: "放大",
+  extract_asset: "提取素材",
+  svg_edit: "SVG 编辑",
+};
+
+export type FlowImageEditChannel = "direct" | "web_handoff" | "blocked";
+
+export const FLOW_IMAGE_EDIT_CHANNEL_LABELS: Record<FlowImageEditChannel, string> = {
+  direct: "直接执行",
+  web_handoff: "网页接手",
+  blocked: "受限",
+};
+
+export type FlowImageVersionOrigin = "original" | "direct_exec" | "web_handoff_import";
+
+export const FLOW_IMAGE_VERSION_ORIGIN_LABELS: Record<FlowImageVersionOrigin, string> = {
+  original: "原图",
+  direct_exec: "直接执行",
+  web_handoff_import: "网页导入",
+};
+
+export type FlowImageVersionStatus =
+  | "completed"
+  | "waiting_web_handoff"
+  | "failed"
+  | "blocked";
+
+export const FLOW_IMAGE_VERSION_STATUS_LABELS: Record<FlowImageVersionStatus, string> = {
+  completed: "已完成",
+  waiting_web_handoff: "待网页导入",
+  failed: "失败",
+  blocked: "受限",
+};
+
+export interface FlowImageEditCapabilityView {
+  operation: FlowImageEditOperation;
+  operationLabel: string;
+  supported: boolean;
+  channel: FlowImageEditChannel;
+  channelLabel: string;
+  accountAlias: string;
+  providerLocked: "flow";
+  dailyCountLimit: number;
+  dailyCountUsed: number;
+  dailyCountRemaining: number;
+  estimatedCredits: number;
+  creditPool: "daily_flow_credits" | "monthly_flow_credits";
+  requiresWebMaskEditor: boolean;
+  supportsExtraReferences: boolean;
+  sourceArtifactId: string | null;
+  sourceSha256: string | null;
+  sourceFormat: string | null;
+  sourceDimensions: string | null;
+  reason: string;
+  nextAction: string;
+  checkedAt: string;
+}
+
+export interface FlowImageVersionView {
+  versionId: string;
+  versionNumber: number;
+  projectId: string;
+  jobId: string | null;
+  sourceArtifactId: string;
+  sourceImageId: string;
+  parentVersionId: string | null;
+  sourceSha256: string;
+  operation: FlowImageEditOperation | "original";
+  operationLabel: string;
+  origin: FlowImageVersionOrigin;
+  originLabel: string;
+  instruction: string;
+  extraRefLabels: string[];
+  provider: "flow";
+  accountAlias: string;
+  creditPool: string | null;
+  creditsCharged: number;
+  relativePath: string | null;
+  mimeType: string | null;
+  sizeBytes: number | null;
+  sha256: string | null;
+  shortSha256: string | null;
+  width: number | null;
+  height: number | null;
+  dimensionsDisplay: string;
+  status: FlowImageVersionStatus;
+  statusLabel: string;
+  decodable: boolean | null;
+  errorReason: string | null;
+  handoffRef: string | null;
+  officialUrl: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface FlowImageEditExecuteResult {
+  ok: boolean;
+  operation: FlowImageEditOperation;
+  channel: FlowImageEditChannel;
+  channelLabel: string;
+  reason: string;
+  nextAction: string;
+  capability: FlowImageEditCapabilityView;
+  version?: FlowImageVersionView;
+  handoffRef?: string;
+  originalPreserved: true;
+  originalSha256: string;
+  provider: "flow";
+  officialUrl: string;
+}
+
+export interface FlowImageEditImportResult {
+  ok: boolean;
+  version: FlowImageVersionView;
+  originalPreserved: true;
+  originalSha256: string;
+  origin: "web_handoff_import";
+  format: string;
+  dimensionsDisplay: string;
+  sha256: string;
+  summary: string;
 }
