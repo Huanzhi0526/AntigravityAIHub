@@ -58,9 +58,10 @@ function buildWavBase64(): string {
 describe("V24 (#44) stdio MCP experiment flow", () => {
   it("exposes 5-entry matrix, preserves drafts/refs, verifies media & blocks unsafe flags", async () => {
     const isolatedHome = fs.mkdtempSync(path.join(os.tmpdir(), "aihub-v24-int-"));
+    const dataDir = path.join(isolatedHome, "hub-data");
     const transport = new StdioClientTransport({
       command: process.execPath,
-      args: [serverEntryPath],
+      args: [serverEntryPath, "--data-dir", dataDir],
       env: buildIsolatedOfflineEnv(isolatedHome),
     });
     const client = new Client({ name: "v24-test-client", version: "0.2.0" });

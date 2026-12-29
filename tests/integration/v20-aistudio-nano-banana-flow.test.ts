@@ -77,9 +77,10 @@ function buildIsolatedOfflineEnv(isolatedHome: string): Record<string, string> {
 describe("V20 (#40) AI Studio Nano Banana stdio MCP flow", () => {
   it("supports image_inspect, draft-only safety, provider lock, web handoff import, selection, preview and snapshot hydration", async () => {
     const tempHome = fs.mkdtempSync(path.join(os.tmpdir(), "ai-hub-v20-stdio-"));
+    const dataDir = path.join(tempHome, "hub-data");
     const transport = new StdioClientTransport({
       command: process.execPath,
-      args: [serverEntryPath],
+      args: [serverEntryPath, "--data-dir", dataDir],
       env: buildIsolatedOfflineEnv(tempHome),
     });
     const client = new Client({ name: "v20-test-client", version: "0.2.0" }, {});
