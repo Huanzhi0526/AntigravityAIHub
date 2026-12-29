@@ -7,13 +7,278 @@ import {
   safeRenderPlatformSection,
 } from "../utils.js";
 import type {
+  ColabHardwareAvailabilityOption,
+  ColabStandaloneRuntimeView,
   ColabUsageDataState,
   ColabUsageSample,
   HubSnapshot,
   PlatformMetric,
   PlatformRuntimeSummary,
 } from "../../shared/types.js";
-import { COLAB_USAGE_STATE_LABELS, METRIC_SOURCE_LABELS } from "../../shared/types.js";
+import {
+  COLAB_STANDALONE_STATUS_LABELS,
+  COLAB_USAGE_STATE_LABELS,
+  METRIC_SOURCE_LABELS,
+} from "../../shared/types.js";
+
+// V10 (#30): Default conservative CU/h rates for browser-safe pre-launch preview display
+const DEFAULT_HW_OPTIONS: readonly ColabHardwareAvailabilityOption[] = [
+  {
+    hardware: "cpu",
+    label: "CPU",
+    cliSupported: true,
+    highMemSupported: true,
+    defaultCuRateUpperBound: 0.07,
+    highMemCuRateUpperBound: 0.14,
+    available: true,
+    reason: "可用（标准/高内存）",
+  },
+  {
+    hardware: "t4",
+    label: "T4 GPU",
+    cliSupported: true,
+    highMemSupported: true,
+    defaultCuRateUpperBound: 1.96,
+    highMemCuRateUpperBound: 2.6,
+    available: true,
+    reason: "可用（标准/高内存）",
+  },
+  {
+    hardware: "l4",
+    label: "L4 GPU",
+    cliSupported: true,
+    highMemSupported: true,
+    defaultCuRateUpperBound: 4.0,
+    highMemCuRateUpperBound: 5.2,
+    available: true,
+    reason: "可用（标准/高内存）",
+  },
+  {
+    hardware: "a100",
+    label: "A100 GPU",
+    cliSupported: true,
+    highMemSupported: true,
+    defaultCuRateUpperBound: 13.0,
+    highMemCuRateUpperBound: 16.0,
+    available: true,
+    reason: "可用（标准/高内存）",
+  },
+  {
+    hardware: "v100",
+    label: "V100 GPU",
+    cliSupported: false,
+    highMemSupported: false,
+    defaultCuRateUpperBound: null,
+    highMemCuRateUpperBound: null,
+    available: false,
+    reason: "当前 google-colab-cli 不支持 V100 参数，禁止静默回退 A100。",
+  },
+  {
+    hardware: "tpu",
+    label: "TPU (v6e1)",
+    cliSupported: true,
+    highMemSupported: false,
+    defaultCuRateUpperBound: 5.0,
+    highMemCuRateUpperBound: null,
+    available: true,
+    reason: "可用（标准内存）",
+  },
+];
+
+function formatCountdownSeconds(seconds: number): string {
+  const safe = Math.max(0, Math.floor(seconds));
+  if (safe === 0) return "已到期，待核实释放";
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
+
+function renderStandaloneLaunchSection(
+  state: PanelViewState,
+  options: readonly ColabHardwareAvailabilityOption[],
+  windowsVerified: boolean,
+  reclaimMarginMinutes: number,
+): string {
+  const selectedOpt =
+    options.find((o) => o.hardware === state.colabLaunchHardware) ?? options[1] ?? options[0]!;
+  const effectiveHighMem = selectedOpt.highMemSupported && state.colabLaunchHighMem;
+  const parsedDuration = Number(state.colabLaunchDurationMinutes.trim());
+  const durationValid = Number.isFinite(parsedDuration) && parsedDuration > reclaimMarginMinutes;
+  const rateUpper = selectedOpt.cliSupported
+    ? effectiveHighMem
+      ? selectedOpt.highMemCuRateUpperBound
+      : selectedOpt.defaultCuRateUpperBound
+    : null;
+  const estimatedCu =
+    rateUpper !== null && durationValid ? (rateUpper * parsedDuration) / 60 : null;
+  const canLaunch =
+    state.canCallServerTools &&
+    !state.busy &&
+    windowsVerified &&
+    selectedOpt.cliSupported &&
+    selectedOpt.available &&
+    durationValid &&
+    rateUpper !== null;
+
+  const optionHtml = options
+    .map((opt) => {
+      const selected = opt.hardware === selectedOpt.hardware ? " selected" : "";
+      const suffix = !opt.cliSupported
+        ? "（当前 CLI 不可用）"
+        : !windowsVerified
+          ? "（未核验仅预估）"
+          : !opt.available
+            ? "（未授权）"
+            : "";
+      return `<option value="${escapeHtml(opt.hardware)}"${selected}>${escapeHtml(opt.label)}${suffix}</option>`;
+    })
+    .join("");
+
+  const blockedBanner = !windowsVerified
+    ? `<div class="notice notice-warn" data-testid="colab-win-unverified-block">Windows 执行渠道尚未核验（windowsExecutionVerified=false），已锁定真实开机；可先点击「预估用量」执行零消费预检，或在「设置 → 预算」完成受监督校准核验。</div>`
+    : !selectedOpt.cliSupported
+      ? `<div class="notice notice-warn" data-testid="colab-hw-unsupported-block">${escapeHtml(selectedOpt.reason)}</div>`
+      : !selectedOpt.available
+        ? `<div class="notice notice-warn" data-testid="colab-hw-unauthorized-block">${escapeHtml(selectedOpt.reason)}</div>`
+        : "";
+
+  return `
+    <section class="section-group section-split" data-patch-key="colab-launch">
+      <div class="row-nowrap">
+        <h3>新建运行时</h3>
+        <span class="tag${windowsVerified ? " tag-ok" : " tag-warn"}" data-testid="colab-launch-verify-state">${windowsVerified ? "已核验可开机" : "仅预估（未核验）"}</span>
+      </div>
+      <div class="colab-launch-card" data-testid="colab-standalone-launch-form">
+        <div class="colab-launch-grid">
+          <div class="colab-launch-field">
+            <label class="field-label" for="colab-launch-hardware">硬件规格</label>
+            <select id="colab-launch-hardware" class="select-input" data-field="colab-launch-hardware" data-testid="select-colab-launch-hardware">
+              ${optionHtml}
+            </select>
+          </div>
+          <div class="colab-launch-field">
+            <label class="field-label" for="colab-launch-duration">最长时长（分钟）</label>
+            <input id="colab-launch-duration" type="number" min="${reclaimMarginMinutes + 1}" max="720" step="1" class="text-input" data-field="colab-launch-duration" data-testid="input-colab-launch-duration" value="${escapeHtml(state.colabLaunchDurationMinutes)}" />
+          </div>
+        </div>
+        <label class="check-row">
+          <input id="colab-launch-highmem" type="checkbox" data-field="colab-launch-highmem" data-testid="toggle-colab-launch-highmem" ${effectiveHighMem ? "checked" : ""} ${selectedOpt.highMemSupported ? "" : "disabled"} />
+          <span>高内存${selectedOpt.highMemSupported ? "" : "（当前硬件不支持）"}</span>
+        </label>
+        <div class="colab-launch-estimate" data-testid="colab-launch-estimate-summary">
+          <span>费率上界：<strong data-testid="colab-launch-rate">${rateUpper !== null ? `${rateUpper.toFixed(2)} CU/h` : "不可用"}</strong></span>
+          <span>回收余量：<strong>${reclaimMarginMinutes} 分钟</strong></span>
+          <span>预计上限：<strong data-testid="colab-launch-est-cu">${estimatedCu !== null ? `${estimatedCu.toFixed(2)} CU` : "—"}</strong></span>
+        </div>
+        ${blockedBanner}
+        <div class="action-row">
+          <button type="button" class="btn-outline" data-action="colab-preview-runtime" data-testid="btn-colab-preview-runtime" ${state.canCallServerTools && !state.busy ? "" : "disabled"}>预估用量</button>
+          <button type="button" class="btn-primary" data-action="colab-launch-runtime" data-testid="btn-colab-launch-runtime" ${canLaunch ? "" : "disabled"}>启动运行时</button>
+        </div>
+        ${
+          state.colabLaunchPreviewText
+            ? `<div class="notice" data-testid="colab-standalone-preview-result">${escapeHtml(state.colabLaunchPreviewText)}</div>`
+            : ""
+        }
+        ${
+          state.colabLaunchFeedback
+            ? `<div class="notice ${state.colabLaunchFeedback.ok ? "notice-ok" : "notice-danger"}" role="status" data-testid="colab-standalone-feedback">${escapeHtml(state.colabLaunchFeedback.text)}</div>`
+            : ""
+        }
+      </div>
+    </section>
+  `;
+}
+
+function renderStandaloneRuntimesList(
+  state: PanelViewState,
+  runtimes: readonly ColabStandaloneRuntimeView[],
+  officialUrl: string,
+): string {
+  if (runtimes.length === 0) {
+    return "";
+  }
+  const items = runtimes
+    .map((rt) => {
+      const isPending = rt.status === "release_pending" || rt.status === "stopping";
+      const isActive = rt.status === "active";
+      const tagClass =
+        rt.status === "released_verified"
+          ? "tag tag-ok"
+          : isPending
+            ? "tag tag-danger"
+            : isActive
+              ? "tag tag-ok"
+              : "tag";
+      const showConfirm = state.colabEarlyStopRuntimeId === rt.runtimeId;
+      const linkedLabel = rt.linkedJobIds.length > 0 ? rt.linkedJobIds.join("、") : "无";
+
+      return `
+        <li class="flat-item" data-testid="colab-standalone-runtime-${escapeHtml(rt.runtimeId)}" data-status="${escapeHtml(rt.status)}">
+          <div class="row-nowrap">
+            <span class="inline-group">${renderIcon("gpu")}<strong>${escapeHtml(rt.hardware.toUpperCase())}${rt.highMem ? " · 高内存" : ""}</strong></span>
+            <span class="${tagClass}" data-testid="colab-standalone-status-${escapeHtml(rt.runtimeId)}">${escapeHtml(COLAB_STANDALONE_STATUS_LABELS[rt.status] ?? rt.statusLabel)}</span>
+          </div>
+          <div class="sub-text">${escapeHtml(rt.sessionName)}${rt.endpoint ? ` · ${escapeHtml(rt.endpoint)}` : ""} · ${escapeHtml(rt.runtimeId)}</div>
+          <div class="sub-text">关联任务：${escapeHtml(linkedLabel)} · 预估上限：${escapeHtml(rt.estimatedCuDisplay)} · 回收余量：${rt.reclaimMarginMinutes} 分钟</div>
+          ${
+            isActive
+              ? `<div class="sub-text colab-countdown" data-testid="colab-runtime-countdown-${escapeHtml(rt.runtimeId)}" data-countdown-deadline="${escapeHtml(rt.scheduledStopAt)}">自动释放倒计时 ${escapeHtml(formatCountdownSeconds(rt.remainingSeconds))}</div>`
+              : ""
+          }
+          ${
+            rt.releaseEvidence
+              ? `<div class="sub-text">${escapeHtml(rt.releaseEvidence.summary)}</div>`
+              : ""
+          }
+          <div class="action-row">
+            ${
+              isActive && state.canCallServerTools && !showConfirm
+                ? `<button type="button" class="btn-outline" data-action="open-colab-early-stop" data-runtime-id="${escapeHtml(rt.runtimeId)}" data-testid="btn-colab-early-stop-${escapeHtml(rt.runtimeId)}" ${state.busy ? "disabled" : ""}>释放实例</button>`
+                : ""
+            }
+            ${
+              isPending && state.canCallServerTools
+                ? `<button type="button" class="btn-danger" data-action="colab-verify-release" data-runtime-id="${escapeHtml(rt.runtimeId)}" data-testid="btn-colab-verify-release-${escapeHtml(rt.runtimeId)}" ${state.busy ? "disabled" : ""}>核实释放结果</button>`
+                : ""
+            }
+            ${
+              state.canOpenLinks
+                ? `<button type="button" class="btn-link" data-action="open-link" data-url="${escapeHtml(officialUrl)}">在 Colab 官网核对</button>`
+                : ""
+            }
+          </div>
+          ${
+            showConfirm
+              ? `
+                <div class="colab-early-stop-box" data-testid="colab-early-stop-confirm-${escapeHtml(rt.runtimeId)}">
+                  <div class="sub-text"><strong>提前释放风险确认：</strong>目标实例 <code>${escapeHtml(rt.runtimeId)}</code>（${escapeHtml(rt.sessionName)}）</div>
+                  <div class="sub-text">关联任务：${escapeHtml(linkedLabel)}</div>
+                  <div class="sub-text">释放后，实例内未保存文件与临时状态将丢失且无法恢复。</div>
+                  <label class="check-row">
+                    <input type="checkbox" id="ack-colab-early-stop-${escapeHtml(rt.runtimeId)}" data-field="colab-early-stop-ack" data-testid="ack-colab-early-stop-${escapeHtml(rt.runtimeId)}" ${state.colabEarlyStopAckChecked ? "checked" : ""} />
+                    <span>我已知悉未保存文件丢失风险，确认释放此 Hub 自建实例</span>
+                  </label>
+                  <div class="action-row">
+                    <button type="button" class="btn-danger" data-action="confirm-colab-early-stop" data-runtime-id="${escapeHtml(rt.runtimeId)}" data-job-id="${escapeHtml(rt.jobId ?? "")}" data-control-version="${rt.controlVersion}" data-testid="btn-confirm-colab-early-stop-${escapeHtml(rt.runtimeId)}" ${state.colabEarlyStopAckChecked && !state.busy ? "" : "disabled"}>确认释放</button>
+                    <button type="button" class="btn-outline" data-action="cancel-colab-early-stop" data-testid="btn-cancel-colab-early-stop-${escapeHtml(rt.runtimeId)}">取消</button>
+                  </div>
+                </div>
+              `
+              : ""
+          }
+        </li>
+      `;
+    })
+    .join("");
+
+  return `
+    <section class="section-group section-split" data-patch-key="colab-standalone-runtimes">
+      <h3>Hub 自建独立运行时</h3>
+      <ul class="flat-list" data-testid="colab-standalone-runtimes">${items}</ul>
+    </section>
+  `;
+}
 
 function splitMetricValue(
   metric: PlatformMetric | undefined,
@@ -377,6 +642,13 @@ export function renderColabView(state: PanelViewState, snapshot: HubSnapshot): s
         ${sparklineHtml}
       </section>
       ${unconfiguredGuide}
+      ${renderStandaloneLaunchSection(
+        state,
+        plat.colabHardwareOptions ?? DEFAULT_HW_OPTIONS,
+        Boolean(plat.colabCalibration?.windowsExecutionVerified),
+        2,
+      )}
+      ${renderStandaloneRuntimesList(state, plat.colabStandaloneRuntimes ?? [], plat.officialUrl)}
       <section class="section-group section-split" data-patch-key="colab-runtimes">
         <div class="row-nowrap">
           <h3>运行时</h3>

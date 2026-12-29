@@ -1092,6 +1092,8 @@ export class PolicyEngine implements PolicyProvider {
         action: step.action,
         modelId: step.modelId,
         hardware: step.hardware,
+        // V10 (#30)
+        highMem: step.highMem,
         count: step.count,
         maxDurationMinutes: step.maxDurationMinutes,
         creditPool: step.creditPool,
@@ -1391,6 +1393,210 @@ export class PolicyEngine implements PolicyProvider {
                 displayValue: formatMinorUnits(cuMinor, UNIT_SCALES.colabCu, "CU"),
                 source: quoteRateMinor !== null ? "quote_verified" : "caller_upper_bound",
                 formula: cuFormula,
+              });
+              recordUnitEstimate({
+                platform: "colab",
+                unitKey: "cu",
+                unitLabel: "CU",
+                scale: UNIT_SCALES.colabCu,
+                minorUnits: cuMinor,
+                platformVerifiedAvailableMinor: quote.platformVerifiedAvailableMinor,
+              });
+            }
+          }
+        } else if (step.action === "colab:provision_runtime") {
+          // V10 (#30): Standalone script-less Colab runtime provisioning (NO scriptId required!)
+          const concurrency = step.concurrency ?? 1;
+          if (
+            policy.colab.maxConcurrentRuntimes === null ||
+            concurrency > policy.colab.maxConcurrentRuntimes
+          ) {
+            stepBlockers.push({
+              code: HUB_ERROR_CODES.BUDGET_BLOCKED,
+              stepId,
+              message: `步骤「${step.title}」需占用 ${concurrency} 个并发 Colab 实例，超出当前上限（${
+                policy.colab.maxConcurrentRuntimes === null
+                  ? "未设定"
+                  : `${policy.colab.maxConcurrentRuntimes} 个`
+              }）。`,
+              nextAction: "请降低并发需求，或由本人在「设置 → 预算」确认并发实例上限。",
+            });
+          }
+
+          const isCliControlled = step.executionChannel !== "simulated";
+          const allowedHardware = policy.colab.allowedHardware ?? [];
+          const minReclaimMargin =
+            policy.colab.minReclaimMarginMinutes ?? DEFAULT_COLAB_MIN_RECLAIM_MARGIN_MINUTES;
+
+          if (isCliControlled && !policy.colab.windowsExecutionVerified) {
+            stepBlockers.push({
+              code: HUB_ERROR_CODES.READ_ONLY_BLOCKED,
+              stepId,
+              message: `步骤「${step.title}」请求独立启动 Colab 运行时，但当前 Windows 执行渠道尚未核验（windowsExecutionVerified=false），当前保持只读并已拦截真实开机。`,
+              nextAction:
+                "请保持只读模式，或在「设置 → 预算」由本人确认允许硬件、最小预算与 windowsExecutionVerified 后先执行受监督最小校准验证。",
+            });
+          }
+
+          if (step.hardware === "v100") {
+            stepBlockers.push({
+              code: HUB_ERROR_CODES.CHANNEL_UNAVAILABLE,
+              stepId,
+              message: `步骤「${step.title}」请求 V100 硬件，但当前 google-colab-cli 不支持 V100 参数，已拦截防止隐式回退至 A100。`,
+              nextAction: "请选择当前 CLI 支持的硬件（cpu / t4 / l4 / a100 / tpu）。",
+            });
+          } else if (!step.hardware || step.hardware === "unknown") {
+            stepBlockers.push({
+              code: HUB_ERROR_CODES.AUTH_REQUIRED,
+              stepId,
+              message: `步骤「${step.title}」未指定合法的 Colab 硬件类型（当前：${step.hardware ?? "未指定"}）。`,
+              nextAction: "请明确指定受支持的硬件类型（cpu / t4 / l4 / a100 / tpu）。",
+            });
+          } else if (
+            isCliControlled &&
+            (allowedHardware.length === 0 || !allowedHardware.includes(step.hardware))
+          ) {
+            stepBlockers.push({
+              code: HUB_ERROR_CODES.AUTH_REQUIRED,
+              stepId,
+              message: `步骤「${step.title}」请求的硬件（${step.hardware}）不在当前允许硬件白名单内（当前允许：${
+                allowedHardware.length > 0 ? allowedHardware.join("、") : "未授权"
+              }）。`,
+              nextAction: "请切换为已授权硬件，或在「设置 → 预算」中核准该硬件。",
+            });
+          }
+
+          if (step.highMem && step.hardware === "tpu") {
+            stepBlockers.push({
+              code: HUB_ERROR_CODES.INVALID_INPUT,
+              stepId,
+              message: `步骤「${step.title}」TPU 运行时不支持高内存（--high-mem）选项。`,
+              nextAction: "请取消勾选高内存，或切换为 CPU / T4 / L4 / A100。",
+            });
+          }
+
+          const effectiveReclaimMargin = step.reclaimMarginMinutes ?? minReclaimMargin;
+          if (effectiveReclaimMargin < minReclaimMargin) {
+            stepBlockers.push({
+              code: HUB_ERROR_CODES.BUDGET_BLOCKED,
+              stepId,
+              message: `步骤「${step.title}」回收余量（${effectiveReclaimMargin} 分钟）低于最低安全要求（${minReclaimMargin} 分钟）。`,
+              nextAction: `请保留至少 ${minReclaimMargin} 分钟回收余量。`,
+            });
+          } else if (
+            step.maxDurationMinutes !== undefined &&
+            step.maxDurationMinutes <= effectiveReclaimMargin
+          ) {
+            stepBlockers.push({
+              code: HUB_ERROR_CODES.BUDGET_BLOCKED,
+              stepId,
+              message: `步骤「${step.title}」最长运行时长（${step.maxDurationMinutes} 分钟）必须大于回收余量（${effectiveReclaimMargin} 分钟）。`,
+              nextAction: `请增大 maxDurationMinutes，确保保留不少于 ${effectiveReclaimMargin} 分钟回收余量。`,
+            });
+          }
+
+          if (step.maxDurationMinutes === undefined || step.maxDurationMinutes <= 0) {
+            unknownItems.push(`步骤「${step.title}」未提供最长运行分钟数，无法估算时长与 CU 上界。`);
+            estimatedCosts.push({
+              platform: "colab",
+              unitKey: "duration_minutes",
+              unitLabel: "分钟",
+              scale: UNIT_SCALES.colabDurationMinutes,
+              minorUnits: null,
+              displayValue: "未知（COST_UNKNOWN）",
+              source: "unknown",
+              formula: "缺少 maxDurationMinutes",
+            });
+            recordUnitEstimate({
+              platform: "colab",
+              unitKey: "duration_minutes",
+              unitLabel: "分钟",
+              scale: UNIT_SCALES.colabDurationMinutes,
+              minorUnits: null,
+            });
+            stepBlockers.push({
+              code: HUB_ERROR_CODES.COST_UNKNOWN,
+              stepId,
+              message: `步骤「${step.title}」缺少最长运行分钟数（maxDurationMinutes）。`,
+              nextAction: "请补充包含回收余量在内的最长运行分钟数。",
+            });
+          } else {
+            const durationMinor = toEstimateMinorCeil(
+              step.maxDurationMinutes,
+              UNIT_SCALES.colabDurationMinutes,
+            );
+            estimatedCosts.push({
+              platform: "colab",
+              unitKey: "duration_minutes",
+              unitLabel: "分钟",
+              scale: UNIT_SCALES.colabDurationMinutes,
+              minorUnits: durationMinor,
+              displayValue: formatMinorUnits(durationMinor, UNIT_SCALES.colabDurationMinutes, "分钟"),
+              source: "caller_upper_bound",
+              formula: `ceil(${step.maxDurationMinutes} 分钟)（含回收余量 ${effectiveReclaimMargin} 分钟）`,
+            });
+            recordUnitEstimate({
+              platform: "colab",
+              unitKey: "duration_minutes",
+              unitLabel: "分钟",
+              scale: UNIT_SCALES.colabDurationMinutes,
+              minorUnits: durationMinor,
+            });
+
+            const quoteRateMinor =
+              quote.known &&
+              quote.colabCuPerHourMinor !== undefined &&
+              quote.colabCuPerHourMinor !== null &&
+              quote.colabCuPerHourMinor > 0
+                ? Math.ceil(quote.colabCuPerHourMinor)
+                : null;
+            const callerRateMinor =
+              step.cuRateUpperBound !== undefined && step.cuRateUpperBound > 0
+                ? toEstimateMinorCeil(step.cuRateUpperBound, UNIT_SCALES.colabCu)
+                : null;
+            const effectiveRateMinor =
+              quoteRateMinor !== null && callerRateMinor !== null
+                ? Math.max(quoteRateMinor, callerRateMinor)
+                : (quoteRateMinor ?? callerRateMinor);
+
+            if (effectiveRateMinor === null) {
+              unknownItems.push(`步骤「${step.title}」Colab 独立开机费率上界未知（COST_UNKNOWN）。`);
+              estimatedCosts.push({
+                platform: "colab",
+                unitKey: "cu",
+                unitLabel: "CU",
+                scale: UNIT_SCALES.colabCu,
+                minorUnits: null,
+                displayValue: "未知（COST_UNKNOWN）",
+                source: "unknown",
+                formula: "费率上界未知",
+              });
+              recordUnitEstimate({
+                platform: "colab",
+                unitKey: "cu",
+                unitLabel: "CU",
+                scale: UNIT_SCALES.colabCu,
+                minorUnits: null,
+                platformVerifiedAvailableMinor: quote.platformVerifiedAvailableMinor,
+              });
+              stepBlockers.push({
+                code: HUB_ERROR_CODES.COST_UNKNOWN,
+                stepId,
+                message: `步骤「${step.title}」Colab 独立开机费率上界未知（COST_UNKNOWN）。`,
+                nextAction: "请选择支持并有保守费率上界的硬件规格。",
+              });
+            } else {
+              const cuMinor = Math.ceil((effectiveRateMinor * durationMinor) / 60);
+              const rateDisplay = formatMinorUnits(effectiveRateMinor, UNIT_SCALES.colabCu, "CU/h");
+              estimatedCosts.push({
+                platform: "colab",
+                unitKey: "cu",
+                unitLabel: "CU",
+                scale: UNIT_SCALES.colabCu,
+                minorUnits: cuMinor,
+                displayValue: formatMinorUnits(cuMinor, UNIT_SCALES.colabCu, "CU"),
+                source: quoteRateMinor !== null ? "quote_verified" : "caller_upper_bound",
+                formula: `ceil(${rateDisplay} × ${durationMinor}/60 h)${step.highMem ? " · 高内存上界" : ""}`,
               });
               recordUnitEstimate({
                 platform: "colab",

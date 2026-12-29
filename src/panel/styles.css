@@ -779,6 +779,56 @@ summary:focus-visible,
   background: var(--paper);
 }
 
+/* V10 (#30): Standalone Colab runtime launch form & inline early-stop risk box */
+.colab-launch-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--paper);
+}
+
+.colab-launch-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.colab-launch-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.colab-launch-estimate {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px;
+  border-radius: 8px;
+  background: var(--hover);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.colab-early-stop-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--danger-border);
+  border-radius: 8px;
+  background: var(--danger-bg);
+}
+
+.colab-countdown {
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+}
+
 /* Segmented Control (Flow & Settings) */
 .segment {
   display: flex;

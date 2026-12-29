@@ -129,6 +129,14 @@ export interface PanelViewState {
   toolboxStorageError: string | null;
   artifactCopyTargetDraft: string;
   artifactCopyFeedback: Record<string, { ok: boolean; text: string }>;
+  // V10 (#30) standalone Colab runtime launch & release UI state
+  colabLaunchHardware: "cpu" | "t4" | "l4" | "a100" | "v100" | "tpu";
+  colabLaunchHighMem: boolean;
+  colabLaunchDurationMinutes: string;
+  colabLaunchPreviewText: string | null;
+  colabLaunchFeedback: { ok: boolean; text: string } | null;
+  colabEarlyStopRuntimeId: string | null;
+  colabEarlyStopAckChecked: boolean;
 }
 
 export interface AiStudioToolDef {

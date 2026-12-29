@@ -126,6 +126,62 @@ export function buildDefaultStepExecutionChannel(
   }
 
   // 4. Colab execution step
+  // V10 (#30): Standalone script-less runtime provisioning channel truth
+  if (step.platform === "colab" && step.action === "colab:provision_runtime") {
+    const winVerified = Boolean(policy?.colab.windowsExecutionVerified);
+    if (!winVerified) {
+      return {
+        stepId: step.stepId,
+        platform: step.platform,
+        action: step.action,
+        channelKind: "real_exec",
+        channelLabel: EXECUTION_CHANNEL_KIND_LABELS.real_exec,
+        driverId: "colab_cli",
+        possibleCharge: true,
+        chargeSummary: "独立启动 Colab 运行时可能消耗账号 CU；当前 Windows 执行渠道未核验，已阻塞。",
+        channelVerified: false,
+        identityVerified: hasAccount,
+        billingVerified: false,
+        blockingCode: HUB_ERROR_CODES.READ_ONLY_BLOCKED,
+        blockingReason:
+          "Windows 执行渠道尚未核验（windowsExecutionVerified=false），拒绝独立开机或静默降级为模拟。",
+        checkedAt,
+      };
+    }
+    if (step.hardware === "v100") {
+      return {
+        stepId: step.stepId,
+        platform: step.platform,
+        action: step.action,
+        channelKind: "real_exec",
+        channelLabel: EXECUTION_CHANNEL_KIND_LABELS.real_exec,
+        driverId: "colab_cli",
+        possibleCharge: false,
+        chargeSummary: "当前 google-colab-cli 不支持 V100 参数，拒绝静默回退至 A100。",
+        channelVerified: false,
+        identityVerified: hasAccount,
+        billingVerified: false,
+        blockingCode: HUB_ERROR_CODES.CHANNEL_UNAVAILABLE,
+        blockingReason: "当前 CLI 不支持 V100 硬件参数。",
+        checkedAt,
+      };
+    }
+    return {
+      stepId: step.stepId,
+      platform: step.platform,
+      action: step.action,
+      channelKind: "real_exec",
+      channelLabel: EXECUTION_CHANNEL_KIND_LABELS.real_exec,
+      driverId: "colab_cli",
+      possibleCharge: true,
+      chargeSummary: "将通过本机 Colab CLI 真实创建独立运行时，按时长消耗账号 CU。",
+      channelVerified: true,
+      identityVerified: hasAccount,
+      billingVerified: true,
+      checkedAt,
+    };
+  }
+
   if (step.platform === "colab" && step.action === "colab:run_script") {
     const isLong = isColabLongJobStep(step);
     const wantsRealCli =

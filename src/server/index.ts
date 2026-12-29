@@ -11,6 +11,8 @@ import {
   ColabLongJobDriver,
   ColabRuntimeLedger,
   ColabShortJobDriver,
+  // V10 (#30)
+  ColabStandaloneRuntimeDriver,
   FlowCombinedStepDriver,
   FlowImageStepDriver,
   FlowVideoStepDriver,
@@ -207,10 +209,25 @@ async function main(): Promise<void> {
     clock,
   });
 
+  // V10 (#30): Standalone script-less Colab runtime driver
+  const colabStandaloneDriver = new ColabStandaloneRuntimeDriver({
+    db,
+    policyEngine,
+    runtimeLedger: colabRuntimeLedger,
+    runner: colabExecRunner,
+    targetPlatform,
+    controlTimeoutMs: parseOptionalPositiveIntEnv("AI_HUB_COLAB_CONTROL_TIMEOUT_MS"),
+    provisionTimeoutMs: parseOptionalPositiveIntEnv("AI_HUB_COLAB_PROVISION_TIMEOUT_MS"),
+    stopTimeoutMs: parseOptionalPositiveIntEnv("AI_HUB_COLAB_STOP_TIMEOUT_MS"),
+    clock,
+  });
+
   const colabCombinedDriver = new ColabCombinedStepDriver({
     shortDriver: colabShortJobDriver,
     longDriver: colabLongJobDriver,
     runtimeLedger: colabRuntimeLedger,
+    // V10 (#30)
+    standaloneDriver: colabStandaloneDriver,
   });
 
   const flowImageDriver = new FlowImageStepDriver({
@@ -260,10 +277,16 @@ async function main(): Promise<void> {
         return false;
       }
       if (platform === "colab") {
-        if (step?.action && step.action !== "colab:run_script") {
+        // V10 (#30): Route standalone script-less runtime provisioning to ColabStandaloneRuntimeDriver
+        if (
+          step?.action &&
+          step.action !== "colab:run_script" &&
+          step.action !== "colab:provision_runtime"
+        ) {
           return false;
         }
         if (
+          step?.action === "colab:provision_runtime" ||
           step?.executionChannel === "colab_cli" ||
           forceColabCliDriver ||
           isColabLongJobStep(step)
@@ -301,6 +324,65 @@ async function main(): Promise<void> {
       const { step, projectId, policy, billingStatus } = ctx;
       const checkedAt = ctx.checkedAt ?? new Date().toISOString();
       const hasPolicyAccount = Boolean(policy?.accountAlias);
+
+      // V10 (#30): Truthful channel info for standalone runtime launch
+      if (step.platform === "colab" && step.action === "colab:provision_runtime") {
+        const winVerified = Boolean(policy?.colab.windowsExecutionVerified);
+        if (!routedToPlatformDriver) {
+          return buildDefaultStepExecutionChannel(ctx);
+        }
+        if (targetPlatform === "win32" && !winVerified) {
+          return {
+            stepId: step.stepId,
+            platform: step.platform,
+            action: step.action,
+            channelKind: "real_exec",
+            channelLabel: EXECUTION_CHANNEL_KIND_LABELS.real_exec,
+            driverId: "colab_cli",
+            possibleCharge: true,
+            chargeSummary: "独立启动 Colab 运行时可能消耗账号 CU；当前 Windows 执行渠道未核验。",
+            channelVerified: false,
+            identityVerified: hasPolicyAccount,
+            billingVerified: false,
+            blockingCode: HUB_ERROR_CODES.READ_ONLY_BLOCKED,
+            blockingReason:
+              "当前项目尚未完成 Colab Windows 执行渠道核验（windowsExecutionVerified=false），已阻塞真实开机。",
+            checkedAt,
+          };
+        }
+        if (!forceColabCliDriver && !explicitColabCliPath) {
+          return {
+            stepId: step.stepId,
+            platform: step.platform,
+            action: step.action,
+            channelKind: "real_exec",
+            channelLabel: EXECUTION_CHANNEL_KIND_LABELS.real_exec,
+            driverId: "colab_cli",
+            possibleCharge: true,
+            chargeSummary: "Colab CLI 当前未在本机显式配置，已阻止开机（禁止静默回退模拟）。",
+            channelVerified: false,
+            identityVerified: hasPolicyAccount,
+            billingVerified: true,
+            blockingCode: HUB_ERROR_CODES.CHANNEL_UNAVAILABLE,
+            blockingReason: "Colab CLI 执行渠道当前不可用，拒绝静默回退模拟。",
+            checkedAt,
+          };
+        }
+        return {
+          stepId: step.stepId,
+          platform: step.platform,
+          action: step.action,
+          channelKind: "real_exec",
+          channelLabel: EXECUTION_CHANNEL_KIND_LABELS.real_exec,
+          driverId: "colab_cli",
+          possibleCharge: true,
+          chargeSummary: "将通过本机 Colab CLI 独立启动运行时，按时长消耗账号 CU。",
+          channelVerified: true,
+          identityVerified: hasPolicyAccount,
+          billingVerified: true,
+          checkedAt,
+        };
+      }
 
       if (step.platform === "colab" && step.action === "colab:run_script") {
         const winVerified = Boolean(policy?.colab.windowsExecutionVerified);
@@ -597,6 +679,9 @@ async function main(): Promise<void> {
     policyEngine,
     stepDriver,
     colabRuntimeLedger,
+    // V10 (#30)
+    colabStandaloneDriver,
+    colabTargetPlatform: targetPlatform,
     clock,
     trustedWorkspaceEnv: process.env.AI_HUB_TRUSTED_WORKSPACE,
     getFlowVideoDisabledState: () => ({

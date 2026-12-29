@@ -945,6 +945,15 @@ export class JobControlController {
           confirmUnsavedDataLoss: rawInput.confirmUnsavedDataLoss === true,
           actor,
         });
+      // V10 (#30): Handled at HubService level where ColabStandaloneRuntimeDriver is mounted
+      case "verify_release":
+        throw new HubError({
+          code: HUB_ERROR_CODES.ADAPTER_UNAVAILABLE,
+          message: "核实释放结果（verify_release）需通过 HubService 入口调用。",
+          retryable: false,
+          possibleCharge: true,
+          nextAction: "请通过 hub_control 工具调用 verify_release。",
+        });
     }
   }
 

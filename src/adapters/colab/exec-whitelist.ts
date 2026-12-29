@@ -116,6 +116,21 @@ export function mapColabHardwareToCliFlags(hardware: ColabHardware): string[] {
   }
 }
 
+// V10 (#30): Standalone runtime hardware flag mapper with optional high-memory support.
+export function mapStandaloneColabHardwareToCliFlags(
+  hardware: ColabHardware,
+  highMem?: boolean,
+): string[] {
+  const baseFlags = mapColabHardwareToCliFlags(hardware);
+  if (highMem) {
+    if (hardware === "tpu") {
+      rejectExecViolation("TPU 运行时当前不支持 --high-mem 高内存参数，请取消勾选高内存后重试。");
+    }
+    return [...baseFlags, "--high-mem"];
+  }
+  return baseFlags;
+}
+
 /**
  * Enforces a strict fail-closed allowlist for T09 controlled Colab short-job execution.
  * - Read-only commands pass through T02's strict read-only allowlist.
@@ -192,18 +207,26 @@ export function assertControlledColabExecArgs(args: readonly string[]): readonly
   }
 
   if (subcommand === "new") {
-    // new -s <aihub-*> [--gpu T4|L4|A100 | --tpu v5e1|v6e1]
+    // new -s <aihub-*> [--gpu T4|L4|A100 | --tpu v5e1|v6e1] [--high-mem]
     if (tail[1] !== "-s" || !tail[2]) {
       rejectExecViolation("`colab new` 必须显式传入 `-s <aihub-*>` 绑定 Hub 唯一自建会话名。");
     }
     validateHubColabSessionName(tail[2]);
-    if (tail.length === 3) {
+    // V10 (#30): Optional trailing `--high-mem` flag for standalone runtime launch (disallowed on TPU)
+    const hasHighMem = tail[tail.length - 1] === "--high-mem";
+    const coreTail = hasHighMem ? tail.slice(0, -1) : tail;
+    if (coreTail.length === 3) {
       return [...args];
     }
-    if (tail.length === 5 && tail[3] === "--gpu" && ALLOWED_GPU_FLAGS.has(tail[4]!)) {
+    if (coreTail.length === 5 && coreTail[3] === "--gpu" && ALLOWED_GPU_FLAGS.has(coreTail[4]!)) {
       return [...args];
     }
-    if (tail.length === 5 && tail[3] === "--tpu" && ALLOWED_TPU_FLAGS.has(tail[4]!)) {
+    if (
+      !hasHighMem &&
+      coreTail.length === 5 &&
+      coreTail[3] === "--tpu" &&
+      ALLOWED_TPU_FLAGS.has(coreTail[4]!)
+    ) {
       return [...args];
     }
     rejectExecViolation("`colab new` 包含不在受控白名单内的参数或不支持的加速器类型。");

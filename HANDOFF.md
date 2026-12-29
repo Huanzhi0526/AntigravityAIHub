@@ -1,5 +1,13 @@
 # Antigravity AI Hub 项目交接
 
+## 2026-12-29 · V10（#30）独立启动 Colab 运行时并核实释放（分支 `feat/v02-30`）
+
+已完成 **V10（#30）** 本地实现与隔离自动化验收（Schema 保持 v5，未改 `src/storage/migrations.ts`，未修改用户主插件目录，未触发任何真实云端开机或消费）：
+
+- **新增 `src/adapters/colab/standalone-runtime.ts`**（报告见 [`docs/tickets/V10-issue-30.md`](./docs/tickets/V10-issue-30.md)）：支持无脚本 `colab:provision_runtime` 与可选 `highMem`，提供硬件可用性目录（拒绝 V100 静默回退 A100、TPU 禁用高内存）、Windows 未核验硬拦截（`READ_ONLY_BLOCKED`）、`new` 超时先查 `sessions` 防重、到期自动回收与冷重启对账、`hub_owned` 归属强校验（硬拦截 `external_owned`）及 `verify_release` 核实释放接口。
+- **Colab 侧栏原生新建与释放 UI**（`src/panel/views/colab.ts`、`src/panel/main.ts`）：新增 `type="button"` 沙箱安全「新建运行时」表单（规格/高内存/时长/费率上界/回收余量/预计上限/零消费预估）、活动卡片实时倒计时（就地刷新不丢焦点）、内联释放风险确认与 `RELEASE_PENDING`「核实释放结果」入口。
+- **验证结果**：`npm run typecheck`、`npm run build`、`npm run validate:plugin`（0 errors / 0 warnings / 0 notes）、V10 新测试 **5/5 PASS**、Colab 回归测试 **24/24 PASS**。真实桌面主环境、5 用户试用与真实在线 Colab 消费保持 `NOT_RUN`。
+
 ## 2026-12-29 15:41 +08:00 · Wave 2 全量合入主干（V04/#24 + V05/#25 + V06/#26 + V07/#27 + V09/#29 + V25/#45）
 
 已完成 0.2 **Wave 2** 全部 6 张工单的本地实现、独立验收与主干合入（Schema 保持 v5，零核心迁移冲突，全部新扩展表均幂等自举）：

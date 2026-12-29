@@ -1311,6 +1311,291 @@ rootEl.addEventListener("click", (event) => {
     return;
   }
 
+  // V10 (#30): Standalone Colab runtime preview, launch, early-stop, and verify_release handlers
+  if (action === "colab-preview-runtime") {
+    if (state.busy || !state.canCallServerTools) return;
+    const plat = state.snapshot?.platforms.find((p) => p.id === "colab");
+    const hwOptions = plat?.colabHardwareOptions ?? [];
+    const opt = hwOptions.find((o) => o.hardware === state.colabLaunchHardware);
+    const highMem = Boolean(opt?.highMemSupported && state.colabLaunchHighMem);
+    const durationNum = Number(state.colabLaunchDurationMinutes.trim());
+    const rateUpper =
+      opt?.cliSupported
+        ? highMem
+          ? opt.highMemCuRateUpperBound
+          : opt.defaultCuRateUpperBound
+        : null;
+
+    if (!Number.isFinite(durationNum) || durationNum <= 2) {
+      state.colabLaunchPreviewText = null;
+      state.colabLaunchFeedback = {
+        ok: false,
+        text: "最长运行时长必须大于回收余量（2 分钟）。",
+      };
+      render("#colab-launch-duration");
+      return;
+    }
+
+    state.busy = true;
+    state.colabLaunchFeedback = null;
+    render("#btn-colab-preview-runtime");
+    void (async () => {
+      try {
+        const res = await app.callServerTool({
+          name: "hub_plan",
+          arguments: {
+            goal: `预估独立启动 Colab 运行时（${state.colabLaunchHardware.toUpperCase()}${highMem ? " 高内存" : ""} · ${Math.round(durationNum)} 分钟）`,
+            steps: [
+              {
+                stepId: "s_colab_runtime",
+                title: `独立启动 ${state.colabLaunchHardware.toUpperCase()}${highMem ? " 高内存" : ""} 运行时`,
+                platform: "colab",
+                action: "colab:provision_runtime",
+                hardware: state.colabLaunchHardware,
+                highMem,
+                maxDurationMinutes: Math.round(durationNum),
+                reclaimMarginMinutes: 2,
+                ...(rateUpper !== null ? { cuRateUpperBound: rateUpper } : {}),
+              },
+            ],
+          },
+        });
+        const sc = res.structuredContent as
+          | {
+              plan?: {
+                canDispatch?: boolean;
+                costSummaryByUnit?: Array<{ unitKey: string; estimatedDisplay?: string }>;
+                blockers?: Array<{ code: string; message: string }>;
+              };
+              error?: { message?: string };
+              snapshot?: HubSnapshot;
+            }
+          | undefined;
+        if (sc?.snapshot) {
+          ingestSnapshotFromStructuredContent(sc.snapshot, { syncTabFromServer: false });
+        }
+        if (sc?.plan) {
+          const cuItem = sc.plan.costSummaryByUnit?.find((u) => u.unitKey === "cu");
+          const durItem = sc.plan.costSummaryByUnit?.find((u) => u.unitKey === "duration_minutes");
+          const blockerText =
+            sc.plan.blockers && sc.plan.blockers.length > 0
+              ? ` | 拦截：[${sc.plan.blockers[0]!.code}] ${sc.plan.blockers[0]!.message}`
+              : " | 预检通过，可启动";
+          state.colabLaunchPreviewText = `零消费预估（上传 0、预留 0、真实开机 0）：上限 ${
+            cuItem?.estimatedDisplay ?? "未知"
+          } · 时长 ${durItem?.estimatedDisplay ?? `${Math.round(durationNum)} 分钟`} · 回收余量 2 分钟${blockerText}`;
+        } else {
+          state.colabLaunchFeedback = {
+            ok: false,
+            text: sc?.error?.message ?? "预估用量失败，请重试。",
+          };
+        }
+      } catch (err) {
+        state.colabLaunchFeedback = {
+          ok: false,
+          text: err instanceof Error ? err.message : "预估用量调用失败。",
+        };
+      } finally {
+        state.busy = false;
+        render("#btn-colab-preview-runtime");
+      }
+    })();
+    return;
+  }
+
+  if (action === "colab-launch-runtime") {
+    if (state.busy || !state.canCallServerTools) return;
+    const plat = state.snapshot?.platforms.find((p) => p.id === "colab");
+    const winVerified = Boolean(plat?.colabCalibration?.windowsExecutionVerified);
+    const hwOptions = plat?.colabHardwareOptions ?? [];
+    const opt = hwOptions.find((o) => o.hardware === state.colabLaunchHardware);
+    if (!winVerified) {
+      state.colabLaunchFeedback = {
+        ok: false,
+        text: "Windows 执行渠道尚未核验，已禁止真实开机。请先完成受监督校准核验。",
+      };
+      render("#btn-colab-preview-runtime");
+      return;
+    }
+    if (!opt || !opt.cliSupported || !opt.available) {
+      state.colabLaunchFeedback = {
+        ok: false,
+        text: opt?.reason ?? "当前所选硬件不可用或未获授权。",
+      };
+      render("#colab-launch-hardware");
+      return;
+    }
+    const highMem = Boolean(opt.highMemSupported && state.colabLaunchHighMem);
+    const durationNum = Number(state.colabLaunchDurationMinutes.trim());
+    const rateUpper = highMem ? opt.highMemCuRateUpperBound : opt.defaultCuRateUpperBound;
+    if (!Number.isFinite(durationNum) || durationNum <= 2 || rateUpper === null) {
+      state.colabLaunchFeedback = {
+        ok: false,
+        text: "请输入大于 2 分钟的运行时长并选择受支持硬件。",
+      };
+      render("#colab-launch-duration");
+      return;
+    }
+
+    state.busy = true;
+    state.colabLaunchFeedback = null;
+    render("#btn-colab-launch-runtime");
+    void (async () => {
+      try {
+        const planRes = await app.callServerTool({
+          name: "hub_plan",
+          arguments: {
+            goal: `独立启动 Colab 运行时（${state.colabLaunchHardware.toUpperCase()}${highMem ? " 高内存" : ""} · ${Math.round(durationNum)} 分钟）`,
+            steps: [
+              {
+                stepId: "s_colab_runtime",
+                title: `独立启动 ${state.colabLaunchHardware.toUpperCase()}${highMem ? " 高内存" : ""} 运行时`,
+                platform: "colab",
+                action: "colab:provision_runtime",
+                hardware: state.colabLaunchHardware,
+                highMem,
+                maxDurationMinutes: Math.round(durationNum),
+                reclaimMarginMinutes: 2,
+                cuRateUpperBound: rateUpper,
+              },
+            ],
+          },
+        });
+        const planSc = planRes.structuredContent as
+          | {
+              plan?: {
+                planId: string;
+                policyVersion: number;
+                canDispatch: boolean;
+                blockers?: Array<{ code: string; message: string }>;
+              };
+              error?: { message?: string };
+              snapshot?: HubSnapshot;
+            }
+          | undefined;
+        if (planSc?.snapshot) {
+          ingestSnapshotFromStructuredContent(planSc.snapshot, { syncTabFromServer: false });
+        }
+        const plan = planSc?.plan;
+        if (!plan || !plan.canDispatch) {
+          const first = plan?.blockers?.[0];
+          state.colabLaunchFeedback = {
+            ok: false,
+            text: first
+              ? `[${first.code}] ${first.message}`
+              : (planSc?.error?.message ?? "预检未通过，已阻止启动。"),
+          };
+          return;
+        }
+        const submitRes = await app.callServerTool({
+          name: "hub_app_submit_manual",
+          arguments: {
+            planId: plan.planId,
+            policyVersion: plan.policyVersion,
+            requestKey: `panel-colab-std-${Date.now()}`,
+            manualSingleRun: true,
+            dispatchMode: "sync",
+          },
+        });
+        const submitSc = submitRes.structuredContent as
+          | {
+              result?: { job?: { status?: string; blockedReason?: string | null } };
+              error?: { code?: string; message?: string };
+              snapshot?: HubSnapshot;
+            }
+          | undefined;
+        if (submitSc?.snapshot) {
+          ingestSnapshotFromStructuredContent(submitSc.snapshot, { syncTabFromServer: false });
+        }
+        if (submitRes.isError || submitSc?.error) {
+          state.colabLaunchFeedback = {
+            ok: false,
+            text: submitSc?.error
+              ? `[${submitSc.error.code ?? "ERROR"}] ${submitSc.error.message ?? "启动失败"}`
+              : "启动运行时失败，请查看状态提示。",
+          };
+        } else {
+          state.colabLaunchFeedback = {
+            ok: true,
+            text: "已提交启动独立运行时，请在下方查看倒计时与释放确认。",
+          };
+        }
+      } catch (err) {
+        state.colabLaunchFeedback = {
+          ok: false,
+          text: err instanceof Error ? err.message : "启动运行时调用失败。",
+        };
+      } finally {
+        state.busy = false;
+        render("#btn-colab-preview-runtime");
+      }
+    })();
+    return;
+  }
+
+  if (action === "open-colab-early-stop") {
+    const runtimeId = target.dataset.runtimeId;
+    if (runtimeId) {
+      state.colabEarlyStopRuntimeId = runtimeId;
+      state.colabEarlyStopAckChecked = false;
+      render(`#ack-colab-early-stop-${CSS.escape(runtimeId)}`);
+    }
+    return;
+  }
+
+  if (action === "cancel-colab-early-stop") {
+    state.colabEarlyStopRuntimeId = null;
+    state.colabEarlyStopAckChecked = false;
+    render("#btn-colab-preview-runtime");
+    return;
+  }
+
+  if (action === "confirm-colab-early-stop") {
+    if (state.busy || !state.colabEarlyStopAckChecked) return;
+    const runtimeId = target.dataset.runtimeId;
+    const jobId = target.dataset.jobId;
+    const verRaw = target.dataset.controlVersion;
+    if (runtimeId && verRaw) {
+      const expectedVersion = Number.parseInt(verRaw, 10) || 1;
+      state.colabEarlyStopRuntimeId = null;
+      state.colabEarlyStopAckChecked = false;
+      void callServerToolSafe(
+        "hub_control",
+        {
+          action: "early_stop_runtime",
+          source: "panel",
+          ...(jobId ? { jobId } : {}),
+          runtimeId,
+          expectedVersion,
+          confirmedTargetRuntimeId: runtimeId,
+          confirmUnsavedDataLoss: true,
+          commandId: `panel-colab-stop-${runtimeId}-v${expectedVersion}`,
+          reason: "用户在 Colab 面板确认提前释放自建独立运行时",
+        },
+        { liveMessage: `已提交释放实例 ${runtimeId} 并核实后端 sessions。` },
+      );
+    }
+    return;
+  }
+
+  if (action === "colab-verify-release") {
+    if (state.busy) return;
+    const runtimeId = target.dataset.runtimeId;
+    if (runtimeId) {
+      void callServerToolSafe(
+        "hub_control",
+        {
+          action: "verify_release",
+          source: "panel",
+          runtimeId,
+          reason: "用户在 Colab 面板核实待释放实例状态",
+        },
+        { liveMessage: `正在向后端 sessions 核实实例 ${runtimeId} 的释放结果。` },
+      );
+    }
+    return;
+  }
+
   if (action === "confirm-early-stop") {
     if (state.busy) return;
     const jobId = target.dataset.jobId;
@@ -1820,6 +2105,29 @@ rootEl.addEventListener("input", (event) => {
     state.toolboxDefaultDirDraft = target.value;
     return;
   }
+  // V10 (#30): Update duration draft & live estimate numbers in-place without losing focus!
+  if (target.dataset.field === "colab-launch-duration") {
+    state.colabLaunchDurationMinutes = target.value;
+    const rateEl = rootEl.querySelector<HTMLElement>('[data-testid="colab-launch-rate"]');
+    const estEl = rootEl.querySelector<HTMLElement>('[data-testid="colab-launch-est-cu"]');
+    const plat = state.snapshot?.platforms.find((p) => p.id === "colab");
+    const opt = plat?.colabHardwareOptions?.find((o) => o.hardware === state.colabLaunchHardware);
+    const highMem = Boolean(opt?.highMemSupported && state.colabLaunchHighMem);
+    const rate = opt?.cliSupported
+      ? highMem
+        ? opt.highMemCuRateUpperBound
+        : opt.defaultCuRateUpperBound
+      : null;
+    const dur = Number(target.value.trim());
+    if (rateEl) rateEl.textContent = rate !== null ? `${rate.toFixed(2)} CU/h` : "不可用";
+    if (estEl) {
+      estEl.textContent =
+        rate !== null && Number.isFinite(dur) && dur > 2
+          ? `${((rate * dur) / 60).toFixed(2)} CU`
+          : "—";
+    }
+    return;
+  }
   if (target.dataset.artifactCopyTarget === "true") {
     state.artifactCopyTargetDraft = target.value;
     return;
@@ -1933,10 +2241,43 @@ rootEl.addEventListener("change", (event) => {
         [aiParamKey]: target.value,
       };
     }
+    // V10 (#30): Standalone Colab runtime hardware selector
+    if (target.dataset.field === "colab-launch-hardware") {
+      const val = target.value;
+      if (
+        val === "cpu" ||
+        val === "t4" ||
+        val === "l4" ||
+        val === "a100" ||
+        val === "v100" ||
+        val === "tpu"
+      ) {
+        state.colabLaunchHardware = val;
+        if (val === "tpu" || val === "v100") {
+          state.colabLaunchHighMem = false;
+        }
+        state.colabLaunchPreviewText = null;
+        render("#colab-launch-hardware");
+      }
+      return;
+    }
     return;
   }
 
   if (target.type !== "checkbox") return;
+  // V10 (#30): High-memory toggle & early-stop risk confirmation checkbox
+  if (target.dataset.field === "colab-launch-highmem") {
+    state.colabLaunchHighMem = target.checked;
+    state.colabLaunchPreviewText = null;
+    render("#colab-launch-highmem");
+    return;
+  }
+  if (target.dataset.field === "colab-early-stop-ack") {
+    state.colabEarlyStopAckChecked = target.checked;
+    const rtId = state.colabEarlyStopRuntimeId;
+    render(rtId ? `#ack-colab-early-stop-${CSS.escape(rtId)}` : null);
+    return;
+  }
   if (target.dataset.action === "toggle-global-draft-shared") {
     state.globalDraftShared = target.checked;
     return;
@@ -2139,6 +2480,25 @@ async function bootstrap(): Promise<void> {
     }, 80);
 
     scheduleNextPoll();
+    // V10 (#30): In-place 1s countdown updater (zero full re-renders, zero focus loss!)
+    window.setInterval(() => {
+      const nodes = rootEl.querySelectorAll<HTMLElement>("[data-countdown-deadline]");
+      const nowMs = Date.now();
+      for (const node of nodes) {
+        const deadlineStr = node.dataset.countdownDeadline;
+        if (!deadlineStr) continue;
+        const deadlineMs = Date.parse(deadlineStr);
+        if (!Number.isFinite(deadlineMs)) continue;
+        const remSec = Math.max(0, Math.floor((deadlineMs - nowMs) / 1000));
+        if (remSec === 0) {
+          node.textContent = "自动释放倒计时 已到期，待核实释放";
+        } else {
+          const m = Math.floor(remSec / 60);
+          const s = remSec % 60;
+          node.textContent = `自动释放倒计时 ${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+        }
+      }
+    }, 1000);
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
     state.connectionError = `宿主连接失败：${msg}`;

@@ -53,6 +53,8 @@ import {
   validateColabTemplateFile,
 } from "./checkpoint-inspector.js";
 import { ProcessColabExecRunner } from "./exec-runner.js";
+// V10 (#30)
+import type { ColabStandaloneRuntimeDriver } from "./standalone-runtime.js";
 import {
   SUPPORTED_COLAB_EXEC_HARDWARE,
   assertControlledColabExecArgs,
@@ -3420,23 +3422,62 @@ export interface ColabCombinedStepDriverOptions {
   shortDriver: ColabShortJobDriver;
   longDriver: ColabLongJobDriver;
   runtimeLedger: ColabRuntimeLedger;
+  // V10 (#30)
+  standaloneDriver?: ColabStandaloneRuntimeDriver;
 }
 
 /**
- * Facade driver cleanly routing Colab steps between T09 `ColabShortJobDriver` (100% preserved!)
- * and T10 `ColabLongJobDriver` (long supervised training/trial jobs with checkpoints), including
- * cold-restart persistence routing via `colab_long_job_monitors`.
+ * Facade driver cleanly routing Colab steps between T09 `ColabShortJobDriver` (100% preserved!),
+ * T10 `ColabLongJobDriver` (long supervised training/trial jobs with checkpoints), and
+ * V10 `ColabStandaloneRuntimeDriver` (script-less standalone runtime launch & release verification),
+ * including cold-restart persistence routing via ledger tables.
  */
 export class ColabCombinedStepDriver implements StepExecutionDriver {
   readonly mode = "real" as const;
   private readonly shortDriver: ColabShortJobDriver;
   private readonly longDriver: ColabLongJobDriver;
   private readonly runtimeLedger: ColabRuntimeLedger;
+  // V10 (#30)
+  private readonly standaloneDriver?: ColabStandaloneRuntimeDriver;
 
   constructor(options: ColabCombinedStepDriverOptions) {
     this.shortDriver = options.shortDriver;
     this.longDriver = options.longDriver;
     this.runtimeLedger = options.runtimeLedger;
+    this.standaloneDriver = options.standaloneDriver;
+  }
+
+  // V10 (#30)
+  private isStandaloneByStepOrLedger(params: {
+    step?: PlanStepInput;
+    attemptId?: string;
+    runtimeId?: string;
+    jobId?: string;
+    stepId?: string;
+  }): boolean {
+    if (!this.standaloneDriver) return false;
+    if (params.step?.action === "colab:provision_runtime") return true;
+    if (params.runtimeId && params.runtimeId.startsWith("rt_colab_std_")) return true;
+    if (
+      params.runtimeId &&
+      this.standaloneDriver.standaloneLedger.getByRuntimeId(params.runtimeId)
+    ) {
+      return true;
+    }
+    if (
+      params.attemptId &&
+      this.standaloneDriver.standaloneLedger.getByAttemptId(params.attemptId)
+    ) {
+      return true;
+    }
+    if (
+      params.jobId &&
+      params.stepId &&
+      this.standaloneDriver.standaloneLedger.getByJobAndStep(params.jobId, params.stepId)
+    ) {
+      return true;
+    }
+    return false;
   }
 
   private isLongJobByStepOrLedger(params: {
@@ -3474,18 +3515,34 @@ export class ColabCombinedStepDriver implements StepExecutionDriver {
   }
 
   async quoteStep(ctx: StepQuoteContext): Promise<StepLiveQuote> {
+    if (this.isStandaloneByStepOrLedger({ step: ctx.step })) {
+      return this.standaloneDriver!.quoteStep(ctx);
+    }
     return this.isLongJobByStepOrLedger({ step: ctx.step })
       ? this.longDriver.quoteStep(ctx)
       : this.shortDriver.quoteStep(ctx);
   }
 
   async executeStep(ctx: StepExecutionContext): Promise<StepExecutionOutcome> {
+    if (this.isStandaloneByStepOrLedger({ step: ctx.step, attemptId: ctx.attemptId })) {
+      return this.standaloneDriver!.executeStep(ctx);
+    }
     return this.isLongJobByStepOrLedger({ step: ctx.step, attemptId: ctx.attemptId })
       ? this.longDriver.executeStep(ctx)
       : this.shortDriver.executeStep(ctx);
   }
 
   async cancelStep(ctx: StepCancelContext): Promise<StepCancelResult> {
+    if (
+      this.isStandaloneByStepOrLedger({
+        step: ctx.step,
+        attemptId: ctx.attemptId,
+        jobId: ctx.jobId,
+        stepId: ctx.stepId,
+      })
+    ) {
+      return this.standaloneDriver!.cancelStep(ctx);
+    }
     return this.isLongJobByStepOrLedger({
       step: ctx.step,
       attemptId: ctx.attemptId,
@@ -3497,6 +3554,16 @@ export class ColabCombinedStepDriver implements StepExecutionDriver {
   }
 
   async stopRuntime(ctx: RuntimeStopContext): Promise<RuntimeStopResult> {
+    if (
+      this.isStandaloneByStepOrLedger({
+        runtimeId: ctx.runtimeId,
+        attemptId: ctx.attemptId,
+        jobId: ctx.jobId,
+        stepId: ctx.stepId,
+      })
+    ) {
+      return this.standaloneDriver!.stopRuntime(ctx);
+    }
     return this.isLongJobByStepOrLedger({
       runtimeId: ctx.runtimeId,
       attemptId: ctx.attemptId,
@@ -3508,6 +3575,16 @@ export class ColabCombinedStepDriver implements StepExecutionDriver {
   }
 
   async lookupRemoteAttempt(ctx: RemoteAttemptLookupContext): Promise<RemoteAttemptLookupResult> {
+    if (
+      this.isStandaloneByStepOrLedger({
+        step: ctx.step,
+        attemptId: ctx.attemptId,
+        jobId: ctx.jobId,
+        stepId: ctx.stepId,
+      })
+    ) {
+      return this.standaloneDriver!.lookupRemoteAttempt(ctx);
+    }
     return this.isLongJobByStepOrLedger({
       step: ctx.step,
       attemptId: ctx.attemptId,
