@@ -11,6 +11,11 @@ import type {
   AiStudioChatSessionDetail,
   AiStudioChatShareReplyResult,
   AiStudioDraftDetail,
+  // V23 (#43)
+  AiStudioReasoningModelSpec,
+  AiStudioReasoningRunDetail,
+  AiStudioReasoningToolId,
+  AiStudioReconciledToolConfig,
   CleanupExecuteResult,
   CleanupPreviewResult,
   DiagnosticsExportResult,
@@ -387,6 +392,11 @@ function ingestSnapshotFromStructuredContent(
     state.aiStudioChatImportDrafts = {};
     state.aiStudioChatError = null;
     state.aiStudioChatFeedback = null;
+    // V23 (#43): Isolate reasoning run state when switching workspace/project context
+    state.aiStudioReasoningReconciled = null;
+    state.aiStudioReasoningActiveRun = null;
+    state.aiStudioReasoningFeedback = null;
+    state.aiStudioReasoningError = null;
     // V16 (#36): Isolate Flow video scene editor state when switching workspace/project context
     state.flowSceneSelectedVersionId = null;
     state.flowSceneSelectedSceneId = null;
@@ -748,6 +758,92 @@ async function callGlobalDraftTool(
   } finally {
     state.busy = false;
     render(options.focusAfter);
+  }
+}
+
+// V23 (#43): App-only model-based reasoning, scoring & developer tools caller
+function buildReasoningConfigPayload(): Record<string, unknown> {
+  const cfg: Record<string, unknown> = {
+    enabledTools: [...state.aiStudioReasoningEnabledTools],
+  };
+  const thinkingNum = Number(state.aiStudioReasoningThinkingBudget);
+  if (state.aiStudioReasoningThinkingBudget.trim() !== "" && Number.isFinite(thinkingNum)) {
+    cfg.thinkingBudget = thinkingNum;
+  }
+  const tempNum = Number(state.aiStudioReasoningTemperature);
+  if (state.aiStudioReasoningTemperature.trim() !== "" && Number.isFinite(tempNum)) {
+    cfg.temperature = tempNum;
+  }
+  if (state.aiStudioReasoningMatrixMode) {
+    cfg.decisionMatrixMode = state.aiStudioReasoningMatrixMode;
+  }
+  if (state.aiStudioReasoningSchemaDraft.trim().length > 0) {
+    try {
+      const parsed = JSON.parse(state.aiStudioReasoningSchemaDraft) as unknown;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        cfg.structuredOutputSchema = parsed as Record<string, unknown>;
+      }
+    } catch {
+      // Leave invalid schema text to error handling on run
+    }
+  }
+  return cfg;
+}
+
+async function callAiStudioReasoningTool(
+  args: Record<string, unknown>,
+  options?: { focusAfter?: string },
+): Promise<void> {
+  if (!state.canCallServerTools) {
+    state.aiStudioReasoningError = "当前宿主未开放工具调用能力，无法执行推理与工具校验。";
+    render(options?.focusAfter);
+    return;
+  }
+  state.busy = true;
+  state.aiStudioReasoningError = null;
+  state.aiStudioReasoningFeedback = null;
+  render(options?.focusAfter);
+  try {
+    const projectId = state.snapshot?.activeProject?.projectId;
+    const payload = projectId ? { projectId, ...args } : { ...args };
+    const result = await app.callServerTool({
+      name: "hub_app_aistudio_reasoning",
+      arguments: payload,
+    });
+    const structured = (result.structuredContent ?? {}) as {
+      ok?: boolean;
+      summary?: string;
+      reasoningModels?: AiStudioReasoningModelSpec[];
+      reasoningReconciled?: AiStudioReconciledToolConfig;
+      reasoningRun?: AiStudioReasoningRunDetail;
+      snapshot?: HubSnapshot;
+      error?: { message?: string };
+    };
+    if (structured.snapshot && isHubSnapshot(structured.snapshot)) {
+      ingestSnapshotFromStructuredContent(structured.snapshot);
+    }
+    if (Array.isArray(structured.reasoningModels)) {
+      state.aiStudioReasoningModels = structured.reasoningModels;
+    }
+    if (structured.reasoningReconciled) {
+      state.aiStudioReasoningReconciled = structured.reasoningReconciled;
+      state.aiStudioReasoningEnabledTools = [...structured.reasoningReconciled.effectiveTools];
+    }
+    if (structured.reasoningRun) {
+      state.aiStudioReasoningActiveRun = structured.reasoningRun;
+    }
+    if (result.isError || structured.ok === false) {
+      state.aiStudioReasoningError =
+        structured.error?.message ?? structured.summary ?? "推理运行已阻断，请查看详情。";
+    } else if (structured.summary) {
+      state.aiStudioReasoningFeedback = structured.summary;
+    }
+  } catch (err) {
+    state.aiStudioReasoningError =
+      err instanceof Error ? err.message : "调用推理与工具接口失败。";
+  } finally {
+    state.busy = false;
+    render(options?.focusAfter);
   }
 }
 
@@ -3578,6 +3674,112 @@ rootEl.addEventListener("click", (event) => {
     return;
   }
 
+  // V23 (#43): Model-based reasoning, scoring & developer tools button actions
+  if (action === "aistudio-reasoning-reconcile") {
+    void callAiStudioReasoningTool(
+      {
+        action: "reasoning_reconcile_config",
+        targetModel: state.aiStudioReasoningModelId,
+        reasoningConfig: buildReasoningConfigPayload(),
+      },
+      { focusAfter: `[data-testid="aistudio-reasoning-model-select"]` },
+    );
+    return;
+  }
+
+  if (action === "aistudio-reasoning-run") {
+    const toolId = target.dataset.toolId === "tools" ? "tools" : "reasoning";
+    const conditions = state.aiStudioReasoningConditionsDraft
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const evidenceCriteria = state.aiStudioReasoningEvidenceDraft
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const missingItems = state.aiStudioReasoningMissingDraft
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const rubric = state.aiStudioReasoningRubricDraft
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .map((line, idx) => {
+        const parts = line.split(":").map((p) => p.trim());
+        const key = parts[0] || `criterion_${idx + 1}`;
+        const label = parts[1] || key;
+        const weight = parts[2] ? Number(parts[2]) : 1;
+        return { key, label, weight: Number.isFinite(weight) ? weight : 1 };
+      });
+    const proposals = state.aiStudioReasoningProposalDraft
+      .split(/\r?\n|,/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .map((toolName) => ({ toolName }));
+
+    const cfg = buildReasoningConfigPayload();
+    if (state.aiStudioReasoningSchemaDraft.trim().length > 0) {
+      try {
+        const parsed = JSON.parse(state.aiStudioReasoningSchemaDraft) as unknown;
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          state.aiStudioReasoningError = "JSON Schema 必须为对象格式。";
+          render(`[data-testid="aistudio-reasoning-schema"]`);
+          return;
+        }
+        cfg.structuredOutputSchema = parsed as Record<string, unknown>;
+      } catch {
+        state.aiStudioReasoningError = "JSON Schema 格式无效，无法解析。";
+        render(`[data-testid="aistudio-reasoning-schema"]`);
+        return;
+      }
+    }
+
+    const args: Record<string, unknown> = {
+      action: "reasoning_run",
+      title: toolId === "tools" ? "开发工具结构化校验" : "候选方案推理与评分",
+      reasoningMode:
+        toolId === "tools"
+          ? "developer_tools"
+          : state.aiStudioReasoningModelId === "gemini-decision"
+            ? "dedicated_decision"
+            : "general_reasoning",
+      targetModel: state.aiStudioReasoningModelId,
+      reasoningConfig: cfg,
+      reasoningConditions: conditions,
+      reasoningEvidenceCriteria: evidenceCriteria,
+      reasoningScoringRubric: rubric,
+      reasoningMissingItems: missingItems,
+      reasoningToolProposals: proposals,
+      reasoningCitations: evidenceCriteria.map((ev, idx) => ({
+        sourceRef: `evidence:${idx + 1}`,
+        excerpt: ev,
+        claimLink: `评分依据 #${idx + 1}`,
+      })),
+    };
+    if (state.aiStudioReasoningRawOutputDraft.trim().length > 0) {
+      args.reasoningRawOutput = state.aiStudioReasoningRawOutputDraft;
+    }
+    void callAiStudioReasoningTool(args, {
+      focusAfter: `[data-testid="aistudio-reasoning-run-btn"]`,
+    });
+    return;
+  }
+
+  if (action === "aistudio-reasoning-export") {
+    const runId = target.dataset.runId || state.aiStudioReasoningActiveRun?.runId;
+    if (runId) {
+      void callAiStudioReasoningTool(
+        {
+          action: "reasoning_export",
+          reasoningRunId: runId,
+        },
+        { focusAfter: `[data-testid="aistudio-reasoning-export-btn"]` },
+      );
+    }
+    return;
+  }
+
   if (action === "aistudio-chat-share-reply") {
     const turnId = target.dataset.turnId;
     if (turnId && state.aiStudioChatSession) {
@@ -4025,6 +4227,43 @@ rootEl.addEventListener("input", (event) => {
     state.draftAttachmentsInput = target.value;
     return;
   }
+  // V23 (#43): Model-based reasoning & developer tools inputs
+  if (target.id === "aistudio-reasoning-thinking-budget") {
+    state.aiStudioReasoningThinkingBudget = target.value;
+    return;
+  }
+  if (target.id === "aistudio-reasoning-temperature") {
+    state.aiStudioReasoningTemperature = target.value;
+    return;
+  }
+  if (target.id === "aistudio-reasoning-conditions") {
+    state.aiStudioReasoningConditionsDraft = target.value;
+    return;
+  }
+  if (target.id === "aistudio-reasoning-evidence") {
+    state.aiStudioReasoningEvidenceDraft = target.value;
+    return;
+  }
+  if (target.id === "aistudio-reasoning-rubric") {
+    state.aiStudioReasoningRubricDraft = target.value;
+    return;
+  }
+  if (target.id === "aistudio-reasoning-missing") {
+    state.aiStudioReasoningMissingDraft = target.value;
+    return;
+  }
+  if (target.id === "aistudio-reasoning-schema") {
+    state.aiStudioReasoningSchemaDraft = target.value;
+    return;
+  }
+  if (target.id === "aistudio-reasoning-raw-output") {
+    state.aiStudioReasoningRawOutputDraft = target.value;
+    return;
+  }
+  if (target.id === "aistudio-reasoning-proposal") {
+    state.aiStudioReasoningProposalDraft = target.value;
+    return;
+  }
   // V19 (#39): Multi-turn Gemini chat text inputs
   if (target.id === "aistudio-chat-system-instruction") {
     state.aiStudioChatSystemInstruction = target.value;
@@ -4232,6 +4471,44 @@ rootEl.addEventListener("change", (event) => {
           { action: "chat_get_session", chatSessionId: selectedId },
           { focusAfter: "#aistudio-chat-session-select" },
         );
+      }
+      return;
+    }
+    // V23 (#43): Model switch triggers automatic incompatible param/tool stripping!
+    if (target.id === "aistudio-reasoning-model-select") {
+      const fromModelId = state.aiStudioReasoningModelId;
+      const toModelId = target.value;
+      const prevConfig = buildReasoningConfigPayload();
+      state.aiStudioReasoningModelId = toModelId;
+      state.aiStudioReasoningError = null;
+      void callAiStudioReasoningTool(
+        {
+          action: "reasoning_reconcile_config",
+          fromModelId,
+          targetModel: toModelId,
+          reasoningConfig: prevConfig,
+        },
+        { focusAfter: "#aistudio-reasoning-model-select" },
+      );
+      return;
+    }
+    if (target.id === "aistudio-reasoning-matrix-mode") {
+      const val = target.value;
+      if (val === "weighted" || val === "pairwise" || val === "threshold") {
+        state.aiStudioReasoningMatrixMode = val;
+      }
+      return;
+    }
+    if (target.dataset.action === "aistudio-reasoning-toggle-tool") {
+      const toolId = target.dataset.reasoningToolId as AiStudioReasoningToolId | undefined;
+      if (toolId && target instanceof HTMLInputElement) {
+        const next = new Set(state.aiStudioReasoningEnabledTools);
+        if (target.checked) {
+          next.add(toolId);
+        } else {
+          next.delete(toolId);
+        }
+        state.aiStudioReasoningEnabledTools = [...next];
       }
       return;
     }

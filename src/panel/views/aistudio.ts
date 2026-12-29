@@ -2,6 +2,8 @@ import { evaluateCapabilityCatalog, searchCapabilities } from "../../capabilitie
 import { renderIcon, type IconName } from "../icons.js";
 import { AISTUDIO_TOOLS, type AiStudioToolDef, type PanelViewState } from "../types.js";
 import { escapeHtml, getPlatformSummary, safeRenderPlatformSection } from "../utils.js";
+// V23 (#43)
+import { renderAiStudioReasoningView } from "./aistudio-reasoning.js";
 import {
   AI_STUDIO_CHAT_CHANNEL_LABELS,
   AI_STUDIO_SURFACE_STATE_LABELS,
@@ -409,6 +411,10 @@ function renderAiStudioToolEditor(state: PanelViewState, snapshot: HubSnapshot, 
   // V19 (#39): Upgrade ONLY the `chat` tool view; keep the other 8 tools untouched for Wave 4B.
   if (toolId === "chat") {
     return renderAiStudioChatView(state, snapshot);
+  }
+  // V23 (#43): Model-based reasoning, scoring & developer tools dedicated panel view
+  if (toolId === "reasoning" || toolId === "tools") {
+    return renderAiStudioReasoningView(state, snapshot, toolId);
   }
   const tool = getToolDefForId(toolId);
   const aiEntries = getAiStudioCapabilityEntries(snapshot);
