@@ -9,6 +9,7 @@ import type {
   CleanupExecuteResult,
   CleanupPreviewResult,
   DiagnosticsExportResult,
+  GlobalDraftDetail,
   HubSnapshot,
   HubTabId,
   LifecyclePreflightResult,
@@ -17,6 +18,7 @@ import type {
 } from "../shared/types.js";
 import {
   TAB_LABELS,
+  applyGlobalDraftDetailToForm,
   createInitialPolicyFormDraft,
   createInitialViewState,
   getNextTabByKey,
@@ -24,6 +26,7 @@ import {
   renderHubMarkup,
   resetAiStudioDraftEditor,
   resetDiagnosticsUiState,
+  resetGlobalDraftForm,
   type PanelViewState,
   type PolicyFormDraft,
 } from "./state.js";
@@ -449,6 +452,98 @@ async function callDiagnosticsTool(
   } finally {
     state.busy = false;
     render(nextFocus);
+  }
+}
+
+function submitGlobalDraftForm(): void {
+  const title = state.globalDraftTitle.trim();
+  const promptText = state.globalDraftPrompt.trim();
+  if (!title) {
+    state.globalDraftError = "请输入全局草稿标题。";
+    state.liveMessage = state.globalDraftError;
+    render("#global-draft-title");
+    return;
+  }
+  if (!promptText) {
+    state.globalDraftError = "请输入草稿正文内容。";
+    state.liveMessage = state.globalDraftError;
+    render("#global-draft-prompt");
+    return;
+  }
+  const payload: Record<string, unknown> = {
+    action: "save_global_draft",
+    title,
+    promptText,
+    globalPlatform: state.globalDraftPlatform,
+    sharedWithAgent: state.globalDraftShared,
+  };
+  if (state.globalDraftId) {
+    payload.draftId = state.globalDraftId;
+  }
+  void callGlobalDraftTool(payload, { focusAfter: "#btn-global-draft-save" });
+}
+
+async function callGlobalDraftTool(
+  args: Record<string, unknown>,
+  options: { liveMessage?: string; focusAfter?: string | null } = {},
+): Promise<void> {
+  if (!state.canCallServerTools) {
+    return;
+  }
+  state.busy = true;
+  state.globalDraftError = null;
+  render(options.focusAfter);
+  try {
+    const result = await app.callServerTool({
+      name: "hub_app_global_draft",
+      arguments: args,
+    });
+    const structured = result.structuredContent as
+      | {
+          ok?: boolean;
+          action?: string;
+          summary?: string;
+          globalDraft?: GlobalDraftDetail;
+          snapshot?: unknown;
+          error?: { code?: string; message?: string };
+        }
+      | undefined;
+
+    if (structured?.snapshot) {
+      ingestSnapshotFromStructuredContent(
+        structured.snapshot,
+        options.liveMessage ?? structured.summary,
+        false,
+      );
+    }
+
+    if (structured?.ok === false) {
+      const errText = structured.error?.message ?? structured.summary ?? "全局草稿操作失败。";
+      state.globalDraftError = errText;
+      state.liveMessage = errText;
+    } else if (structured?.action === "save_global_draft" && structured.globalDraft) {
+      applyGlobalDraftDetailToForm(state, structured.globalDraft);
+      state.liveMessage =
+        options.liveMessage ??
+        `已保存全局草稿「${structured.globalDraft.title}」（${
+          structured.globalDraft.sharedWithAgent ? "已共享给 Agent" : "仅当前会话可见"
+        }）。`;
+    } else if (structured?.action === "get_global_draft" && structured.globalDraft) {
+      applyGlobalDraftDetailToForm(state, structured.globalDraft);
+      state.liveMessage =
+        options.liveMessage ?? `已打开全局草稿「${structured.globalDraft.title}」。`;
+    } else if (structured?.action === "close_global_draft") {
+      resetGlobalDraftForm(state);
+      state.globalDraftFormOpen = false;
+      state.liveMessage = options.liveMessage ?? "已关闭全局草稿。";
+    }
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    state.globalDraftError = `全局草稿操作失败：${msg}`;
+    state.liveMessage = state.globalDraftError;
+  } finally {
+    state.busy = false;
+    render(options.focusAfter);
   }
 }
 
@@ -1240,6 +1335,49 @@ rootEl.addEventListener("click", (event) => {
     return;
   }
 
+  if (action === "global-draft-new") {
+    resetGlobalDraftForm(state);
+    state.globalDraftFormOpen = true;
+    state.liveMessage = "已打开全局草稿编辑区（无需创建项目，默认仅当前会话可见）。";
+    render("#global-draft-title");
+    return;
+  }
+
+  if (action === "global-draft-cancel") {
+    state.globalDraftFormOpen = false;
+    state.globalDraftError = null;
+    state.liveMessage = "已收起全局草稿编辑区。";
+    render("#btn-global-draft-new");
+    return;
+  }
+
+  if (action === "global-draft-open") {
+    const draftId = target.dataset.draftId;
+    if (draftId) {
+      void callGlobalDraftTool(
+        { action: "get_global_draft", draftId },
+        { focusAfter: "#global-draft-title" },
+      );
+    }
+    return;
+  }
+
+  if (action === "global-draft-save") {
+    submitGlobalDraftForm();
+    return;
+  }
+
+  if (action === "global-draft-close") {
+    const draftId = target.dataset.draftId;
+    if (draftId) {
+      void callGlobalDraftTool(
+        { action: "close_global_draft", draftId },
+        { focusAfter: "#btn-global-draft-new" },
+      );
+    }
+    return;
+  }
+
   if (action === "aistudio-new-draft") {
     resetAiStudioDraftEditor(state, state.snapshot?.aistudio?.selectedModel ?? "gemini-2.5-pro");
     state.aiStudioWorkbenchOpen = true;
@@ -1449,6 +1587,14 @@ rootEl.addEventListener("input", (event) => {
     state.aliasDraft = target.value;
     return;
   }
+  if (target.id === "global-draft-title") {
+    state.globalDraftTitle = target.value;
+    return;
+  }
+  if (target.id === "global-draft-prompt") {
+    state.globalDraftPrompt = target.value;
+    return;
+  }
   if (target.id === "aistudio-draft-title") {
     state.draftTitleInput = target.value;
     return;
@@ -1481,6 +1627,10 @@ rootEl.addEventListener("change", (event) => {
   if (!target || target.type !== "checkbox") {
     return;
   }
+  if (target.dataset.action === "toggle-global-draft-shared") {
+    state.globalDraftShared = target.checked;
+    return;
+  }
   if (target.dataset.action === "toggle-early-stop-ack") {
     state.earlyStopAckChecked = target.checked;
     const runtimeId = target.dataset.runtimeId;
@@ -1496,6 +1646,11 @@ rootEl.addEventListener("change", (event) => {
 rootEl.addEventListener("submit", (event) => {
   const form = event.target as HTMLFormElement | null;
   if (!form) {
+    return;
+  }
+  if (form.id === "global-draft-form") {
+    event.preventDefault();
+    submitGlobalDraftForm();
     return;
   }
   if (form.id === "register-project-form") {

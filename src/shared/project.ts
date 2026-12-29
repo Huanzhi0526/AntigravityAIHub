@@ -6,6 +6,12 @@ import { deriveSafeWorkspaceName, sanitizeDisplayText } from "./redact.js";
 const URL_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//;
 const CONTROL_CHAR_RE = /[\u0000-\u001F\u007F]/;
 
+export {
+  GLOBAL_TOOLBOX_ALIAS,
+  GLOBAL_TOOLBOX_PROJECT_ID,
+  isGlobalToolboxId,
+} from "./types.js";
+
 export interface ParsedWorkspaceInput {
   projectId: string;
   workspaceFingerprint: string;

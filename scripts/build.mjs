@@ -136,7 +136,7 @@ function createPluginZip(pluginName, pluginVersion) {
     manifestSchemaVersion: 1,
     pluginName,
     pluginVersion,
-    databaseSchemaVersion: 4,
+    databaseSchemaVersion: 5,
     deterministicZipMtime: DETERMINISTIC_ZIP_MTIME.toISOString(),
     zipFileName,
     zipSizeBytes: zipBytes.byteLength,

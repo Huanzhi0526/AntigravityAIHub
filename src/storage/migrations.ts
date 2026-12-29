@@ -418,12 +418,68 @@ export const HUB_MIGRATIONS: readonly Migration[] = [
         ON control_commands (project_id, target_type, target_id, created_at DESC);
     `,
   },
+  {
+    version: 5,
+    name: "005_global_toolbox_and_drafts",
+    sql: `
+      ALTER TABLE projects ADD COLUMN scope_kind TEXT NOT NULL DEFAULT 'legacy_alias';
+
+      UPDATE projects
+        SET scope_kind = CASE
+          WHEN project_id = 'proj_000000000000' THEN 'global'
+          WHEN workspace_fingerprint IS NOT NULL THEN 'workspace'
+          ELSE 'legacy_alias'
+        END;
+
+      INSERT OR IGNORE INTO projects (
+        project_id,
+        alias,
+        workspace_fingerprint,
+        workspace_real_path,
+        output_dir_label,
+        scope_kind,
+        created_at,
+        updated_at
+      ) VALUES (
+        'proj_000000000000',
+        '全局工具箱',
+        NULL,
+        NULL,
+        'AIHub/outputs/',
+        'global',
+        '2026-01-01T00:00:00.000Z',
+        '2026-01-01T00:00:00.000Z'
+      );
+
+      CREATE TABLE IF NOT EXISTS global_drafts (
+        draft_id TEXT PRIMARY KEY,
+        scope_id TEXT NOT NULL,
+        session_id TEXT NOT NULL,
+        platform TEXT NOT NULL,
+        tool_id TEXT NOT NULL DEFAULT 'general',
+        title TEXT NOT NULL,
+        prompt_text TEXT NOT NULL,
+        params_json TEXT NOT NULL DEFAULT '{}',
+        attachments_json TEXT NOT NULL DEFAULT '[]',
+        shared_with_agent INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'open',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_global_drafts_scope_session
+        ON global_drafts (scope_id, session_id, status, updated_at DESC);
+
+      CREATE INDEX IF NOT EXISTS idx_global_drafts_scope_shared
+        ON global_drafts (scope_id, shared_with_agent, status);
+    `,
+  },
 ];
 
 export interface RunMigrationsOptions {
   /**
    * Optional test/upgrade migrations appended after built-in HUB_MIGRATIONS.
-   * Production schemaVersion remains 4 unless explicit extraMigrations are injected.
+   * Production schemaVersion remains 5 unless explicit extraMigrations are injected.
    */
   extraMigrations?: readonly Migration[];
 }

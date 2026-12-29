@@ -266,7 +266,7 @@ describe("T18 Panel Lifecycle & Capability Matrix UI Bridge (SEP-1865 + strict C
       await frame.getByTestId("lifecycle-preflight-card").waitFor({ state: "visible", timeout: 10000 });
       const versionBadge = await frame.getByTestId("lifecycle-package-version").innerText();
       assert.ok(versionBadge.includes("v0.1.0"));
-      assert.ok(versionBadge.includes("DB v4"));
+      assert.ok(versionBadge.includes("DB v5"));
 
       const uninstallBadge = await frame.getByTestId("lifecycle-uninstall-status").innerText();
       assert.ok(uninstallBadge.includes("RELEASE_PENDING"));

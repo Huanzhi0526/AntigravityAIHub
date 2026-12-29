@@ -91,7 +91,7 @@ describe("T13 AI Studio Web Handoff Workflow: waiting_handoff, restart/cancel, 4
 
     try {
       db = new HubDatabase(dir);
-      assert.equal(db.schemaVersion, 4, "Must NOT bump src/storage/migrations.ts past version 4");
+      assert.equal(db.schemaVersion, 5, "Schema version is now v5 (Global Toolbox)");
       aiStore = new AiStudioStore(dir);
       const aiAdapter = new AiStudioAdapter(aiStore);
       const policyEngine = new PolicyEngine({ db });

@@ -144,18 +144,19 @@ describe("AI Studio T04 MCP stdio integration (billing risk, pure entry, local d
         }
         assert.equal(unknownFieldRejected, true);
 
-        // 2. Project-required action before project confirmation -> PROJECT_REQUIRED
+        // 2. In 0.2 Global Toolbox mode, save_draft without selecting a project routes cleanly into Global Toolbox
+        // (strictly isolated from any legacy/workspace project registered later).
         const unboundDraftRes = await client.callTool({
           name: "hub_handoff",
           arguments: {
             action: "save_draft",
-            title: "未选项目草稿",
-            promptText: "不应写入",
+            title: "全局默认草稿",
+            promptText: "无需创建项目即可保存草稿",
           },
         });
-        assert.equal(unboundDraftRes.isError, true);
+        assert.equal(unboundDraftRes.isError, false);
         const unboundPayload = unboundDraftRes.structuredContent as unknown as AiStudioHandoffResult;
-        assert.equal(unboundPayload.error?.code, "PROJECT_REQUIRED");
+        assert.equal(unboundPayload.projectId, "proj_000000000000");
 
         // 3. Register Project A and Project B
         const openA = await client.callTool({
@@ -455,8 +456,11 @@ describe("AI Studio T04 MCP stdio integration (billing risk, pure entry, local d
           arguments: {},
         });
         const emptySnap = emptyLaunch.structuredContent as unknown as HubSnapshot;
-        assert.equal(emptySnap.projectResolution, "selection_required");
-        assert.equal(emptySnap.aistudio?.drafts.length, 0);
+        assert.equal(emptySnap.projectResolution, "resolved");
+        assert.equal(emptySnap.scopeMode, "global");
+        assert.equal(emptySnap.activeProject?.projectId, "proj_000000000000");
+        assert.equal(emptySnap.aistudio?.drafts.length, 1);
+        assert.equal(emptySnap.aistudio?.drafts[0]?.title, "全局默认草稿");
         assert.ok(!JSON.stringify(emptySnap).includes("角色设定提取"));
       } finally {
         await client.close();

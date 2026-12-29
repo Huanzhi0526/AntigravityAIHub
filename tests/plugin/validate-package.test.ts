@@ -132,7 +132,7 @@ describe("Plugin package manifest, hygiene, and agy strict validation", () => {
 
     assert.equal(parsed.pluginName, "ai-hub");
     assert.equal(parsed.pluginVersion, "0.1.0");
-    assert.equal(parsed.databaseSchemaVersion, 4);
+    assert.equal(parsed.databaseSchemaVersion, 5);
     assert.equal(parsed.zipFileName, "ai-hub-0.1.0.zip");
     assert.equal(parsed.fileCount, parsed.files.length);
     assert.ok(parsed.fileCount >= 7);

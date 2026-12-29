@@ -5,7 +5,7 @@ import type {
 
 export const LIFECYCLE_PLUGIN_NAME = "ai-hub";
 export const LIFECYCLE_PLUGIN_VERSION = "0.1.0";
-export const COMPATIBLE_SCHEMA_CEILING = 4;
+export const COMPATIBLE_SCHEMA_CEILING = 5;
 
 /**
  * Single source of truth describing what this packaged version (v0.1.0) has verified
