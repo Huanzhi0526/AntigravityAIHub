@@ -3,6 +3,8 @@ import type {
   BudgetCycleType,
   ColabHardware,
   ColabJobMode,
+  // V12 (#32)
+  ColabPostRunPolicy,
   ColabTemplateKind,
   FlowCreditPool,
   JobArtifactKind,
@@ -240,6 +242,9 @@ export interface PlanStepInput {
   /** T10: Colab long-job supervision & checkpoint configuration */
   colabJobMode?: ColabJobMode;
   templateKind?: ColabTemplateKind;
+  // V12 (#32): Manual runtime reuse handoff & bounded post-run policy
+  reuseRuntimeId?: string;
+  postRunPolicy?: ColabPostRunPolicy;
   expectedTotalEpochs?: number;
   checkpointIntervalSeconds?: number;
   heartbeatIntervalMs?: number;

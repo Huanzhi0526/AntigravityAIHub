@@ -246,6 +246,12 @@ export function createInitialViewState(): PanelViewState {
     flowSceneTitleDraft: "",
     flowSceneFeedback: null,
     flowSceneExportPreview: null,
+    // V12 (#32)
+    colabReuseRuntimeId: "",
+    colabReuseScriptId: "",
+    colabReusePostRunPolicy: "release_after_run",
+    colabReuseFeedback: null,
+    colabControlFeedback: null,
   };
 }
 

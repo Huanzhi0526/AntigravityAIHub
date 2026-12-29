@@ -2966,6 +2966,144 @@ rootEl.addEventListener("click", (event) => {
     return;
   }
 
+  // V12 (#32): Hand off active manual Colab runtime + approved script/notebook to Agent & distinct controls
+  if (action === "colab-reuse-handoff") {
+    if (state.busy || !state.canCallServerTools) return;
+    const plat = state.snapshot?.platforms.find((p) => p.id === "colab");
+    const activeRuntimes = (plat?.colabStandaloneRuntimes ?? []).filter((r) => r.status === "active");
+    const scripts = plat?.colabApprovedScripts ?? [];
+    const runtimeId =
+      activeRuntimes.find((r) => r.runtimeId === state.colabReuseRuntimeId)?.runtimeId ??
+      activeRuntimes[0]?.runtimeId ??
+      "";
+    const scriptId =
+      scripts.find((s) => s.scriptId === state.colabReuseScriptId)?.scriptId ??
+      scripts[0]?.scriptId ??
+      "";
+    if (!runtimeId || !scriptId) {
+      state.colabReuseFeedback = {
+        ok: false,
+        text: "请先选择运行中的 Hub 自建实例与已核准的 .py/.ipynb 脚本。",
+      };
+      render("#colab-reuse-runtime");
+      return;
+    }
+    state.busy = true;
+    state.colabReuseFeedback = null;
+    render("#btn-colab-reuse-handoff");
+    void (async () => {
+      try {
+        const res = await app.callServerTool({
+          name: "hub_handoff",
+          arguments: {
+            platform: "colab",
+            action: "colab_reuse_runtime",
+            reuseRuntimeId: runtimeId,
+            scriptId,
+            postRunPolicy: state.colabReusePostRunPolicy,
+            source: "panel",
+            dispatchMode: "sync",
+            requestKey: `panel-colab-reuse-${runtimeId}-${scriptId}-${Date.now()}`,
+          },
+        });
+        const sc = res.structuredContent as
+          | {
+              summary?: string;
+              error?: { code?: string; message?: string };
+              snapshot?: HubSnapshot;
+            }
+          | undefined;
+        if (sc?.snapshot) {
+          ingestSnapshotFromStructuredContent(sc.snapshot, { syncTabFromServer: false });
+        }
+        if (res.isError || sc?.error) {
+          state.colabReuseFeedback = {
+            ok: false,
+            text: sc?.error
+              ? `[${sc.error.code ?? "ERROR"}] ${sc.error.message ?? "复用交接失败"}`
+              : (sc?.summary ?? "复用交接失败，请检查状态。"),
+          };
+        } else {
+          state.colabReuseFeedback = {
+            ok: true,
+            text: sc?.summary ?? "已交给 Agent 复用运行（新建实例 0）。",
+          };
+        }
+      } catch (err) {
+        state.colabReuseFeedback = {
+          ok: false,
+          text: err instanceof Error ? err.message : "复用交接调用失败。",
+        };
+      } finally {
+        state.busy = false;
+        render('[data-testid="btn-colab-reuse-handoff"]');
+      }
+    })();
+    return;
+  }
+
+  if (action === "colab-interrupt-job" || action === "colab-restart-kernel") {
+    if (state.busy || !state.canCallServerTools) return;
+    const runtimeId = target.dataset.runtimeId ?? "";
+    if (!runtimeId) return;
+    const controlAction = action === "colab-interrupt-job" ? "interrupt_job" : "restart_kernel";
+    state.busy = true;
+    state.colabControlFeedback = null;
+    render(action === "colab-interrupt-job" ? '[data-testid="btn-colab-interrupt-job"]' : '[data-testid="btn-colab-restart-kernel"]');
+    void (async () => {
+      try {
+        const res = await app.callServerTool({
+          name: "hub_control",
+          arguments: {
+            action: controlAction,
+            runtimeId,
+            source: "panel",
+            reason:
+              controlAction === "interrupt_job"
+                ? "用户在 Colab 面板点击中断作业（保留虚拟机）"
+                : "用户在 Colab 面板点击重启内核（保留虚拟机）",
+          },
+        });
+        const sc = res.structuredContent as
+          | {
+              result?: {
+                applied?: boolean;
+                supported?: boolean;
+                message?: string;
+                fallbackSuggestion?: string | null;
+              };
+              error?: { message?: string };
+              snapshot?: HubSnapshot;
+            }
+          | undefined;
+        if (sc?.snapshot) {
+          ingestSnapshotFromStructuredContent(sc.snapshot, { syncTabFromServer: false });
+        }
+        const r = sc?.result;
+        if (res.isError || sc?.error) {
+          state.colabControlFeedback = {
+            ok: false,
+            text: sc?.error?.message ?? "控制操作失败。",
+          };
+        } else {
+          state.colabControlFeedback = {
+            ok: Boolean(r?.applied),
+            text: r?.message ?? "已完成检查。",
+          };
+        }
+      } catch (err) {
+        state.colabControlFeedback = {
+          ok: false,
+          text: err instanceof Error ? err.message : "控制操作调用失败。",
+        };
+      } finally {
+        state.busy = false;
+        render(action === "colab-interrupt-job" ? '[data-testid="btn-colab-interrupt-job"]' : '[data-testid="btn-colab-restart-kernel"]');
+      }
+    })();
+    return;
+  }
+
   if (action === "confirm-early-stop") {
     if (state.busy) return;
     const jobId = target.dataset.jobId;
@@ -4121,6 +4259,26 @@ rootEl.addEventListener("change", (event) => {
       state.colabFilesListedDir = null;
       state.colabFilesFeedback = null;
       render("#colab-files-runtime");
+      return;
+    }
+    // V12 (#32): Colab runtime reuse selectors
+    if (target.dataset.field === "colab-reuse-runtime") {
+      state.colabReuseRuntimeId = target.value;
+      state.colabReuseFeedback = null;
+      render("#colab-reuse-runtime");
+      return;
+    }
+    if (target.dataset.field === "colab-reuse-script") {
+      state.colabReuseScriptId = target.value;
+      state.colabReuseFeedback = null;
+      render("#colab-reuse-script");
+      return;
+    }
+    if (target.dataset.field === "colab-reuse-policy") {
+      if (target.value === "keep_for_user" || target.value === "release_after_run") {
+        state.colabReusePostRunPolicy = target.value;
+        state.colabReuseFeedback = null;
+      }
       return;
     }
     return;

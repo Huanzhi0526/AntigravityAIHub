@@ -238,6 +238,12 @@ export interface PanelViewState {
     manifestRelativePath: string | null;
     missingClipsCount: number;
   } | null;
+  // V12 (#32) manual Colab runtime reuse & 3-verb control UI state
+  colabReuseRuntimeId: string;
+  colabReuseScriptId: string;
+  colabReusePostRunPolicy: "release_after_run" | "keep_for_user";
+  colabReuseFeedback: { ok: boolean; text: string } | null;
+  colabControlFeedback: { ok: boolean; text: string } | null;
 }
 
 export interface AiStudioToolDef {

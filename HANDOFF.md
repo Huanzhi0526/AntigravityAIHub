@@ -1,5 +1,12 @@
 # Antigravity AI Hub 项目交接
 
+## 2026-12-29 · V12（#32）让 Agent 复用手动实例运行脚本与 Notebook（分支 `feat/v02-32`）
+
+- 新增 `src/adapters/colab/runtime-reuse.ts`（幂等自举 `colab_runtime_handoffs`，**未改 `src/storage/migrations.ts`**，Schema 保持 v5），通过 `ColabCombinedStepDriver` 路由 `reuseRuntimeId` 步骤：严格校验 `hub_owned` + `active` + 硬件匹配 + 脚本/Notebook SHA-256 + 原 `scheduledStopAt` 回收余量 + 实时 `whoami`/`sessions`；全程 `newCalls === 0`，失败绝不偷偷新开实例。
+- 支持 `postRunPolicy: "keep_for_user" | "release_after_run"`（均受原回收期限约束，任务结果与实例释放状态独立持久化与展示，`RELEASE_PENDING` 不隐藏计费风险）；`HUB_CONTROL_ACTIONS` 增量扩展 `interrupt_job` 与 `restart_kernel`（与 `early_stop_runtime` 严格区分，默认诚实报告 `supported: false` 及替代建议，未削弱既有 CLI 白名单）。
+- `src/panel/views/colab.ts` 仅新增 `renderColabReuseSection`（与 V11 文件浏览区并排共存，未改动独立开机表单），接通 `hub_handoff(platform: "colab", action: "colab_reuse_runtime")` 与 `hub_control(interrupt_job / restart_kernel)`。
+- 验证通过：`npm run typecheck`、`npm run build`、`npm run validate:plugin`（0 errors / 0 warnings），V12 新测试 7/7 PASS，回归测试 24/24 PASS。详见 [`docs/tickets/V12-issue-32.md`](./docs/tickets/V12-issue-32.md)。真实桌面交互、5 用户试用与真实云端消费保持 `NOT_RUN`。
+
 ## 2026-12-29 · V16（#36）编辑 Flow 视频并组织场景交付（分支 `feat/v02-36`）
 
 已完成 **V16（#36）** 的本地实现、独立测试与严格校验（报告见 [`docs/tickets/V16-issue-36.md`](./docs/tickets/V16-issue-36.md)），核心 Schema 保持 **v5**（零修改 `src/storage/migrations.ts`）：

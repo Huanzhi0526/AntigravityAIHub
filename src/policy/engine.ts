@@ -1233,10 +1233,94 @@ export class PolicyEngine implements PolicyProvider {
           }
 
           const isLongColabJob = isColabLongJobStep(step);
-          const isCliControlled = step.executionChannel === "colab_cli" || isLongColabJob;
+          // V12 (#32): Reusing a manual runtime routes through controlled CLI gates
+          const reuseRuntimeId = step.reuseRuntimeId?.trim();
+          const isCliControlled =
+            step.executionChannel === "colab_cli" || isLongColabJob || Boolean(reuseRuntimeId);
           const allowedHardware = policy.colab.allowedHardware ?? [];
           const minReclaimMargin =
             policy.colab.minReclaimMarginMinutes ?? DEFAULT_COLAB_MIN_RECLAIM_MARGIN_MINUTES;
+
+          // V12 (#32): Pre-plan validation when reusing an active manual Colab runtime (zero new VM provision!)
+          if (reuseRuntimeId) {
+            let stdRow:
+              | {
+                  runtime_id: string;
+                  project_id: string;
+                  session_name: string;
+                  hardware: string;
+                  ownership: string;
+                  status: string;
+                  scheduled_stop_at: string;
+                  reclaim_margin_minutes: number;
+                }
+              | undefined;
+            try {
+              stdRow = this.db
+                .getConnection()
+                .prepare(
+                  `SELECT runtime_id, project_id, session_name, hardware, ownership, status, scheduled_stop_at, reclaim_margin_minutes
+                   FROM colab_standalone_runtimes WHERE runtime_id = ?`,
+                )
+                .get(reuseRuntimeId) as typeof stdRow;
+            } catch {
+              stdRow = undefined;
+            }
+            if (!stdRow) {
+              stepBlockers.push({
+                code: HUB_ERROR_CODES.RUNTIME_NOT_FOUND,
+                stepId,
+                message: `步骤「${step.title}」指定的手动实例 ${sanitizeDisplayText(reuseRuntimeId, 64)} 不存在（禁止静默新开实例）。`,
+                nextAction: "请刷新 Colab 状态并选择运行中的 Hub 自建实例。",
+              });
+            } else if (stdRow.project_id !== projectId || stdRow.ownership !== "hub_owned") {
+              stepBlockers.push({
+                code: HUB_ERROR_CODES.RUNTIME_OWNERSHIP_FORBIDDEN,
+                stepId,
+                message: `步骤「${step.title}」指定的实例 ${sanitizeDisplayText(stdRow.session_name, 64)} 不属于当前项目或非 hub_owned。`,
+                nextAction: "仅允许复用当前项目的 Hub 自建实例。",
+              });
+            } else if (stdRow.status !== "active") {
+              stepBlockers.push({
+                code: HUB_ERROR_CODES.RUNTIME_NOT_FOUND,
+                stepId,
+                message: `步骤「${step.title}」指定的实例 ${sanitizeDisplayText(stdRow.session_name, 64)} 当前状态为「${stdRow.status}」，并非运行中（禁止偷偷新开实例）。`,
+                nextAction: "请手动启动新实例，或先核实待释放实例状态。",
+              });
+            } else {
+              if (step.hardware && step.hardware !== stdRow.hardware) {
+                stepBlockers.push({
+                  code: HUB_ERROR_CODES.AUTH_REQUIRED,
+                  stepId,
+                  message: `步骤「${step.title}」硬件要求（${step.hardware}）与目标实例（${stdRow.hardware}）不匹配。`,
+                  nextAction: "请将步骤硬件改为与目标实例一致，或手动启动匹配规格的新实例。",
+                });
+              }
+              const deadlineMs = Date.parse(stdRow.scheduled_stop_at);
+              const strictMargin = Math.max(minReclaimMargin, Number(stdRow.reclaim_margin_minutes ?? 0));
+              const remainingMin = Number.isFinite(deadlineMs)
+                ? (deadlineMs - this.clock().getTime()) / 60_000
+                : -1;
+              if (remainingMin <= strictMargin) {
+                stepBlockers.push({
+                  code: HUB_ERROR_CODES.BUDGET_BLOCKED,
+                  stepId,
+                  message: `步骤「${step.title}」目标实例距原回收期限（${stdRow.scheduled_stop_at}）剩余不足 ${strictMargin} 分钟回收余量（绝不延长原期限）。`,
+                  nextAction: "请先释放当前实例，或重新评估时长并手动开机。",
+                });
+              } else if (
+                step.scriptTimeoutMinutes !== undefined &&
+                remainingMin < step.scriptTimeoutMinutes + strictMargin
+              ) {
+                stepBlockers.push({
+                  code: HUB_ERROR_CODES.BUDGET_BLOCKED,
+                  stepId,
+                  message: `步骤「${step.title}」脚本超时 ${step.scriptTimeoutMinutes} 分钟 + 回收余量 ${strictMargin} 分钟超出目标实例原回收期限（${stdRow.scheduled_stop_at}）剩余时长。`,
+                  nextAction: "请缩短 scriptTimeoutMinutes，原回收期限不可被保留选项延长。",
+                });
+              }
+            }
+          }
 
           if (isLongColabJob && step.requiredInputsCount !== undefined) {
             const providedCount = step.inputs?.length ?? 0;

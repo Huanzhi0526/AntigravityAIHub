@@ -1555,3 +1555,23 @@ details.flat-details[open] > summary {
   line-height: 1.5;
   color: var(--text);
 }
+
+/* V12 (#32): Colab manual runtime reuse & 3-verb control section */
+.colab-reuse-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--paper);
+  min-width: 0;
+}
+
+.colab-control-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}

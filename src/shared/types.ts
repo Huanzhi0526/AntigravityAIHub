@@ -431,6 +431,10 @@ export interface PlatformStatusSummary {
   colabDriveArchiveAuthorized?: boolean;
   // V14 (#34)
   flowImageVersions?: FlowImageVersionView[];
+  // V12 (#32)
+  colabApprovedScripts?: ColabApprovedScriptSummary[];
+  colabRuntimeHandoffs?: ColabRuntimeHandoffView[];
+  colabControlCapabilities?: ColabRuntimeControlCapability[];
 }
 
 // V11 (#31): Verified Colab runtime file browser & transfer types
@@ -494,6 +498,100 @@ export interface ColabFileTransferView {
   execCountDelta: number;
   actor: "agent" | "panel";
   createdAt: string;
+}
+
+// V12 (#32): Manual runtime reuse handoff & 3-verb control capability types
+export type ColabPostRunPolicy = "keep_for_user" | "release_after_run";
+
+export const COLAB_POST_RUN_POLICY_LABELS: Record<ColabPostRunPolicy, string> = {
+  keep_for_user: "留给我继续用（仍受原回收期限约束）",
+  release_after_run: "用完释放",
+};
+
+export type ColabRuntimeControlAction =
+  | "interrupt_job"
+  | "restart_kernel"
+  | "early_stop_runtime";
+
+export interface ColabRuntimeControlCapability {
+  action: ColabRuntimeControlAction;
+  label: string;
+  supported: boolean;
+  impactSummary: string;
+  fallbackSuggestion: string | null;
+  reason: string;
+}
+
+export type ColabRuntimeHandoffStatus =
+  | "queued"
+  | "running"
+  | "completed"
+  | "failed"
+  | "interrupted"
+  | "cancelled"
+  | "blocked";
+
+export const COLAB_RUNTIME_HANDOFF_STATUS_LABELS: Record<ColabRuntimeHandoffStatus, string> = {
+  queued: "等待执行",
+  running: "复用运行中",
+  completed: "脚本已完成",
+  failed: "脚本失败",
+  interrupted: "已中断作业",
+  cancelled: "已取消",
+  blocked: "已拦截",
+};
+
+export type ColabRuntimeReleaseStatus =
+  | "kept_active"
+  | "released_verified"
+  | "release_pending"
+  | "not_applicable";
+
+export const COLAB_RUNTIME_RELEASE_STATUS_LABELS: Record<ColabRuntimeReleaseStatus, string> = {
+  kept_active: "已保留运行（受原回收期限约束）",
+  released_verified: "已核实释放",
+  release_pending: "待释放核实（RELEASE_PENDING）",
+  not_applicable: "未变更实例状态",
+};
+
+export interface ColabApprovedScriptSummary {
+  scriptId: string;
+  label: string;
+  platform: PlatformId;
+  fileName: string;
+  templateKind: ColabTemplateKind;
+  shortSha256: string;
+  approvedAt: string;
+}
+
+export interface ColabRuntimeHandoffView {
+  handoffId: string;
+  projectId: string;
+  runtimeId: string;
+  sessionName: string;
+  endpoint: string | null;
+  scriptId: string;
+  scriptLabel: string;
+  scriptSha256: string;
+  templateKind: ColabTemplateKind;
+  postRunPolicy: ColabPostRunPolicy;
+  postRunPolicyLabel: string;
+  originalScheduledStopAt: string;
+  jobId: string | null;
+  stepId: string | null;
+  attemptId: string | null;
+  status: ColabRuntimeHandoffStatus;
+  statusLabel: string;
+  taskResultStatus: string;
+  releaseStatus: ColabRuntimeReleaseStatus;
+  releaseStatusLabel: string;
+  checkpointCount: number;
+  latestCheckpointNote: string | null;
+  logSummary: string;
+  pausePreservesSupervisionNote: string | null;
+  lastError: string | null;
+  createdAt: string;
+  updatedAt: string;
 }
 
 // V09 (#29): Explicit Colab usage data state & real read-only history samples
@@ -1631,6 +1729,9 @@ export const HUB_CONTROL_ACTIONS = [
   "early_stop_runtime",
   // V10 (#30): Explicitly re-query backend `sessions` to verify runtime release
   "verify_release",
+  // V12 (#32): Distinct runtime control verbs separated from early_stop_runtime
+  "interrupt_job",
+  "restart_kernel",
   // Reserved for T08 (#9) reconciliation & recovery integration
   "reconcile",
   "retry_unsubmitted",
@@ -1785,6 +1886,12 @@ export interface HubControlResult {
   officialVerifyUrls?: Array<{ platform: PlatformId; url: string }>;
   externalBalanceNotes?: string[];
   budgetSummary?: PolicyUnitBudgetView[];
+  // V12 (#32): Runtime control capability & distinct impact feedback
+  supported?: boolean;
+  impactSummary?: string;
+  fallbackSuggestion?: string | null;
+  runtimePreserved?: boolean;
+  handoff?: ColabRuntimeHandoffView;
 }
 
 export interface TaskOverviewSummary {
@@ -3166,7 +3273,6 @@ export interface AgentShareSnapshotSummary {
   bundles: AgentShareBundleView[];
 }
 
-<<<<<<< HEAD
 // V14 (#34): Flow Image Edit, Upscale & Asset Extraction lineage types
 export const FLOW_IMAGE_EDIT_OPERATIONS = [
   "reference_edit",

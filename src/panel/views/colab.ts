@@ -8,7 +8,11 @@ import {
 } from "../utils.js";
 import type {
   ColabFileTransferView,
+  // V12 (#32)
+  ColabApprovedScriptSummary,
   ColabHardwareAvailabilityOption,
+  ColabRuntimeControlCapability,
+  ColabRuntimeHandoffView,
   ColabStandaloneRuntimeView,
   ColabUsageDataState,
   ColabUsageSample,
@@ -18,6 +22,8 @@ import type {
 } from "../../shared/types.js";
 import {
   COLAB_FILE_TRANSFER_STATUS_LABELS,
+  COLAB_RUNTIME_HANDOFF_STATUS_LABELS,
+  COLAB_RUNTIME_RELEASE_STATUS_LABELS,
   COLAB_STANDALONE_STATUS_LABELS,
   COLAB_USAGE_STATE_LABELS,
   METRIC_SOURCE_LABELS,
@@ -568,6 +574,148 @@ function renderColabFilesSection(
   `;
 }
 
+// V12 (#32): Reuse active manual Colab runtime for approved `.py` / `.ipynb` scripts & 3 distinct controls
+function renderColabReuseSection(
+  state: PanelViewState,
+  runtimes: readonly ColabStandaloneRuntimeView[],
+  scripts: readonly ColabApprovedScriptSummary[],
+  handoffs: readonly ColabRuntimeHandoffView[],
+  capabilities: readonly ColabRuntimeControlCapability[],
+): string {
+  const activeRuntimes = runtimes.filter((r) => r.status === "active");
+  const selectedRuntime =
+    activeRuntimes.find((r) => r.runtimeId === state.colabReuseRuntimeId) ?? activeRuntimes[0] ?? null;
+  const selectedScript =
+    scripts.find((s) => s.scriptId === state.colabReuseScriptId) ?? scripts[0] ?? null;
+
+  const interruptCap = capabilities.find((c) => c.action === "interrupt_job");
+  const restartCap = capabilities.find((c) => c.action === "restart_kernel");
+  const stopCap = capabilities.find((c) => c.action === "early_stop_runtime");
+
+  const canSubmitHandoff =
+    state.canCallServerTools && !state.busy && Boolean(selectedRuntime) && Boolean(selectedScript);
+
+  const runtimeOptionsHtml =
+    activeRuntimes.length > 0
+      ? activeRuntimes
+          .map((rt) => {
+            const sel = rt.runtimeId === selectedRuntime?.runtimeId ? " selected" : "";
+            return `<option value="${escapeHtml(rt.runtimeId)}"${sel}>${escapeHtml(rt.sessionName)}（${escapeHtml(rt.hardware.toUpperCase())}${rt.highMem ? " 高内存" : ""} · 原期限 ${escapeHtml(formatShortTime(rt.scheduledStopAt))}）</option>`;
+          })
+          .join("")
+      : `<option value="">暂无运行中的 Hub 自建实例</option>`;
+
+  const scriptOptionsHtml =
+    scripts.length > 0
+      ? scripts
+          .map((sc) => {
+            const sel = sc.scriptId === selectedScript?.scriptId ? " selected" : "";
+            const kindTag = sc.templateKind === "notebook_ipynb" ? ".ipynb" : ".py";
+            return `<option value="${escapeHtml(sc.scriptId)}"${sel}>${escapeHtml(sc.label)}（${kindTag} · ${escapeHtml(sc.shortSha256)}）</option>`;
+          })
+          .join("")
+      : `<option value="">暂无已核准脚本或 Notebook</option>`;
+
+  const handoffsHtml =
+    handoffs.length > 0
+      ? `
+        <ul class="flat-list" data-testid="colab-runtime-handoffs-list">
+          ${handoffs
+            .slice(0, 5)
+            .map((h) => {
+              const releaseTagClass =
+                h.releaseStatus === "release_pending"
+                  ? "tag tag-danger"
+                  : h.releaseStatus === "released_verified"
+                    ? "tag tag-ok"
+                    : "tag tag-warn";
+              const taskTagClass =
+                h.status === "completed"
+                  ? "tag tag-ok"
+                  : h.status === "failed" || h.status === "blocked"
+                    ? "tag tag-danger"
+                    : "tag";
+              return `
+                <li class="flat-item" data-testid="colab-handoff-item-${escapeHtml(h.handoffId)}">
+                  <div class="row-nowrap">
+                    <strong>${escapeHtml(h.scriptLabel)}</strong>
+                    <span class="inline-group">
+                      <span class="${taskTagClass}" data-testid="colab-handoff-task-status-${escapeHtml(h.handoffId)}">${escapeHtml(h.taskResultStatus || COLAB_RUNTIME_HANDOFF_STATUS_LABELS[h.status])}</span>
+                      <span class="${releaseTagClass}" data-testid="colab-handoff-release-status-${escapeHtml(h.handoffId)}">${escapeHtml(COLAB_RUNTIME_RELEASE_STATUS_LABELS[h.releaseStatus] ?? h.releaseStatusLabel)}</span>
+                    </span>
+                  </div>
+                  <div class="sub-text">${escapeHtml(h.sessionName)} · 用后策略：${escapeHtml(h.postRunPolicyLabel)} · 原回收期限：${escapeHtml(h.originalScheduledStopAt)}</div>
+                  <div class="sub-text">检查点：${h.checkpointCount} 份${h.latestCheckpointNote ? `（${escapeHtml(h.latestCheckpointNote)}）` : ""} · ${escapeHtml(h.logSummary)}</div>
+                  ${h.pausePreservesSupervisionNote ? `<div class="notice notice-warn">${escapeHtml(h.pausePreservesSupervisionNote)}</div>` : ""}
+                </li>
+              `;
+            })
+            .join("")}
+        </ul>
+      `
+      : `<div class="sub-text" data-testid="colab-runtime-handoffs-empty">暂无复用交接记录。</div>`;
+
+  return `
+    <section class="section-group section-split" data-patch-key="colab-reuse" data-testid="colab-reuse-section">
+      <div class="row-nowrap">
+        <h3>运行脚本或 Notebook（复用当前实例）</h3>
+        <span class="tag">零新开机</span>
+      </div>
+      <div class="colab-reuse-card">
+        <div class="colab-launch-field">
+          <label class="field-label" for="colab-reuse-runtime">目标运行中实例（仅限 Hub 自建）</label>
+          <select id="colab-reuse-runtime" class="select-input" data-field="colab-reuse-runtime" data-testid="select-colab-reuse-runtime" ${activeRuntimes.length === 0 ? "disabled" : ""}>
+            ${runtimeOptionsHtml}
+          </select>
+        </div>
+        <div class="colab-launch-field">
+          <label class="field-label" for="colab-reuse-script">已核准脚本 / Notebook（.py / .ipynb）</label>
+          <select id="colab-reuse-script" class="select-input" data-field="colab-reuse-script" data-testid="select-colab-reuse-script" ${scripts.length === 0 ? "disabled" : ""}>
+            ${scriptOptionsHtml}
+          </select>
+        </div>
+        <div class="colab-launch-field">
+          <label class="field-label" for="colab-reuse-policy">用后策略</label>
+          <select id="colab-reuse-policy" class="select-input" data-field="colab-reuse-policy" data-testid="select-colab-reuse-policy">
+            <option value="release_after_run"${state.colabReusePostRunPolicy === "release_after_run" ? " selected" : ""}>用完释放（完成后经后端 sessions 核实）</option>
+            <option value="keep_for_user"${state.colabReusePostRunPolicy === "keep_for_user" ? " selected" : ""}>留给我继续用（仍受原回收期限约束）</option>
+          </select>
+        </div>
+        ${
+          selectedRuntime
+            ? `<div class="sub-text" data-testid="colab-reuse-deadline-note">原回收期限：<strong>${escapeHtml(selectedRuntime.scheduledStopAt)}</strong>（即使选择「留给我继续用」，也不会延长或绕过该期限；失败绝不偷偷新开实例）。</div>`
+            : `<div class="sub-text">请先在上方启动或保持一台 Hub 自建实例处于运行中。</div>`
+        }
+        <div class="action-row">
+          <button type="button" class="btn-primary" data-action="colab-reuse-handoff" data-testid="btn-colab-reuse-handoff" ${canSubmitHandoff ? "" : "disabled"}>交给 Agent 复用运行</button>
+        </div>
+        ${
+          state.colabReuseFeedback
+            ? `<div class="notice ${state.colabReuseFeedback.ok ? "notice-ok" : "notice-danger"}" role="status" data-testid="colab-reuse-feedback">${escapeHtml(state.colabReuseFeedback.text)}</div>`
+            : ""
+        }
+        <div class="colab-control-group" data-testid="colab-reuse-controls">
+          <div class="sub-text"><strong>实例控制（三种操作影响不同）：</strong></div>
+          <div class="action-row">
+            <button type="button" class="btn-outline" data-action="colab-interrupt-job" data-runtime-id="${escapeHtml(selectedRuntime?.runtimeId ?? "")}" data-testid="btn-colab-interrupt-job" ${selectedRuntime && state.canCallServerTools && !state.busy ? "" : "disabled"}>中断作业${interruptCap && !interruptCap.supported ? "（未支持）" : ""}</button>
+            <button type="button" class="btn-outline" data-action="colab-restart-kernel" data-runtime-id="${escapeHtml(selectedRuntime?.runtimeId ?? "")}" data-testid="btn-colab-restart-kernel" ${selectedRuntime && state.canCallServerTools && !state.busy ? "" : "disabled"}>重启内核${restartCap && !restartCap.supported ? "（未支持）" : ""}</button>
+            <button type="button" class="btn-danger" data-action="open-colab-early-stop" data-runtime-id="${escapeHtml(selectedRuntime?.runtimeId ?? "")}" data-testid="btn-colab-reuse-release" ${selectedRuntime && state.canCallServerTools && !state.busy ? "" : "disabled"}>释放实例</button>
+          </div>
+          <div class="sub-text" data-testid="colab-control-impact-interrupt">· <strong>中断作业</strong>：${escapeHtml(interruptCap?.impactSummary ?? "仅停止当前执行作业，保留虚拟机，不停止 CU 计费。")}</div>
+          <div class="sub-text" data-testid="colab-control-impact-restart">· <strong>重启内核</strong>：${escapeHtml(restartCap?.impactSummary ?? "清空内存变量与执行状态，保留虚拟机与磁盘文件，不停止 CU 计费。")}</div>
+          <div class="sub-text" data-testid="colab-control-impact-stop">· <strong>释放实例</strong>：${escapeHtml(stopCap?.impactSummary ?? "彻底终止虚拟机并停止 CU 计费，未下载文件将丢失。")}</div>
+          ${
+            state.colabControlFeedback
+              ? `<div class="notice ${state.colabControlFeedback.ok ? "notice-ok" : "notice-warn"}" role="status" data-testid="colab-control-feedback">${escapeHtml(state.colabControlFeedback.text)}</div>`
+              : ""
+          }
+        </div>
+        ${handoffsHtml}
+      </div>
+    </section>
+  `;
+}
+
 export function renderColabView(state: PanelViewState, snapshot: HubSnapshot): string {
   const body = safeRenderPlatformSection("colab", "Colab", () => {
     const plat = getPlatformSummary(snapshot, "colab");
@@ -789,6 +937,13 @@ export function renderColabView(state: PanelViewState, snapshot: HubSnapshot): s
       )}
       ${renderStandaloneRuntimesList(state, plat.colabStandaloneRuntimes ?? [], plat.officialUrl)}
       ${renderColabFilesSection(state, plat.colabStandaloneRuntimes ?? [], plat.colabFileTransfers ?? [])}
+      ${renderColabReuseSection(
+        state,
+        plat.colabStandaloneRuntimes ?? [],
+        plat.colabApprovedScripts ?? [],
+        plat.colabRuntimeHandoffs ?? [],
+        plat.colabControlCapabilities ?? [],
+      )}
       <section class="section-group section-split" data-patch-key="colab-runtimes">
         <div class="row-nowrap">
           <h3>运行时</h3>
