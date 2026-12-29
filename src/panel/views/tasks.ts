@@ -271,6 +271,11 @@ function renderJobFlowImages(state: PanelViewState, items: readonly FlowImageIte
             </div>
             <div class="sub-text">尺寸 <span data-testid="job-flow-dim-${escapeHtml(item.stepId)}">${escapeHtml(item.dimensionsDisplay)}</span> · 哈希 <span data-testid="job-flow-hash-${escapeHtml(item.stepId)}">${escapeHtml(item.shortSha256 ?? "未生成")}</span></div>
             <div class="sub-text" data-testid="job-flow-charge-${escapeHtml(item.stepId)}">${escapeHtml(item.chargeEvidence)}</div>
+            ${
+              item.status === "reconciling"
+                ? `<div class="notice notice-warn" role="status" data-testid="job-flow-charge-warning-${escapeHtml(item.stepId)}">可能已扣积分：已保留预留，严禁盲目重投，请先核对原任务。</div>`
+                : ""
+            }
             <div class="action-row">
               ${
                 state.canCallServerTools && item.status === "reconciling"
@@ -306,6 +311,11 @@ function renderJobFlowVideos(state: PanelViewState, items: readonly FlowVideoIte
             <div class="sub-text" data-testid="job-flow-video-quote-${escapeHtml(item.stepId)}">核价：${item.quotedCredits !== null ? `${item.quotedCredits} 积分` : "未核实"}</div>
             <div class="sub-text" data-testid="job-flow-video-remote-${escapeHtml(item.stepId)}">远端：${escapeHtml(item.remoteId ?? "未受理")} · ${escapeHtml(item.remoteStageLabel)}</div>
             <div class="sub-text" data-testid="job-flow-video-risk-${escapeHtml(item.stepId)}">${escapeHtml(item.inFlightRiskNote)}</div>
+            ${
+              item.status === "reconciling"
+                ? `<div class="notice notice-warn" role="status" data-testid="job-flow-video-charge-warning-${escapeHtml(item.stepId)}">可能已扣积分：已保留预留，严禁盲目重投，请先核对原任务。</div>`
+                : ""
+            }
             <div class="sub-text" data-testid="job-flow-video-checks-${escapeHtml(item.stepId)}">${item.openable ? `容器可打开 (${escapeHtml((item.containerFormat ?? "mp4").toUpperCase())})` : "待校验"}${item.shortSha256 ? ` · SHA-256 ${escapeHtml(item.shortSha256)}` : ""}</div>
             ${item.containerSummary ? `<div class="sub-text" data-testid="job-flow-video-container-${escapeHtml(item.stepId)}">${escapeHtml(item.containerSummary)}</div>` : ""}
             <div class="action-row">
@@ -383,6 +393,67 @@ function renderAgentShareBundleItem(state: PanelViewState, bundle: AgentShareBun
           : `<div class="sub-text">该交接已不可读取，原文件未删除。</div>`
       }
     </li>
+  `;
+}
+
+// V17 (#37): Unified Flow recovery summary banner inside Task Center job cards
+function renderFlowRecoverySummaryBanner(state: PanelViewState, job: JobDetailView): string {
+  const fr = job.flowRecoverySummary;
+  if (!fr) return "";
+  const needsBanner =
+    fr.reconcilingCount > 0 ||
+    fr.redownloadNeededCount > 0 ||
+    fr.confirmedUnsubmittedCount > 0 ||
+    !fr.continuationGuard.allowed ||
+    fr.regenerationCount > 0;
+  if (!needsBanner) return "";
+
+  const tone = fr.reconcilingCount > 0 ? "notice notice-warn" : fr.redownloadNeededCount > 0 ? "notice notice-danger" : "notice";
+  const reconcileTarget = fr.items.find((i) => i.canReconcile);
+  const redownloadTarget = fr.items.find((i) => i.canRedownloadOnly);
+  const retryTarget = fr.items.find((i) => i.canRetryUnsubmitted);
+
+  return `
+    <div class="${tone}" role="status" data-patch-key="flow-recovery-${escapeHtml(job.jobId)}" data-testid="flow-recovery-summary-${escapeHtml(job.jobId)}">
+      <div class="row-nowrap">
+        <strong>Flow 失联恢复与补下载核对</strong>
+        <span class="tag ${fr.reconcilingCount > 0 ? "tag-warn" : "tag-ok"}" data-testid="flow-recovery-regen-${escapeHtml(job.jobId)}">重新生成 ${fr.regenerationCount} 次</span>
+      </div>
+      <div class="sub-text" data-testid="flow-recovery-counts-${escapeHtml(job.jobId)}">可打开保留 ${fr.preservedOpenableCount}/${fr.totalItems} · 待核对 ${fr.reconcilingCount} · 待补下载 ${fr.redownloadNeededCount} · 暂停/等待 ${fr.pausedOrQueuedCount}</div>
+      <div class="sub-text" data-testid="flow-recovery-held-${escapeHtml(job.jobId)}">${escapeHtml(fr.heldReservationDisplay)}</div>
+      ${
+        fr.possibleChargeWarning
+          ? `<div class="sub-text" data-testid="flow-recovery-warning-${escapeHtml(job.jobId)}"><strong>${escapeHtml(fr.possibleChargeWarning)}</strong></div>`
+          : ""
+      }
+      <div class="sub-text" data-testid="flow-recovery-continuation-${escapeHtml(job.jobId)}">续派检查：${escapeHtml(fr.continuationGuard.summary)}</div>
+      ${
+        state.canCallServerTools && (reconcileTarget || redownloadTarget || retryTarget || state.canOpenLinks)
+          ? `<div class="action-row">
+              ${
+                state.canCallServerTools && reconcileTarget
+                  ? `<button type="button" class="btn-solid" data-action="control-reconcile" data-job-id="${escapeHtml(job.jobId)}" data-step-id="${escapeHtml(reconcileTarget.stepId)}" data-control-version="${job.controlVersion}" data-testid="flow-recovery-btn-reconcile-${escapeHtml(job.jobId)}" ${state.busy ? "disabled" : ""}>核对原任务</button>`
+                  : ""
+              }
+              ${
+                state.canCallServerTools && redownloadTarget
+                  ? `<button type="button" class="btn-solid" data-action="control-redownload-artifact" data-job-id="${escapeHtml(job.jobId)}" data-step-id="${escapeHtml(redownloadTarget.stepId)}" data-control-version="${job.controlVersion}" data-testid="flow-recovery-btn-redownload-${escapeHtml(job.jobId)}" ${state.busy ? "disabled" : ""}>${redownloadTarget.itemKind === "video" ? "补下载原视频（不重生成）" : "补下载原图（不重生成）"}</button>`
+                  : ""
+              }
+              ${
+                state.canCallServerTools && retryTarget && !fr.blindRetryBlocked
+                  ? `<button type="button" class="btn-outline" data-action="control-retry-unsubmitted" data-job-id="${escapeHtml(job.jobId)}" data-step-id="${escapeHtml(retryTarget.stepId)}" data-testid="flow-recovery-btn-retry-${escapeHtml(job.jobId)}" ${state.busy ? "disabled" : ""}>重试未提交项</button>`
+                  : ""
+              }
+              ${
+                state.canOpenLinks && fr.reconcilingCount > 0
+                  ? `<button type="button" class="btn-outline" data-action="open-link" data-url="${escapeHtml(fr.officialVerifyUrl)}" data-testid="flow-recovery-btn-official-${escapeHtml(job.jobId)}">打开官网核对</button>`
+                  : ""
+              }
+            </div>`
+          : ""
+      }
+    </div>
   `;
 }
 
@@ -751,6 +822,7 @@ function renderJobCard(state: PanelViewState, job: JobDetailView, allShares: rea
       ${bindingHtml}
       ${pipelineHtml}
       ${handoffsHtml}
+      ${renderFlowRecoverySummaryBanner(state, job)}
       ${renderJobFlowImages(state, job.flowImageItems)}
       ${renderJobFlowVideos(state, job.flowVideoItems)}
       ${unverifiedReleaseHtml}

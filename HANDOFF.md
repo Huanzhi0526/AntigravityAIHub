@@ -1,5 +1,13 @@
 # Antigravity AI Hub 项目交接
 
+## 2026-12-29 16:15 +08:00 · V17（#37）核对 Flow 失联项并只补下载缺失成果（`feat/v02-37`）
+
+已完成 **V17（#37）** 本地实现与独立验收（报告见 [`docs/tickets/V17-issue-37.md`](./docs/tickets/V17-issue-37.md)）：
+
+- 新增 `src/adapters/flow/reconcile-recovery.ts`（零 Schema 迁移，核心保持 v5）：实现三分支远端证据判定（`waiting` 保预留禁盲重投 / `redownload_only` 零重生成 / `retry_unsubmitted` 仅重试已证实未提交项）、续派门禁（暂停/授权/实时报价与预算复核）及统一 `FlowRecoverySummary`。
+- 在 `src/worker/control.ts` 为 `reconcile` / `retry_unsubmitted` / `redownload_artifact` 接入既有 `control_commands` 跨进程重启 `commandId` 幂等重放（瞬时失败的补下载不落墓碑以支持重试），并在 `engine.ts`、`reconcile.ts`、`snapshot.ts`、`src/panel/views/tasks.ts`、`src/panel/main.ts` 对称暴露与展示“可能已扣积分”告警、双击防重及零盲重投约束。
+- 验证结果：`npm run typecheck` / `npm run build` / `npm run validate:plugin`（0 errors, 0 warnings）全通过；新增 V17 测试 **14/14 PASS**（unit 10 + stdio integration 3 + headless Chromium UI 1），受影响回归测试 **25/25 PASS**。真实桌面主环境交互、5 用户试用与真实在线 Flow 消费实测保持 `NOT_RUN`。
+
 ## 2026-12-29 16:00 +08:00 · Wave 3 全量合入主干（V08/#28 + V10/#30 + V13/#33 + V15/#35 + V18/#38）
 
 已完成 0.2 **Wave 3** 全部 5 张核心平台工作流工单的本地实现、独立验收与主干合入（Schema 保持 v5，零核心迁移冲突，全部扩展表幂等自举）：
