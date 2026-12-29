@@ -569,7 +569,20 @@ const AISTUDIO_HANDOFF_ACTION_ENUM = z.enum([
   "receive_agent_share",
   "reclaim_agent_share",
   "revoke_agent_share",
+  // V19 (#39) Multi-turn Gemini chat actions
+  "chat_create_session",
+  "chat_list_sessions",
+  "chat_get_session",
+  "chat_preview_turn",
+  "chat_send_turn",
+  "chat_import_reply",
+  "chat_save_reply",
+  "chat_share_reply",
+  "chat_fork_session",
 ]);
+
+// V19 (#39) Chat mode enum
+const AISTUDIO_CHAT_MODE_ENUM = z.enum(["direct_controlled", "web_handoff", "local_draft"]);
 
 // V08 (#28) Message input schema for single/selected message shares
 const AGENT_SHARE_MESSAGE_INPUT_SCHEMA = z
@@ -678,6 +691,16 @@ const HUB_HANDOFF_INPUT_SCHEMA = z
     expectedSourceJobId: z.string().min(1).max(64).optional(),
     shareStatus: AGENT_SHARE_STATUS_ENUM.optional(),
     expiresInSeconds: z.number().int().min(1).max(604800).optional(),
+    // V19 (#39) Multi-turn Gemini chat fields
+    chatSessionId: z.string().min(1).max(64).optional(),
+    systemInstruction: z.string().max(8000).optional(),
+    requestKey: z.string().min(1).max(128).optional(),
+    turnId: z.string().min(1).max(64).optional(),
+    replyText: z.string().max(120_000).optional(),
+    chatMode: AISTUDIO_CHAT_MODE_ENUM.optional(),
+    forkSession: z.boolean().optional(),
+    saveFormat: z.enum(["md", "txt"]).optional(),
+    remoteMessageRef: z.string().min(1).max(120).optional(),
   })
   .strict();
 
@@ -705,6 +728,16 @@ const HUB_APP_AGENT_SHARE_INPUT_SCHEMA = z
     expectedSourceJobId: z.string().min(1).max(64).optional(),
     shareStatus: AGENT_SHARE_STATUS_ENUM.optional(),
     expiresInSeconds: z.number().int().min(1).max(604800).optional(),
+    // V19 (#39) Multi-turn Gemini chat fields
+    chatSessionId: z.string().min(1).max(64).optional(),
+    systemInstruction: z.string().max(8000).optional(),
+    requestKey: z.string().min(1).max(128).optional(),
+    turnId: z.string().min(1).max(64).optional(),
+    replyText: z.string().max(120_000).optional(),
+    chatMode: AISTUDIO_CHAT_MODE_ENUM.optional(),
+    forkSession: z.boolean().optional(),
+    saveFormat: z.enum(["md", "txt"]).optional(),
+    remoteMessageRef: z.string().min(1).max(120).optional(),
   })
   .strict();
 
@@ -729,6 +762,41 @@ const HUB_APP_AISTUDIO_DRAFT_INPUT_SCHEMA = z
     promptText: z.string().min(1).max(20000).optional(),
     attachmentPaths: z.array(z.string().min(1).max(512)).max(20).optional(),
     entryUrl: z.string().min(1).max(1024).optional(),
+  })
+  .strict();
+
+// V19 (#39) App-only Gemini multi-turn chat tool schema (visibility: ["app"])
+const HUB_APP_AISTUDIO_CHAT_INPUT_SCHEMA = z
+  .object({
+    action: z.enum([
+      "chat_create_session",
+      "chat_list_sessions",
+      "chat_get_session",
+      "chat_preview_turn",
+      "chat_send_turn",
+      "chat_import_reply",
+      "chat_save_reply",
+      "chat_share_reply",
+      "chat_fork_session",
+    ]),
+    projectId: z.string().min(1).max(64).optional(),
+    sessionId: z.string().min(1).max(64).optional(),
+    chatSessionId: z.string().min(1).max(64).optional(),
+    title: z.string().min(1).max(160).optional(),
+    targetModel: z.string().min(1).max(120).optional(),
+    accountAlias: z.string().min(1).max(128).optional(),
+    systemInstruction: z.string().max(8000).optional(),
+    promptText: z.string().max(120_000).optional(),
+    attachmentPaths: z.array(z.string().min(1).max(512)).max(20).optional(),
+    chatMode: AISTUDIO_CHAT_MODE_ENUM.optional(),
+    requestKey: z.string().min(1).max(128).optional(),
+    forkSession: z.boolean().optional(),
+    turnId: z.string().min(1).max(64).optional(),
+    replyText: z.string().max(120_000).optional(),
+    remoteMessageRef: z.string().min(1).max(120).optional(),
+    saveFormat: z.enum(["md", "txt"]).optional(),
+    purpose: z.string().min(1).max(240).optional(),
+    targetSummary: z.string().min(1).max(160).optional(),
   })
   .strict();
 
@@ -1592,6 +1660,45 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
       description:
         "仅限右侧栏界面调用：在当前已确认项目内新建、保存、关闭、找回 AI Studio 本地草稿及预检拟外发附件清单（零上传、零运行）。",
       inputSchema: HUB_APP_AISTUDIO_DRAFT_INPUT_SCHEMA,
+      annotations: {
+        readOnlyHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: {
+          visibility: ["app"],
+        },
+      },
+    },
+    async (args, ctx): Promise<CallToolResult> => {
+      const host = extractHostDiagnostics(server, ctx);
+      service.markPanelConnected(args.sessionId);
+      const { result, isError } = await service.handleAiStudioHandoff(
+        {
+          platform: "aistudio",
+          ...args,
+        },
+        host,
+        "panel",
+      );
+      return {
+        isError,
+        content: [{ type: "text", text: formatAiStudioHandoffAsText(result) }],
+        structuredContent: result as unknown as Record<string, unknown>,
+      };
+    },
+  );
+
+  // V19 (#39) App-only Gemini multi-turn chat tool (panel -> Hub, visibility: ["app"])
+  registerAppTool(
+    server,
+    "hub_app_aistudio_chat",
+    {
+      title: "面板 Gemini 多轮对话与附件分析",
+      description:
+        "仅限右侧栏界面调用：创建、读取、分支多轮 Gemini 会话，执行发送前预检（账号/模型/附件/上下文/渠道透明），记录受控直接对话、网页接手导入或本地草稿，原子保存单个回答并仅将指定单条回答交给 Agent（V08 受限引用）。",
+      inputSchema: HUB_APP_AISTUDIO_CHAT_INPUT_SCHEMA,
       annotations: {
         readOnlyHint: false,
         idempotentHint: false,

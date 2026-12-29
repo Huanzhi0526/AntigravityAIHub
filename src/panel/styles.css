@@ -1545,3 +1545,13 @@ details.flat-details[open] > summary {
   padding-top: 8px;
   border-top: 1px solid var(--line);
 }
+
+/* V19 (#39): Multi-turn Gemini chat reply wrapping */
+.chat-turn-content {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text);
+}

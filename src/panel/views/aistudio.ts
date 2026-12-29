@@ -3,7 +3,9 @@ import { renderIcon, type IconName } from "../icons.js";
 import { AISTUDIO_TOOLS, type AiStudioToolDef, type PanelViewState } from "../types.js";
 import { escapeHtml, getPlatformSummary, safeRenderPlatformSection } from "../utils.js";
 import {
+  AI_STUDIO_CHAT_CHANNEL_LABELS,
   AI_STUDIO_SURFACE_STATE_LABELS,
+  type AiStudioChatChannelMode,
   type AiStudioOverviewDetail,
   type AiStudioSurfaceVerificationState,
   type CapabilityEntryView,
@@ -182,7 +184,232 @@ function getCapStatusTagClass(entry: CapabilityEntryView): string {
   return "tag";
 }
 
+// V19 (#39): Multi-turn Gemini chat detail view (ONLY replaces `chat` tool; other 8 tools unchanged)
+function renderAiStudioChatView(state: PanelViewState, snapshot: HubSnapshot): string {
+  const ai = snapshot.aistudio;
+  const sessions = snapshot.aistudioChatSessions ?? [];
+  const activeSession = state.aiStudioChatSession;
+  const selectedModel = state.aiStudioChatModelId || activeSession?.modelId || "gemini-2.5-pro";
+  const selectedMode: AiStudioChatChannelMode = state.aiStudioChatMode;
+  const liveAccount =
+    ai?.hasObservation && ai.accountAlias !== "未绑定" && ai.accountAlias !== "未知"
+      ? ai.accountAlias
+      : null;
+  const effectiveAccount = liveAccount ?? activeSession?.accountAlias ?? ai?.accountAlias ?? "未绑定";
+
+  const modelChanged = Boolean(
+    activeSession && activeSession.turnCount > 0 && selectedModel !== activeSession.modelId,
+  );
+  const accountChanged = Boolean(
+    activeSession &&
+      activeSession.turnCount > 0 &&
+      liveAccount &&
+      activeSession.accountAlias !== "未绑定" &&
+      liveAccount !== activeSession.accountAlias,
+  );
+  const needsFork = modelChanged || accountChanged;
+
+  const sessionOptionsHtml = [
+    `<option value="" ${!activeSession ? "selected" : ""}>（新会话 / 未选择）</option>`,
+    ...sessions.map(
+      (s) =>
+        `<option value="${escapeHtml(s.chatSessionId)}" ${activeSession?.chatSessionId === s.chatSessionId ? "selected" : ""}>${escapeHtml(s.title)} · ${escapeHtml(s.modelId)} · ${s.turnCount} 条</option>`,
+    ),
+  ].join("");
+
+  const disclosure = state.aiStudioChatDisclosure;
+  const attachmentLines = state.aiStudioChatAttachmentsInput
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const disclosureHtml = disclosure
+    ? `
+      <div class="aistudio-surface-strip" data-patch-key="aistudio-chat-disclosure" data-testid="aistudio-chat-presend-disclosure">
+        <div class="sub-text"><strong>发送前预检：</strong>账号 ${escapeHtml(disclosure.accountAlias)} · 模型 ${escapeHtml(disclosure.modelId)} · 渠道 ${escapeHtml(disclosure.channelModeLabel)}</div>
+        <div class="sub-text">附件 ${disclosure.attachedFiles.length} 个 · 历史上下文 ${disclosure.priorTurnsIncludedCount} 条 · 预计 tokens ${disclosure.estimatedInputTokens} / ${disclosure.maxContextTokens} · 本机计数 ${disclosure.localCounterCurrent} → ${disclosure.localCounterProjected} · 付费 API 回退：0</div>
+        <div class="sub-text">${escapeHtml(disclosure.excludedUnselectedNotice)} · 不含其他会话。</div>
+        ${
+          disclosure.attachedFiles.length > 0
+            ? `<ul class="flat-list">${disclosure.attachedFiles
+                .map(
+                  (att) =>
+                    `<li class="sub-text">${escapeHtml(att.fileName)} · 仅本地预检 · SHA-256 ${escapeHtml(att.sha256.slice(0, 12))}…</li>`,
+                )
+                .join("")}</ul>`
+            : ""
+        }
+        ${
+          disclosure.blockingReasons.length > 0
+            ? `<div class="notice notice-warn" role="status">${disclosure.blockingReasons.map((r) => `<div>${escapeHtml(r)}</div>`).join("")}</div>`
+            : ""
+        }
+      </div>
+    `
+    : `
+      <div class="aistudio-surface-strip" data-patch-key="aistudio-chat-disclosure" data-testid="aistudio-chat-presend-disclosure">
+        <div class="sub-text"><strong>发送前确认：</strong>账号 ${escapeHtml(effectiveAccount)} · 模型 ${escapeHtml(selectedModel)} · 渠道 ${escapeHtml(AI_STUDIO_CHAT_CHANNEL_LABELS[selectedMode])} · 拟附带 ${attachmentLines.length} 个文件 · 付费 API 回退：0</div>
+        <div class="sub-text">仅包含显式填写的本地授权附件；不包含未选文件与其他会话。</div>
+      </div>
+    `;
+
+  const forkWarningHtml = needsFork
+    ? `
+      <div class="notice notice-warn" role="status" data-patch-key="aistudio-chat-context-warning" data-testid="aistudio-chat-context-warning">
+        <strong>上下文保护提示：</strong>${
+          accountChanged
+            ? `检测到账号变化（原会话：${escapeHtml(activeSession!.accountAlias)}，当前：${escapeHtml(liveAccount!)}）。`
+            : `检测到模型变化（原会话：${escapeHtml(activeSession!.modelId)}，当前：${escapeHtml(selectedModel)}）。`
+        }为保护旧上下文与隐私，已禁止直接覆盖原会话。
+        <div class="action-row">
+          <button type="button" class="btn-outline" data-action="aistudio-chat-fork-session" data-testid="aistudio-chat-fork-btn" ${state.busy ? "disabled" : ""}>新建分支会话</button>
+        </div>
+      </div>
+    `
+    : "";
+
+  const threadTurns = activeSession?.turns ?? [];
+  const threadHtml =
+    threadTurns.length > 0
+      ? `
+        <div class="section-group" data-patch-key="aistudio-chat-thread" data-testid="aistudio-chat-thread">
+          ${threadTurns
+            .map((turn) => {
+              const isAssistant = turn.role === "assistant";
+              const originBadge = `<span class="tag" data-testid="aistudio-chat-origin-${escapeHtml(turn.turnId)}">${escapeHtml(turn.executionOriginLabel)}</span>`;
+              const statusTag =
+                turn.status === "reconciling"
+                  ? `<span class="tag tag-danger">${escapeHtml(turn.statusLabel)}</span>`
+                  : turn.status === "waiting_handoff"
+                    ? `<span class="tag tag-warn">${escapeHtml(turn.statusLabel)}</span>`
+                    : `<span class="tag tag-ok">${escapeHtml(turn.statusLabel)}</span>`;
+              const attHtml =
+                turn.attachments.length > 0
+                  ? `<div class="sub-text">附件：${turn.attachments.map((a) => `${escapeHtml(a.fileName)} (${escapeHtml(a.sha256.slice(0, 8))}…)`).join("、")}</div>`
+                  : "";
+              const importHtml =
+                !isAssistant && (turn.status === "waiting_handoff" || turn.status === "draft")
+                  ? `
+                    <div class="field-stack" data-testid="aistudio-chat-import-box-${escapeHtml(turn.turnId)}">
+                      <label class="field-label" for="aistudio-chat-import-${escapeHtml(turn.turnId)}">导入网页回答（仅接续本轮）</label>
+                      <textarea
+                        id="aistudio-chat-import-${escapeHtml(turn.turnId)}"
+                        class="field-textarea"
+                        data-chat-import-turn-id="${escapeHtml(turn.turnId)}"
+                        data-testid="aistudio-chat-import-input-${escapeHtml(turn.turnId)}"
+                        placeholder="粘贴在 Gemini 网页获得的回答正文"
+                      >${escapeHtml(state.aiStudioChatImportDrafts[turn.turnId] ?? "")}</textarea>
+                      <div class="action-row">
+                        <button type="button" class="btn-outline" data-action="aistudio-chat-import-reply" data-turn-id="${escapeHtml(turn.turnId)}" data-testid="aistudio-chat-import-btn-${escapeHtml(turn.turnId)}" ${state.busy ? "disabled" : ""}>导入网页回答</button>
+                      </div>
+                    </div>
+                  `
+                  : "";
+              const reconcilingHtml =
+                turn.status === "reconciling"
+                  ? `<div class="notice notice-danger" role="alert">此轮提交状态待对账，请勿重复提交。${turn.errorMessage ? escapeHtml(turn.errorMessage) : ""}</div>`
+                  : "";
+              const replyActionsHtml = isAssistant
+                ? `
+                  <div class="action-row" data-testid="aistudio-chat-reply-actions-${escapeHtml(turn.turnId)}">
+                    <button type="button" class="btn-outline" data-action="aistudio-chat-copy-reply" data-turn-id="${escapeHtml(turn.turnId)}" data-testid="aistudio-chat-copy-${escapeHtml(turn.turnId)}">${state.aiStudioChatCopiedTurnId === turn.turnId ? "已复制" : "复制"}</button>
+                    <button type="button" class="btn-outline" data-action="aistudio-chat-save-reply" data-turn-id="${escapeHtml(turn.turnId)}" data-testid="aistudio-chat-save-${escapeHtml(turn.turnId)}" ${state.busy ? "disabled" : ""}>保存回答</button>
+                    <button type="button" class="btn-solid" data-action="aistudio-chat-share-reply" data-turn-id="${escapeHtml(turn.turnId)}" data-testid="aistudio-chat-share-${escapeHtml(turn.turnId)}" ${state.busy ? "disabled" : ""}>仅将此回答交给 Agent</button>
+                  </div>
+                  ${turn.savedFileName ? `<div class="sub-text" data-testid="aistudio-chat-saved-badge-${escapeHtml(turn.turnId)}">已保存：${escapeHtml(turn.savedFileName)}（SHA-256 ${escapeHtml((turn.savedSha256 ?? "").slice(0, 12))}…）</div>` : ""}
+                  ${turn.sharedRef ? `<div class="sub-text" data-testid="aistudio-chat-shared-badge-${escapeHtml(turn.turnId)}">已受限共享：${escapeHtml(turn.sharedRef)}（仅含此条回答）</div>` : ""}
+                `
+                : "";
+              return `
+                <article class="card-section" data-testid="aistudio-chat-turn-${escapeHtml(turn.turnId)}" data-turn-role="${turn.role}">
+                  <div class="row-nowrap">
+                    <strong>${isAssistant ? "Gemini" : "我"} · 第 ${turn.turnIndex} 轮</strong>
+                    <span>${originBadge} ${statusTag}</span>
+                  </div>
+                  <div class="chat-turn-content">${escapeHtml(turn.content)}</div>
+                  ${attHtml}
+                  ${reconcilingHtml}
+                  ${importHtml}
+                  ${replyActionsHtml}
+                </article>
+              `;
+            })
+            .join("")}
+        </div>
+      `
+      : `<p class="sub-text" data-patch-key="aistudio-chat-thread" data-testid="aistudio-chat-empty">尚无对话轮次。可先在下方输入问题并添加授权附件，支持受控侧栏对话、网页接手导入与本地草稿。</p>`;
+
+  const errHtml = state.aiStudioChatError
+    ? `<div class="notice notice-danger" role="alert" data-patch-key="aistudio-chat-error" data-testid="aistudio-chat-error">${escapeHtml(state.aiStudioChatError)}</div>`
+    : "";
+  const feedbackHtml = state.aiStudioChatFeedback
+    ? `<div class="notice" role="status" data-patch-key="aistudio-chat-feedback" data-testid="aistudio-chat-feedback">${escapeHtml(state.aiStudioChatFeedback)}</div>`
+    : "";
+
+  return `
+    <div class="section-group" data-patch-key="aistudio-chat-view" data-testid="aistudio-chat-view">
+      <button type="button" class="btn-back" data-action="aistudio-back-catalog" id="btn-aistudio-back-catalog">
+        ${renderIcon("back")}<span>全部功能</span>
+      </button>
+      <div class="section-group">
+        <h2>对话与分析</h2>
+        <p>Gemini · 选择模型与系统指令，添加授权图文/文档并连续追问。</p>
+      </div>
+      ${ai ? renderSurfaceStatusStrip(state, ai, { testId: "aistudio-tool-surface-status", includeEntryLink: true, toolId: "chat" }) : ""}
+      <div class="row-nowrap">
+        <select id="aistudio-chat-session-select" aria-label="切换 Gemini 会话" data-testid="aistudio-chat-session-select">${sessionOptionsHtml}</select>
+        <button type="button" class="btn-outline" data-action="aistudio-chat-new-session" data-testid="aistudio-chat-new-session-btn" ${state.busy ? "disabled" : ""}>新建会话</button>
+      </div>
+      ${
+        activeSession?.parentSessionId
+          ? `<div class="sub-text" data-testid="aistudio-chat-fork-lineage">分支自会话 ${escapeHtml(activeSession.parentSessionId)}（原会话第 ${activeSession.forkedAtTurnCount} 条时保护分支）</div>`
+          : ""
+      }
+      <div class="composer-params">
+        <select id="aistudio-chat-model" aria-label="对话模型" data-testid="aistudio-chat-model-select">
+          <option value="gemini-2.5-pro" ${selectedModel === "gemini-2.5-pro" ? "selected" : ""}>gemini-2.5-pro</option>
+          <option value="gemini-2.5-flash" ${selectedModel === "gemini-2.5-flash" ? "selected" : ""}>gemini-2.5-flash</option>
+        </select>
+        <select id="aistudio-chat-mode" aria-label="执行渠道" data-testid="aistudio-chat-mode-select">
+          <option value="local_draft" ${selectedMode === "local_draft" ? "selected" : ""}>本地草稿</option>
+          <option value="web_handoff" ${selectedMode === "web_handoff" ? "selected" : ""}>网页接手</option>
+          <option value="direct_controlled" ${selectedMode === "direct_controlled" ? "selected" : ""}>受控侧栏对话</option>
+        </select>
+      </div>
+      <details class="flat-details" data-testid="aistudio-chat-system-details">
+        <summary><span>系统指令（可选）</span></summary>
+        <div class="field-stack">
+          <textarea id="aistudio-chat-system-instruction" class="field-textarea" data-testid="aistudio-chat-system-instruction" placeholder="设定角色、输出风格或分析约束">${escapeHtml(state.aiStudioChatSystemInstruction)}</textarea>
+        </div>
+      </details>
+      ${forkWarningHtml}
+      ${errHtml}
+      ${feedbackHtml}
+      ${threadHtml}
+      ${disclosureHtml}
+      <div class="composer-box" data-patch-key="aistudio-chat-composer">
+        <div class="field-stack">
+          <label class="field-label" for="aistudio-chat-attachments">授权附件（每行一个绝对路径，仅按模型白名单预检）</label>
+          <textarea id="aistudio-chat-attachments" class="field-textarea" data-testid="aistudio-chat-attachments-input" placeholder="支持 TXT / MD / JSON / CSV / PDF / PNG / JPEG / WebP">${escapeHtml(state.aiStudioChatAttachmentsInput)}</textarea>
+        </div>
+        <div class="field-stack">
+          <label class="field-label" for="aistudio-chat-prompt">提问或连续追问</label>
+          <textarea id="aistudio-chat-prompt" class="field-textarea" data-testid="aistudio-chat-prompt-input" placeholder="输入问题；同一会话内自动携带本会话历史轮次上下文">${escapeHtml(state.aiStudioChatPromptInput)}</textarea>
+        </div>
+        <div class="action-row">
+          <button type="button" class="btn-outline" data-action="aistudio-chat-preview" data-testid="aistudio-chat-preview-btn" ${state.busy ? "disabled" : ""}>发送前预检</button>
+          <button type="button" class="btn-solid" data-action="aistudio-chat-send" data-testid="aistudio-chat-send-btn" ${state.busy ? "disabled" : ""}>发送 / 准备追问</button>
+        </div>
+      </div>
+      <p class="sub-text">仅使用当前会话上下文与显式添加的附件；默认不自动调用线上付费 API（付费 API 回退：0）。</p>
+    </div>
+  `;
+}
+
 function renderAiStudioToolEditor(state: PanelViewState, snapshot: HubSnapshot, toolId: string): string {
+  // V19 (#39): Upgrade ONLY the `chat` tool view; keep the other 8 tools untouched for Wave 4B.
+  if (toolId === "chat") {
+    return renderAiStudioChatView(state, snapshot);
+  }
   const tool = getToolDefForId(toolId);
   const aiEntries = getAiStudioCapabilityEntries(snapshot);
   const capEntry = aiEntries.find((e) => getToolIdFromCapability(e) === tool.id);

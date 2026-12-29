@@ -5,6 +5,11 @@ import {
   type McpUiHostContext,
 } from "@modelcontextprotocol/ext-apps";
 import type {
+  AiStudioChatChannelMode,
+  AiStudioChatPreSendDisclosure,
+  AiStudioChatSaveReplyResult,
+  AiStudioChatSessionDetail,
+  AiStudioChatShareReplyResult,
   AiStudioDraftDetail,
   CleanupExecuteResult,
   CleanupPreviewResult,
@@ -376,6 +381,12 @@ function ingestSnapshotFromStructuredContent(
     // V13 (#33): Isolate Flow Image zero-spend estimate when switching workspace/project context
     state.flowImageLastPlan = null;
     state.flowImageEstimateError = null;
+    // V19 (#39): Isolate Gemini chat session when switching workspace/project context
+    state.aiStudioChatSession = null;
+    state.aiStudioChatDisclosure = null;
+    state.aiStudioChatImportDrafts = {};
+    state.aiStudioChatError = null;
+    state.aiStudioChatFeedback = null;
     resetAiStudioDraftEditor(state, candidate.aistudio?.selectedModel ?? "gemini-2.5-pro");
     resetDiagnosticsUiState(state);
   }
@@ -651,6 +662,81 @@ async function callGlobalDraftTool(
   } finally {
     state.busy = false;
     render(options.focusAfter);
+  }
+}
+
+// V19 (#39): App-only Gemini multi-turn chat caller
+async function callAiStudioChatTool(
+  args: Record<string, unknown>,
+  options?: {
+    focusAfter?: string;
+    clearPromptOnSuccess?: boolean;
+    clearImportTurnId?: string;
+  },
+): Promise<void> {
+  if (!state.canCallServerTools) {
+    state.aiStudioChatError = "当前宿主未开放工具调用能力，无法执行多轮对话操作。";
+    render(options?.focusAfter);
+    return;
+  }
+  state.busy = true;
+  state.aiStudioChatError = null;
+  state.aiStudioChatFeedback = null;
+  render(options?.focusAfter);
+  try {
+    const projectId = state.snapshot?.activeProject?.projectId;
+    const payload = projectId ? { projectId, ...args } : { ...args };
+    const result = await app.callServerTool({
+      name: "hub_app_aistudio_chat",
+      arguments: payload,
+    });
+    const structured = (result.structuredContent ?? {}) as {
+      ok?: boolean;
+      summary?: string;
+      chatSession?: AiStudioChatSessionDetail;
+      chatDisclosure?: AiStudioChatPreSendDisclosure;
+      chatSaveResult?: AiStudioChatSaveReplyResult;
+      chatShareResult?: AiStudioChatShareReplyResult;
+      snapshot?: HubSnapshot;
+      error?: { message?: string; nextAction?: string };
+    };
+    if (structured.snapshot && isHubSnapshot(structured.snapshot)) {
+      ingestSnapshotFromStructuredContent(structured.snapshot);
+    }
+    if (result.isError || structured.ok === false) {
+      const msg = structured.error?.message ?? structured.summary ?? "多轮对话操作失败。";
+      const next = structured.error?.nextAction ? ` ${structured.error.nextAction}` : "";
+      state.aiStudioChatError = `${msg}${next}`;
+      state.liveMessage = msg;
+      return;
+    }
+    if (structured.chatSession) {
+      state.aiStudioChatSession = structured.chatSession;
+      if (args.action === "chat_create_session" || args.action === "chat_fork_session" || args.action === "chat_get_session") {
+        state.aiStudioChatModelId = structured.chatSession.modelId;
+        state.aiStudioChatMode = structured.chatSession.channelMode;
+        state.aiStudioChatSystemInstruction = structured.chatSession.systemInstruction;
+      }
+    }
+    if (structured.chatDisclosure) {
+      state.aiStudioChatDisclosure = structured.chatDisclosure;
+    } else if (args.action === "chat_create_session" || args.action === "chat_fork_session") {
+      state.aiStudioChatDisclosure = null;
+    }
+    if (options?.clearPromptOnSuccess) {
+      state.aiStudioChatPromptInput = "";
+    }
+    if (options?.clearImportTurnId) {
+      delete state.aiStudioChatImportDrafts[options.clearImportTurnId];
+    }
+    state.aiStudioChatFeedback = structured.summary ?? "操作已完成。";
+    state.liveMessage = state.aiStudioChatFeedback;
+  } catch (error) {
+    state.aiStudioChatError =
+      error instanceof Error ? `操作失败：${error.message}` : "操作失败，请重试。";
+  } finally {
+    state.busy = false;
+    render(options?.focusAfter);
   }
 }
 
@@ -2985,6 +3071,155 @@ rootEl.addEventListener("click", (event) => {
     return;
   }
 
+  // V19 (#39): Multi-turn Gemini chat button actions (all type="button")
+  if (action === "aistudio-chat-new-session") {
+    void callAiStudioChatTool(
+      {
+        action: "chat_create_session",
+        targetModel: state.aiStudioChatModelId,
+        chatMode: state.aiStudioChatMode,
+        systemInstruction: state.aiStudioChatSystemInstruction || undefined,
+      },
+      { focusAfter: "#aistudio-chat-prompt" },
+    );
+    return;
+  }
+
+  if (action === "aistudio-chat-fork-session") {
+    if (!state.aiStudioChatSession) {
+      state.aiStudioChatError = "请先选择一个已有会话后再新建分支。";
+      render("#aistudio-chat-model");
+      return;
+    }
+    void callAiStudioChatTool(
+      {
+        action: "chat_fork_session",
+        chatSessionId: state.aiStudioChatSession.chatSessionId,
+        targetModel: state.aiStudioChatModelId,
+        chatMode: state.aiStudioChatMode,
+        systemInstruction: state.aiStudioChatSystemInstruction,
+      },
+      { focusAfter: "#aistudio-chat-prompt" },
+    );
+    return;
+  }
+
+  if (action === "aistudio-chat-preview") {
+    const attachmentPaths = state.aiStudioChatAttachmentsInput
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    void callAiStudioChatTool(
+      {
+        action: "chat_preview_turn",
+        chatSessionId: state.aiStudioChatSession?.chatSessionId,
+        targetModel: state.aiStudioChatModelId,
+        chatMode: state.aiStudioChatMode,
+        systemInstruction: state.aiStudioChatSystemInstruction,
+        promptText: state.aiStudioChatPromptInput,
+        attachmentPaths: attachmentPaths.length > 0 ? attachmentPaths : undefined,
+      },
+      { focusAfter: `[data-testid="aistudio-chat-preview-btn"]` },
+    );
+    return;
+  }
+
+  if (action === "aistudio-chat-send") {
+    if (!state.aiStudioChatPromptInput.trim()) {
+      state.aiStudioChatError = "请输入提问或追问内容后再发送。";
+      render("#aistudio-chat-prompt");
+      return;
+    }
+    const attachmentPaths = state.aiStudioChatAttachmentsInput
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    void callAiStudioChatTool(
+      {
+        action: "chat_send_turn",
+        chatSessionId: state.aiStudioChatSession?.chatSessionId,
+        targetModel: state.aiStudioChatModelId,
+        chatMode: state.aiStudioChatMode,
+        systemInstruction: state.aiStudioChatSystemInstruction,
+        promptText: state.aiStudioChatPromptInput,
+        attachmentPaths: attachmentPaths.length > 0 ? attachmentPaths : undefined,
+      },
+      { focusAfter: "#aistudio-chat-prompt", clearPromptOnSuccess: true },
+    );
+    return;
+  }
+
+  if (action === "aistudio-chat-import-reply") {
+    const turnId = target.dataset.turnId;
+    if (turnId && state.aiStudioChatSession) {
+      const replyText = state.aiStudioChatImportDrafts[turnId] ?? "";
+      void callAiStudioChatTool(
+        {
+          action: "chat_import_reply",
+          chatSessionId: state.aiStudioChatSession.chatSessionId,
+          turnId,
+          replyText,
+        },
+        {
+          focusAfter: `#aistudio-chat-prompt`,
+          clearImportTurnId: turnId,
+        },
+      );
+    }
+    return;
+  }
+
+  if (action === "aistudio-chat-copy-reply") {
+    const turnId = target.dataset.turnId;
+    const found = state.aiStudioChatSession?.turns.find((t) => t.turnId === turnId);
+    if (found && turnId) {
+      const copyText = found.content;
+      const done = () => {
+        state.aiStudioChatCopiedTurnId = turnId;
+        state.aiStudioChatFeedback = "已复制所选回答内容。";
+        render(`[data-testid="aistudio-chat-copy-${CSS.escape(turnId)}"]`);
+      };
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        void navigator.clipboard.writeText(copyText).then(done, done);
+      } else {
+        done();
+      }
+    }
+    return;
+  }
+
+  if (action === "aistudio-chat-save-reply") {
+    const turnId = target.dataset.turnId;
+    if (turnId && state.aiStudioChatSession) {
+      void callAiStudioChatTool(
+        {
+          action: "chat_save_reply",
+          chatSessionId: state.aiStudioChatSession.chatSessionId,
+          turnId,
+          saveFormat: "md",
+        },
+        { focusAfter: `[data-testid="aistudio-chat-save-${CSS.escape(turnId)}"]` },
+      );
+    }
+    return;
+  }
+
+  if (action === "aistudio-chat-share-reply") {
+    const turnId = target.dataset.turnId;
+    if (turnId && state.aiStudioChatSession) {
+      void callAiStudioChatTool(
+        {
+          action: "chat_share_reply",
+          chatSessionId: state.aiStudioChatSession.chatSessionId,
+          turnId,
+          purpose: `仅引用 Gemini 回答 ${turnId}（不含其余对话）`,
+        },
+        { focusAfter: `[data-testid="aistudio-chat-share-${CSS.escape(turnId)}"]` },
+      );
+    }
+    return;
+  }
+
   if (action === "cancel-handoff") {
     const handoffRef = target.dataset.handoffRef;
     const jobId = target.dataset.jobId;
@@ -3416,6 +3651,24 @@ rootEl.addEventListener("input", (event) => {
     state.draftAttachmentsInput = target.value;
     return;
   }
+  // V19 (#39): Multi-turn Gemini chat text inputs
+  if (target.id === "aistudio-chat-system-instruction") {
+    state.aiStudioChatSystemInstruction = target.value;
+    return;
+  }
+  if (target.id === "aistudio-chat-attachments") {
+    state.aiStudioChatAttachmentsInput = target.value;
+    return;
+  }
+  if (target.id === "aistudio-chat-prompt") {
+    state.aiStudioChatPromptInput = target.value;
+    return;
+  }
+  const chatImportTurnId = target.dataset.chatImportTurnId;
+  if (chatImportTurnId) {
+    state.aiStudioChatImportDrafts[chatImportTurnId] = target.value;
+    return;
+  }
   const handoffImportRef = target.dataset.handoffImportRef;
   if (handoffImportRef) {
     state.handoffImportDrafts[handoffImportRef] = target.value;
@@ -3577,6 +3830,36 @@ rootEl.addEventListener("change", (event) => {
         ...(state.aiStudioToolParams[aiToolId] ?? {}),
         [aiParamKey]: target.value,
       };
+    }
+    // V19 (#39): Multi-turn Gemini chat selectors
+    if (target.id === "aistudio-chat-session-select") {
+      const selectedId = target.value;
+      if (!selectedId) {
+        state.aiStudioChatSession = null;
+        state.aiStudioChatDisclosure = null;
+        render("#aistudio-chat-prompt");
+      } else {
+        void callAiStudioChatTool(
+          { action: "chat_get_session", chatSessionId: selectedId },
+          { focusAfter: "#aistudio-chat-session-select" },
+        );
+      }
+      return;
+    }
+    if (target.id === "aistudio-chat-model") {
+      state.aiStudioChatModelId = target.value;
+      state.aiStudioChatDisclosure = null;
+      render("#aistudio-chat-model");
+      return;
+    }
+    if (target.id === "aistudio-chat-mode") {
+      const val = target.value;
+      if (val === "local_draft" || val === "web_handoff" || val === "direct_controlled") {
+        state.aiStudioChatMode = val as AiStudioChatChannelMode;
+        state.aiStudioChatDisclosure = null;
+        render("#aistudio-chat-mode");
+      }
+      return;
     }
     // V10 (#30): Standalone Colab runtime hardware selector
     if (target.dataset.field === "colab-launch-hardware") {

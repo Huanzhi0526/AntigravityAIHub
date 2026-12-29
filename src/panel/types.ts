@@ -1,4 +1,7 @@
 import type {
+  AiStudioChatChannelMode,
+  AiStudioChatPreSendDisclosure,
+  AiStudioChatSessionDetail,
   AiStudioDraftDetail,
   CleanupExecuteResult,
   CleanupPreviewResult,
@@ -113,6 +116,18 @@ export interface PanelViewState {
   aiStudioToolAttachments: Record<string, string>;
   aiStudioToolCopiedId: string | null;
   aiStudioToolError: string | null;
+  // V19 (#39): Multi-turn Gemini chat state (chat tool view only)
+  aiStudioChatSession: AiStudioChatSessionDetail | null;
+  aiStudioChatModelId: string;
+  aiStudioChatMode: AiStudioChatChannelMode;
+  aiStudioChatSystemInstruction: string;
+  aiStudioChatPromptInput: string;
+  aiStudioChatAttachmentsInput: string;
+  aiStudioChatDisclosure: AiStudioChatPreSendDisclosure | null;
+  aiStudioChatImportDrafts: Record<string, string>;
+  aiStudioChatCopiedTurnId: string | null;
+  aiStudioChatFeedback: string | null;
+  aiStudioChatError: string | null;
   panelConnected: boolean;
   showProjectSwitcher: boolean;
   showPolicyForm: boolean;
