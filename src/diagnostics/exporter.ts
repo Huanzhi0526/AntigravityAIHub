@@ -65,6 +65,8 @@ const FORBIDDEN_COLUMNS_EXCLUDED = [
   "aistudio_drafts.prompt_text",
   "aistudio_drafts.prompt_preview",
   "aistudio_drafts.title",
+  "global_drafts.prompt_text",
+  "global_drafts.title",
   "task_plans.plan_input_json",
   "job_steps.step_spec_json",
   "jobs.goal(raw)",
@@ -219,6 +221,44 @@ function collectForbiddenLeakDenylist(
     }
   } catch {
     // Ignore if AI Studio store is unavailable
+  }
+
+  // 1b. All Global Toolbox raw draft prompts & titles (NEVER allowed in diagnostics!)
+  try {
+    const hasGlobalDrafts = conn
+      .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'global_drafts' LIMIT 1")
+      .get() as { ok: number } | undefined;
+    if (hasGlobalDrafts) {
+      const globalDraftRows = conn
+        .prepare("SELECT draft_id, scope_id, title, prompt_text FROM global_drafts")
+        .all() as Array<{
+        draft_id: string;
+        scope_id: string;
+        title: string;
+        prompt_text: string;
+      }>;
+      for (const gd of globalDraftRows) {
+        const trimmedPrompt = (gd.prompt_text ?? "").trim();
+        if (isSafeToBlockAsPrompt(trimmedPrompt, currentProjectId, currentProjectAlias)) {
+          rawPrompts.add(trimmedPrompt);
+          for (const line of trimmedPrompt.split(/\r?\n/)) {
+            const cleanLine = line.trim();
+            if (cleanLine.length >= 12 && isSafeToBlockAsPrompt(cleanLine, currentProjectId, currentProjectAlias)) {
+              rawPrompts.add(cleanLine);
+            }
+          }
+        }
+        const trimmedTitle = (gd.title ?? "").trim();
+        if (trimmedTitle.length >= 6 && isSafeToBlockAsPrompt(trimmedTitle, currentProjectId, currentProjectAlias)) {
+          rawPrompts.add(trimmedTitle);
+        }
+        if (gd.scope_id !== currentProjectId) {
+          otherProjectIds.add(gd.draft_id);
+        }
+      }
+    }
+  } catch {
+    // Ignore if global_drafts table is absent on legacy schema
   }
 
   // 2. Any prompt-like fields inside task_plans.plan_input_json and job_steps.step_spec_json

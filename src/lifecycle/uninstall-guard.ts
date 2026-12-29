@@ -15,6 +15,7 @@ import {
   type PlatformId,
   type ProtectedResourceSummaryItem,
   type RemoteResourceOwnershipRecord,
+  type SelectableProject,
 } from "../shared/index.js";
 import { HubDatabase } from "../storage/index.js";
 import { buildHubLevelAutonomyVerdict } from "../workflow/autonomy-verdict.js";
@@ -59,7 +60,26 @@ function defaultOfficialUrlForPlatform(platform: PlatformId): string {
   return AISTUDIO_OFFICIAL_MANAGE_URL;
 }
 
-function listWaitingHandoffsFromAiStudioDb(
+/**
+ * Returns Global Toolbox scope followed by every registered legacy project without merging
+ * same-name legacy entries. Used by lifecycle upgrade/rollback/uninstall audits so resources
+ * owned by Global Toolbox (`proj_000000000000`) are NEVER overlooked.
+ */
+export function listAllScopeProjects(db: HubDatabase): SelectableProject[] {
+  const globalProj = db.ensureGlobalToolboxProject();
+  const legacyProjects = db.listLegacyProjects();
+  return [
+    {
+      projectId: globalProj.projectId,
+      alias: globalProj.alias,
+      updatedAt: globalProj.updatedAt,
+      scopeKind: globalProj.scopeKind,
+    },
+    ...legacyProjects,
+  ];
+}
+
+export function listWaitingHandoffsFromAiStudioDb(
   dataDir: string | null,
   projectId?: string,
 ): UninstallWaitingHandoffItem[] {
@@ -232,11 +252,10 @@ function queryUnsettledReservationsByJob(
   return map;
 }
 
-export function collectPendingJobsSnapshot(
-  db: HubDatabase,
+export function collectPendingJobsSnapshotFromConn(
+  conn: DatabaseSync,
   projectId?: string,
 ): PendingJobSnapshotSummary[] {
-  const conn = db.getConnection();
   if (!tableExists(conn, "jobs")) {
     return [];
   }
@@ -307,6 +326,13 @@ export function collectPendingJobsSnapshot(
   return result;
 }
 
+export function collectPendingJobsSnapshot(
+  db: HubDatabase,
+  projectId?: string,
+): PendingJobSnapshotSummary[] {
+  return collectPendingJobsSnapshotFromConn(db.getConnection(), projectId);
+}
+
 function mapResourceToProtectedSummary(
   rec: RemoteResourceOwnershipRecord,
 ): ProtectedResourceSummaryItem {
@@ -369,7 +395,7 @@ export function buildLifecycleSnapshotSummary(params: {
   const migrationLockdown = getMigrationLockdownState(params.db);
   const postRollbackReconcile = getPostRollbackReconcileState(params.db);
 
-  const allProjects = params.db.listSelectableProjects();
+  const allProjects = listAllScopeProjects(params.db);
   const currentProjectId = params.projectId;
 
   const currentPendingJobs = currentProjectId
@@ -570,7 +596,7 @@ export function preflightUninstall(params: {
       userArtifactsGuarantee: USER_ARTIFACTS_GUARANTEE_TEXT,
       externalToolCredentialsPolicy: EXTERNAL_CREDENTIALS_UNTOUCHED_TEXT,
       officialManageUrls: [COLAB_OFFICIAL_MANAGE_URL],
-      packageInfo: buildLifecyclePackageInfo(4),
+      packageInfo: buildLifecyclePackageInfo(0),
       capabilityMatrix: [...HUB_PACKAGE_CAPABILITY_MATRIX],
     };
   }
@@ -579,7 +605,7 @@ export function preflightUninstall(params: {
   try {
     ensureDiagnosticsSchema(db);
     const conn = db.getConnection();
-    const projects = db.listSelectableProjects();
+    const projects = listAllScopeProjects(db);
     const projectAliasMap = new Map(projects.map((p) => [p.projectId, p.alias]));
 
     const unreleasedResources: UninstallPreflightReport["unreleasedResources"] = [];
