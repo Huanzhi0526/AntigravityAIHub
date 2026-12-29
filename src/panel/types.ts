@@ -3,6 +3,10 @@ import type {
   AiStudioChatPreSendDisclosure,
   AiStudioChatSessionDetail,
   AiStudioDraftDetail,
+  // V21 (#41)
+  AiStudioSpeechMode,
+  AiStudioSpeechPlanPreview,
+  AiStudioSpeechSpeakerInput,
   CleanupExecuteResult,
   CleanupPreviewResult,
   DiagnosticsExportResult,
@@ -128,6 +132,18 @@ export interface PanelViewState {
   aiStudioChatCopiedTurnId: string | null;
   aiStudioChatFeedback: string | null;
   aiStudioChatError: string | null;
+  // V21 (#41): Single & multi-speaker speech synthesis state (speech tool view only)
+  aiStudioSpeechMode: AiStudioSpeechMode;
+  aiStudioSpeechModelId: string;
+  aiStudioSpeechStyleInput: string;
+  aiStudioSpeechScriptInput: string;
+  aiStudioSpeechSpeakers: AiStudioSpeechSpeakerInput[];
+  aiStudioSpeechPlan: AiStudioSpeechPlanPreview | null;
+  aiStudioSpeechImportRunId: string;
+  aiStudioSpeechImportJobId: string;
+  aiStudioSpeechImportPath: string;
+  aiStudioSpeechFeedback: string | null;
+  aiStudioSpeechError: string | null;
   panelConnected: boolean;
   showProjectSwitcher: boolean;
   showPolicyForm: boolean;

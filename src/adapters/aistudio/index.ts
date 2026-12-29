@@ -38,6 +38,8 @@ export * from "./attachments.js";
 export * from "./auto-playground-driver.js";
 // V19 (#39): Multi-turn Gemini chat engine with authorized attachments
 export * from "./gemini-chat.js";
+// V21 (#41): Single & multi-speaker AI Studio speech synthesis engine
+export * from "./speech-studio.js";
 export * from "./handoff-step-driver.js";
 export * from "./loopback-http-bridge.js";
 export * from "./result-importer.js";
