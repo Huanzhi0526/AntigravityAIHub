@@ -208,6 +208,63 @@ export interface ColabReleasePendingAlertView {
   detectedAt: string;
 }
 
+// V10 (#30): Standalone script-less Colab runtime view & hardware availability types
+export type ColabStandaloneRuntimeStatus =
+  | "creating"
+  | "active"
+  | "stopping"
+  | "released_verified"
+  | "release_pending"
+  | "not_created";
+
+export const COLAB_STANDALONE_STATUS_LABELS: Record<ColabStandaloneRuntimeStatus, string> = {
+  creating: "创建中",
+  active: "运行中",
+  stopping: "停机核验中",
+  released_verified: "已核实释放",
+  release_pending: "待释放核实",
+  not_created: "未创建",
+};
+
+export interface ColabHardwareAvailabilityOption {
+  hardware: ColabHardware;
+  label: string;
+  cliSupported: boolean;
+  highMemSupported: boolean;
+  defaultCuRateUpperBound: number | null;
+  highMemCuRateUpperBound: number | null;
+  available: boolean;
+  reason: string;
+}
+
+export interface ColabStandaloneRuntimeView {
+  runtimeId: string;
+  sessionName: string;
+  endpoint: string | null;
+  projectId: string;
+  jobId: string | null;
+  stepId: string | null;
+  attemptId: string | null;
+  accountAlias: string;
+  hardware: ColabHardware;
+  highMem: boolean;
+  ownership: "hub_owned";
+  status: ColabStandaloneRuntimeStatus;
+  statusLabel: string;
+  maxDurationMinutes: number;
+  reclaimMarginMinutes: number;
+  cuRateUpperBound: number;
+  estimatedCuDisplay: string;
+  startedAt: string;
+  scheduledStopAt: string;
+  remainingSeconds: number;
+  linkedJobIds: string[];
+  controlVersion: number;
+  releaseEvidence: ColabReleaseEvidenceView | null;
+  lastError: string | null;
+  updatedAt: string;
+}
+
 export type ColabJobMode = "short" | "long_smoke_trial" | "long_full_training";
 
 export type ColabTemplateKind = "python_script" | "notebook_ipynb";
@@ -366,6 +423,9 @@ export interface PlatformStatusSummary {
   colabUsageState?: ColabUsageDataState;
   usageHistory?: ColabUsageSample[];
   hasEnoughHistoryForChart?: boolean;
+  // V10 (#30)
+  colabStandaloneRuntimes?: ColabStandaloneRuntimeView[];
+  colabHardwareOptions?: ColabHardwareAvailabilityOption[];
 }
 
 // V09 (#29): Explicit Colab usage data state & real read-only history samples
@@ -510,6 +570,8 @@ export interface HostDiagnostics {
 export type PlanAction =
   | "colab:inspect"
   | "colab:run_script"
+  // V10 (#30)
+  | "colab:provision_runtime"
   | "flow:generate_image"
   | "flow:generate_video"
   | "aistudio:analyze";
@@ -517,6 +579,8 @@ export type PlanAction =
 export const PLAN_ACTION_LABELS: Record<PlanAction, string> = {
   "colab:inspect": "Colab 检查资源",
   "colab:run_script": "Colab 运行已核准脚本",
+  // V10 (#30)
+  "colab:provision_runtime": "Colab 独立启动运行时",
   "flow:generate_image": "Flow 生成图片",
   "flow:generate_video": "Flow 生成视频",
   "aistudio:analyze": "AI Studio 普通网页分析",
@@ -1497,6 +1561,8 @@ export const HUB_CONTROL_ACTIONS = [
   "resume_job",
   "cancel_job",
   "early_stop_runtime",
+  // V10 (#30): Explicitly re-query backend `sessions` to verify runtime release
+  "verify_release",
   // Reserved for T08 (#9) reconciliation & recovery integration
   "reconcile",
   "retry_unsubmitted",

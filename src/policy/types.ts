@@ -36,6 +36,8 @@ export const PLATFORM_LABELS: Record<PlatformId, string> = {
 export const ALLOWED_PLAN_ACTIONS: readonly PlanAction[] = [
   "colab:inspect",
   "colab:run_script",
+  // V10 (#30)
+  "colab:provision_runtime",
   "flow:generate_image",
   "flow:generate_video",
   "aistudio:analyze",
@@ -44,6 +46,8 @@ export const ALLOWED_PLAN_ACTIONS: readonly PlanAction[] = [
 export const ACTION_PLATFORM_MAP: Record<PlanAction, PlatformId> = {
   "colab:inspect": "colab",
   "colab:run_script": "colab",
+  // V10 (#30)
+  "colab:provision_runtime": "colab",
   "flow:generate_image": "flow",
   "flow:generate_video": "flow",
   "aistudio:analyze": "aistudio",
@@ -218,6 +222,8 @@ export interface PlanStepInput {
   inputs?: string[];
   scriptId?: string;
   hardware?: ColabHardware;
+  // V10 (#30): Optional high-memory toggle for standalone Colab runtime launch
+  highMem?: boolean;
   maxDurationMinutes?: number;
   cuRateUpperBound?: number;
   concurrency?: number;
@@ -295,6 +301,8 @@ export interface StepQuoteRequest {
   action: PlanAction;
   modelId?: string;
   hardware?: ColabHardware;
+  // V10 (#30)
+  highMem?: boolean;
   count?: number;
   maxDurationMinutes?: number;
   creditPool?: FlowCreditPool;

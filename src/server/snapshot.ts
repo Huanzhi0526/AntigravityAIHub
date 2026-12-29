@@ -5,6 +5,10 @@ import {
   AiStudioStore,
   COLAB_OFFICIAL_URL,
   ColabRuntimeLedger,
+  // V10 (#30)
+  ColabStandaloneRuntimeDriver,
+  ColabStandaloneRuntimeLedger,
+  listColabHardwareOptions,
   createColabAdapter,
   createFlowAdapter,
   assertNoSensitiveLeakage,
@@ -345,6 +349,10 @@ export interface HubServiceDependencies {
   workerEngine?: WorkerEngine;
   stepDriver?: StepExecutionDriver;
   colabRuntimeLedger?: ColabRuntimeLedger;
+  // V10 (#30)
+  colabStandaloneDriver?: ColabStandaloneRuntimeDriver;
+  colabStandaloneLedger?: ColabStandaloneRuntimeLedger;
+  colabTargetPlatform?: NodeJS.Platform;
   supervisionConfig?: Partial<SupervisionConfig>;
   clock?: () => Date;
   trustedWorkspaceEnv?: string;
@@ -517,6 +525,11 @@ export class HubService {
   readonly diagnosticsService: DiagnosticsService;
   readonly aiStudio: AiStudioAdapter;
   readonly colabRuntimeLedger: ColabRuntimeLedger;
+  // V10 (#30)
+  private readonly colabStandaloneDriver?: ColabStandaloneRuntimeDriver;
+  private readonly colabStandaloneLedger: ColabStandaloneRuntimeLedger;
+  private readonly colabTargetPlatform: NodeJS.Platform;
+  private readonly clock?: () => Date;
   private readonly ownedAiStudioStore: AiStudioStore | null;
   private readonly adapters: AdapterRegistry;
   private readonly policy: PolicyProvider;
@@ -536,6 +549,14 @@ export class HubService {
     ensureAgentShareSchema(deps.db);
     this.clock = deps.clock ?? (() => new Date());
     this.colabRuntimeLedger = deps.colabRuntimeLedger ?? new ColabRuntimeLedger(deps.db);
+    // V10 (#30)
+    this.colabStandaloneDriver = deps.colabStandaloneDriver;
+    this.colabStandaloneLedger =
+      deps.colabStandaloneLedger ??
+      deps.colabStandaloneDriver?.standaloneLedger ??
+      new ColabStandaloneRuntimeLedger(deps.db);
+    this.colabTargetPlatform = deps.colabTargetPlatform ?? process.platform;
+    this.clock = deps.clock;
     if (deps.aiStudio) {
       this.aiStudio = deps.aiStudio;
       this.ownedAiStudioStore = null;
@@ -597,6 +618,10 @@ export class HubService {
   async reconcileOnStartup(
     options: { continueDownstream?: boolean } = {},
   ): Promise<StartupReconcileSummary> {
+    // V10 (#30): Reconcile standalone Colab runtimes (creating dedup, expiry auto-stop, release_pending check)
+    if (this.colabStandaloneDriver) {
+      await this.colabStandaloneDriver.reconcileStandaloneRuntimesOnStartup();
+    }
     return this.workerEngine.reconcileOnStartup(options);
   }
 
@@ -1272,6 +1297,99 @@ export class HubService {
           possibleCharge: false,
           nextAction: "请先通过 hub_open 或右侧栏选择当前项目后再执行 hub_control。",
         });
+      }
+
+      // V10 (#30): Explicit backend `sessions` release verification entry (`verify_release`)
+      if (input.action === "verify_release") {
+        const runtimeId = input.runtimeId?.trim() ?? "";
+        if (!runtimeId) {
+          throw new HubError({
+            code: HUB_ERROR_CODES.INVALID_INPUT,
+            message: "核实释放结果（verify_release）必须提供明确的目标实例编号 runtimeId。",
+            retryable: false,
+            possibleCharge: false,
+            nextAction: "请在 Colab 页点击对应待释放实例卡片上的「核实释放结果」。",
+          });
+        }
+        const rtRow = this.db
+          .getConnection()
+          .prepare("SELECT * FROM job_runtimes WHERE runtime_id = ? AND project_id = ?")
+          .get(runtimeId, resolvedProjectId) as
+          | {
+              runtime_id: string;
+              job_id: string;
+              session_name: string;
+              ownership: string;
+              ownership_reason: string;
+              control_version: number;
+            }
+          | undefined;
+        const stdRow = this.colabStandaloneLedger.getByRuntimeId(runtimeId);
+        if (rtRow && rtRow.ownership !== "hub_owned") {
+          throw new HubError({
+            code: HUB_ERROR_CODES.RUNTIME_OWNERSHIP_FORBIDDEN,
+            message: `严禁核实停止非 Hub 自建实例「${rtRow.session_name}」（当前归属：${rtRow.ownership}）。`,
+            retryable: false,
+            possibleCharge: false,
+            nextAction: "仅允许对明确归属为 hub_owned 的实例执行释放核实。",
+          });
+        }
+        if (!stdRow || stdRow.project_id !== resolvedProjectId) {
+          throw new HubError({
+            code: HUB_ERROR_CODES.RUNTIME_NOT_FOUND,
+            message: `未在当前项目中找到独立运行时 ${runtimeId}。`,
+            retryable: false,
+            possibleCharge: false,
+            nextAction: "请刷新 Colab 状态核对目标实例编号。",
+          });
+        }
+        if (!this.colabStandaloneDriver) {
+          throw new HubError({
+            code: HUB_ERROR_CODES.ADAPTER_UNAVAILABLE,
+            message: "当前服务未挂载 Colab 独立运行时驱动，无法执行后端释放核实。",
+            retryable: false,
+            possibleCharge: true,
+            nextAction: "请在 Colab 管理页人工核对实例状态。",
+          });
+        }
+        const ev = await this.colabStandaloneDriver.verifyRelease({
+          projectId: resolvedProjectId,
+          runtimeId,
+          stopIfAlive: true,
+          reason: input.reason ?? "用户/Agent 核实运行时释放结果",
+        });
+        const refreshedProject = this.db.getProjectById(resolvedProjectId);
+        const updatedRtVersion = Number(
+          (
+            this.db
+              .getConnection()
+              .prepare("SELECT control_version FROM job_runtimes WHERE runtime_id = ?")
+              .get(runtimeId) as { control_version?: number } | undefined
+          )?.control_version ?? rtRow?.control_version ?? 1,
+        );
+        const result: HubControlResult = {
+          action: "verify_release",
+          targetType: "runtime",
+          targetId: runtimeId,
+          projectId: resolvedProjectId,
+          projectAlias: refreshedProject?.alias ?? activeProject?.alias ?? resolvedProjectId,
+          applied: true,
+          idempotent: false,
+          previousVersion: Number(rtRow?.control_version ?? 1),
+          currentVersion: updatedRtVersion,
+          message: ev.verified ? ev.summary : `[RELEASE_PENDING] ${ev.summary}`,
+          possibleCharge: !ev.verified,
+          projectControl: this.workerEngine.getProjectControl(resolvedProjectId),
+        };
+        const snapshot = await this.buildSnapshot({
+          sessionId,
+          activeProject: refreshedProject,
+          reusedExistingSession: Boolean(this.db.getSession(sessionId)?.openCount),
+          refresh: false,
+          host,
+          reason: result.message,
+        });
+        return { isError: false, result, snapshot };
       }
 
       const result = await this.workerEngine.handleControl(
@@ -3503,6 +3621,16 @@ export class HubService {
       const releasePendingAlerts = this.colabRuntimeLedger.listReleasePendingForProject(projectId);
       const recentShortJob = this.colabRuntimeLedger.getLatestForProject(projectId);
       const activeLongJob = this.colabRuntimeLedger.getLatestLongJobForProject(projectId);
+      // V10 (#30): Standalone runtimes & hardware availability options
+      const colabStandaloneRuntimes = this.colabStandaloneLedger.listViewsForProject(
+        projectId,
+        this.clock ? this.clock() : new Date(),
+      );
+      const colabHardwareOptions = listColabHardwareOptions({
+        allowedHardware: policy.colabAllowedHardware,
+        windowsExecutionVerified: winVerified,
+        targetPlatform: this.colabTargetPlatform,
+      });
       const colabCalibration: ColabCalibrationEntrySummary = winVerified
         ? {
             windowsExecutionVerified: true,
@@ -3531,6 +3659,9 @@ export class HubService {
       let enriched: PlatformStatusSummary = {
         ...plat,
         colabCalibration,
+        // V10 (#30)
+        colabStandaloneRuntimes,
+        colabHardwareOptions,
         ...(releasePendingAlerts.length > 0
           ? { colabReleasePendingAlerts: releasePendingAlerts }
           : {}),

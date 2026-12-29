@@ -1,40 +1,16 @@
 # Antigravity AI Hub 项目交接
 
-## 2026-12-29 15:57 +08:00 · V15（#35）按规格核价并生成 Flow 视频
+## 2026-12-29 16:00 +08:00 · Wave 3 全量合入主干（V08/#28 + V10/#30 + V13/#33 + V15/#35 + V18/#38）
 
-已完成 **V15（#35）** 并合入 `main`（报告见 [`docs/tickets/V15-issue-35.md`](./docs/tickets/V15-issue-35.md)）：
+已完成 0.2 **Wave 3** 全部 5 张核心平台工作流工单的本地实现、独立验收与主干合入（Schema 保持 v5，零核心迁移冲突，全部扩展表幂等自举）：
 
-- **四模式输入与兼容矩阵**：支持 `text_to_video` / `image_to_video` / `first_last_frame` / `reference_assets`（1–3 张）及 `4s`/`5s`/`8s` 时长；拦截缺尾帧、非图片/伪造 PNG、越权路径（`PATH_FORBIDDEN`）、超限参考图与不支持的模型/分辨率组合（`INVALID_INPUT`）。
-- **按规格绑定核价与防变价/换号/过期**：以 `specKey = model|duration|resolution|aspectRatio|videoInputMode` 绑定 `quoteSpecFingerprint`，严禁复用图片报价（含 `0` 积分观测）或其他规格报价（`COST_UNKNOWN`）；提交前复核报价上浮（`BUDGET_BLOCKED`）、账号切换（`ACCOUNT_MISMATCH`）与过期失效（`COST_UNKNOWN`），全程锁定 `--provider flow`。
-- **原生 Flow 视频模式 UI 与长任务持久化**：升级 `src/panel/views/flow.ts` 中 `flowMode === "video"` 区域（与 #33 图片模式完全解耦），提供上下文文件输入、实时不兼容提示、`按规格核价`（`hub_plan`）与 `生成视频`（`hub_app_submit_manual` 传 `planId`）双按钮、`flow-video-list` 容器（展示规格、远端引用、阶段、MP4/WebM 容器校验与 SHA-256、交付位置及失败保留引用）。
-- **验证结果**：`npm run typecheck`、`npm run build`、`npm run validate:plugin`（0 errors / 0 warnings）、新增 V15 测试 5/5 PASS、既有 Flow 视频回归 8/8 PASS。桌面主窗口真实交互、5 用户试用与真实 Flow 在线消费仍为 `NOT_RUN`。
+- **V10（#30）独立启动 Colab 运行时并核实释放**（报告见 [`docs/tickets/V10-issue-30.md`](./docs/tickets/V10-issue-30.md)）：新增 `src/adapters/colab/standalone-runtime.ts`，支持无脚本 `colab:provision_runtime` 与可选 `highMem`、硬件目录与 Windows 未核验硬拦截、`new` 超时先查 `sessions` 防重、`verify_release` / `early_stop_runtime` 强校验 `hub_owned` 归属、倒计时与重启对账。
+- **V15（#35）按规格核价并生成 Flow 视频**（报告见 [`docs/tickets/V15-issue-35.md`](./docs/tickets/V15-issue-35.md)）：支持四输入模式（文字/图生视频/首尾帧/角色素材参考）与兼容矩阵、`specKey` 绑定防复用图片或其他规格报价、提交前变价/换号/过期复核、MP4/WebM 容器检验与 Flow 视频模式原生 UI。
+- **V18（#38）核实 AI Studio 会话与计费，支持网页接手**（报告见 [`docs/tickets/V18-issue-38.md`](./docs/tickets/V18-issue-38.md)）：四态表面/计费核验（含 `specialized_tool` 净化入口）、Fail-Closed 零付费 API 回退、按用途保存/重开草稿与附件预检、四层导入防注入校验、幂等单次接续与重启 `submitting -> reconciling` 对账优先。
+- **V13（#33）在 Flow 预估并逐张生成图片**（报告见 [`docs/tickets/V13-issue-33.md`](./docs/tickets/V13-issue-33.md)）：模型别名统一（`Nano Banana` / `Nano Banana Pro` / `imagen-4`）、积分池与张数双约束防换池/跨平台、Flow 图片模式零消费预估与逐张原图画廊及部分失败保留。
+- **V08（#28）仅把选定文件或消息交给 Agent**（报告见 [`docs/tickets/V08-issue-28.md`](./docs/tickets/V08-issue-28.md)）：新增 `src/handoff/agent-share.ts`，支持 4 选 2 产物与单条消息严格子集交接、`grantsNewSpendAuth = 0`、接收端归属/工作区/过期/收回/SHA-256 校验、幂等接收、`ui/message` 直发或受限 `shareRef` 复制回落与用户收回。
 
-## 2026-12-29 15:57 +08:00 · V18（#38）核实 AI Studio 会话与计费，支持网页接手
-
-已完成 **V18（#38）** 并合入 `main`（报告见 [`docs/tickets/V18-issue-38.md`](./docs/tickets/V18-issue-38.md)）：
-
-- 扩展 `AiStudioPageMode`（新增 `"specialized_tool"` 与净化专用工具页 URL）及四态 `AiStudioSurfaceVerificationState`（`playground_free_verified` / `specialized_tool_verified` / `paid_risk_blocked` / `billing_or_identity_unknown`），严格 Fail-Closed 阻止付费风险、登录挑战、账号切换、未知计费与专用工具页自动提交（`paidApiFallbackCount === 0`）。
-- 在 `aistudio-state.sqlite` 幂等增加 `aistudio_drafts.tool_id`（零修改 `src/storage/migrations.ts`），支持按用途保存/跨重启找回草稿与附件预检清单；强化四层导入校验防注入字段并在重复导入时仍校验归属；新增重启 `submitting -> reconciling`（`SUBMISSION_UNKNOWN`）优先对账恢复。
-- 原生 AI Studio 侧栏新增四态核验条（保留 V04 搜索与 `aistudio-billing-badge`），用途工具页支持 `type="button"` 保存/重开草稿、复制提示词、附件预检清单与内联校验导入（错误高亮且保留输入）。
-- 验证：`npm run typecheck`、`npm run build`、`npm run validate:plugin`（0 错误 0 警告）及 11 suites / 23 tests 全部通过；桌面真机交互、5 用户试用与真实在线 `aistudio.google.com` 消费保持 `NOT_RUN`。
-
-## 2026-12-29 · V13（#33）在 Flow 预估并逐张生成图片
-
-完成 0.2 **V13（#33）** 并合入 `main`（报告见 [`docs/tickets/V13-issue-33.md`](./docs/tickets/V13-issue-33.md)）：
-
-- 统一模型别名映射（`Nano Banana` → `nano-banana`、`Nano Banana Pro` → `nano-banana-pro`、`imagen-4`），`PolicyEngine` 与 `FlowImageStepDriver` 共享 `normalizeFlowImageModelAlias`。
-- 强化积分不足/跨池（`ai_credits`）/跨平台（`platform_swap`、`fallback_platform`）硬拦截，部分失败时完整保留前序已核验成功图片与远端引用，零换池、零切平台、零第三方付费回退。
-- 升级 Flow Tab 图片模式：顶部每日/月度/其他 AI 积分（不自动补扣）/图片次数限制条；提示词、授权参考图路径、模型/画幅/数量/积分池与单张报价上界输入；`type="button"` 零消费「预估用量」（`hub_plan`, `expandPerImage: true`）与校验通过后方可点击的「生成图片」（`hub_app_submit_manual`）；内联预估回显与逐张原图列表（可解码、像素尺寸、短 SHA-256、保存路径、部分失败保留提示）。
-- 验证：`typecheck` / `build` / `validate:plugin`（0 errors, 0 warnings）全通过；新增 V13 单元（2/2）、stdio 集成（1/1）、无头 Chromium UI（1/1）及既有 Flow 回归（9/9）全部通过。真实桌面交互、5 用户试用与真实线上 Flow 消费保持 `NOT_RUN`。
-
-## 2026-12-29 · V08（#28）仅把选定文件或消息交给 Agent
-
-已完成 **V08（#28）** 并合入 `main`（报告见 [`docs/tickets/V08-issue-28.md`](./docs/tickets/V08-issue-28.md)）：
-
-- 新增 `src/handoff/agent-share.ts` 与 `src/handoff/index.ts`（幂等自举 `agent_share_bundles` / `agent_share_items`，未修改 `src/storage/migrations.ts`）：支持产物严格子集（4 选 2）与单条消息交接、强制 `grantsNewSpendAuth: false` 与角色权限隔离、接收端来源归属/工作区指纹/过期/收回/实时 SHA-256 核验、幂等接收（`idempotentReplay`）与用户收回保留原文件。
-- 扩展 `hub_handoff` 并新增 `hub_app_agent_share`（`visibility: ["app"]`）与 `HubSnapshot.agentShares`。
-- 侧栏任务中心（`src/panel/views/tasks.ts`）增加产物复选框、「交给 Agent」内联预览（`type="button"`，适配无 `allow-forms` 沙箱）、`ui/message` 直发或受限 `shareRef` 复制回落与「收回交接」。
-- 验收：`npm run typecheck` / `npm run build` / `npm run validate:plugin`（0 errors, 0 warnings）PASS；新增 V08 单测/stdio/无头 Chromium UI（5/5）及受影响回归 V05/V07（7/7）全部 PASS。真实桌面宿主联调、5 用户试用与真实平台在线消费保持 `NOT_RUN`。
+未修改用户日常主配置目录、未推送远端、未触发真实外部云端消费。真实桌面主环境交互、5 用户试用与真实三平台在线消费保持 `NOT_RUN`。
 
 ## 2026-12-29 15:41 +08:00 · Wave 2 全量合入主干（V04/#24 + V05/#25 + V06/#26 + V07/#27 + V09/#29 + V25/#45）
 

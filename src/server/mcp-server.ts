@@ -44,6 +44,8 @@ const PLATFORM_ENUM = z.enum(["colab", "flow", "aistudio"]);
 const PLAN_ACTION_ENUM = z.enum([
   "colab:inspect",
   "colab:run_script",
+  // V10 (#30)
+  "colab:provision_runtime",
   "flow:generate_image",
   "flow:generate_video",
   "aistudio:analyze",
@@ -166,6 +168,8 @@ const PLAN_STEP_INPUT_SCHEMA = z
     inputs: z.array(z.string().min(1).max(512)).max(30).optional(),
     scriptId: z.string().min(1).max(64).optional(),
     hardware: COLAB_HARDWARE_ENUM.optional(),
+    // V10 (#30)
+    highMem: z.boolean().optional(),
     maxDurationMinutes: z.number().positive().max(10080).optional(),
     cuRateUpperBound: z.number().positive().max(10000).optional(),
     concurrency: z.number().int().min(1).max(100).optional(),

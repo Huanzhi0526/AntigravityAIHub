@@ -202,6 +202,14 @@ export function createInitialViewState(): PanelViewState {
     agentShareError: null,
     agentShareFeedback: null,
     copiedShareRef: null,
+    // V10 (#30)
+    colabLaunchHardware: "t4",
+    colabLaunchHighMem: false,
+    colabLaunchDurationMinutes: "15",
+    colabLaunchPreviewText: null,
+    colabLaunchFeedback: null,
+    colabEarlyStopRuntimeId: null,
+    colabEarlyStopAckChecked: false,
   };
 }
 

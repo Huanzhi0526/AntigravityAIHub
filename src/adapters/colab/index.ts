@@ -12,3 +12,5 @@ export * from "./adapter.js";
 export * from "./checkpoint-inspector.js";
 export * from "./short-job-driver.js";
 export * from "./long-job-driver.js";
+// V10 (#30)
+export * from "./standalone-runtime.js";

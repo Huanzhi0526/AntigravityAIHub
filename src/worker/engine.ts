@@ -2047,18 +2047,21 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
       }
 
       if (execOutcome.outcome === "succeeded") {
-        // Scheduled auto-stop for any hub_owned runtime created by this step (no manual confirmation needed!)
-        const stopSummary = await this.control.completeScheduledRuntimeStop({
-          jobId,
-          projectId,
-          stepId: storedStep.step_id,
-          attemptId: reserveDecision.attemptId,
-          mode: this.supervision.isHostExiting() ? "host_exiting" : "scheduled",
-          reason: this.supervision.isHostExiting()
-            ? "宿主退出优先完成在途步骤回收与停机确认。"
-            : "步骤执行完成，按计划自动到期回收自建实例（无需人工二次确认）。",
-          simulationOverride: stepOverride,
-        });
+        // V10 (#30): Standalone `colab:provision_runtime` stays active until scheduledStopAt / early_stop / expiry / cancel.
+        const stopSummary =
+          spec.action === "colab:provision_runtime"
+            ? { stoppedCount: 0, pendingReleaseIds: [] as string[] }
+            : await this.control.completeScheduledRuntimeStop({
+                jobId,
+                projectId,
+                stepId: storedStep.step_id,
+                attemptId: reserveDecision.attemptId,
+                mode: this.supervision.isHostExiting() ? "host_exiting" : "scheduled",
+                reason: this.supervision.isHostExiting()
+                  ? "宿主退出优先完成在途步骤回收与停机确认。"
+                  : "步骤执行完成，按计划自动到期回收自建实例（无需人工二次确认）。",
+                simulationOverride: stepOverride,
+              });
 
         const artNowIso = this.clock().toISOString();
         const artResult = this.reconciler.persistAndMaterializeStepArtifacts({
@@ -7394,15 +7397,19 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
     }
 
     if (execOutcome.outcome === "succeeded") {
-      const stopSummary = await this.control.completeScheduledRuntimeStop({
-        jobId: params.jobId,
-        projectId: params.projectId,
-        stepId: params.stepId,
-        attemptId: reserveDecision.attemptId,
-        mode: this.supervision.isHostExiting() ? "host_exiting" : "scheduled",
-        reason: "步骤执行完成，按计划回收自建实例并核验释放。",
-        simulationOverride: params.stepOverride,
-      });
+      // V10 (#30): Standalone `colab:provision_runtime` stays active until scheduledStopAt / early_stop / expiry / cancel.
+      const stopSummary =
+        params.spec.action === "colab:provision_runtime"
+          ? { stoppedCount: 0, pendingReleaseIds: [] as string[] }
+          : await this.control.completeScheduledRuntimeStop({
+              jobId: params.jobId,
+              projectId: params.projectId,
+              stepId: params.stepId,
+              attemptId: reserveDecision.attemptId,
+              mode: this.supervision.isHostExiting() ? "host_exiting" : "scheduled",
+              reason: "步骤执行完成，按计划回收自建实例并核验释放。",
+              simulationOverride: params.stepOverride,
+            });
       const nowIso = this.clock().toISOString();
       const artResult = this.reconciler.persistAndMaterializeStepArtifacts({
         jobId: params.jobId,

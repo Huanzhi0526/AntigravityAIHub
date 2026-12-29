@@ -490,9 +490,11 @@ async function main() {
     const sessionName = sIdx >= 0 ? args[sIdx + 1] : "";
     const gpuIdx = args.indexOf("--gpu");
     const tpuIdx = args.indexOf("--tpu");
+    const highMem = args.includes("--high-mem");
     const hardware =
       gpuIdx >= 0 ? args[gpuIdx + 1] : tpuIdx >= 0 ? `TPU-${args[tpuIdx + 1]}` : "CPU";
     const variant = gpuIdx >= 0 ? "GPU" : tpuIdx >= 0 ? "TPU" : "DEFAULT";
+    const machineShape = highMem ? "High-RAM" : "Standard";
 
     if (b.newTimeoutWithoutCreate) {
       await sleep(30_000);
@@ -512,7 +514,8 @@ async function main() {
         sessionName,
         endpoint: ep,
         hardware,
-        machineShape: "Standard",
+        machineShape,
+        highMem,
         variant,
         hasLocalRecord: true,
         isUnrelated: false,
