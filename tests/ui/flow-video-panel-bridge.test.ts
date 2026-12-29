@@ -593,19 +593,16 @@ describe("T12 Real Chromium UI Bridge: Flow video 4D spec, quote, remoteId, wait
         .innerText();
       assert.ok(delayedContainerSummary.includes("MP4"));
 
-      // 4. Switch to Overview tab via keyboard & verify Flow card shows overview-flow-videos!
-      const overviewTab = frame.locator("#tab-overview");
-      await overviewTab.focus();
-      await page.keyboard.press("Enter");
-      await frame.getByTestId("overview-flow-videos").waitFor({ state: "visible", timeout: 10000 });
+      // 4. Switch to Flow tab -> 视频 mode & verify Flow video items render!
+      await frame.locator("#tab-flow").click();
+      await frame.locator('[data-action="flow-set-mode"][data-flow-mode="video"]').click();
+      await frame.locator('[data-testid^="overview-flow-video-"]').first().waitFor({ state: "visible", timeout: 10000 });
 
-      // 5. Verify ZERO horizontal overflow across 320px, 375px, 860px on all 3 tabs!
+      // 5. Verify ZERO horizontal overflow across 320px, 375px, 860px across 0.2 views!
       for (const width of [320, 375, 860]) {
         await page.setViewportSize({ width, height: 700 });
-        for (const tabId of ["overview", "tasks", "budget"] as const) {
-          const tabBtn = frame.locator(`#tab-${tabId}`);
-          await tabBtn.click();
-          await frame.locator(`#panel-${tabId}`).waitFor({ state: "visible", timeout: 5000 });
+        for (const tabSel of ["#tab-overview", "#tab-colab", "#tab-flow", "#tab-aistudio", "#btn-nav-tasks", "#btn-nav-settings"]) {
+          await frame.locator(tabSel).click();
           const metrics = await page.evaluate(() => {
             const iframe = document.getElementById("mcp-app-frame") as HTMLIFrameElement;
             const doc = iframe.contentDocument!;
@@ -616,7 +613,7 @@ describe("T12 Real Chromium UI Bridge: Flow video 4D spec, quote, remoteId, wait
           });
           assert.ok(
             metrics.scrollWidth <= metrics.clientWidth + 1,
-            `Horizontal overflow at ${width}px on tab ${tabId}: scrollWidth=${metrics.scrollWidth} > clientWidth=${metrics.clientWidth}`,
+            `Horizontal overflow at ${width}px on ${tabSel}: scrollWidth=${metrics.scrollWidth} > clientWidth=${metrics.clientWidth}`,
           );
         }
       }

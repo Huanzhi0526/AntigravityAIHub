@@ -1,16 +1,14 @@
 # Antigravity AI Hub 项目交接
 
-## 2026-12-29 · V02（Issue #22）完成 · 执行渠道真值与防模拟误提交
+## 2026-12-29 15:22 +08:00 · Wave 1 全量合入主干（V01/#21 + V02/#22 + V03/#23）
 
-已在独立工作树分支 `feat/v02-22` 完成 [Issue #22](https://github.com/Huanzhi0526/AntigravityAIHub/issues/22) 本地实现与验收（报告见 [docs/tickets/V02-issue-22.md](./docs/tickets/V02-issue-22.md)）。未修改 `src/storage/migrations.ts`（零 DB 迁移），未修改主目录插件配置，未推送或合并。
+已完成 0.2 **Wave 1** 全部 3 张基础工单合入本地 `main` 与联合集成回归：
 
-- **核心落地**：新增 `src/worker/execution-channel.ts`（5 类渠道 `simulated`/`readonly`/`draft_only`/`web_handoff`/`real_exec`、计划级 `executionTruth`、严格提交前渠道/身份/计费复核）；新增错误码 `CHANNEL_CHANGED` 与 `CHANNEL_UNAVAILABLE`；`CompositeStepDriver` 与 `src/server/index.ts` 对显式演示步骤强制隔离（配置真实 CLI 也不触发真实调用）；`PolicyEngine` / `WorkerEngine` / `HubService` 共享单一渠道检测源；文本摘要与侧栏预检/任务卡片与提交文案按 `executionTruth` 如实展示，杜绝混合/真实任务误标“模拟”。
-- **验证状态**：`typecheck`、`build`、`validate:plugin`（0 错误 0 警告）、新增 V02 测试（unit 5/5、stdio 2/2、UI 1/1）及全量回归（unit 108/108、plugin 3/3、UI 19/19、integration 36/36 含复测）全部 PASS。真实桌面交互、5 位用户试用与真实线上平台消费实测为 `NOT_RUN`。
-- **集成提示**：与 `#21` 无 SQL 迁移冲突；与 `#23` 合并时保留 `src/panel/state.ts` 与 `src/panel/main.ts` 中由 `plan.executionTruth` 驱动的逐步渠道徽章与提交确认文案。
+- **V03（#23）原生四页侧栏与稳定宿主交互**（报告见 [`docs/tickets/V03-issue-23.md`](./docs/tickets/V03-issue-23.md)）：扩展 `HubTabId` 为 `overview | colab | flow | aistudio | tasks | settings`（向后兼容归一化 `"budget" -> "settings"`）；`hub_open` 支持 `targetJobId`/`targetToolId` 与重开恢复；新增 `HubSnapshot.panelBridge` 区分握手能力与实时在线连接，消除已连接侧栏 `text_only` 误报（纯文本客户端摘要保持完整）；将 `src/panel/` 拆分为 `icons.ts`/`types.ts`/`utils.ts`/`dom-patch.ts`/`views/*.ts` 模块，落地原生四页导航、顶栏任务中心/设置图标按钮、安全区与浅深双主题、总览单条最高优先级告警、单平台故障隔离、后台轮询 IME/焦点/选区/`scrollTop` 保护、乱序响应过滤与完整键盘导航（含 `Escape` 返回）。
+- **V02（#22）执行渠道真值与防模拟误提交**（报告见 [`docs/tickets/V02-issue-22.md`](./docs/tickets/V02-issue-22.md)）：新增 `src/worker/execution-channel.ts`（5 类渠道 `simulated`/`readonly`/`draft_only`/`web_handoff`/`real_exec`、计划级 `executionTruth`、严格提交前渠道/身份/计费复核）；新增错误码 `CHANNEL_CHANGED` 与 `CHANNEL_UNAVAILABLE`；`CompositeStepDriver` 与 `src/server/index.ts` 对显式演示步骤强制隔离；文本摘要与侧栏预检/任务卡片与提交文案按 `executionTruth` 如实展示，杜绝混合/真实任务误标“模拟”。
+- **V01（#21）无需创建项目即可打开全局工具箱**（报告见 [`docs/tickets/V01-issue-21.md`](./docs/tickets/V01-issue-21.md)）：新增 Migration v5（`005_global_toolbox_and_drafts`：`projects.scope_kind` 无损回填并保留同名工作区与别名项目、稳定全局归属 `proj_000000000000`、`global_drafts` 会话隔离草稿表），`scripts/build.mjs` 与 `COMPATIBLE_SCHEMA_CEILING` 同步至 `5`。空参、仅传 `workspacePath` 或设 `AI_HUB_TRUSTED_WORKSPACE` 均直接进入全局工具箱且不自动关联或授权工作区；支持面板 `hub_app_global_draft` 与共享 `hub_handoff` 草稿操作并强制服务端 `trustedCallerRole` 隔离。
 
-## 2026-12-29 · V01（#21）分支完成 · 无需创建项目即可打开全局工具箱
-
-在隔离工作树 `.worktrees/issue-21`（分支 `feat/v02-21`，基线 `438eb58`）完成 [Issue #21](https://github.com/Huanzhi0526/AntigravityAIHub/issues/21) 实现与验收报告 [`docs/tickets/V01-issue-21.md`](./docs/tickets/V01-issue-21.md)。新增 Migration v5（`005_global_toolbox_and_drafts`：`projects.scope_kind` 无损回填并保留同名工作区与别名项目、稳定全局归属 `proj_000000000000`、`global_drafts` 会话隔离草稿表），`scripts/build.mjs` 与 `COMPATIBLE_SCHEMA_CEILING` 同步至 `5`。空参、仅传 `workspacePath` 或设 `AI_HUB_TRUSTED_WORKSPACE` 均直接进入全局工具箱且不自动关联或授权工作区；支持面板 `hub_app_global_draft` 与共享 `hub_handoff` 草稿操作并强制服务端 `trustedCallerRole` 隔离（默认未共享草稿不对其他会话或 Agent 暴露）。面板完成最小接入（保存按钮改为 `type="button"` 兼容无 `allow-forms` 严格沙箱 iframe），四主导航完整重设计留给 #23。未修改用户主配置目录、未推送远端、未触发真实外部调用或消费。真实桌面宿主交互、5 人试用与真实平台在线实测为 `NOT_RUN`。
+未修改用户日常主配置目录，未推送远端，未触发真实外部调用或消费。真实桌面宿主重装验收、5 用户试用及真实三平台在线消费保持 `NOT_RUN`。
 
 ## 2026-12-29 14:38 +08:00 · 0.2 文档与原型共同基线
 

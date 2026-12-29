@@ -73,11 +73,13 @@ import {
   type JobDetailView,
   type JobStatus,
   type LifecyclePreflightResult,
+  type PanelBridgeMode,
+  type PanelBridgeStatus,
   type PlanPreviewResult,
   type PlatformId,
   type PlatformStatusSummary,
 } from "../shared/index.js";
-import { HubDatabase } from "../storage/index.js";
+import { HubDatabase, normalizeHubTab } from "../storage/index.js";
 import {
   WorkerEngine,
   isEarlyStopConfirmationRequiredError,
@@ -105,7 +107,9 @@ export interface OpenOrStatusInput {
   projectAlias?: string;
   workspacePath?: string;
   sessionId?: string;
-  tab?: HubTabId;
+  tab?: HubTabId | "budget";
+  targetJobId?: string;
+  targetToolId?: string;
   refresh?: boolean;
   sinceVersion?: number;
   callerRole?: "panel" | "agent";
@@ -361,6 +365,35 @@ function normalizeSessionId(raw?: string): string {
   return safe.length > 0 ? safe : DEFAULT_SESSION_ID;
 }
 
+function sanitizeTargetIdentifier(raw?: string | null): string | null {
+  if (!raw) {
+    return null;
+  }
+  const safe = raw.trim().replace(/[^a-zA-Z0-9._:-]/g, "").slice(0, 64);
+  return safe.length > 0 ? safe : null;
+}
+
+function inferTabFromTarget(targetJobId: string | null, targetToolId: string | null): HubTabId | undefined {
+  if (targetJobId) {
+    return "tasks";
+  }
+  if (!targetToolId) {
+    return undefined;
+  }
+  const lower = targetToolId.toLowerCase();
+  if (lower.startsWith("colab:") || lower === "colab") return "colab";
+  if (lower.startsWith("flow:") || lower === "flow") return "flow";
+  if (lower.startsWith("aistudio:") || lower === "aistudio") return "aistudio";
+  if (lower === "tasks") return "tasks";
+  if (lower === "settings" || lower === "budget") return "settings";
+  return undefined;
+}
+
+interface SessionTargetRecord {
+  targetJobId: string | null;
+  targetToolId: string | null;
+}
+
 export class HubService {
   readonly db: HubDatabase;
   readonly policyEngine: PolicyEngine;
@@ -374,6 +407,8 @@ export class HubService {
   private readonly worker: WorkerStatusProvider;
   private readonly trustedWorkspaceEnv?: string;
   private readonly getFlowVideoDisabledState?: () => { disabled: boolean; reason?: string };
+  private readonly panelConnections = new Map<string, string>();
+  private readonly sessionTargets = new Map<string, SessionTargetRecord>();
 
   constructor(deps: HubServiceDependencies) {
     this.db = deps.db;
@@ -449,6 +484,84 @@ export class HubService {
     }
   }
 
+  markPanelConnected(rawSessionId?: string): string {
+    const sessionId = normalizeSessionId(rawSessionId);
+    const nowIso = new Date().toISOString();
+    this.panelConnections.set(sessionId, nowIso);
+    return nowIso;
+  }
+
+  getPanelBridgeStatus(rawSessionId: string | undefined, host: HostDiagnostics): PanelBridgeStatus {
+    const sessionId = normalizeSessionId(rawSessionId);
+    const lastAppToolCallAt = this.panelConnections.get(sessionId) ?? null;
+    const liveConnected = lastAppToolCallAt !== null;
+    const handshakeUiCapable = Boolean(host.supportsMcpUi);
+    const handshakeAuxPaneCapable = Boolean(host.supportsAntigravityAuxPane);
+    let effectiveMode: PanelBridgeMode = "text_only";
+    if (liveConnected) {
+      effectiveMode = "interactive_panel";
+    } else if (handshakeUiCapable && handshakeAuxPaneCapable) {
+      effectiveMode = "aux_pane_capable";
+    } else if (handshakeUiCapable) {
+      effectiveMode = "mcp_ui_only";
+    }
+    return {
+      handshakeUiCapable,
+      handshakeAuxPaneCapable,
+      liveConnected,
+      lastAppToolCallAt,
+      effectiveMode,
+    };
+  }
+
+  private getSessionTargets(sessionId: string): SessionTargetRecord {
+    const cached = this.sessionTargets.get(sessionId);
+    if (cached) {
+      return cached;
+    }
+    const raw = this.db.getMetaValue(`session_target:${sessionId}`);
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw) as { targetJobId?: unknown; targetToolId?: unknown };
+        const loaded: SessionTargetRecord = {
+          targetJobId:
+            typeof parsed.targetJobId === "string"
+              ? sanitizeTargetIdentifier(parsed.targetJobId)
+              : null,
+          targetToolId:
+            typeof parsed.targetToolId === "string"
+              ? sanitizeTargetIdentifier(parsed.targetToolId)
+              : null,
+        };
+        this.sessionTargets.set(sessionId, loaded);
+        return loaded;
+      } catch {
+        // Ignore malformed metadata entry cleanly
+      }
+    }
+    return { targetJobId: null, targetToolId: null };
+  }
+
+  private updateSessionTargets(
+    sessionId: string,
+    patch: { targetJobId?: string; targetToolId?: string },
+  ): SessionTargetRecord {
+    const current = this.getSessionTargets(sessionId);
+    const next: SessionTargetRecord = {
+      targetJobId:
+        patch.targetJobId !== undefined
+          ? sanitizeTargetIdentifier(patch.targetJobId)
+          : current.targetJobId,
+      targetToolId:
+        patch.targetToolId !== undefined
+          ? sanitizeTargetIdentifier(patch.targetToolId)
+          : current.targetToolId,
+    };
+    this.sessionTargets.set(sessionId, next);
+    this.db.setMetaValue(`session_target:${sessionId}`, JSON.stringify(next));
+    return next;
+  }
+
   async openHub(
     input: OpenOrStatusInput,
     host: HostDiagnostics,
@@ -469,6 +582,9 @@ export class HubService {
   ): Promise<{ snapshot: HubSnapshot; isError: boolean }> {
     const sessionId = normalizeSessionId(input.sessionId);
     const callerRole = input.callerRole ?? "panel";
+    if (callerRole === "panel") {
+      this.markPanelConnected(sessionId);
+    }
 
     if (input.clearSelection) {
       const globalProj = this.db.ensureGlobalToolboxProject();
@@ -578,14 +694,18 @@ export class HubService {
   }
 
   async setActiveTab(
-    input: { tab: HubTabId; sessionId?: string; callerRole?: "panel" | "agent" },
+    input: { tab: HubTabId | "budget"; sessionId?: string; callerRole?: "panel" | "agent" },
     host: HostDiagnostics,
   ): Promise<HubSnapshot> {
     const sessionId = normalizeSessionId(input.sessionId);
     const callerRole = input.callerRole ?? "panel";
+    if (callerRole === "panel") {
+      this.markPanelConnected(sessionId);
+    }
+    const normalizedTab = normalizeHubTab(input.tab);
     const touched = this.db.touchSessionOpen({
       sessionId,
-      tab: input.tab,
+      tab: normalizedTab,
       incrementOpenCount: false,
     });
     const activeProject = touched.session.activeProjectId
@@ -607,6 +727,7 @@ export class HubService {
 
   async pollState(input: PollInput, host: HostDiagnostics): Promise<PollResult> {
     const sessionId = normalizeSessionId(input.sessionId);
+    this.markPanelConnected(sessionId);
     const currentVersion = this.db.getStateVersion();
     const shouldReturnSnapshot =
       input.refresh === true ||
@@ -689,6 +810,7 @@ export class HubService {
     host: HostDiagnostics,
   ): Promise<ConfirmPolicyOperationOutcome> {
     const sessionId = normalizeSessionId(input.sessionId);
+    this.markPanelConnected(sessionId);
     const resolvedProjectId = this.resolveTargetProjectId(input.projectId, sessionId);
     const activeProject = resolvedProjectId ? this.db.getProjectById(resolvedProjectId) : null;
 
@@ -1335,10 +1457,24 @@ export class HubService {
         }
       }
 
+      const safeTargetJobId =
+        input.targetJobId !== undefined ? sanitizeTargetIdentifier(input.targetJobId) : null;
+      const safeTargetToolId =
+        input.targetToolId !== undefined ? sanitizeTargetIdentifier(input.targetToolId) : null;
+      if (input.targetJobId !== undefined || input.targetToolId !== undefined) {
+        this.updateSessionTargets(sessionId, {
+          ...(input.targetJobId !== undefined ? { targetJobId: input.targetJobId } : {}),
+          ...(input.targetToolId !== undefined ? { targetToolId: input.targetToolId } : {}),
+        });
+      }
+      const nextTab = input.tab
+        ? normalizeHubTab(input.tab)
+        : inferTabFromTarget(safeTargetJobId, safeTargetToolId);
+
       const touched = this.db.touchSessionOpen({
         sessionId,
         activeProjectId: resolvedProject.projectId,
-        tab: input.tab,
+        tab: nextTab,
         incrementOpenCount: options.incrementOpenCount,
         eventSummary:
           options.incrementOpenCount && !isGlobalToolboxId(resolvedProject.projectId)
@@ -2525,11 +2661,14 @@ export class HubService {
     const policy = this.policy.getOverview(projectId);
     const tasks = this.worker.getOverview(projectId, recentEvents);
 
+    const panelBridge = this.getPanelBridgeStatus(params.sessionId, params.host);
+    const sessionTargets = this.getSessionTargets(params.sessionId);
+
     const warnings: string[] = [];
     if (!activeProject) {
       warnings.push("项目尚未确认：未展示任何项目的任务、草稿或路径信息。");
     }
-    if (params.host.uiRenderMode === "text_only") {
+    if (params.host.uiRenderMode === "text_only" && !panelBridge.liveConnected) {
       warnings.push(params.host.uiRenderNote);
     }
 
@@ -2696,6 +2835,8 @@ export class HubService {
         openCount: session.openCount,
         reusedExistingSession: params.reusedExistingSession,
         activeTab: session.activeTab,
+        targetJobId: sessionTargets.targetJobId,
+        targetToolId: sessionTargets.targetToolId,
       },
       projectResolution: activeProject ? "resolved" : "selection_required",
       projectResolutionReason: params.reason,
@@ -2710,6 +2851,7 @@ export class HubService {
       tasks,
       policy,
       host: params.host,
+      panelBridge,
       lifecycle,
       autonomyVerdict: lifecycle.autonomyVerdict,
       warnings,
@@ -2777,6 +2919,11 @@ export function formatSnapshotAsText(snapshot: HubSnapshot): string {
 
   lines.push(`项目解析说明：${snapshot.projectResolutionReason}`);
   lines.push(`宿主界面能力：${snapshot.host.uiRenderMode} — ${snapshot.host.uiRenderNote}`);
+  if (snapshot.panelBridge?.liveConnected) {
+    lines.push(
+      `面板桥接状态：${snapshot.panelBridge.effectiveMode}（右侧栏已实时连接，最近回包：${snapshot.panelBridge.lastAppToolCallAt ?? "刚刚"}）`,
+    );
+  }
   if (snapshot.autonomyVerdict) {
     lines.push(`自主状态双层裁决：${snapshot.autonomyVerdict.dualLayerSummaryBanner}`);
     if (snapshot.autonomyVerdict.realAutonomyBlockers.length > 0) {

@@ -312,7 +312,8 @@ describe("AI Studio T04 Side Panel UI (billing risks, pure Playground link, keyb
       await page.goto(hostUrl, { waitUntil: "domcontentloaded" });
       const frame = page.frameLocator("#mcp-app-frame");
 
-      // 1. Verify billing risk badge, quota split, and hard-blocking alert banners render clearly
+      // 1. Navigate to AI Studio tab and verify billing risk badge, quota split, and hard-blocking alert banners render clearly
+      await frame.locator("#tab-aistudio").click();
       await frame.getByTestId("platform-card-aistudio").waitFor({ state: "visible", timeout: 10000 });
       const billingBadge = (await frame.getByTestId("aistudio-billing-badge").textContent()) ?? "";
       assert.ok(billingBadge.includes("付费风险已拦截"));
@@ -405,8 +406,8 @@ describe("AI Studio T04 Side Panel UI (billing risks, pure Playground link, keyb
           billingIndicator: "unknown",
         },
       });
-      await frame.locator("#btn-refresh").focus();
-      await page.keyboard.press("Enter");
+      await frame.locator("#btn-refresh:not([disabled])").waitFor({ state: "visible", timeout: 5000 });
+      await frame.locator("#btn-refresh").click();
       await frame.getByTestId("aistudio-billing-badge").filter({ hasText: "未知" }).waitFor({
         timeout: 10000,
       });
@@ -457,17 +458,18 @@ describe("AI Studio T04 Side Panel UI (billing risks, pure Playground link, keyb
       const recoveredManifest = (await reopenedFrame.getByTestId("aistudio-attachment-manifest").textContent()) ?? "";
       assert.ok(recoveredManifest.includes("role_reference.png"));
 
-      // 7. Switch to Project B via keyboard and confirm ZERO leakage of Project A's draft or observation
-      await reopenedFrame.locator("#btn-switch-project").focus();
-      await page.keyboard.press("Enter");
+      // 7. Switch to Project B via 设置 -> 项目 via keyboard and confirm ZERO leakage of Project A's draft or observation
+      await reopenedFrame.locator("#btn-nav-settings").click();
+      await reopenedFrame.locator('[data-action="settings-set-section"][data-section="project"]').click();
       await reopenedFrame.getByTestId("project-selector").waitFor({ state: "visible" });
-      const projBBtn = reopenedFrame.locator("button.project-option", { hasText: "绘本项目乙" });
+      const projBBtn = reopenedFrame.locator('[data-action="select-project"]', { hasText: "绘本项目乙" });
       await projBBtn.focus();
       await page.keyboard.press("Enter");
 
       await reopenedFrame.getByTestId("active-project-name").filter({ hasText: "绘本项目乙" }).waitFor({
         timeout: 10000,
       });
+      await reopenedFrame.locator("#tab-aistudio").click();
       const cardBText = (await reopenedFrame.getByTestId("platform-card-aistudio").textContent()) ?? "";
       assert.ok(!cardBText.includes("角色服装特征草稿"), "Project B must not see Project A's draft");
       assert.ok(!cardBText.includes("role_reference.png"), "Project B must not see Project A's attachment");

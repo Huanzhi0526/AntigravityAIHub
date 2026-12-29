@@ -432,8 +432,8 @@ describe("T07 Real Chromium UI Bridge: conversation start -> panel pause -> ifra
         .filter({ hasText: "已完成" })
         .waitFor({ timeout: 10000 });
 
-      // AC2 UI: Overview tab one-click Pause Project / Resume Project via keyboard!
-      await reopenedFrame.locator("#tab-overview").click();
+      // AC2 UI: Pause Project / Resume Project inside 任务中心 via keyboard!
+      await reopenedFrame.locator("#btn-nav-tasks").click();
       const pauseProjBtn = reopenedFrame.getByTestId("btn-pause-project");
       await pauseProjBtn.waitFor({ state: "visible", timeout: 10000 });
       await pauseProjBtn.focus();
@@ -521,7 +521,7 @@ describe("T07 Real Chromium UI Bridge: conversation start -> panel pause -> ifra
       });
       const extRt = (extRtSub.structuredContent as { job: JobDetailView }).job.runtimes[0]!;
 
-      await reopenedFrame.locator("#tab-tasks").click();
+      await reopenedFrame.locator("#btn-nav-tasks").click();
       await reopenedFrame.locator("#btn-refresh").click();
 
       // Verify external runtime is forbidden from stopping in UI
@@ -585,12 +585,11 @@ describe("T07 Real Chromium UI Bridge: conversation start -> panel pause -> ifra
         `Expected non-cancellable possible-charge warning in card, got: ${cancelCardText}`,
       );
 
-      // Verify ZERO horizontal overflow at 320px / 375px / 860px across ALL 3 tabs!
+      // Verify ZERO horizontal overflow at 320px / 375px / 860px across 0.2 views!
       for (const width of [320, 375, 860]) {
         await page.setViewportSize({ width, height: 820 });
-        for (const tabId of ["overview", "tasks", "budget"] as const) {
-          await reopenedFrame.locator(`#tab-${tabId}`).click();
-          await reopenedFrame.locator(`#panel-${tabId}`).waitFor({ state: "visible" });
+        for (const tabSel of ["#tab-overview", "#tab-colab", "#tab-flow", "#tab-aistudio", "#btn-nav-tasks", "#btn-nav-settings"]) {
+          await reopenedFrame.locator(tabSel).click();
           const handle = await page.locator("#mcp-app-frame").elementHandle();
           const cf = await handle?.contentFrame();
           assert.ok(cf);
@@ -600,7 +599,7 @@ describe("T07 Real Chromium UI Bridge: conversation start -> panel pause -> ifra
           }));
           assert.ok(
             m.scrollWidth <= m.innerWidth,
-            `Horizontal overflow on T07 ${tabId} tab at width=${width}: ${m.scrollWidth} > ${m.innerWidth}`,
+            `Horizontal overflow on T07 ${tabSel} at width=${width}: ${m.scrollWidth} > ${m.innerWidth}`,
           );
         }
       }

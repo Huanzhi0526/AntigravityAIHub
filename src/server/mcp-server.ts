@@ -37,8 +37,9 @@ import {
   formatSnapshotAsText,
   formatSubmitResultAsText,
 } from "./snapshot.js";
+import { normalizeHubTab } from "../storage/index.js";
 
-const TAB_ENUM = z.enum(["overview", "tasks", "budget"]);
+const TAB_ENUM = z.enum(["overview", "colab", "flow", "aistudio", "tasks", "settings", "budget"]);
 const PLATFORM_ENUM = z.enum(["colab", "flow", "aistudio"]);
 const PLAN_ACTION_ENUM = z.enum([
   "colab:inspect",
@@ -580,6 +581,8 @@ const HUB_OPEN_INPUT_SCHEMA = z
     workspacePath: z.string().min(1).max(512).optional(),
     sessionId: z.string().min(1).max(64).optional(),
     tab: TAB_ENUM.optional(),
+    targetJobId: z.string().min(1).max(64).optional(),
+    targetToolId: z.string().min(1).max(64).optional(),
     refresh: z.boolean().optional(),
     sinceVersion: z.number().int().min(0).optional(),
   })
@@ -790,7 +793,11 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
     async (args, ctx): Promise<CallToolResult> => {
       const host = extractHostDiagnostics(server, ctx);
       const { snapshot, isError } = await service.openHub(
-        { ...args, callerRole: "agent" },
+        {
+          ...args,
+          ...(args.tab ? { tab: normalizeHubTab(args.tab) } : {}),
+          callerRole: "agent",
+        },
         host,
       );
       const modelSafe = redactSnapshotForModel(snapshot);
@@ -1297,6 +1304,7 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
     },
     async (args, ctx): Promise<CallToolResult> => {
       const host = extractHostDiagnostics(server, ctx);
+      service.markPanelConnected(args.sessionId);
       const { result, isError } = await service.handleAiStudioHandoff(
         {
           platform: "aistudio",
@@ -1318,7 +1326,8 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
     "hub_app_set_tab",
     {
       title: "面板持久化当前标签页",
-      description: "仅限右侧栏界面调用：记录当前活动标签页（总览/任务/预算），便于关闭重开后恢复。",
+      description:
+        "仅限右侧栏界面调用：记录当前活动标签页（总览/Colab/Flow/AI Studio/任务中心/设置，兼容旧值 budget 自动归入 settings），便于关闭重开后恢复。",
       inputSchema: HUB_APP_SET_TAB_INPUT_SCHEMA,
       annotations: {
         readOnlyHint: false,
@@ -1333,9 +1342,13 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
     },
     async (args, ctx): Promise<CallToolResult> => {
       const host = extractHostDiagnostics(server, ctx);
-      const snapshot = await service.setActiveTab({ ...args, callerRole: "panel" }, host);
+      const normalizedTab = normalizeHubTab(args.tab);
+      const snapshot = await service.setActiveTab(
+        { ...args, tab: normalizedTab, callerRole: "panel" },
+        host,
+      );
       return {
-        content: [{ type: "text", text: `已切换至标签页：${args.tab}` }],
+        content: [{ type: "text", text: `已切换至标签页：${normalizedTab}` }],
         structuredContent: snapshot as unknown as Record<string, unknown>,
       };
     },

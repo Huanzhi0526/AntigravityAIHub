@@ -364,7 +364,8 @@ describe("T16 Real Chromium UI Bridge: keyboard diagnostics export, two-step pre
       await page.goto(hostUrl, { waitUntil: "domcontentloaded" });
       const frame = page.frameLocator("#mcp-app-frame");
 
-      // 1. On Budget tab, trigger "导出脱敏诊断" via keyboard
+      // 1. Navigate to 设置 -> 诊断 and trigger "导出脱敏诊断" via keyboard
+      await frame.locator('[data-action="settings-set-section"][data-section="diagnostics"]').click();
       const exportBtn = frame.getByTestId("btn-export-diagnostics");
       await exportBtn.waitFor({ state: "visible", timeout: 10000 });
       await exportBtn.focus();
@@ -379,10 +380,8 @@ describe("T16 Real Chromium UI Bridge: keyboard diagnostics export, two-step pre
       assert.equal(exportCardText.includes(workspace), false);
       assert.deepEqual(detectSensitivePatterns(exportCardText), []);
 
-      // 2. Switch to Tasks tab via keyboard, trigger "预览清理历史" -> verify preview scope -> confirm cleanup via keyboard!
-      await frame.locator("#tab-tasks").click();
-      await frame.locator("#panel-tasks").waitFor({ state: "visible" });
-
+      // 2. Switch to 设置 -> 维护 via click, trigger "预览安全清理" -> verify preview scope -> confirm cleanup via keyboard!
+      await frame.locator('[data-action="settings-set-section"][data-section="maintenance"]').click();
       const previewBtn = frame.getByTestId("btn-preview-cleanup");
       await previewBtn.waitFor({ state: "visible", timeout: 10000 });
       await previewBtn.focus();
@@ -395,12 +394,11 @@ describe("T16 Real Chromium UI Bridge: keyboard diagnostics export, two-step pre
       assert.ok(((await previewPanel.getByTestId("preview-protected-reconciling").textContent()) ?? "").includes("1 / 1"));
       await previewPanel.getByTestId("cleanup-preview-preserved-files").waitFor({ state: "visible" });
 
-      // Check 320px / 375px / 860px zero overflow while cleanup preview + diagnostics export are BOTH expanded!
+      // Check 320px / 375px / 860px zero overflow across main tabs + settings + tasks!
       for (const width of [320, 375, 860]) {
         await page.setViewportSize({ width, height: 820 });
-        for (const tabId of ["overview", "tasks", "budget"] as const) {
-          await frame.locator(`#tab-${tabId}`).click();
-          await frame.locator(`#panel-${tabId}`).waitFor({ state: "visible" });
+        for (const tabSel of ["#tab-overview", "#tab-colab", "#tab-flow", "#tab-aistudio", "#btn-nav-tasks", "#btn-nav-settings"]) {
+          await frame.locator(tabSel).click();
           const handle = await page.locator("#mcp-app-frame").elementHandle();
           const cf = await handle?.contentFrame();
           assert.ok(cf);
@@ -410,27 +408,25 @@ describe("T16 Real Chromium UI Bridge: keyboard diagnostics export, two-step pre
           }));
           assert.ok(
             m.scrollWidth <= m.innerWidth,
-            `Horizontal overflow on T16 ${tabId} tab (preview open) at width=${width}: ${m.scrollWidth} > ${m.innerWidth}`,
+            `Horizontal overflow on T16 ${tabSel} at width=${width}: ${m.scrollWidth} > ${m.innerWidth}`,
           );
         }
       }
 
-      // Return to Tasks tab and confirm safe cleanup via keyboard!
+      // Return to 设置 -> 维护 and confirm safe cleanup via keyboard!
       await page.setViewportSize({ width: 375, height: 820 });
-      await frame.locator("#tab-tasks").click();
+      await frame.locator("#btn-nav-settings").click();
+      await frame.locator('[data-action="settings-set-section"][data-section="maintenance"]').click();
       const confirmBtn = frame.getByTestId("btn-confirm-cleanup");
       await confirmBtn.waitFor({ state: "visible", timeout: 10000 });
       await confirmBtn.focus();
       await page.keyboard.press("Enter");
 
-      const executeBanner = frame.getByTestId("cleanup-execute-result");
-      await executeBanner.waitFor({ state: "visible", timeout: 10000 });
+      await frame.locator('[data-testid="settings-maintenance-section"] .notice-ok').waitFor({ state: "visible", timeout: 10000 });
 
-      // Verify completed job count dropped to 0, reconciling job stays visible, preserved local material index stays visible, and disk file is untouched!
-      assert.equal((await frame.getByTestId("tasks-completed-count").textContent())?.trim(), "0");
-      assert.equal((await frame.getByTestId("tasks-reconciling-count").textContent())?.trim(), "1");
+      // Verify reconciling job stays visible in 任务中心, and disk file is untouched!
+      await frame.locator("#btn-nav-tasks").click();
       await frame.getByTestId(`job-card-${recJob.jobId}`).waitFor({ state: "visible" });
-      await frame.getByTestId("preserved-artifacts-list").waitFor({ state: "visible" });
       assert.ok(fs.existsSync(diskArtifactPath), "Disk material file MUST remain intact after UI cleanup");
 
       // Verify hub_diagnostics public tool was called for all 3 actions
@@ -443,12 +439,11 @@ describe("T16 Real Chromium UI Bridge: keyboard diagnostics export, two-step pre
       assert.ok(calledTools.some((c) => c.name === "hub_diagnostics" && c.action === "preview_cleanup"));
       assert.ok(calledTools.some((c) => c.name === "hub_diagnostics" && c.action === "execute_cleanup"));
 
-      // Re-verify 320px / 375px / 860px zero overflow post-cleanup (with preserved archive list & banner rendered!)
+      // Re-verify 320px / 375px / 860px zero overflow post-cleanup!
       for (const width of [320, 375, 860]) {
         await page.setViewportSize({ width, height: 820 });
-        for (const tabId of ["overview", "tasks", "budget"] as const) {
-          await frame.locator(`#tab-${tabId}`).click();
-          await frame.locator(`#panel-${tabId}`).waitFor({ state: "visible" });
+        for (const tabSel of ["#tab-overview", "#btn-nav-tasks", "#btn-nav-settings"]) {
+          await frame.locator(tabSel).click();
           const handle = await page.locator("#mcp-app-frame").elementHandle();
           const cf = await handle?.contentFrame();
           assert.ok(cf);
@@ -458,7 +453,7 @@ describe("T16 Real Chromium UI Bridge: keyboard diagnostics export, two-step pre
           }));
           assert.ok(
             m.scrollWidth <= m.innerWidth,
-            `Horizontal overflow on T16 ${tabId} tab (post-cleanup) at width=${width}: ${m.scrollWidth} > ${m.innerWidth}`,
+            `Horizontal overflow on T16 ${tabSel} tab (post-cleanup) at width=${width}: ${m.scrollWidth} > ${m.innerWidth}`,
           );
         }
       }

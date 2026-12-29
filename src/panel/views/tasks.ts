@@ -1,0 +1,597 @@
+import { renderIcon } from "../icons.js";
+import type { PanelViewState, TaskFilterId } from "../types.js";
+import { escapeHtml, formatBytes, formatShortTimeWithSeconds } from "../utils.js";
+import type {
+  AiStudioHandoffStepView,
+  BudgetLedgerBasis,
+  BudgetLedgerEntryType,
+  ColabLongJobMonitorView,
+  ColabReleaseEvidenceView,
+  FlowImageItemView,
+  FlowVideoItemView,
+  HubSnapshot,
+  JobDetailView,
+  JobLogCategory,
+  JobRuntimeView,
+} from "../../shared/types.js";
+import { JOB_EXECUTION_MODE_LABELS, SETTLEMENT_SOURCE_LABELS } from "../../shared/types.js";
+
+const LEDGER_TYPE_LABELS: Record<BudgetLedgerEntryType, string> = {
+  reserve: "预留",
+  release: "退回预留",
+  settle: "结算扣用",
+};
+
+const LEDGER_BASIS_LABELS: Record<BudgetLedgerBasis, string> = {
+  upper_bound_reserve: "上界保守预留",
+  pre_submission_release: "确认未提交退回",
+  actual_simulated: "模拟实测",
+  actual_verified: "平台实测凭证",
+  estimated_conservative_settle: "保守估计结算",
+  manual_handoff_local_counter: "人工接手本机计数",
+  playground_auto_local_counter: "自动网页分析本机计数",
+  excess_release_on_settle: "结算差额退回",
+  conservative_hold: "保守冻结",
+};
+
+const LOG_CATEGORY_LABELS: Record<JobLogCategory, string> = {
+  lifecycle: "周期",
+  step: "步骤",
+  control: "控制",
+  runtime: "实例",
+  supervision: "监管",
+  handoff: "网页接手",
+};
+
+function matchesFilter(job: JobDetailView, filter: TaskFilterId): boolean {
+  if (filter === "all") return true;
+  if (filter === "active") return job.status === "running" || job.status === "queued";
+  if (filter === "attention") {
+    return (
+      job.status === "waiting_handoff" ||
+      job.status === "reconciling" ||
+      job.status === "blocked" ||
+      job.status === "paused" ||
+      job.status === "failed"
+    );
+  }
+  return job.status === "completed" || job.status === "cancelled";
+}
+
+function renderReleaseEvidence(evidence: ColabReleaseEvidenceView): string {
+  const tone = evidence.verified ? "notice notice-ok" : "notice notice-danger";
+  return `
+    <div class="${tone}" data-testid="release-evidence-${escapeHtml(evidence.runtimeId)}">
+      <strong>${evidence.verified ? "已核实释放" : "尚未确认释放（RELEASE_PENDING 待释放持续告警 · 停机未证实 · 禁止标为完成/速率归零）"}</strong>
+      <div class="sub-text">${escapeHtml(evidence.summary)}</div>
+      ${
+        !evidence.verified && evidence.manualVerifySteps.length > 0
+          ? `<ol class="manual-verify-list">${evidence.manualVerifySteps
+              .map((step) => `<li class="sub-text">${escapeHtml(step)}</li>`)
+              .join("")}</ol>`
+          : ""
+      }
+    </div>
+  `;
+}
+
+function renderLongJobBox(lj: ColabLongJobMonitorView): string {
+  return `
+    <div class="flat-item flat-item-subtle" data-testid="colab-long-job-${escapeHtml(lj.stepId)}">
+      <div class="row-nowrap">
+        <strong>长任务监管 · ${escapeHtml(lj.sessionName)}</strong>
+        <span class="tag tag-ok">${Math.round(lj.progressPercent)}%</span>
+      </div>
+      <div class="progress-track"><div class="progress-fill" style="width:${Math.max(0, Math.min(100, lj.progressPercent))}%"></div></div>
+      <div class="sub-text">${escapeHtml(lj.supervisionStateLabel)} · ${escapeHtml(lj.currentStage)} · 已用 ${escapeHtml(lj.elapsedDisplay)}</div>
+      <div class="sub-text">硬停止时限 (stopDeadline)：${escapeHtml(lj.stopDeadlineAt)} · 最新日志摘要：${escapeHtml(lj.latestLogSummary || "暂无")}</div>
+      ${
+        lj.latestCheckpoint
+          ? `<div class="sub-text">最近已保存检查点：${escapeHtml(lj.latestCheckpoint.fileName)}（${formatBytes(lj.latestCheckpoint.sizeBytes)} · SHA-256 ${escapeHtml(lj.latestCheckpoint.shortSha256)} · ${lj.latestCheckpoint.digestMatched ? "摘要一致" : "摘要异常"}）</div>`
+          : ""
+      }
+      ${
+        lj.trainingReportKindLabel
+          ? `<div class="sub-text" data-testid="colab-long-job-${escapeHtml(lj.stepId)}-report-kind" data-report-kind="${escapeHtml(lj.trainingReportKind ?? "")}">${escapeHtml(lj.trainingReportKindLabel)}</div>`
+          : ""
+      }
+      ${lj.releaseEvidence ? renderReleaseEvidence(lj.releaseEvidence) : ""}
+    </div>
+  `;
+}
+
+function renderRuntimeBox(state: PanelViewState, job: JobDetailView, rt: JobRuntimeView): string {
+  const isConfirming = state.earlyStopTargetRuntimeId === rt.runtimeId;
+  const canEarlyStop =
+    state.canCallServerTools &&
+    rt.ownership === "hub_owned" &&
+    rt.status === "running";
+  const stopForbidden =
+    rt.ownership !== "hub_owned" && rt.status === "running";
+
+  return `
+    <div class="flat-item flat-item-subtle" data-testid="job-runtime-${escapeHtml(rt.runtimeId)}">
+      <div class="row-nowrap">
+        <strong>${escapeHtml(rt.sessionName)} · ${escapeHtml(rt.hardware)}</strong>
+        <span class="tag ${rt.ownership === "hub_owned" ? "tag-ok" : "tag-warn"}">${escapeHtml(rt.ownershipLabel)}</span>
+      </div>
+      <div class="sub-text">${escapeHtml(rt.statusLabel)} · ${escapeHtml(rt.ownershipReason)}</div>
+      ${
+        stopForbidden
+          ? `<div class="sub-text" data-testid="runtime-stop-forbidden-${escapeHtml(rt.runtimeId)}">非本任务自建实例，禁止提前停止</div>`
+          : ""
+      }
+      ${
+        canEarlyStop && !isConfirming
+          ? `<div class="action-row"><button type="button" class="btn-danger" data-action="open-early-stop" data-runtime-id="${escapeHtml(rt.runtimeId)}" data-testid="btn-early-stop-${escapeHtml(rt.runtimeId)}" ${state.busy ? "disabled" : ""}>提前停止自建实例</button></div>`
+          : ""
+      }
+      ${
+        isConfirming
+          ? `
+            <div class="notice notice-danger" data-testid="early-stop-confirm-${escapeHtml(rt.runtimeId)}">
+              <strong>确认提前停止 ${escapeHtml(rt.sessionName)}（${escapeHtml(rt.runtimeId)}）？</strong>
+              <p class="sub-text">未保存文件与检查点风险：停止后未保存内容可能丢失。${rt.unsavedFiles.length > 0 ? `风险文件：${escapeHtml(rt.unsavedFiles.join("、"))}` : ""}</p>
+              <label class="check-label">
+                <input type="checkbox" id="ack-early-stop-${escapeHtml(rt.runtimeId)}" data-action="toggle-early-stop-ack" data-runtime-id="${escapeHtml(rt.runtimeId)}" ${state.earlyStopAckChecked ? "checked" : ""} />
+                <span>我已核对目标实例并知晓未保存文件风险</span>
+              </label>
+              <div class="action-row">
+                <button type="button" class="btn-danger" data-action="confirm-early-stop" data-job-id="${escapeHtml(job.jobId)}" data-runtime-id="${escapeHtml(rt.runtimeId)}" data-control-version="${rt.controlVersion}" data-testid="btn-confirm-early-stop-${escapeHtml(rt.runtimeId)}" ${!state.earlyStopAckChecked || state.busy ? "disabled" : ""}>确认停止</button>
+                <button type="button" class="btn-outline" data-action="cancel-early-stop">取消</button>
+              </div>
+            </div>
+          `
+          : ""
+      }
+    </div>
+  `;
+}
+
+function renderHandoffPanel(state: PanelViewState, hoff: AiStudioHandoffStepView): string {
+  const draft = state.handoffImportDrafts[hoff.handoffRef] ?? "";
+  const err = state.handoffImportErrors[hoff.handoffRef];
+  const copied = state.copiedHandoffRef === hoff.handoffRef;
+
+  return `
+    <div class="card-section" data-patch-key="handoff-${escapeHtml(hoff.handoffRef)}" data-testid="handoff-panel-${escapeHtml(hoff.stepId)}">
+      <div class="row-nowrap">
+        <strong>等待网页接手 · ${escapeHtml(hoff.targetModel)}</strong>
+        <span class="tag tag-warn">${escapeHtml(hoff.handoffRef)}</span>
+      </div>
+      <div class="sub-text">期望账号：${escapeHtml(hoff.expectedAccountAlias)} · 附件 ${hoff.attachments.length} 个</div>
+      <textarea id="handoff-prompt-text-${escapeHtml(hoff.handoffRef)}" class="field-textarea mono-text" readonly aria-label="待接手提示词">${escapeHtml(hoff.promptText)}</textarea>
+      <div class="action-row">
+        <button type="button" class="btn-outline" data-action="copy-handoff-prompt" data-handoff-ref="${escapeHtml(hoff.handoffRef)}">${copied ? "已复制提示词" : "复制提示词"}</button>
+        ${
+          state.canOpenLinks
+            ? `<button type="button" class="btn-link" data-action="open-link" data-url="${escapeHtml(hoff.purePlaygroundUrl)}">打开网页</button>`
+            : ""
+        }
+      </div>
+      <div class="field-stack">
+        <label class="field-label" for="handoff-import-input-${escapeHtml(hoff.handoffRef)}">粘贴网页返回结果（校验通过后接续下一步）</label>
+        <textarea
+          id="handoff-import-input-${escapeHtml(hoff.handoffRef)}"
+          class="field-textarea"
+          data-handoff-import-ref="${escapeHtml(hoff.handoffRef)}"
+          data-testid="handoff-import-textarea-${escapeHtml(hoff.stepId)}"
+          placeholder="粘贴结构化结果 JSON"
+        >${escapeHtml(draft)}</textarea>
+      </div>
+      ${err ? `<div class="notice notice-danger" role="alert">${escapeHtml(err)}</div>` : ""}
+      <div class="action-row">
+        <button
+          type="button"
+          class="btn-solid"
+          data-action="submit-handoff-import"
+          data-handoff-ref="${escapeHtml(hoff.handoffRef)}"
+          data-job-id="${escapeHtml(hoff.jobId)}"
+          data-step-id="${escapeHtml(hoff.stepId)}"
+          data-testid="btn-import-handoff-${escapeHtml(hoff.stepId)}"
+          ${state.busy ? "disabled" : ""}
+        >校验并导入</button>
+        <button
+          type="button"
+          class="btn-outline"
+          data-action="cancel-handoff"
+          data-handoff-ref="${escapeHtml(hoff.handoffRef)}"
+          data-job-id="${escapeHtml(hoff.jobId)}"
+          data-step-id="${escapeHtml(hoff.stepId)}"
+          ${state.busy ? "disabled" : ""}
+        >取消接手</button>
+      </div>
+    </div>
+  `;
+}
+
+function renderJobFlowImages(state: PanelViewState, items: readonly FlowImageItemView[] | undefined): string {
+  if (!items || items.length === 0) return "";
+  return `
+    <ul class="flat-list" data-testid="job-flow-images">
+      ${items
+        .map(
+          (item) => `
+          <li class="flat-item flat-item-subtle" data-testid="job-flow-image-${escapeHtml(item.stepId)}">
+            <div class="row-nowrap">
+              <strong>第 ${item.itemIndex}/${item.totalItems} 张 · ${escapeHtml(item.modelId)} (${escapeHtml(item.aspectRatio)})</strong>
+              <span class="tag ${item.status === "completed" ? "tag-ok" : item.status === "reconciling" ? "tag-warn" : item.status === "redownload_needed" || item.status === "blocked" ? "tag-danger" : ""}" data-testid="job-flow-status-${escapeHtml(item.stepId)}">${escapeHtml(item.statusLabel)}</span>
+            </div>
+            <div class="sub-text">尺寸 <span data-testid="job-flow-dim-${escapeHtml(item.stepId)}">${escapeHtml(item.dimensionsDisplay)}</span> · 哈希 <span data-testid="job-flow-hash-${escapeHtml(item.stepId)}">${escapeHtml(item.shortSha256 ?? "未生成")}</span></div>
+            <div class="sub-text" data-testid="job-flow-charge-${escapeHtml(item.stepId)}">${escapeHtml(item.chargeEvidence)}</div>
+            <div class="action-row">
+              ${
+                state.canCallServerTools && item.status === "reconciling"
+                  ? `<button type="button" class="btn-solid" data-action="control-reconcile" data-job-id="${escapeHtml(item.jobId)}" data-step-id="${escapeHtml(item.stepId)}" data-testid="job-flow-reconcile-${escapeHtml(item.stepId)}" ${state.busy ? "disabled" : ""}>核对原任务</button>`
+                  : ""
+              }
+              ${
+                state.canCallServerTools && (item.status === "redownload_needed" || item.status === "duplicate_alert")
+                  ? `<button type="button" class="btn-solid" data-action="control-redownload-artifact" data-job-id="${escapeHtml(item.jobId)}" data-step-id="${escapeHtml(item.stepId)}" data-testid="job-flow-redownload-${escapeHtml(item.stepId)}" ${state.busy ? "disabled" : ""}>补下载原图（不重生成）</button>`
+                  : ""
+              }
+            </div>
+          </li>
+        `,
+        )
+        .join("")}
+    </ul>
+  `;
+}
+
+function renderJobFlowVideos(state: PanelViewState, items: readonly FlowVideoItemView[] | undefined): string {
+  if (!items || items.length === 0) return "";
+  return `
+    <ul class="flat-list" data-testid="job-flow-videos">
+      ${items
+        .map(
+          (item) => `
+          <li class="flat-item flat-item-subtle" data-testid="job-flow-video-${escapeHtml(item.stepId)}">
+            <div class="row-nowrap">
+              <strong data-testid="job-flow-video-spec-${escapeHtml(item.stepId)}">第 ${item.itemIndex}/${item.totalItems} 条 · ${escapeHtml(item.modelId)} · ${item.durationSeconds}s · ${escapeHtml(item.resolution)} (${escapeHtml(item.aspectRatio)})</strong>
+              <span class="tag ${item.status === "completed" ? "tag-ok" : item.status === "reconciling" || item.status === "rendering" ? "tag-warn" : item.status === "redownload_needed" || item.status === "blocked" ? "tag-danger" : ""}" data-testid="job-flow-video-status-${escapeHtml(item.stepId)}">${escapeHtml(item.statusLabel)}</span>
+            </div>
+            <div class="sub-text" data-testid="job-flow-video-quote-${escapeHtml(item.stepId)}">核价：${item.quotedCredits !== null ? `${item.quotedCredits} 积分` : "未核实"}</div>
+            <div class="sub-text" data-testid="job-flow-video-remote-${escapeHtml(item.stepId)}">远端：${escapeHtml(item.remoteId ?? "未受理")} · ${escapeHtml(item.remoteStageLabel)}</div>
+            <div class="sub-text" data-testid="job-flow-video-risk-${escapeHtml(item.stepId)}">${escapeHtml(item.inFlightRiskNote)}</div>
+            <div class="sub-text" data-testid="job-flow-video-checks-${escapeHtml(item.stepId)}">${item.openable ? `容器可打开 (${escapeHtml((item.containerFormat ?? "mp4").toUpperCase())})` : "待校验"}${item.shortSha256 ? ` · SHA-256 ${escapeHtml(item.shortSha256)}` : ""}</div>
+            ${item.containerSummary ? `<div class="sub-text" data-testid="job-flow-video-container-${escapeHtml(item.stepId)}">${escapeHtml(item.containerSummary)}</div>` : ""}
+            <div class="action-row">
+              ${
+                state.canCallServerTools && (item.status === "reconciling" || item.status === "remote_queued" || item.status === "rendering" || item.status === "cancelled_unverified")
+                  ? `<button type="button" class="btn-solid" data-action="control-reconcile" data-job-id="${escapeHtml(item.jobId)}" data-step-id="${escapeHtml(item.stepId)}" data-testid="job-flow-video-reconcile-${escapeHtml(item.stepId)}" ${state.busy ? "disabled" : ""}>核对原任务</button>`
+                  : ""
+              }
+              ${
+                state.canCallServerTools && item.status === "redownload_needed"
+                  ? `<button type="button" class="btn-solid" data-action="control-redownload-artifact" data-job-id="${escapeHtml(item.jobId)}" data-step-id="${escapeHtml(item.stepId)}" data-testid="job-flow-video-redownload-${escapeHtml(item.stepId)}" ${state.busy ? "disabled" : ""}>补下载原视频（不重生成）</button>`
+                  : ""
+              }
+            </div>
+          </li>
+        `,
+        )
+        .join("")}
+    </ul>
+  `;
+}
+
+function renderJobCard(state: PanelViewState, job: JobDetailView): string {
+  const statusTagClass =
+    job.status === "completed"
+      ? "tag tag-ok"
+      : job.status === "blocked" || job.status === "failed"
+        ? "tag tag-danger"
+        : job.status === "reconciling" || job.status === "waiting_handoff" || job.status === "paused"
+          ? "tag tag-warn"
+          : "tag";
+
+  const ledgerExpanded = state.expandedJobId === job.jobId;
+  const logsExpanded = state.expandedLogsJobId === job.jobId;
+
+  const actionButtons: string[] = [];
+  if (state.canCallServerTools) {
+    if (job.status === "running" || job.status === "queued") {
+      actionButtons.push(
+        `<button type="button" class="btn-outline" data-action="pause-job" data-job-id="${escapeHtml(job.jobId)}" data-control-version="${job.controlVersion}" data-testid="btn-pause-job-${escapeHtml(job.jobId)}" ${state.busy ? "disabled" : ""}>暂停后续提交</button>`,
+      );
+    }
+    if (job.status === "paused") {
+      actionButtons.push(
+        `<button type="button" class="btn-solid" data-action="resume-job" data-job-id="${escapeHtml(job.jobId)}" data-control-version="${job.controlVersion}" data-testid="btn-resume-job-${escapeHtml(job.jobId)}" ${state.busy ? "disabled" : ""}>恢复任务</button>`,
+      );
+    }
+    if (job.status === "running" || job.status === "paused" || job.status === "queued") {
+      actionButtons.push(
+        `<button type="button" class="btn-danger" data-action="cancel-job" data-job-id="${escapeHtml(job.jobId)}" data-control-version="${job.controlVersion}" data-testid="btn-cancel-job-${escapeHtml(job.jobId)}" ${state.busy ? "disabled" : ""}>取消任务</button>`,
+      );
+    }
+    if (job.status === "reconciling") {
+      actionButtons.push(
+        `<button type="button" class="btn-solid" data-action="control-reconcile" data-job-id="${escapeHtml(job.jobId)}" data-testid="btn-reconcile-job-${escapeHtml(job.jobId)}" ${state.busy ? "disabled" : ""}>核对原任务</button>`,
+      );
+    }
+  }
+
+  const waitingHandoffs = job.waitingHandoffSteps ?? [];
+  const handoffsHtml = waitingHandoffs.map((h) => renderHandoffPanel(state, h)).join("");
+
+  const runtimesHtml = job.runtimes.map((rt) => renderRuntimeBox(state, job, rt)).join("");
+  const unverifiedReleaseHtml = job.steps
+    .map((s) => s.colabShortJob?.releaseEvidence ?? s.colabLongJob?.releaseEvidence ?? null)
+    .filter((ev): ev is ColabReleaseEvidenceView => Boolean(ev && !ev.verified))
+    .map((ev) => renderReleaseEvidence(ev))
+    .join("");
+
+  const stepsHtml = job.steps
+    .map((s) => {
+      const canRetry = state.canCallServerTools && Boolean(s.canSafeRetry);
+      const canRedownload = state.canCallServerTools && Boolean(s.needsArtifactRedownload);
+      const canReconcile = state.canCallServerTools && s.status === "reconciling";
+      return `
+        <li class="flat-item flat-item-subtle">
+          <div class="row-nowrap">
+            <span><strong>${escapeHtml(s.title)}</strong> <span class="sub-text">· ${escapeHtml(s.platform)}</span></span>
+            <span class="tag">${escapeHtml(s.statusLabel)}</span>
+          </div>
+          ${
+            s.executionChannelInfo
+              ? `<div class="sub-text" data-testid="step-channel-${escapeHtml(s.stepId)}">${escapeHtml(s.executionChannelInfo.channelLabel)} · ${s.executionChannelInfo.possibleCharge ? "可能扣用" : "零真实扣用"}</div>`
+              : ""
+          }
+          ${
+            s.settlementSource
+              ? `<div class="sub-text" data-testid="job-settlement-source-${escapeHtml(s.settlementSource)}">结算来源：${escapeHtml(SETTLEMENT_SOURCE_LABELS[s.settlementSource])}</div>`
+              : ""
+          }
+          ${s.blockedReason ? `<div class="sub-text">[${escapeHtml(s.blockedCode ?? "BLOCKED")}] ${escapeHtml(s.blockedReason)}</div>` : ""}
+          ${s.officialVerifyUrl && s.status === "reconciling" ? `<div class="sub-text mono-text">${escapeHtml(s.officialVerifyUrl)}</div>` : ""}
+          ${
+            s.colabShortJob
+              ? `<div class="sub-text">预留 CU：${escapeHtml(s.colabShortJob.reservedCuDisplay)}${s.colabShortJob.settledCuDisplay ? ` · 结算 CU：${escapeHtml(s.colabShortJob.settledCuDisplay)}` : ""}</div>
+                 <div class="inline-group">${s.colabShortJob.phases.map((p) => `<span class="tag" data-phase="${escapeHtml(p.phase)}" data-phase-status="${escapeHtml(p.status)}">${escapeHtml(p.phaseLabel)}</span>`).join("")}</div>
+                 ${s.colabShortJob.releaseEvidence ? renderReleaseEvidence(s.colabShortJob.releaseEvidence) : ""}`
+              : ""
+          }
+          ${s.colabLongJob ? renderLongJobBox(s.colabLongJob) : ""}
+          ${
+            canReconcile || canRetry || canRedownload || (state.canOpenLinks && s.officialVerifyUrl && s.status === "reconciling")
+              ? `<div class="action-row">
+                  ${canReconcile ? `<button type="button" class="btn-solid" data-action="control-reconcile" data-job-id="${escapeHtml(job.jobId)}" data-step-id="${escapeHtml(s.stepId)}" data-testid="btn-reconcile-${escapeHtml(s.stepId)}" ${state.busy ? "disabled" : ""}>核对原任务</button>` : ""}
+                  ${state.canOpenLinks && s.officialVerifyUrl && s.status === "reconciling" ? `<button type="button" class="btn-outline" data-action="open-link" data-url="${escapeHtml(s.officialVerifyUrl)}" data-testid="btn-official-verify-${escapeHtml(s.stepId)}">打开官网核对</button>` : ""}
+                  ${canRetry ? `<button type="button" class="btn-outline" data-action="control-retry-unsubmitted" data-job-id="${escapeHtml(job.jobId)}" data-step-id="${escapeHtml(s.stepId)}" data-testid="btn-retry-unsubmitted-${escapeHtml(s.stepId)}" ${state.busy ? "disabled" : ""}>重试未提交项</button>` : ""}
+                  ${canRedownload ? `<button type="button" class="btn-outline" data-action="control-redownload-artifact" data-job-id="${escapeHtml(job.jobId)}" data-step-id="${escapeHtml(s.stepId)}" data-testid="btn-redownload-step-${escapeHtml(s.stepId)}" ${state.busy ? "disabled" : ""}>补下载原产物</button>` : ""}
+                </div>`
+              : ""
+          }
+        </li>
+      `;
+    })
+    .join("");
+
+  const pipelineHtml = job.workflowContext
+    ? `
+      <div class="pipeline-strip" data-testid="workflow-pipeline-bar-${escapeHtml(job.jobId)}">
+        <div class="pipeline-step"><span>分析</span><strong>${job.workflowContext.analysisImported ? (job.workflowContext.analysisExecutionOrigin === "automated" ? "已自动" : "已导入") : "待处理"}</strong></div>
+        <div class="pipeline-step"><span>参考图</span><strong>${job.workflowContext.verifiedUniqueReferenceImages}/${job.workflowContext.requiredReferenceImages}</strong></div>
+        <div class="pipeline-step"><span>Colab</span><strong>${escapeHtml(job.workflowContext.colabGateStatusLabel)}</strong></div>
+      </div>
+      ${
+        job.workflowContext.downgradedToManagementEdition
+          ? `<div class="notice notice-warn" data-testid="workflow-downgrade-notice-${escapeHtml(job.jobId)}">已降级为管理版三平台工作流：${escapeHtml(
+              job.workflowContext.downgradeReason ?? "付费回退 0，已保留人工接手路径。",
+            )}</div>`
+          : ""
+      }
+    `
+    : "";
+
+  const deliveryHtml = job.deliveryManifest
+    ? `
+      <div class="flat-item flat-item-subtle" data-testid="delivery-manifest-card-${escapeHtml(job.jobId)}">
+        <div class="row-nowrap">
+          <strong>交付清单</strong>
+          <span class="tag tag-ok">${escapeHtml(job.deliveryManifest.trialConclusion.label)}</span>
+        </div>
+        <div class="sub-text">${job.deliveryManifest.resourceReleaseEvidence.allOwnedRuntimesReleasedVerified ? "后端已核实释放 · " : ""}${escapeHtml(job.deliveryManifest.resourceReleaseEvidence.summary)}</div>
+        <div class="sub-text" data-testid="delivery-step-breakdown-${escapeHtml(job.jobId)}">产物 ${job.deliveryManifest.artifacts.length} 项 · 人工 ${job.deliveryManifest.stepExecutionBreakdown.manualStepsCount} 步 · 自动 ${job.deliveryManifest.stepExecutionBreakdown.automatedStepsCount} 步</div>
+        <div class="sub-text" data-testid="delivery-autonomy-verdict-${escapeHtml(job.jobId)}">
+          ${escapeHtml(job.deliveryManifest.autonomyVerdict.controlledAutomatedStatusLabel)} · ${escapeHtml(job.deliveryManifest.autonomyVerdict.dualLayerSummaryBanner)}
+          ${job.deliveryManifest.autonomyVerdict.realAutonomyBlockers.length > 0 ? ` · 缺口：${escapeHtml(job.deliveryManifest.autonomyVerdict.realAutonomyBlockers.join("、"))}` : ""}
+        </div>
+      </div>
+    `
+    : "";
+
+  const ledgerHtml = ledgerExpanded
+    ? `
+      <ul class="flat-list" data-testid="job-ledger-${escapeHtml(job.jobId)}">
+        ${
+          job.ledgerEntries.length > 0
+            ? job.ledgerEntries
+                .map(
+                  (entry) => `
+                <li class="flat-item flat-item-subtle">
+                  <div class="row-nowrap">
+                    <span>${escapeHtml(LEDGER_TYPE_LABELS[entry.entryType])} · ${escapeHtml(entry.unitLabel)}</span>
+                    <strong>${escapeHtml(entry.amountDisplay)}</strong>
+                  </div>
+                  <div class="sub-text">${escapeHtml(LEDGER_BASIS_LABELS[entry.basis])}${entry.note ? ` · ${escapeHtml(entry.note)}` : ""}</div>
+                </li>
+              `,
+                )
+                .join("")
+            : `<li class="sub-text">暂无账本流水。</li>`
+        }
+      </ul>
+    `
+    : "";
+
+  const logsHtml = logsExpanded
+    ? `
+      <ul class="flat-list" data-testid="job-logs-${escapeHtml(job.jobId)}">
+        ${
+          job.logs.length > 0
+            ? job.logs
+                .slice(-20)
+                .map(
+                  (log) => `
+                <li class="flat-item flat-item-subtle">
+                  <div class="sub-text">[${escapeHtml(LOG_CATEGORY_LABELS[log.category])}] ${escapeHtml(formatShortTimeWithSeconds(log.createdAt))} — ${escapeHtml(log.message)}</div>
+                </li>
+              `,
+                )
+                .join("")
+            : `<li class="sub-text">暂无日志记录。</li>`
+        }
+      </ul>
+    `
+    : "";
+
+  return `
+    <article class="card-section" data-patch-key="job-${escapeHtml(job.jobId)}" data-testid="job-card-${escapeHtml(job.jobId)}">
+      <div class="row-nowrap">
+        <h3>${escapeHtml(job.goal || job.jobId)}</h3>
+        <div class="inline-group">
+          <span class="tag" data-testid="job-mode-${escapeHtml(job.jobId)}">${escapeHtml(JOB_EXECUTION_MODE_LABELS[job.safetyAudit.executionMode] ?? job.safetyAudit.executionMode)}</span>
+          <span class="${statusTagClass}" data-testid="job-status-${escapeHtml(job.jobId)}">${escapeHtml(job.statusLabel)}</span>
+        </div>
+      </div>
+      <div class="sub-text">进度 ${job.completedSteps}/${job.totalSteps} · ${job.safetyAudit.executionMode === "simulated" ? "模拟产物清单" : "产物清单"}（${job.artifacts.length}） · 真实外部调用 ${job.safetyAudit.externalRealCalls} · ${escapeHtml(formatShortTimeWithSeconds(job.updatedAt))}</div>
+      ${job.blockedReason ? `<div class="notice notice-warn" role="status" data-testid="job-blocked-reason">[${escapeHtml(job.blockedCode ?? job.statusLabel)}] ${escapeHtml(job.blockedReason)}</div>` : ""}
+      ${job.inFlightWarning ? `<div class="notice notice-warn" role="status" data-testid="job-inflight-warning">${escapeHtml(job.inFlightWarning)}</div>` : ""}
+      ${pipelineHtml}
+      ${handoffsHtml}
+      ${renderJobFlowImages(state, job.flowImageItems)}
+      ${renderJobFlowVideos(state, job.flowVideoItems)}
+      ${unverifiedReleaseHtml}
+      ${runtimesHtml}
+      ${deliveryHtml}
+      ${actionButtons.length > 0 ? `<div class="action-row">${actionButtons.join("")}</div>` : ""}
+      <details class="flat-details" ${job.executionTruth ? "open" : ""} data-patch-key="steps-${escapeHtml(job.jobId)}">
+        <summary><span>步骤明细（${job.steps.length}）</span></summary>
+        <ul class="flat-list">${stepsHtml}</ul>
+      </details>
+      <div class="action-row">
+        <button type="button" class="btn-link" data-action="toggle-job-ledger" data-job-id="${escapeHtml(job.jobId)}" data-testid="btn-toggle-ledger-${escapeHtml(job.jobId)}">${ledgerExpanded ? "收起用量流水" : "查看用量流水"}</button>
+        <button type="button" class="btn-link" data-action="toggle-job-logs" data-job-id="${escapeHtml(job.jobId)}" data-testid="btn-toggle-logs-${escapeHtml(job.jobId)}">${logsExpanded ? "收起日志" : "查看日志"}</button>
+      </div>
+      ${ledgerHtml}
+      ${logsHtml}
+    </article>
+  `;
+}
+
+export function renderTasksView(state: PanelViewState, snapshot: HubSnapshot): string {
+  const projCtrl = snapshot.tasks.projectControl;
+  const jobs = snapshot.tasks.recentJobs;
+  const filteredJobs = jobs.filter((job) => matchesFilter(job, state.taskFilter));
+
+  const filters: ReadonlyArray<{ id: TaskFilterId; label: string }> = [
+    { id: "all", label: "全部" },
+    { id: "active", label: "进行中" },
+    { id: "attention", label: "待处理" },
+    { id: "completed", label: "已完成" },
+  ];
+
+  const filterBar = `
+    <div class="segment segment-wrap" role="group" aria-label="任务筛选" data-patch-key="tasks-filter">
+      ${filters
+        .map(
+          (f) =>
+            `<button type="button" class="segment-btn ${state.taskFilter === f.id ? "on" : ""}" aria-pressed="${state.taskFilter === f.id ? "true" : "false"}" data-action="task-set-filter" data-task-filter="${f.id}">${f.label}</button>`,
+        )
+        .join("")}
+    </div>
+  `;
+
+  const dispatchBar = snapshot.activeProject
+    ? `
+      <div class="row notice" data-patch-key="tasks-dispatch-bar" data-testid="overview-dispatch-control">
+        <span class="sub-text" data-testid="overview-dispatch-status">${projCtrl.dispatchPaused ? "已暂停新派发（已在途步骤继续监管）" : "正常派发"}</span>
+        ${
+          projCtrl.dispatchPaused
+            ? `<div class="sub-text" data-testid="overview-pause-notice">已停止新派发；已在途步骤将继续受监管回收与结算。</div>`
+            : ""
+        }
+        ${
+          state.canCallServerTools
+            ? projCtrl.dispatchPaused
+              ? `<button type="button" id="btn-resume-project" data-testid="btn-resume-project" class="btn-solid" data-action="resume-project" data-control-version="${projCtrl.controlVersion}" ${state.busy ? "disabled" : ""}>恢复派发</button>`
+              : `<button type="button" id="btn-pause-project" data-testid="btn-pause-project" class="btn-outline" data-action="pause-project" data-control-version="${projCtrl.controlVersion}" ${state.busy ? "disabled" : ""}>暂停新派发</button>`
+            : ""
+        }
+      </div>
+    `
+    : "";
+
+  const jobsBody =
+    jobs.length === 0
+      ? `
+        <section class="section-group" data-patch-key="tasks-empty">
+          <p>暂无任务记录。您可以直接进入任一平台开始，或在对话中交给 Agent。</p>
+          <div class="slot-list">
+            <button type="button" class="slot-btn" data-action="switch-tab" data-tab="colab">
+              ${renderIcon("gpu")}
+              <span class="slot-copy"><strong class="slot-title">Colab</strong><span class="slot-desc">查看算力与运行时</span></span>
+              ${renderIcon("next", "slot-chevron")}
+            </button>
+            <button type="button" class="slot-btn" data-action="switch-tab" data-tab="flow">
+              ${renderIcon("image")}
+              <span class="slot-copy"><strong class="slot-title">Flow</strong><span class="slot-desc">创作图片与视频</span></span>
+              ${renderIcon("next", "slot-chevron")}
+            </button>
+            <button type="button" class="slot-btn" data-action="switch-tab" data-tab="aistudio">
+              ${renderIcon("mic")}
+              <span class="slot-copy"><strong class="slot-title">AI Studio</strong><span class="slot-desc">搜索模型并准备草稿</span></span>
+              ${renderIcon("next", "slot-chevron")}
+            </button>
+          </div>
+        </section>
+      `
+      : filteredJobs.length === 0
+        ? `<p class="sub-text">当前筛选条件下没有任务。</p>`
+        : `<div class="section-group" data-testid="job-list">${filteredJobs.map((j) => renderJobCard(state, j)).join("")}</div>`;
+
+  const eventsHtml =
+    snapshot.tasks.recentEvents.length > 0
+      ? `
+        <details class="flat-details" data-patch-key="tasks-events" data-testid="project-events">
+          <summary><span>最近活动（${snapshot.tasks.recentEvents.length}）</span></summary>
+          <ul class="flat-list">
+            ${snapshot.tasks.recentEvents
+              .slice(0, 10)
+              .map(
+                (evt) => `
+                <li class="flat-item flat-item-subtle">
+                  <div class="sub-text">${escapeHtml(formatShortTimeWithSeconds(evt.createdAt))} · ${escapeHtml(evt.summary)}</div>
+                </li>
+              `,
+              )
+              .join("")}
+          </ul>
+        </details>
+      `
+      : "";
+
+  return `
+    <div id="panel-tasks" role="tabpanel" aria-label="任务中心" class="view-grid view-inner-constrained" data-patch-key="panel-tasks" data-testid="panel-tasks">
+      <button type="button" class="btn-back" data-action="return-main-tab" id="btn-tasks-back">
+        ${renderIcon("back")}<span>返回</span>
+      </button>
+      <div class="row-nowrap">
+        <h2>任务中心</h2>
+        <div class="inline-group">
+          <span class="sub-text">完成 <span data-testid="tasks-completed-count">${snapshot.tasks.completedCount}</span></span>
+          <span class="sub-text">拦截 <span data-testid="tasks-blocked-count">${snapshot.tasks.blockedCount}</span></span>
+          <span class="sub-text">待对账 <span data-testid="tasks-reconciling-count">${snapshot.tasks.reconcilingCount}</span></span>
+          <button type="button" class="btn-link" data-action="open-settings-section" data-section="maintenance">清理历史</button>
+        </div>
+      </div>
+      ${dispatchBar}
+      ${jobs.length > 0 ? filterBar : ""}
+      ${jobsBody}
+      ${eventsHtml}
+    </div>
+  `;
+}

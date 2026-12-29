@@ -1,0 +1,239 @@
+import type {
+  AiStudioDraftDetail,
+  CleanupExecuteResult,
+  CleanupPreviewResult,
+  DiagnosticsExportResult,
+  HubMainTabId,
+  HubSnapshot,
+  HubTabId,
+  LifecyclePreflightResult,
+} from "../shared/types.js";
+
+export type SettingsSectionId = "budget" | "diagnostics" | "maintenance" | "project";
+export type FlowModeId = "image" | "video" | "edit";
+export type TaskFilterId = "all" | "active" | "attention" | "completed";
+
+export interface PolicyFormDraft {
+  accountAlias: string;
+  outputDirScope: string;
+  allowColab: boolean;
+  allowFlow: boolean;
+  allowAiStudio: boolean;
+  colabCuAccount: string;
+  colabCuProject: string;
+  colabCuTask: string;
+  colabCuMargin: string;
+  colabDurationTask: string;
+  colabConcurrency: string;
+  colabHwCpu: boolean;
+  colabHwT4: boolean;
+  colabHwL4: boolean;
+  colabWindowsVerified: boolean;
+  flowCreditsAccount: string;
+  flowCreditsProject: string;
+  flowCreditsTask: string;
+  flowCreditsMargin: string;
+  flowImagesTask: string;
+  flowVideosTask: string;
+  flowPoolDaily: boolean;
+  flowPoolMonthly: boolean;
+  aistudioModelId: string;
+  aistudioAccountLimit: string;
+  aistudioTaskLimit: string;
+  reason: string;
+}
+
+export interface PanelViewState {
+  snapshot: HubSnapshot | null;
+  activeTab: HubTabId;
+  lastMainTab: HubMainTabId;
+  settingsSection: SettingsSectionId;
+  taskFilter: TaskFilterId;
+  flowMode: FlowModeId;
+  flowPromptDraft: string;
+  flowImageModel: string;
+  flowAspectRatio: string;
+  flowImageCount: string;
+  flowVideoModel: string;
+  flowVideoDuration: string;
+  flowVideoMode: string;
+  flowPreviewMessage: string | null;
+  aiStudioSearchQuery: string;
+  selectedAiStudioToolId: string | null;
+  aiStudioToolDrafts: Record<string, string>;
+  aiStudioToolParams: Record<string, Record<string, string>>;
+  aiStudioPreviewMessage: string | null;
+  panelConnected: boolean;
+  showProjectSwitcher: boolean;
+  showPolicyForm: boolean;
+  expandedJobId: string | null;
+  expandedLogsJobId: string | null;
+  earlyStopTargetRuntimeId: string | null;
+  earlyStopAckChecked: boolean;
+  busy: boolean;
+  liveMessage: string;
+  connectionError: string | null;
+  canCallServerTools: boolean;
+  canOpenLinks: boolean;
+  aliasDraft: string;
+  policyForm: PolicyFormDraft;
+  loadedProjectId: string | null;
+  aiStudioWorkbenchOpen: boolean;
+  aiStudioEditorOpen: boolean;
+  editingDraftId: string | null;
+  activeDraftDetail: AiStudioDraftDetail | null;
+  draftTitleInput: string;
+  draftModelInput: string;
+  draftPromptInput: string;
+  draftAttachmentsInput: string;
+  aiStudioError: string | null;
+  handoffImportDrafts: Record<string, string>;
+  handoffImportErrors: Record<string, string>;
+  copiedHandoffRef: string | null;
+  diagnosticsExport: DiagnosticsExportResult | null;
+  cleanupPreview: CleanupPreviewResult | null;
+  lastCleanupResult: CleanupExecuteResult | null;
+  lifecyclePreflight: LifecyclePreflightResult | null;
+  diagnosticsError: string | null;
+  // V01 global toolbox draft state
+  globalDraftFormOpen: boolean;
+  globalDraftId: string | null;
+  globalDraftTitle: string;
+  globalDraftPrompt: string;
+  globalDraftPlatform: "general" | "colab" | "flow" | "aistudio";
+  globalDraftShared: boolean;
+  globalDraftError: string | null;
+}
+
+export interface AiStudioToolDef {
+  id: string;
+  icon:
+    | "chat"
+    | "image"
+    | "compare"
+    | "mic"
+    | "wave"
+    | "music"
+    | "video"
+    | "code"
+    | "link";
+  title: string;
+  subtitle: string;
+  placeholder: string;
+  keywords: string;
+  defaultModel: string;
+  paramGroups: ReadonlyArray<{ key: string; label: string; options: readonly string[] }>;
+  draftOnly?: boolean;
+  exampleNotice?: string;
+}
+
+export const AISTUDIO_TOOLS: readonly AiStudioToolDef[] = [
+  {
+    id: "chat",
+    icon: "chat",
+    title: "对话与分析",
+    subtitle: "Gemini · 文字、图片、文档",
+    placeholder: "输入问题，或准备要分析的文档说明",
+    keywords: "chat 聊天 对话 问答 文本 文档 分析 gemini",
+    defaultModel: "gemini-2.5-pro",
+    paramGroups: [
+      { key: "model", label: "对话模型", options: ["gemini-2.5-pro", "gemini-2.5-flash"] },
+      { key: "output", label: "输出格式", options: ["文本", "表格", "JSON"] },
+    ],
+  },
+  {
+    id: "image",
+    icon: "image",
+    title: "生成与编辑图片",
+    subtitle: "Nano Banana · 文生图、改图",
+    placeholder: "描述画面，或说明希望如何修改原图",
+    keywords: "image 生图 图片 改图 绘画 视觉 nano banana",
+    defaultModel: "nano-banana",
+    paramGroups: [
+      { key: "model", label: "图片模型", options: ["Nano Banana", "Nano Banana Pro"] },
+      { key: "ratio", label: "画幅", options: ["1:1", "16:9", "9:16"] },
+    ],
+  },
+  {
+    id: "reasoning",
+    icon: "compare",
+    title: "推理与决策",
+    subtitle: "比较方案、按条件分类与评分",
+    placeholder: "列出候选方案、约束条件与优先级",
+    keywords: "reasoning 推理 决策 思考 评估 比较 分类 评分 decision",
+    defaultModel: "gemini-2.5-pro",
+    paramGroups: [
+      { key: "mode", label: "分析方式", options: ["比较优劣", "加权排序", "风险评估"] },
+      { key: "output", label: "输出格式", options: ["表格", "文本", "JSON"] },
+    ],
+    exampleNotice: "示例：比较两套方案，优先考虑预算与耗时，并列出仍待核实的信息。",
+  },
+  {
+    id: "speech",
+    icon: "mic",
+    title: "语音合成",
+    subtitle: "单人旁白、多人对白配音",
+    placeholder: "输入旁白正文或分角色台词",
+    keywords: "tts speech 语音 配音 旁白 朗读 声音 多人 对白",
+    defaultModel: "gemini-tts",
+    paramGroups: [
+      { key: "voice", label: "声音模式", options: ["单人", "多人"] },
+      { key: "style", label: "语气", options: ["自然", "平静", "活泼"] },
+    ],
+  },
+  {
+    id: "audio",
+    icon: "wave",
+    title: "音频理解",
+    subtitle: "转写、摘要、提取时间点",
+    placeholder: "说明录音文件与希望提取的时间点或摘要要求",
+    keywords: "audio 音频 录音 转写 识别 字幕 摘要 时间点",
+    defaultModel: "gemini-2.5-pro",
+    paramGroups: [{ key: "task", label: "音频任务", options: ["转写", "摘要", "提取时间点"] }],
+  },
+  {
+    id: "music",
+    icon: "music",
+    title: "音乐创作",
+    subtitle: "Lyria · 网页接手准备草稿",
+    placeholder: "描述曲风、节奏与使用场景",
+    keywords: "music 音乐 作曲 配乐 lyria 器乐 歌曲",
+    defaultModel: "lyria",
+    paramGroups: [{ key: "usage", label: "用途", options: ["器乐", "歌曲"] }],
+    draftOnly: true,
+  },
+  {
+    id: "video",
+    icon: "video",
+    title: "视频创作与理解",
+    subtitle: "按可用渠道核验后使用",
+    placeholder: "描述镜头运动、构图与预期时长",
+    keywords: "video 视频 镜头 分镜 veo 剪辑",
+    defaultModel: "veo",
+    paramGroups: [{ key: "mode", label: "状态", options: ["需核实网页渠道"] }],
+    draftOnly: true,
+  },
+  {
+    id: "tools",
+    icon: "code",
+    title: "开发与工具",
+    subtitle: "结构化输出、搜索、代码执行",
+    placeholder: "输入分析任务、JSON Schema 或工具调用要求",
+    keywords: "code json 工具 函数 搜索 结构化 开发 function",
+    defaultModel: "gemini-2.5-pro",
+    paramGroups: [
+      { key: "tool", label: "能力", options: ["结构化输出", "搜索", "代码执行", "函数调用"] },
+    ],
+  },
+  {
+    id: "experiments",
+    icon: "link",
+    title: "更多实验",
+    subtitle: "实时交互、Build、Agents",
+    placeholder: "说明准备尝试的实验目标与输入材料",
+    keywords: "live build agents 实验 实时 交互 原型 应用",
+    defaultModel: "gemini-experimental",
+    paramGroups: [{ key: "exp", label: "入口", options: ["实时交互", "Build", "Agents"] }],
+    draftOnly: true,
+  },
+];

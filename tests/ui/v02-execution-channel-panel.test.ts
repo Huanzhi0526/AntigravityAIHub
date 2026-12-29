@@ -209,7 +209,7 @@ function buildSnapshot(): HubSnapshot {
     hubVersion: "0.1.0",
     generatedAt: "2026-12-29T07:00:00.000Z",
     stateVersion: 5,
-    session: { sessionId: "sess_v02", openCount: 1, reusedExistingSession: false, activeTab: "budget" },
+    session: { sessionId: "sess_v02", openCount: 1, reusedExistingSession: false, activeTab: "settings" },
     projectResolution: "resolved",
     projectResolutionReason: "ok",
     activeProject: {

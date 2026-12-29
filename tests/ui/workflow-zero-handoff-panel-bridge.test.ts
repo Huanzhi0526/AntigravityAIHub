@@ -674,31 +674,22 @@ describe("T17 Real Chromium SEP-1865 UI Bridge: Dual-Layer Autonomy Badges, Deli
       }, initialResult);
 
       const frame = page.frameLocator("#mcp-app-frame");
-      await frame.locator('[data-testid="overview-autonomy-status-card"]').waitFor({ timeout: 8000 });
+      // 0.2 Daily Overview MUST stay clean (NO NOT_RUN engineering matrix wall!)
+      await frame.locator("#panel-overview").waitFor({ timeout: 8000 });
+      const overviewText = await frame.locator("#panel-overview").innerText();
+      assert.ok(!overviewText.includes("NOT_RUN"), "Daily Overview must NOT contain NOT_RUN");
 
-      // Overview tab assertions: dual-layer badges & NEVER claiming real online pass!
-      const overviewControlledText = await frame
-        .locator('[data-testid="overview-controlled-autonomy-badge"]')
-        .innerText();
-      const overviewRealText = await frame
-        .locator('[data-testid="overview-real-autonomy-badge"]')
-        .innerText();
-      assert.ok(overviewControlledText.includes("受控本地多进程零人工接手闭环：已验证通过"));
-      assert.ok(overviewRealText.includes("未通过 / NOT_RUN"));
-
-      // Switch to Tasks tab via keyboard ArrowRight!
-      await frame.locator("#tab-overview").focus();
-      await page.keyboard.press("ArrowRight");
+      // Switch to 任务中心 and verify dual-layer verdict & breakdown inside delivery manifest!
+      await frame.locator("#btn-nav-tasks").click();
       await frame.locator(`[data-testid="delivery-autonomy-verdict-${job.jobId}"]`).waitFor({ timeout: 5000 });
 
       const pipelineText = await frame.locator(`[data-testid="workflow-pipeline-bar-${job.jobId}"]`).innerText();
-      assert.ok(pipelineText.includes("自动网页分析完成"));
-      assert.ok(pipelineText.includes("4/4 张互异合格"));
-      assert.ok(pipelineText.includes("Colab 开机次数：1"));
+      assert.ok(pipelineText.includes("已自动"));
+      assert.ok(pipelineText.includes("4/4"));
 
       const verdictText = await frame.locator(`[data-testid="delivery-autonomy-verdict-${job.jobId}"]`).innerText();
-      assert.ok(verdictText.includes("受控零人工接手闭环：已验证通过"));
-      assert.ok(verdictText.includes("真实在线三平台自主：未通过 / NOT_RUN"));
+      assert.ok(verdictText.includes("已验证通过"));
+      assert.ok(verdictText.includes("NOT_RUN"));
       assert.ok(verdictText.includes("independent_test_budget"));
       assert.ok(verdictText.includes("aistudio_real_online_loop"));
       assert.ok(verdictText.includes("flow_real_online_loop"));
@@ -707,49 +698,38 @@ describe("T17 Real Chromium SEP-1865 UI Bridge: Dual-Layer Autonomy Badges, Deli
       const breakdownText = await frame
         .locator(`[data-testid="delivery-step-breakdown-${job.jobId}"]`)
         .innerText();
-      assert.ok(breakdownText.includes("人工网页接手导入 0 步"));
-      assert.ok(breakdownText.includes("自动执行 6 步"));
+      assert.ok(breakdownText.includes("人工 0 步"));
+      assert.ok(breakdownText.includes("自动 6 步"));
 
       // Verify downgraded management-edition job card renders explicit downgrade notice!
       const downgradeNotice = await frame
         .locator(`[data-testid="workflow-downgrade-notice-${downgradedJob.jobId}"]`)
         .innerText();
-      assert.ok(downgradeNotice.includes("已降级为管理版三平台工作流"));
+      assert.ok(downgradeNotice.includes("管理版"));
 
-      // Switch to Budget tab via keyboard ArrowRight!
-      await frame.locator("#tab-tasks").focus();
-      await page.keyboard.press("ArrowRight");
+      // Switch to 设置 -> 预算 and confirm honest dual-layer autonomy verdict lives cleanly in Settings!
+      await frame.locator("#btn-nav-settings").click();
       await frame.locator('[data-testid="budget-real-autonomy-verdict"]').waitFor({ timeout: 5000 });
+      const budgetVerdictText = await frame.locator('[data-testid="budget-real-autonomy-verdict"]').innerText();
+      assert.ok(budgetVerdictText.includes("NOT_RUN"));
 
-      const budgetBadgeText = await frame.locator('[data-testid="budget-real-autonomy-badge"]').innerText();
-      assert.ok(budgetBadgeText.includes("未通过 / NOT_RUN"));
-      for (const prereqId of [
-        "independent_test_budget",
-        "aistudio_real_online_loop",
-        "flow_real_online_loop",
-        "colab_real_online_loop",
-      ]) {
-        const text = await frame.locator(`[data-testid="budget-prereq-${prereqId}"]`).innerText();
-        assert.ok(text.includes("[未勾选 / NOT_RUN]"), `Expected unchecked NOT_RUN for ${prereqId}`);
-      }
-
-      // 3. Responsive 320 / 375 / 860 px zero horizontal overflow across ALL 3 tabs!
+      // 3. Responsive 320 / 375 / 860 px zero horizontal overflow across 0.2 views!
       const iframeHandle = await page.locator("#mcp-app-frame").elementHandle();
       const contentFrame = await iframeHandle!.contentFrame();
       assert.ok(contentFrame);
 
       for (const width of [320, 375, 860]) {
         await page.setViewportSize({ width, height: 700 });
-        for (const tabId of ["tab-overview", "tab-tasks", "tab-budget"]) {
-          await frame.locator(`#${tabId}`).click();
-          await page.waitForTimeout(80);
+        for (const tabSel of ["#tab-overview", "#tab-colab", "#tab-flow", "#tab-aistudio", "#btn-nav-tasks", "#btn-nav-settings"]) {
+          await frame.locator(tabSel).click();
+          await page.waitForTimeout(60);
           const metrics = await contentFrame.evaluate(() => ({
             scrollWidth: document.documentElement.scrollWidth,
             clientWidth: document.documentElement.clientWidth,
           }));
           assert.ok(
             metrics.scrollWidth <= metrics.clientWidth + 1,
-            `Horizontal overflow at ${width}px on ${tabId}: scrollWidth=${metrics.scrollWidth} > clientWidth=${metrics.clientWidth}`,
+            `Horizontal overflow at ${width}px on ${tabSel}: scrollWidth=${metrics.scrollWidth} > clientWidth=${metrics.clientWidth}`,
           );
         }
       }

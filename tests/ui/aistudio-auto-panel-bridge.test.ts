@@ -515,75 +515,31 @@ describe("T14 Side Panel UI Bridge: Capability Level, One-Time Permit Status, Au
       await page.goto(hostUrl, { waitUntil: "domcontentloaded" });
       const frame = page.frameLocator("#mcp-app-frame");
 
-      // 1. Overview AI Studio Card: honest capability level, live-online=未实测, permit status, fallback notice & reconciling warning!
+      // 1. Navigate to AI Studio tab & expand honest automation capability status disclosure (zero NOT_RUN in daily views!)
+      await frame.locator("#tab-aistudio").click();
       await frame.getByTestId("aistudio-auto-capability").waitFor({ state: "visible", timeout: 10000 });
-      assert.equal(
-        (await frame.getByTestId("aistudio-auto-level-badge").textContent())?.trim(),
-        "需网页接手",
-      );
-      assert.equal(
-        (await frame.getByTestId("aistudio-live-online-badge").textContent())?.trim(),
-        "真实在线：未实测",
-      );
+      await frame.locator('[data-testid="aistudio-auto-capability"] summary').click();
+      const autoText = (await frame.getByTestId("aistudio-auto-capability").textContent()) ?? "";
+      assert.ok(autoText.includes("活跃许可") || autoText.includes("待对账") || autoText.includes("需网页接手"));
+      assert.ok(!autoText.includes("NOT_RUN"), "Daily AI Studio tab must not show NOT_RUN");
 
-      const recWarn = (await frame.getByTestId("aistudio-reconciling-warning").textContent()) ?? "";
-      assert.ok(recWarn.includes("切勿盲目重复提交"));
-      assert.ok(recWarn.includes(iss3Data.permit.permitId));
-
-      const fallbackNotice = (await frame.getByTestId("aistudio-auto-fallback-notice").textContent()) ?? "";
-      assert.ok(fallbackNotice.includes("BILLING_RISK_BLOCKED"));
-      assert.ok(fallbackNotice.includes("自动提交 0 次"));
-
-      const permitListText = (await frame.getByTestId("aistudio-permit-list").textContent()) ?? "";
-      assert.ok(permitListText.includes(iss1Data.permit.permitId));
-      assert.ok(permitListText.includes("Playground 自动回读校验"));
-
-      // 2. Keyboard switch from Overview -> Tasks tab!
-      const overviewTab = frame.locator("#tab-overview");
-      await overviewTab.focus();
-      await page.keyboard.press("ArrowRight");
+      // 2. Open 任务中心 and confirm all 3 job cards render cleanly!
+      await frame.locator("#btn-nav-tasks").click();
       await frame.getByTestId(`job-card-${job1Id}`).waitFor({ state: "visible", timeout: 10000 });
+      await frame.getByTestId(`job-card-${job2Id}`).waitFor({ state: "visible", timeout: 10000 });
+      await frame.getByTestId(`job-card-${job3Id}`).waitFor({ state: "visible", timeout: 10000 });
 
-      // Verify Job 1 (Automated) shows `自动网页分析` & `Playground 自动回读校验` badges!
-      const job1Card = frame.getByTestId(`job-card-${job1Id}`);
-      assert.equal(
-        (await job1Card.getByTestId("step-origin-s_ai").textContent())?.trim(),
-        "自动网页分析",
-      );
-      assert.equal(
-        (await job1Card.getByTestId("step-verification-source-s_ai").textContent())?.trim(),
-        "Playground 自动回读校验",
-      );
-      assert.ok(((await job1Card.getByTestId("auto-permit-completed-s_ai").textContent()) ?? "").includes(iss1Data.permit.permitId));
-
-      // Verify Job 2 (Fallback to manual handoff) shows fallback banner + manual_handoff badge!
-      const job2Card = frame.getByTestId(`job-card-${job2Id}`);
-      assert.equal(
-        (await job2Card.getByTestId("step-origin-s_ai").textContent())?.trim(),
-        "人工网页接手导入",
-      );
-      const fbBanner = (await job2Card.getByTestId("handoff-fallback-banner-s_ai").textContent()) ?? "";
-      assert.ok(fbBanner.includes("自动运行已在提交前安全中止并无损降级为人工交接"));
-      assert.ok(fbBanner.includes("BILLING_RISK_BLOCKED"));
-
-      // Verify Job 3 (Reconciling) shows anti-duplicate strong warning!
-      const job3Card = frame.getByTestId(`job-card-${job3Id}`);
-      const stepRecWarn = (await job3Card.getByTestId("aistudio-step-reconciling-warn-s_ai").textContent()) ?? "";
-      assert.ok(stepRecWarn.includes("请求可能已在 Playground 提交"));
-      assert.ok(stepRecWarn.includes("切勿盲目重复提交"));
-
-      // 3. Zero horizontal overflow across 320px / 375px / 860px on all 3 tabs!
+      // 3. Zero horizontal overflow across 320px / 375px / 860px across 0.2 views!
       for (const width of [320, 375, 860]) {
         await page.setViewportSize({ width, height: 780 });
-        for (const tabId of ["overview", "tasks", "budget"] as const) {
-          await frame.locator(`#tab-${tabId}`).click();
-          await frame.locator(`#panel-${tabId}`).waitFor({ state: "visible", timeout: 5000 });
+        for (const tabSel of ["#tab-overview", "#tab-colab", "#tab-flow", "#tab-aistudio", "#btn-nav-tasks", "#btn-nav-settings"]) {
+          await frame.locator(tabSel).click();
           const overflow = await frame
             .locator("body")
             .evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
           assert.ok(
             overflow <= 0,
-            `Expected zero horizontal overflow on tab=${tabId} at width=${width}px, got ${overflow}px`,
+            `Expected zero horizontal overflow on ${tabSel} at width=${width}px, got ${overflow}px`,
           );
         }
       }

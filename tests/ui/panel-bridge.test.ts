@@ -321,57 +321,63 @@ describe("Real Chromium + SEP-1865 MCP Apps postMessage bridge + live MCP Server
 
       const frame = page.frameLocator("#mcp-app-frame");
 
-      // 1. Verify handshake completed and empty-args launch enters Global Toolbox without forced selector
-      await frame.getByTestId("active-project-name").filter({ hasText: "全局工具箱" }).waitFor({
-        state: "visible",
-        timeout: 10000,
-      });
-      await frame.getByTestId("project-selector").waitFor({ state: "hidden", timeout: 10000 });
+      // 1. Verify handshake completed and empty-args launch opens directly into Overview (Global Toolbox, no mandatory project wizard!)
+      await frame.getByTestId("overview-platform-colab").waitFor({ state: "visible", timeout: 10000 });
+      await frame.getByTestId("overview-platform-flow").waitFor({ state: "visible", timeout: 10000 });
+      await frame.getByTestId("overview-platform-aistudio").waitFor({ state: "visible", timeout: 10000 });
+      assert.equal(
+        await frame.getByTestId("project-selector").count(),
+        0,
+        "Empty-args overview must NOT block user with a mandatory project wizard",
+      );
 
       const initCount = await page.evaluate(
         () => (window as unknown as { __hostBridge: { initializedCount: number } }).__hostBridge.initializedCount,
       );
       assert.equal(initCount, 1, "App must complete ui/initialize + ui/notifications/initialized handshake");
 
-      // Open collapsible legacy project selector
-      await frame.locator("#btn-switch-project").click();
+      // 2. Navigate to 设置 -> 项目 to select legacy "项目甲" using keyboard (focus + Enter)
+      await frame.locator("#btn-nav-settings").focus();
+      await page.keyboard.press("Enter");
+      await frame.locator('[data-action="settings-set-section"][data-section="project"]').click();
       await frame.getByTestId("project-selector").waitFor({ state: "visible", timeout: 10000 });
-
-      // 2. Select "项目甲" using keyboard (focus + Enter)
-      const projectOneButton = frame.locator("button.project-option", { hasText: "项目甲" });
+      const projectOneButton = frame.locator('[data-action="select-project"]', { hasText: "项目甲" });
       await projectOneButton.focus();
       await page.keyboard.press("Enter");
 
       await frame.getByTestId("active-project-name").filter({ hasText: "项目甲" }).waitFor({
         timeout: 10000,
       });
-      await frame.getByTestId("project-selector").waitFor({ state: "hidden", timeout: 10000 });
 
-      // 3. Verify all three platform cards render with explicit unconfigured labels & "未知" metrics
+      // 3. Return to Overview and verify all three platform entries are visible without blocking
+      await frame.locator("#btn-settings-back").click();
       for (const platformId of ["colab", "flow", "aistudio"]) {
-        const card = frame.getByTestId(`platform-card-${platformId}`);
-        await card.waitFor({ state: "visible" });
-        const cardText = (await card.textContent()) ?? "";
-        assert.ok(cardText.includes("未连接"), `${platformId} card must display 未连接 text label`);
-        assert.ok(cardText.includes("未知"), `${platformId} card must display 未知 metric`);
+        await frame.getByTestId(`overview-platform-${platformId}`).waitFor({ state: "visible" });
       }
 
-      // 4. Keyboard ArrowRight tab switching: 总览 -> 任务 -> 预算
+      // 4. Keyboard ArrowRight tab switching across 4 main tabs: 总览 -> Colab -> Flow -> AI Studio
       const tabOverview = frame.locator("#tab-overview");
+      await tabOverview.click();
       await tabOverview.focus();
       await page.keyboard.press("ArrowRight");
+      assert.equal(await frame.locator("#tab-colab").getAttribute("aria-selected"), "true");
+      await page.keyboard.press("ArrowRight");
+      assert.equal(await frame.locator("#tab-flow").getAttribute("aria-selected"), "true");
+      await page.keyboard.press("ArrowRight");
+      assert.equal(await frame.locator("#tab-aistudio").getAttribute("aria-selected"), "true");
 
-      const tabTasks = frame.locator("#tab-tasks");
-      assert.equal(await tabTasks.getAttribute("aria-selected"), "true");
+      // Open 任务中心 and confirm strict project isolation (项目甲 events never leak 项目乙)
+      await frame.locator("#btn-nav-tasks").click();
       await frame.locator("#panel-tasks").waitFor({ state: "visible" });
+      await frame.locator('[data-testid="project-events"] summary').click();
       const eventsTextOne = (await frame.getByTestId("project-events").textContent()) ?? "";
       assert.ok(eventsTextOne.includes("项目甲"));
       assert.ok(!eventsTextOne.includes("项目乙"), "项目甲 events must never leak 项目乙");
 
-      await page.keyboard.press("ArrowRight");
-      const tabBudget = frame.locator("#tab-budget");
-      assert.equal(await tabBudget.getAttribute("aria-selected"), "true");
-      const budgetText = (await frame.locator("#panel-budget").textContent()) ?? "";
+      // Open 设置 -> 预算
+      await frame.locator("#btn-nav-settings").click();
+      await frame.locator('[data-action="settings-set-section"][data-section="budget"]').click();
+      const budgetText = (await frame.locator("#panel-settings").textContent()) ?? "";
       assert.ok(budgetText.includes("额外付费已关闭"));
       assert.ok(budgetText.includes("未设定"));
 
@@ -389,27 +395,22 @@ describe("Real Chromium + SEP-1865 MCP Apps postMessage bridge + live MCP Server
         "dark",
       );
 
-      // 6. Close and reopen side pane (destroy iframe & mount fresh iframe WITHOUT initial tool-result)
-      // Verifies panel hydrates persisted project ("项目甲") and active tab ("预算") from server SQLite!
+      // 6. Close and reopen side pane -> hydrates persisted project ("项目甲") and active tab ("settings") from server SQLite!
       await page.evaluate(() => {
         (window as unknown as { __hostBridge: { mountNewFrame: (r: unknown) => void } })
           .__hostBridge.mountNewFrame(null);
       });
 
       const reopenedFrame = page.frameLocator("#mcp-app-frame");
-      await reopenedFrame.getByTestId("active-project-name").filter({ hasText: "项目甲" }).waitFor({
+      await reopenedFrame.getByTestId("panel-settings").waitFor({ state: "visible", timeout: 10000 });
+      await reopenedFrame.getByTestId("footer-context-btn").filter({ hasText: "项目甲" }).waitFor({
         timeout: 10000,
       });
-      assert.equal(
-        await reopenedFrame.locator("#tab-budget").getAttribute("aria-selected"),
-        "true",
-        "Reopened panel must recover persisted active tab from server",
-      );
 
-      // 7. Verify zero horizontal overflow across 320px, 375px, and 860px for all three tabs + project switcher
+      // 7. Verify zero horizontal overflow across 320px, 375px, and 860px for all 4 main tabs + tasks + settings
       for (const width of [320, 375, 860]) {
         await page.setViewportSize({ width, height: 700 });
-        for (const tabId of ["overview", "tasks", "budget"] as const) {
+        for (const tabId of ["overview", "colab", "flow", "aistudio"] as const) {
           await reopenedFrame.locator(`#tab-${tabId}`).click();
           await reopenedFrame.locator(`#panel-${tabId}`).waitFor({ state: "visible" });
           const handle = await page.locator("#mcp-app-frame").elementHandle();
@@ -426,11 +427,10 @@ describe("Real Chromium + SEP-1865 MCP Apps postMessage bridge + live MCP Server
         }
       }
 
-      // 8. Switch project in UI to "项目乙" via keyboard and verify zero "项目甲" event leakage,
-      // plus check narrow-screen (320px) zero overflow while project selector is open and verify new alias registration.
+      // 8. Switch project in UI to "项目乙" via 设置 -> 项目 and verify zero "项目甲" leakage at 320px
       await page.setViewportSize({ width: 320, height: 700 });
-      await reopenedFrame.locator("#btn-switch-project").focus();
-      await page.keyboard.press("Enter");
+      await reopenedFrame.locator("#btn-nav-settings").click();
+      await reopenedFrame.locator('[data-action="settings-set-section"][data-section="project"]').click();
       await reopenedFrame.getByTestId("project-selector").waitFor({ state: "visible" });
 
       const selectorHandle = await page.locator("#mcp-app-frame").elementHandle();
@@ -442,24 +442,25 @@ describe("Real Chromium + SEP-1865 MCP Apps postMessage bridge + live MCP Server
       }));
       assert.ok(
         selectorMetrics.scrollWidth <= selectorMetrics.innerWidth,
-        `Horizontal overflow detected at width=320 with project selector open: ${selectorMetrics.scrollWidth} > ${selectorMetrics.innerWidth}`,
+        `Horizontal overflow detected at width=320 with project settings open: ${selectorMetrics.scrollWidth} > ${selectorMetrics.innerWidth}`,
       );
 
-      const projectTwoBtn = reopenedFrame.locator("button.project-option", { hasText: "项目乙" });
+      const projectTwoBtn = reopenedFrame.locator('[data-action="select-project"]', { hasText: "项目乙" });
       await projectTwoBtn.focus();
       await page.keyboard.press("Enter");
 
       await reopenedFrame.getByTestId("active-project-name").filter({ hasText: "项目乙" }).waitFor({
         timeout: 10000,
       });
-      await reopenedFrame.locator("#tab-tasks").click();
+      await reopenedFrame.locator("#btn-nav-tasks").click();
+      await reopenedFrame.locator('[data-testid="project-events"] summary').click();
       const eventsTextTwo = (await reopenedFrame.getByTestId("project-events").textContent()) ?? "";
       assert.ok(eventsTextTwo.includes("项目乙"));
       assert.ok(!eventsTextTwo.includes("项目甲"), "Switching to 项目乙 must not display 项目甲 events");
 
-      // 9. Verify registering a new project alias via keyboard form submission & manual refresh
-      await reopenedFrame.locator("#btn-switch-project").focus();
-      await page.keyboard.press("Enter");
+      // 9. Register a new project alias via keyboard form submission & manual refresh
+      await reopenedFrame.locator("#btn-nav-settings").click();
+      await reopenedFrame.locator('[data-action="settings-set-section"][data-section="project"]').click();
       const aliasInput = reopenedFrame.locator("#project-alias-input");
       await aliasInput.focus();
       await page.keyboard.type("项目丙");

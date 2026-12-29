@@ -264,8 +264,9 @@ describe("V01 (#21) Headless Chromium Global Toolbox panel bridge", () => {
         timeout: 10000,
       });
 
-      // 4. Open collapsible legacy projects selector -> both same-name Demo entries visible separately
-      await frame.locator("#btn-switch-project").click();
+      // 4. Open Settings -> 项目 to view legacy projects -> both same-name Demo entries visible separately
+      await frame.locator("#btn-nav-settings").click();
+      await frame.locator('[data-action="settings-set-section"][data-section="project"]').click();
       await frame.getByTestId("project-selector").waitFor({ state: "visible", timeout: 10000 });
       const selectorText = (await frame.getByTestId("project-selector").textContent()) ?? "";
       assert.ok(selectorText.includes("Demo · 工作区项目"));
@@ -276,7 +277,6 @@ describe("V01 (#21) Headless Chromium Global Toolbox panel bridge", () => {
       await frame.getByTestId("active-project-name").filter({ hasText: "Demo" }).waitFor({
         timeout: 10000,
       });
-      await frame.locator("#btn-switch-project").click();
       await frame.getByTestId("btn-return-global-toolbox").click();
       await frame.getByTestId("active-project-name").filter({ hasText: "全局工具箱" }).waitFor({
         timeout: 10000,
