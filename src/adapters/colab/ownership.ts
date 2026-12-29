@@ -3,12 +3,13 @@ import {
   type PlatformRuntimeSummary,
   type RuntimeOwnership,
 } from "../../shared/index.js";
-import type {
-  ColabParsedLocalStatus,
-  ColabParsedSessionEntry,
-  KnownOwnedRuntimeLookup,
-  KnownOwnedRuntimeQuery,
-  KnownOwnedRuntimeRecord,
+import {
+  COLAB_OFFICIAL_VERIFY_URL,
+  type ColabParsedLocalStatus,
+  type ColabParsedSessionEntry,
+  type KnownOwnedRuntimeLookup,
+  type KnownOwnedRuntimeQuery,
+  type KnownOwnedRuntimeRecord,
 } from "./types.js";
 
 const HUB_RESERVED_SESSION_PREFIX_RE = /^(?:aihub|hub)[-_]/i;
@@ -130,6 +131,8 @@ export async function classifyColabRuntime(params: {
     hasLocalRecord: session.hasLocalRecord,
     // Strictly read-only in T02: zero stop actions are permitted regardless of ownership.
     stopAllowed: false,
+    // V09 (#29): Official Colab verification entry per runtime
+    officialVerifyUrl: COLAB_OFFICIAL_VERIFY_URL,
     ...(localStatus?.lastExecution ? { lastExecution: localStatus.lastExecution } : {}),
   };
 }

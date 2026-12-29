@@ -753,6 +753,32 @@ summary:focus-visible,
   color: var(--green);
 }
 
+/* V09 (#29): Real usage sparkline container & honest empty-history note */
+.plot-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--paper);
+}
+
+.plot-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.plot-empty {
+  padding: 8px 10px;
+  border: 1px dashed var(--line);
+  border-radius: 10px;
+  background: var(--paper);
+}
+
 /* Segmented Control (Flow & Settings) */
 .segment {
   display: flex;
