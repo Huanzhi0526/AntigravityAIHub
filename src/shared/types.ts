@@ -2259,6 +2259,8 @@ export interface HubSnapshot {
   aistudioChatSessions?: AiStudioChatSessionSummary[];
   // V22 (#42) Audio transcription & timestamped summaries
   aistudioAudioTranscripts?: AiStudioAudioTranscriptView[];
+  // V21 (#41) AI Studio speech synthesis runs summary
+  aistudioSpeechRuns?: AiStudioSpeechRunView[];
   // V16 (#36)
   flowVideoScenes?: FlowVideoScenesSnapshotSummary;
   // V24 (#44) AI Studio music, video, live & experimental availability matrix
@@ -3557,6 +3559,162 @@ export interface AiStudioChatShareReplyResult {
   turnId: string;
   chatSessionId: string;
   share: AgentShareBundleView;
+}
+
+// ============================================================
+// V21 (#41) AI Studio Single & Multi-Speaker Speech Synthesis
+// ============================================================
+
+export type AiStudioSpeechMode = "single" | "multi_speaker";
+
+export type AiStudioSpeechAudioFormat = "wav" | "mp3" | "ogg";
+
+export type AiStudioSpeechExecutionOrigin =
+  | "controlled_local"
+  | "web_handoff"
+  | "local_draft";
+
+export type AiStudioSpeechRunStatus = "succeeded" | "failed" | "waiting_handoff";
+
+export const AI_STUDIO_SPEECH_MODE_LABELS: Readonly<Record<AiStudioSpeechMode, string>> = {
+  single: "单人旁白",
+  multi_speaker: "多人对白",
+};
+
+export const AI_STUDIO_SPEECH_ORIGIN_LABELS: Readonly<
+  Record<AiStudioSpeechExecutionOrigin, string>
+> = {
+  controlled_local: "受控本地合成",
+  web_handoff: "网页接手导入",
+  local_draft: "本地待导入草稿",
+};
+
+export const AI_STUDIO_SPEECH_STATUS_LABELS: Readonly<Record<AiStudioSpeechRunStatus, string>> = {
+  succeeded: "已校验可播放",
+  failed: "失败（已保留脚本）",
+  waiting_handoff: "等待网页接手导入",
+};
+
+export interface AiStudioSpeechVoiceQualityAudit {
+  status: "NOT_RUN";
+  note: string;
+}
+
+export interface AiStudioSpeechVoiceOption {
+  voiceId: string;
+  displayName: string;
+  styleTags: string[];
+  supportedModes: AiStudioSpeechMode[];
+  languageHint: string;
+}
+
+export interface AiStudioSpeechModelSpec {
+  modelId: string;
+  displayName: string;
+  supportedModes: AiStudioSpeechMode[];
+  maxSpeakers: number;
+  maxCharsPerRun: number;
+  maxDurationSeconds: number;
+  supportedFormats: AiStudioSpeechAudioFormat[];
+  billingCondition: string;
+  accountRequirement: string;
+  availableVoices: AiStudioSpeechVoiceOption[];
+  channelDisclaimer: string;
+}
+
+export interface AiStudioSpeechSpeakerInput {
+  roleId?: string;
+  roleName: string;
+  voiceId: string;
+}
+
+export interface AiStudioSpeechSpeakerAssignment {
+  roleId: string;
+  roleName: string;
+  voiceId: string;
+  voiceDisplayName: string;
+  lineCount: number;
+  charCount: number;
+  sampleLine: string;
+}
+
+export interface AiStudioSpeechPreservedInput {
+  mode: AiStudioSpeechMode;
+  modelId: string;
+  speakers: AiStudioSpeechSpeakerAssignment[];
+  scriptText: string;
+  stylePrompt: string;
+}
+
+export interface AiStudioSpeechCatalogView {
+  accountAlias: string;
+  billingState: AiStudioBillingState;
+  billingStateLabel: string;
+  canSynthesizeDirectly: boolean;
+  paidApiFallbackCount: 0;
+  thirdPartyVendorCalls: 0;
+  sanitizedEntryUrl: string;
+  blockedReason: string | null;
+  models: AiStudioSpeechModelSpec[];
+}
+
+export interface AiStudioSpeechPlanPreview {
+  planHash: string;
+  jobId: string | null;
+  mode: AiStudioSpeechMode;
+  modeLabel: string;
+  modelId: string;
+  modelDisplayName: string;
+  accountAlias: string;
+  billingState: AiStudioBillingState;
+  billingStateLabel: string;
+  billingCondition: string;
+  maxCharsPerRun: number;
+  maxDurationSeconds: number;
+  maxSpeakers: number;
+  charCount: number;
+  estimatedDurationMs: number;
+  withinLimits: boolean;
+  stylePrompt: string;
+  scriptText: string;
+  speakers: AiStudioSpeechSpeakerAssignment[];
+  sanitizedEntryUrl: string;
+  canRunControlled: boolean;
+  paidApiFallbackCount: 0;
+  thirdPartyVendorCalls: 0;
+  blockingReasons: string[];
+  voiceQualityAudit: AiStudioSpeechVoiceQualityAudit;
+}
+
+export interface AiStudioSpeechRunView {
+  runId: string;
+  projectId: string;
+  jobId: string;
+  mode: AiStudioSpeechMode;
+  modeLabel: string;
+  modelId: string;
+  speakers: AiStudioSpeechSpeakerAssignment[];
+  scriptText: string;
+  stylePrompt: string;
+  billingState: AiStudioBillingState;
+  executionOrigin: AiStudioSpeechExecutionOrigin;
+  executionOriginLabel: string;
+  audioPath: string | null;
+  fileName: string | null;
+  format: AiStudioSpeechAudioFormat | null;
+  durationMs: number | null;
+  sizeBytes: number | null;
+  playableVerified: boolean;
+  playableReason: string;
+  sha256: string | null;
+  status: AiStudioSpeechRunStatus;
+  statusLabel: string;
+  errorCode: string | null;
+  errorReason: string | null;
+  paidApiFallbackCount: 0;
+  thirdPartyVendorCalls: 0;
+  voiceQualityAudit: AiStudioSpeechVoiceQualityAudit;
+  createdAt: string;
 }
 
 // ============================================================

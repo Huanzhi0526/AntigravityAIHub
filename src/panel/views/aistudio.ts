@@ -3,6 +3,8 @@ import { renderAiStudioExperimentsView } from "./aistudio-experiments.js";
 import { renderIcon, type IconName } from "../icons.js";
 // V22 (#42): Dedicated audio transcription & timestamped summary view
 import { renderAiStudioAudioView } from "./aistudio-audio.js";
+// V21 (#41): Dedicated speech synthesis panel view
+import { renderAiStudioSpeechView } from "./aistudio-speech.js";
 import { AISTUDIO_TOOLS, type AiStudioToolDef, type PanelViewState } from "../types.js";
 import { escapeHtml, getPlatformSummary, safeRenderPlatformSection } from "../utils.js";
 import {
@@ -601,19 +603,8 @@ function renderAiStudioToolEditor(state: PanelViewState, snapshot: HubSnapshot, 
     ? `<button type="button" class="btn-outline" data-action="open-settings-section" data-section="diagnostics" data-testid="aistudio-tool-repair-btn">修复连接</button>`
     : `<button type="button" class="btn-solid" data-action="aistudio-save-tool-draft" data-tool-id="${escapeHtml(tool.id)}" data-testid="aistudio-tool-save-draft-btn" ${state.busy ? "disabled" : ""}>${renderIcon("save")}<span>保存草稿</span></button>`;
 
-  return `
-    <div class="section-group" data-patch-key="aistudio-tool-editor-${escapeHtml(tool.id)}">
-      <button type="button" class="btn-back" data-action="aistudio-back-catalog" id="btn-aistudio-back-catalog">
-        ${renderIcon("back")}<span>全部功能</span>
-      </button>
-      <div class="section-group">
-        <h2>${escapeHtml(capEntry?.title ?? tool.title)}</h2>
-        <p>${escapeHtml(capEntry?.subtitle ?? tool.subtitle)}</p>
-      </div>
-      ${surfaceStripHtml}
-      ${capMetaHtml}
+  const legacyEditorHtml = `
       ${tool.exampleNotice ? `<div class="notice">${escapeHtml(tool.exampleNotice)}</div>` : ""}
-      ${riskNotice}
       ${toolErrorHtml}
       ${previewMsg}
       <div class="composer-box">
@@ -653,6 +644,34 @@ function renderAiStudioToolEditor(state: PanelViewState, snapshot: HubSnapshot, 
       </div>
       ${toolDraftsHtml}
       ${activeHandoffHtml}
+  `;
+
+  // V21 (#41): Dedicated single & multi-speaker speech synthesis workbench (preserves V04 & V18 slots)
+  if (tool.id === "speech") {
+    return renderAiStudioSpeechView(state, snapshot, {
+      title: capEntry?.title ?? tool.title,
+      subtitle: capEntry?.subtitle ?? tool.subtitle,
+      surfaceStripHtml,
+      capMetaHtml,
+      riskNoticeHtml: riskNotice,
+      legacyEditorHtml,
+      entryUrl,
+    });
+  }
+
+  return `
+    <div class="section-group" data-patch-key="aistudio-tool-editor-${escapeHtml(tool.id)}">
+      <button type="button" class="btn-back" data-action="aistudio-back-catalog" id="btn-aistudio-back-catalog">
+        ${renderIcon("back")}<span>全部功能</span>
+      </button>
+      <div class="section-group">
+        <h2>${escapeHtml(capEntry?.title ?? tool.title)}</h2>
+        <p>${escapeHtml(capEntry?.subtitle ?? tool.subtitle)}</p>
+      </div>
+      ${surfaceStripHtml}
+      ${capMetaHtml}
+      ${riskNotice}
+      ${legacyEditorHtml}
       <p class="sub-text">在 AI Studio 中使用；不会自动切换到开发者付费 API 或 Flow 同名渠道。</p>
     </div>
   `;

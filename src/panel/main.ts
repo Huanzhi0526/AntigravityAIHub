@@ -16,6 +16,10 @@ import type {
   AiStudioAudioSegmentInput,
   AiStudioAudioTranscriptView,
   AiStudioDraftDetail,
+  // V21 (#41)
+  AiStudioSpeechMode,
+  AiStudioSpeechPlanPreview,
+  AiStudioSpeechRunView,
   CleanupExecuteResult,
   CleanupPreviewResult,
   DiagnosticsExportResult,
@@ -897,6 +901,65 @@ async function callAiStudioChatTool(
   } catch (error) {
     state.aiStudioChatError =
       error instanceof Error ? `操作失败：${error.message}` : "操作失败，请重试。";
+  } finally {
+    state.busy = false;
+    render(options?.focusAfter);
+  }
+}
+
+// V21 (#41): App-only AI Studio speech synthesis caller (never clears script/settings on failure!)
+async function callAiStudioSpeechTool(
+  args: Record<string, unknown>,
+  options?: { focusAfter?: string },
+): Promise<void> {
+  if (!state.canCallServerTools) {
+    state.aiStudioSpeechError = "当前宿主未开放工具调用能力，无法执行语音合成操作。";
+    render(options?.focusAfter);
+    return;
+  }
+  state.busy = true;
+  state.aiStudioSpeechError = null;
+  state.aiStudioSpeechFeedback = null;
+  render(options?.focusAfter);
+  try {
+    const projectId = state.snapshot?.activeProject?.projectId;
+    const payload = projectId ? { projectId, ...args } : { ...args };
+    const result = await app.callServerTool({
+      name: "hub_app_aistudio_speech",
+      arguments: payload,
+    });
+    const structured = (result.structuredContent ?? {}) as {
+      ok?: boolean;
+      summary?: string;
+      speechPlan?: AiStudioSpeechPlanPreview;
+      speechRun?: AiStudioSpeechRunView;
+      snapshot?: HubSnapshot;
+      error?: { message?: string; nextAction?: string };
+    };
+    if (structured.snapshot && isHubSnapshot(structured.snapshot)) {
+      ingestSnapshotFromStructuredContent(structured.snapshot);
+    }
+    if (structured.speechPlan) {
+      state.aiStudioSpeechPlan = structured.speechPlan;
+    }
+    if (result.isError || structured.ok === false) {
+      const msg = structured.error?.message ?? structured.summary ?? "语音合成操作失败。";
+      const next = structured.error?.nextAction ? ` ${structured.error.nextAction}` : "";
+      state.aiStudioSpeechError = `${msg}${next}`;
+      state.liveMessage = msg;
+      return;
+    }
+    if (structured.speechRun && args.action === "speech_synthesize" && args.speechCreateWaitingRun) {
+      state.aiStudioSpeechImportRunId = structured.speechRun.runId;
+      state.aiStudioSpeechImportJobId = structured.speechRun.jobId;
+    }
+    state.aiStudioSpeechFeedback = structured.summary ?? "语音操作已完成。";
+    state.liveMessage = state.aiStudioSpeechFeedback;
+  } catch (error) {
+    state.aiStudioSpeechError =
+      error instanceof Error
+        ? `操作失败（已保留脚本与音色设置）：${error.message}`
+        : "操作失败（已保留脚本与音色设置），请重试。";
   } finally {
     state.busy = false;
     render(options?.focusAfter);
@@ -3705,6 +3768,89 @@ rootEl.addEventListener("click", (event) => {
     return;
   }
 
+  // V21 (#41): Single & multi-speaker speech synthesis actions
+  if (action === "aistudio-speech-add-speaker") {
+    const fallbackVoices = ["Kore", "Puck", "Charon", "Zephyr", "Aoede", "Fenrir"];
+    const nextIdx = state.aiStudioSpeechSpeakers.length;
+    const nextVoice = fallbackVoices[nextIdx % fallbackVoices.length]!;
+    state.aiStudioSpeechSpeakers = [
+      ...state.aiStudioSpeechSpeakers,
+      { roleName: `角色${nextIdx + 1}`, voiceId: nextVoice },
+    ];
+    state.aiStudioSpeechPlan = null;
+    render(`[data-testid="aistudio-speech-role-${nextIdx}"]`);
+    return;
+  }
+
+  if (action === "aistudio-speech-remove-speaker") {
+    const idx = Number.parseInt(target.dataset.speakerIndex ?? "", 10);
+    if (Number.isFinite(idx) && state.aiStudioSpeechSpeakers.length > 2) {
+      state.aiStudioSpeechSpeakers = state.aiStudioSpeechSpeakers.filter((_, i) => i !== idx);
+      state.aiStudioSpeechPlan = null;
+      render("#aistudio-speech-script");
+    }
+    return;
+  }
+
+  if (action === "aistudio-speech-preview") {
+    void callAiStudioSpeechTool(
+      {
+        action: "speech_preview",
+        targetModel: state.aiStudioSpeechModelId,
+        speechMode: state.aiStudioSpeechMode,
+        speechStylePrompt: state.aiStudioSpeechStyleInput,
+        speechScriptText: state.aiStudioSpeechScriptInput,
+        speechSpeakers: state.aiStudioSpeechSpeakers,
+      },
+      { focusAfter: `[data-testid="aistudio-speech-preview-btn"]` },
+    );
+    return;
+  }
+
+  if (action === "aistudio-speech-synthesize") {
+    void callAiStudioSpeechTool(
+      {
+        action: "speech_synthesize",
+        targetModel: state.aiStudioSpeechModelId,
+        speechMode: state.aiStudioSpeechMode,
+        speechStylePrompt: state.aiStudioSpeechStyleInput,
+        speechScriptText: state.aiStudioSpeechScriptInput,
+        speechSpeakers: state.aiStudioSpeechSpeakers,
+      },
+      { focusAfter: `#aistudio-speech-script` },
+    );
+    return;
+  }
+
+  if (action === "aistudio-speech-create-waiting") {
+    void callAiStudioSpeechTool(
+      {
+        action: "speech_synthesize",
+        targetModel: state.aiStudioSpeechModelId,
+        speechMode: state.aiStudioSpeechMode,
+        speechStylePrompt: state.aiStudioSpeechStyleInput,
+        speechScriptText: state.aiStudioSpeechScriptInput,
+        speechSpeakers: state.aiStudioSpeechSpeakers,
+        speechCreateWaitingRun: true,
+      },
+      { focusAfter: `#aistudio-speech-import-run-id` },
+    );
+    return;
+  }
+
+  if (action === "aistudio-speech-import") {
+    void callAiStudioSpeechTool(
+      {
+        action: "speech_import_audio",
+        speechRunId: state.aiStudioSpeechImportRunId.trim(),
+        jobId: state.aiStudioSpeechImportJobId.trim(),
+        speechAudioPath: state.aiStudioSpeechImportPath.trim(),
+      },
+      { focusAfter: `[data-testid="aistudio-speech-import-btn"]` },
+    );
+    return;
+  }
+
   if (action === "aistudio-chat-import-reply") {
     const turnId = target.dataset.turnId;
     if (turnId && state.aiStudioChatSession) {
@@ -4353,6 +4499,38 @@ rootEl.addEventListener("input", (event) => {
     state.aiStudioAudioImportReceipt = target.value;
     return;
   }
+  // V21 (#41): Speech synthesis text inputs
+  if (target.id === "aistudio-speech-style") {
+    state.aiStudioSpeechStyleInput = target.value;
+    return;
+  }
+  if (target.id === "aistudio-speech-script") {
+    state.aiStudioSpeechScriptInput = target.value;
+    return;
+  }
+  if (target.id === "aistudio-speech-import-run-id") {
+    state.aiStudioSpeechImportRunId = target.value;
+    return;
+  }
+  if (target.id === "aistudio-speech-import-job-id") {
+    state.aiStudioSpeechImportJobId = target.value;
+    return;
+  }
+  if (target.id === "aistudio-speech-import-path") {
+    state.aiStudioSpeechImportPath = target.value;
+    return;
+  }
+  const speechSpeakerIdxRaw = target.dataset.speechSpeakerIndex;
+  if (speechSpeakerIdxRaw !== undefined && target.dataset.speechSpeakerField === "roleName") {
+    const idx = Number.parseInt(speechSpeakerIdxRaw, 10);
+    if (Number.isFinite(idx) && state.aiStudioSpeechSpeakers[idx]) {
+      state.aiStudioSpeechSpeakers = state.aiStudioSpeechSpeakers.map((sp, i) =>
+        i === idx ? { ...sp, roleName: target.value } : sp,
+      );
+      state.aiStudioSpeechPlan = null;
+    }
+    return;
+  }
   // V19 (#39): Multi-turn Gemini chat text inputs
   if (target.id === "aistudio-chat-system-instruction") {
     state.aiStudioChatSystemInstruction = target.value;
@@ -4560,6 +4738,51 @@ rootEl.addEventListener("change", (event) => {
         ...(state.aiStudioToolParams[aiToolId] ?? {}),
         [aiParamKey]: target.value,
       };
+    }
+    // V21 (#41): Speech synthesis selectors
+    if (target.id === "aistudio-speech-mode") {
+      const nextMode: AiStudioSpeechMode =
+        target.value === "multi_speaker" ? "multi_speaker" : "single";
+      state.aiStudioSpeechMode = nextMode;
+      if (nextMode === "single") {
+        state.aiStudioSpeechSpeakers = [
+          state.aiStudioSpeechSpeakers[0] ?? {
+            roleId: "role_narrator",
+            roleName: "旁白",
+            voiceId: "Kore",
+          },
+        ];
+      } else if (state.aiStudioSpeechSpeakers.length < 2) {
+        state.aiStudioSpeechSpeakers = [
+          state.aiStudioSpeechSpeakers[0] ?? {
+            roleId: "role_narrator",
+            roleName: "旁白",
+            voiceId: "Kore",
+          },
+          { roleId: "role_b", roleName: "小李", voiceId: "Puck" },
+        ];
+      }
+      state.aiStudioSpeechPlan = null;
+      render("#aistudio-speech-mode");
+      return;
+    }
+    if (target.id === "aistudio-speech-model") {
+      state.aiStudioSpeechModelId = target.value;
+      state.aiStudioSpeechPlan = null;
+      render("#aistudio-speech-model");
+      return;
+    }
+    const speechVoiceIdxRaw = target.dataset.speechSpeakerIndex;
+    if (speechVoiceIdxRaw !== undefined && target.dataset.speechSpeakerField === "voiceId") {
+      const idx = Number.parseInt(speechVoiceIdxRaw, 10);
+      if (Number.isFinite(idx) && state.aiStudioSpeechSpeakers[idx]) {
+        state.aiStudioSpeechSpeakers = state.aiStudioSpeechSpeakers.map((sp, i) =>
+          i === idx ? { ...sp, voiceId: target.value } : sp,
+        );
+        state.aiStudioSpeechPlan = null;
+        render(`[data-testid="aistudio-speech-voice-${idx}"]`);
+      }
+      return;
     }
     // V19 (#39): Multi-turn Gemini chat selectors
     if (target.id === "aistudio-chat-session-select") {

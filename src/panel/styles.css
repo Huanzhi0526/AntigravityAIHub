@@ -1710,3 +1710,65 @@ details.flat-details[open] > summary {
   padding-top: 4px;
   border-top: 1px dashed var(--line);
 }
+
+/* V21 (#41): Single & multi-speaker speech synthesis responsive styles (zero overflow at 375px) */
+.speech-root,
+.speech-card,
+.speech-form-grid,
+.speech-speakers-list,
+.speech-speaker-row,
+.speech-run-item {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.speech-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.speech-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 8px;
+}
+
+.speech-speakers-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.speech-speaker-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.speech-role-input {
+  flex: 1 1 96px;
+  min-width: 0;
+}
+
+.speech-voice-select {
+  flex: 1 1 130px;
+  min-width: 0;
+}
+
+.speech-run-head {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.speech-actions {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.speech-wrap {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}

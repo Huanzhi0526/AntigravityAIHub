@@ -17,6 +17,9 @@ import {
   AudioTranscriberEngine,
   // V24 (#44)
   AiStudioExperimentsEngine,
+  // V21 (#41)
+  AiStudioSpeechStudio,
+  type AiStudioSpeechControlledDriver,
   listColabHardwareOptions,
   // V11 (#31)
   ColabFileBrowserService,
@@ -127,6 +130,14 @@ import {
   type AiStudioExperimentRecordView,
   type AiStudioExperimentsSummary,
   type AiStudioVideoAnalysisPayload,
+  // V21 (#41)
+  type AiStudioSpeechAudioFormat,
+  type AiStudioSpeechCatalogView,
+  type AiStudioSpeechMode,
+  type AiStudioSpeechPlanPreview,
+  type AiStudioSpeechPreservedInput,
+  type AiStudioSpeechRunView,
+  type AiStudioSpeechSpeakerInput,
   type AiStudioDraftDetail,
   type AiStudioDraftSummary,
   type AiStudioHandoffStepStatus,
@@ -303,6 +314,12 @@ export type AiStudioHandoffAction =
   | "audio_import_transcript"
   | "audio_save_transcript"
   | "audio_list_transcripts"
+  // V21 (#41) AI Studio speech synthesis actions
+  | "speech_catalog"
+  | "speech_preview"
+  | "speech_synthesize"
+  | "speech_import_audio"
+  | "speech_list_runs"
   // V12 (#32) Manual Colab runtime -> Agent reuse handoff actions
   | "colab_reuse_runtime"
   | "colab_list_handoffs"
@@ -417,6 +434,17 @@ export interface AiStudioHandoffInput {
   audioSaveFormat?: "md" | "json";
   audioFileName?: string;
   remoteAudioRef?: string;
+  // V21 (#41) AI Studio speech synthesis fields
+  speechMode?: AiStudioSpeechMode;
+  speechScriptText?: string;
+  speechStylePrompt?: string;
+  speechSpeakers?: AiStudioSpeechSpeakerInput[];
+  speechRunId?: string;
+  speechFormat?: AiStudioSpeechAudioFormat;
+  speechAudioPath?: string;
+  speechAudioBase64?: string;
+  speechAllowWebHandoff?: boolean;
+  speechCreateWaitingRun?: boolean;
   // V12 (#32) Manual Colab runtime reuse handoff fields
   reuseRuntimeId?: string;
   scriptId?: string;
@@ -496,6 +524,12 @@ export interface AiStudioHandoffResult {
   audioTranscript?: AiStudioAudioTranscriptView;
   audioTranscripts?: AiStudioAudioTranscriptView[];
   audioSaveResult?: AiStudioAudioSaveResult;
+  // V21 (#41) AI Studio speech synthesis result fields
+  speechCatalog?: AiStudioSpeechCatalogView;
+  speechPlan?: AiStudioSpeechPlanPreview;
+  speechRun?: AiStudioSpeechRunView;
+  speechRuns?: AiStudioSpeechRunView[];
+  speechPreservedInput?: AiStudioSpeechPreservedInput;
   // V12 (#32) Manual Colab runtime reuse handoff results
   colabHandoff?: import("../shared/index.js").ColabRuntimeHandoffView;
   colabHandoffs?: import("../shared/index.js").ColabRuntimeHandoffView[];
@@ -812,6 +846,8 @@ export class HubService {
   readonly audioTranscriber: AudioTranscriberEngine;
   // V24 (#44)
   readonly aiStudioExperiments: AiStudioExperimentsEngine;
+  // V21 (#41)
+  readonly speechStudio: AiStudioSpeechStudio;
   readonly colabRuntimeLedger: ColabRuntimeLedger;
   // V10 (#30)
   private readonly colabStandaloneDriver?: ColabStandaloneRuntimeDriver;
@@ -896,6 +932,8 @@ export class HubService {
     this.aiStudioExperiments = new AiStudioExperimentsEngine(this.aiStudio.store, {
       clock: this.clock,
     });
+    // V21 (#41): Co-located idempotent AI Studio speech synthesis engine
+    this.speechStudio = new AiStudioSpeechStudio(this.aiStudio.store, { clock: this.clock });
 
     this.adapters =
       deps.adapters ??
@@ -975,6 +1013,11 @@ export class HubService {
   // V24 (#44): Configure controlled direct experiment entries (default empty; never real online spend!)
   setAiStudioExperimentControlledEntries(entries: readonly AiStudioExperimentEntryId[]): void {
     this.aiStudioExperiments.setControlledDirectEntries(entries);
+  }
+
+  // V21 (#41): Register/clear controlled local speech synthesis driver (never calls paid APIs!)
+  setAiStudioSpeechControlledDriver(driver: AiStudioSpeechControlledDriver | null): void {
+    this.speechStudio.setControlledDriver(driver);
   }
 
   markPanelConnected(rawSessionId?: string): string {
@@ -3351,6 +3394,216 @@ export class HubService {
             counters: overview.counters,
             snapshot,
           };
+          return { result, isError: false };
+        }
+      }
+
+      // V21 (#41) AI Studio single & multi-speaker speech synthesis
+      if (
+        input.action === "speech_catalog" ||
+        input.action === "speech_preview" ||
+        input.action === "speech_synthesize" ||
+        input.action === "speech_import_audio" ||
+        input.action === "speech_list_runs"
+      ) {
+        if (callerRole === "panel") {
+          this.markPanelConnected(sessionId);
+        }
+        const activeProj = input.projectId
+          ? this.db.getProjectById(input.projectId)
+          : (existingSession?.activeProjectId
+              ? this.db.getProjectById(existingSession.activeProjectId)
+              : null) ?? this.db.ensureGlobalToolboxProject();
+        if (!activeProj) {
+          throw new HubError({
+            code: HUB_ERROR_CODES.PROJECT_NOT_FOUND,
+            message: "未找到指定的项目或全局工具箱上下文。",
+            retryable: false,
+            possibleCharge: false,
+            nextAction: "请刷新侧栏或传入有效的 projectId。",
+          });
+        }
+        resolvedProject = activeProj;
+        const overview = this.aiStudio.getOverviewDetail(activeProj.projectId);
+
+        if (input.action === "speech_catalog") {
+          const speechCatalog = this.speechStudio.getCatalog(overview);
+          const speechRuns = this.speechStudio.listRuns(activeProj.projectId);
+          const snapshot = await this.buildSnapshot({
+            sessionId,
+            activeProject: activeProj,
+            reusedExistingSession,
+            refresh: false,
+            host,
+            reason: `已读取 AI Studio 语音合成目录（${speechCatalog.models.length} 个模型）。`,
+            callerRole,
+          });
+          const result: AiStudioHandoffResult = {
+            ok: true,
+            action: input.action,
+            platform: "aistudio",
+            projectId: activeProj.projectId,
+            summary: `语音合成目录：${speechCatalog.models.length} 个模型 · 账号 ${speechCatalog.accountAlias} · 付费 API 回退=0 · 第三方供应商调用=0。`,
+            aistudio: overview,
+            speechCatalog,
+            speechRuns,
+            counters: overview.counters,
+            snapshot,
+          };
+          assertNoSensitiveLeakage(result);
+          return { result, isError: false };
+        }
+
+        if (input.action === "speech_list_runs") {
+          const speechRuns = this.speechStudio.listRuns(activeProj.projectId);
+          const snapshot = await this.buildSnapshot({
+            sessionId,
+            activeProject: activeProj,
+            reusedExistingSession,
+            refresh: false,
+            host,
+            reason: `已读取语音合成记录（${speechRuns.length} 条）。`,
+            callerRole,
+          });
+          const result: AiStudioHandoffResult = {
+            ok: true,
+            action: input.action,
+            platform: "aistudio",
+            projectId: activeProj.projectId,
+            summary: `当前共有 ${speechRuns.length} 条语音合成记录。`,
+            aistudio: overview,
+            speechRuns,
+            counters: overview.counters,
+            snapshot,
+          };
+          assertNoSensitiveLeakage(result);
+          return { result, isError: false };
+        }
+
+        if (input.action === "speech_preview") {
+          const speechPlan = this.speechStudio.previewSpeechPlan(
+            {
+              projectId: activeProj.projectId,
+              jobId: input.jobId,
+              mode: input.speechMode,
+              modelId: input.targetModel ?? input.selectedModel ?? undefined,
+              stylePrompt: input.speechStylePrompt,
+              scriptText: input.speechScriptText ?? input.promptText ?? "",
+              speakers: input.speechSpeakers,
+            },
+            overview,
+          );
+          const speechRuns = this.speechStudio.listRuns(activeProj.projectId);
+          const snapshot = await this.buildSnapshot({
+            sessionId,
+            activeProject: activeProj,
+            reusedExistingSession,
+            refresh: false,
+            host,
+            reason: `已生成语音合成预览计划 ${speechPlan.planHash}（零调用、零扣费）。`,
+            callerRole,
+          });
+          const result: AiStudioHandoffResult = {
+            ok: true,
+            action: input.action,
+            platform: "aistudio",
+            projectId: activeProj.projectId,
+            summary: `语音预览 [${speechPlan.planHash}]：模式=${speechPlan.modeLabel} · 模型=${speechPlan.modelId} · 角色数=${speechPlan.speakers.length} · 字符=${speechPlan.charCount}/${speechPlan.maxCharsPerRun} · 付费 API 回退=0 · 音质审计=NOT_RUN。`,
+            aistudio: overview,
+            speechPlan,
+            speechRuns,
+            counters: overview.counters,
+            snapshot,
+          };
+          assertNoSensitiveLeakage(result);
+          return { result, isError: false };
+        }
+
+        if (input.action === "speech_synthesize") {
+          const outcome = await this.speechStudio.synthesizeSpeech(
+            {
+              projectId: activeProj.projectId,
+              runId: input.speechRunId,
+              jobId: input.jobId,
+              mode: input.speechMode,
+              modelId: input.targetModel ?? input.selectedModel ?? undefined,
+              stylePrompt: input.speechStylePrompt,
+              scriptText: input.speechScriptText ?? input.promptText ?? "",
+              speakers: input.speechSpeakers,
+              preferredFormat: input.speechFormat,
+              allowWebHandoff: input.speechAllowWebHandoff,
+              createWaitingRun: input.speechCreateWaitingRun,
+            },
+            overview,
+          );
+          const speechRuns = this.speechStudio.listRuns(activeProj.projectId);
+          const snapshot = await this.buildSnapshot({
+            sessionId,
+            activeProject: activeProj,
+            reusedExistingSession,
+            refresh: false,
+            host,
+            reason: outcome.ok
+              ? `语音任务 ${outcome.run.runId} 状态：${outcome.run.statusLabel}。`
+              : `语音任务 ${outcome.run.runId} 未完成，已保留脚本与音色设置。`,
+            callerRole,
+          });
+          const result: AiStudioHandoffResult = {
+            ok: outcome.ok,
+            action: input.action,
+            platform: "aistudio",
+            projectId: activeProj.projectId,
+            summary: outcome.ok
+              ? `语音任务 [${outcome.run.runId}] ${outcome.run.statusLabel}（${outcome.run.modeLabel} · ${outcome.run.fileName ?? "待导入"} · 付费 API 回退=0 · 音质审计=NOT_RUN）。`
+              : `语音任务 [${outcome.run.runId}] 失败（已保留脚本与音色设置）：${outcome.error?.message ?? outcome.run.errorReason ?? "未知原因"}`,
+            aistudio: overview,
+            speechPlan: outcome.plan,
+            speechRun: outcome.run,
+            speechRuns,
+            speechPreservedInput: outcome.preservedInput,
+            counters: overview.counters,
+            snapshot,
+            ...(outcome.error ? { error: outcome.error } : {}),
+          };
+          assertNoSensitiveLeakage(result);
+          return { result, isError: !outcome.ok };
+        }
+
+        if (input.action === "speech_import_audio") {
+          const importedRun = this.speechStudio.importSpeechAudio(
+            {
+              projectId: activeProj.projectId,
+              runId: input.speechRunId ?? "",
+              jobId: input.jobId ?? "",
+              audioFilePath: input.speechAudioPath,
+              audioBase64: input.speechAudioBase64,
+              expectedFormat: input.speechFormat,
+            },
+            overview,
+          );
+          const speechRuns = this.speechStudio.listRuns(activeProj.projectId);
+          const snapshot = await this.buildSnapshot({
+            sessionId,
+            activeProject: activeProj,
+            reusedExistingSession,
+            refresh: false,
+            host,
+            reason: `已导入网页接手语音音频 ${importedRun.fileName ?? importedRun.runId}（已通过可播放校验）。`,
+            callerRole,
+          });
+          const result: AiStudioHandoffResult = {
+            ok: true,
+            action: input.action,
+            platform: "aistudio",
+            projectId: activeProj.projectId,
+            summary: `网页接手音频导入成功 [${importedRun.runId}]：${importedRun.fileName} · ${importedRun.durationMs ?? 0}ms · 可播放已核验 · 付费 API 回退=0 · 第三方供应商调用=0 · 音质审计=NOT_RUN。`,
+            aistudio: overview,
+            speechRun: importedRun,
+            speechRuns,
+            counters: overview.counters,
+            snapshot,
+          };
+          assertNoSensitiveLeakage(result);
           return { result, isError: false };
         }
       }
@@ -5823,6 +6076,12 @@ export class HubService {
         aistudio,
         15,
       ),
+      // V21 (#41) Compact AI Studio speech synthesis runs summary
+      ...(activeProject
+        ? {
+            aistudioSpeechRuns: this.speechStudio.listRuns(activeProject.projectId, 20),
+          }
+        : {}),
       // V16 (#36)
       flowVideoScenes: buildFlowVideoScenesSummary(
         this.db,
@@ -7058,6 +7317,20 @@ export function formatAiStudioHandoffAsText(result: AiStudioHandoffResult): stri
   if (result.audioSaveResult) {
     const sr = result.audioSaveResult;
     lines.push(`已保存转写：${sr.fileName}（${sr.sizeBytes} B · SHA-256 ${sr.sha256.slice(0, 12)}…）`);
+  }
+
+  // V21 (#41) AI Studio speech synthesis summary
+  if (result.speechPlan) {
+    const sp = result.speechPlan;
+    lines.push(
+      `语音预览 [${sp.planHash}]：模式=${sp.modeLabel} · 模型=${sp.modelId} · 角色=${sp.speakers.map((s) => `${s.roleName}(${s.voiceId})`).join(", ")} · 字符=${sp.charCount}/${sp.maxCharsPerRun} · 付费 API 回退=0 · 第三方供应商=0 · 音质审计=NOT_RUN`,
+    );
+  }
+  if (result.speechRun) {
+    const run = result.speechRun;
+    lines.push(
+      `语音任务 [${run.runId}]（job=${run.jobId}）：${run.statusLabel} · 来源=${run.executionOriginLabel} · 可播放=${run.playableVerified ? "是" : "否"} · 路径=${run.audioPath ?? "无"} · 音质审计=NOT_RUN`,
+    );
   }
 
   lines.push(

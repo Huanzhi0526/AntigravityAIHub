@@ -661,6 +661,12 @@ const AISTUDIO_HANDOFF_ACTION_ENUM = z.enum([
   "audio_import_transcript",
   "audio_save_transcript",
   "audio_list_transcripts",
+  // V21 (#41) AI Studio speech synthesis actions
+  "speech_catalog",
+  "speech_preview",
+  "speech_synthesize",
+  "speech_import_audio",
+  "speech_list_runs",
   // V12 (#32) Manual Colab runtime -> Agent reuse handoff actions
   "colab_reuse_runtime",
   "colab_list_handoffs",
@@ -704,6 +710,17 @@ const AISTUDIO_AUDIO_SEGMENT_SCHEMA = z
     startTime: z.union([z.number(), z.string()]).nullable().optional(),
     endTime: z.union([z.number(), z.string()]).nullable().optional(),
     timestampText: z.string().max(64).nullable().optional(),
+  })
+  .strict();
+
+// V21 (#41) Speech synthesis enums & speaker schema
+const AISTUDIO_SPEECH_MODE_ENUM = z.enum(["single", "multi_speaker"]);
+const AISTUDIO_SPEECH_FORMAT_ENUM = z.enum(["wav", "mp3", "ogg"]);
+const AISTUDIO_SPEECH_SPEAKER_SCHEMA = z
+  .object({
+    roleId: z.string().min(1).max(64).optional(),
+    roleName: z.string().min(1).max(64),
+    voiceId: z.string().min(1).max(64),
   })
   .strict();
 
@@ -843,6 +860,17 @@ const HUB_HANDOFF_INPUT_SCHEMA = z
     audioSaveFormat: z.enum(["md", "json"]).optional(),
     audioFileName: z.string().min(1).max(160).optional(),
     remoteAudioRef: z.string().min(1).max(120).optional(),
+    // V21 (#41) AI Studio speech synthesis fields
+    speechMode: AISTUDIO_SPEECH_MODE_ENUM.optional(),
+    speechScriptText: z.string().max(20_000).optional(),
+    speechStylePrompt: z.string().max(2_000).optional(),
+    speechSpeakers: z.array(AISTUDIO_SPEECH_SPEAKER_SCHEMA).max(8).optional(),
+    speechRunId: z.string().min(1).max(64).optional(),
+    speechFormat: AISTUDIO_SPEECH_FORMAT_ENUM.optional(),
+    speechAudioPath: z.string().min(1).max(512).optional(),
+    speechAudioBase64: z.string().max(15_000_000).optional(),
+    speechAllowWebHandoff: z.boolean().optional(),
+    speechCreateWaitingRun: z.boolean().optional(),
     // V12 (#32) Manual Colab runtime reuse handoff fields
     reuseRuntimeId: z.string().min(1).max(64).optional(),
     scriptId: z.string().min(1).max(64).optional(),
@@ -1035,6 +1063,33 @@ const HUB_APP_AISTUDIO_CHAT_INPUT_SCHEMA = z
     saveFormat: z.enum(["md", "txt"]).optional(),
     purpose: z.string().min(1).max(240).optional(),
     targetSummary: z.string().min(1).max(160).optional(),
+  })
+  .strict();
+
+// V21 (#41) App-only AI Studio speech synthesis tool schema (visibility: ["app"])
+const HUB_APP_AISTUDIO_SPEECH_INPUT_SCHEMA = z
+  .object({
+    action: z.enum([
+      "speech_catalog",
+      "speech_preview",
+      "speech_synthesize",
+      "speech_import_audio",
+      "speech_list_runs",
+    ]),
+    projectId: z.string().min(1).max(64).optional(),
+    sessionId: z.string().min(1).max(64).optional(),
+    jobId: z.string().min(1).max(64).optional(),
+    targetModel: z.string().min(1).max(120).optional(),
+    speechMode: AISTUDIO_SPEECH_MODE_ENUM.optional(),
+    speechScriptText: z.string().max(20_000).optional(),
+    speechStylePrompt: z.string().max(2_000).optional(),
+    speechSpeakers: z.array(AISTUDIO_SPEECH_SPEAKER_SCHEMA).max(8).optional(),
+    speechRunId: z.string().min(1).max(64).optional(),
+    speechFormat: AISTUDIO_SPEECH_FORMAT_ENUM.optional(),
+    speechAudioPath: z.string().min(1).max(512).optional(),
+    speechAudioBase64: z.string().max(15_000_000).optional(),
+    speechAllowWebHandoff: z.boolean().optional(),
+    speechCreateWaitingRun: z.boolean().optional(),
   })
   .strict();
 
@@ -1996,6 +2051,45 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
       description:
         "仅限右侧栏界面调用：预检授权音频（文件/魔数/真实时长/大小/账号/外发目的地），发起受控或本地转写准备，导入网页接手结果（重复回执幂等去重、越界/缺失时间点标为未知不编造），并原子保存 Markdown/JSON。",
       inputSchema: HUB_APP_AISTUDIO_AUDIO_INPUT_SCHEMA,
+      annotations: {
+        readOnlyHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: {
+          visibility: ["app"],
+        },
+      },
+    },
+    async (args, ctx): Promise<CallToolResult> => {
+      const host = extractHostDiagnostics(server, ctx);
+      service.markPanelConnected(args.sessionId);
+      const { result, isError } = await service.handleAiStudioHandoff(
+        {
+          platform: "aistudio",
+          ...args,
+        },
+        host,
+        "panel",
+      );
+      return {
+        isError,
+        content: [{ type: "text", text: formatAiStudioHandoffAsText(result) }],
+        structuredContent: result as unknown as Record<string, unknown>,
+      };
+    },
+  );
+
+  // V21 (#41) App-only AI Studio speech synthesis tool (panel -> Hub, visibility: ["app"])
+  registerAppTool(
+    server,
+    "hub_app_aistudio_speech",
+    {
+      title: "面板 AI Studio 语音合成（单人旁白与多人对白）",
+      description:
+        "仅限右侧栏界面调用：列出语音模型/角色/音色与计费条件，执行与 Agent 一致的角色分配预览，进行受控本地试听或创建待导入任务，并按原任务归属（runId/jobId）校验导入真实 WAV/MP3/OGG 音频。失败严格保留脚本与音色设置；付费 API 回退与第三方供应商调用始终为 0。",
+      inputSchema: HUB_APP_AISTUDIO_SPEECH_INPUT_SCHEMA,
       annotations: {
         readOnlyHint: false,
         idempotentHint: false,

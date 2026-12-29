@@ -40,6 +40,8 @@ export * from "./auto-playground-driver.js";
 export * from "./gemini-chat.js";
 // V22 (#42): Audio transcription & timestamped summary engine
 export * from "./audio-transcriber.js";
+// V21 (#41): Single & multi-speaker AI Studio speech synthesis engine
+export * from "./speech-studio.js";
 export * from "./handoff-step-driver.js";
 export * from "./loopback-http-bridge.js";
 // V24 (#44): Music (Lyria), Video, Live & Experiments availability matrix
