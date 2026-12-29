@@ -68,16 +68,20 @@ import {
   type JobArtifactKind,
   type JobArtifactView,
   type JobDetailView,
+  type JobExecutionMode,
   type JobStatus,
   type JobStepStatus,
   type JobStepView,
   type PlanAction,
+  type PlanExecutionTruthSummary,
+  type PlanPreviewResult,
   type PlatformId,
   type ProjectAuditEvent,
   type ProjectDispatchControlView,
   type SettlementSource,
   type StepAttemptStatus,
   type StepAttemptView,
+  type StepExecutionChannelInfo,
   type StepUnitCostView,
   type SubmissionState,
   type SupervisionStatusSummary,
@@ -114,6 +118,14 @@ import {
   updateReconcileAttemptStateInTx,
   type WorkerReconcileHost,
 } from "./reconcile.js";
+import {
+  buildDefaultStepExecutionChannel,
+  comparePlannedAndLiveChannel,
+  deriveJobExecutionMode,
+  summarizePlanExecutionTruth,
+  type StepChannelInspectContext,
+  type StepChannelInspector,
+} from "./execution-channel.js";
 import { SimulatedStepDriver } from "./simulated-driver.js";
 import {
   ensureWorkflowSchema,
@@ -187,7 +199,7 @@ interface StoredJobRow {
   goal: string;
   output_dir: string;
   status: JobStatus;
-  execution_mode: "simulated" | "real";
+  execution_mode: JobExecutionMode;
   pause_requested_at: string | null;
   pause_source: "job" | "project" | "host_exiting" | null;
   pause_reason: string | null;
@@ -385,6 +397,7 @@ export interface WorkerEngineOptions {
   db: HubDatabase;
   policyEngine: PolicyEngine;
   driver?: StepExecutionDriver;
+  channelInspector?: StepChannelInspector;
   colabRuntimeLedger?: ColabRuntimeLedger;
   aiStudioStore?: AiStudioStore;
   clock?: () => Date;
@@ -419,6 +432,7 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
   readonly db: HubDatabase;
   readonly policyEngine: PolicyEngine;
   readonly driver: StepExecutionDriver;
+  readonly channelInspector: StepChannelInspector | null;
   readonly colabRuntimeLedger?: ColabRuntimeLedger;
   readonly aiStudioStore: AiStudioStore | null;
   readonly clock: () => Date;
@@ -434,6 +448,11 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
     this.db = options.db;
     this.policyEngine = options.policyEngine;
     this.driver = options.driver ?? new SimulatedStepDriver();
+    this.channelInspector =
+      options.channelInspector ??
+      (typeof this.driver.inspectStepChannel === "function"
+        ? { inspectStepChannel: (ctx) => this.driver.inspectStepChannel!(ctx) }
+        : null);
     this.colabRuntimeLedger = options.colabRuntimeLedger;
     this.aiStudioStore = options.aiStudioStore ?? null;
     this.clock = options.clock ?? policyEngineClockFallback(options.policyEngine);
@@ -482,6 +501,38 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
         this.reconciler.handleControl(input),
       );
     }
+  }
+
+  private inspectStepChannelInfo(ctx: StepChannelInspectContext): StepExecutionChannelInfo {
+    if (this.channelInspector) {
+      return this.channelInspector.inspectStepChannel(ctx);
+    }
+    return buildDefaultStepExecutionChannel(ctx);
+  }
+
+  private serializeStepSpecWithChannel(
+    spec: PlanStepInput,
+    channelInfo?: StepExecutionChannelInfo,
+  ): string {
+    if (!channelInfo) {
+      return JSON.stringify(spec);
+    }
+    return JSON.stringify({
+      ...spec,
+      _executionChannelInfo: channelInfo,
+    });
+  }
+
+  private extractPlannedChannelFromStepSpec(
+    rawJson: string,
+    fallback?: StepExecutionChannelInfo,
+  ): StepExecutionChannelInfo | undefined {
+    const parsed = safeJsonParse<Record<string, unknown>>(rawJson, {});
+    const candidate = parsed._executionChannelInfo as StepExecutionChannelInfo | undefined;
+    if (candidate && typeof candidate === "object" && typeof candidate.channelKind === "string") {
+      return candidate;
+    }
+    return fallback;
   }
 
   /**
@@ -727,35 +778,75 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
       }
 
       const previewStepMap = new Map(preview.steps.map((s) => [s.stepId, s]));
+      const plannedChannelByStep = new Map<string, StepExecutionChannelInfo>();
+      const liveChannelList: StepExecutionChannelInfo[] = [];
+      let channelMismatchFailure: {
+        stepId: string;
+        code: HubErrorCode;
+        reason: string;
+        nextAction: string;
+      } | null = null;
+
+      for (const stepId of preview.topologicalOrder) {
+        const spec = stepSpecMap.get(stepId);
+        if (!spec) continue;
+        const plannedInfo =
+          preview.executionTruth?.stepChannels[stepId] ??
+          previewStepMap.get(stepId)?.executionChannelInfo;
+        const liveInfo = this.inspectStepChannelInfo({
+          projectId,
+          step: spec,
+          policy: currentPolicy,
+          simulationOverride: normalizedInput.simulation?.stepOverrides?.[stepId],
+          ...(spec.billingStatus ? { billingStatus: spec.billingStatus } : {}),
+          checkedAt: nowIso,
+        });
+        liveChannelList.push(liveInfo);
+        plannedChannelByStep.set(stepId, plannedInfo ?? liveInfo);
+
+        if (preview.canDispatch && plannedInfo && !channelMismatchFailure) {
+          const cmp = comparePlannedAndLiveChannel(plannedInfo, liveInfo);
+          if (!cmp.ok) {
+            channelMismatchFailure = {
+              stepId,
+              code: cmp.code,
+              reason: cmp.reason,
+              nextAction: cmp.nextAction,
+            };
+          }
+        }
+      }
+
+      const liveExecutionTruth: PlanExecutionTruthSummary =
+        summarizePlanExecutionTruth(liveChannelList);
       const jobId = `job_${crypto.randomBytes(6).toString("hex")}`;
       const accountAlias = currentPolicy.accountAlias ?? "未绑定";
       const simJson = normalizedInput.simulation
         ? JSON.stringify(normalizedInput.simulation)
         : null;
-      const effectiveJobExecutionMode: "simulated" | "real" = this.driver.resolveStepMode
-        ? planInput.steps.some(
-            (s) =>
-              this.driver.resolveStepMode!(
-                projectId,
-                s,
-                normalizedInput.simulation?.stepOverrides?.[s.stepId],
-              ) === "real",
-          )
-          ? "real"
-          : "simulated"
-        : this.driver.mode;
+      const effectiveJobExecutionMode: JobExecutionMode = deriveJobExecutionMode(
+        liveExecutionTruth,
+      );
 
-      // If the plan itself failed preflight, persist a zero-spend blocked job
-      if (!preview.canDispatch) {
+      // If the plan itself failed preflight OR live channel re-verification failed, persist a zero-spend blocked job
+      if (!preview.canDispatch || channelMismatchFailure) {
         const firstBlocker = preview.blockers[0];
-        const blockedCode: HubErrorCode = firstBlocker?.code ?? HUB_ERROR_CODES.BUDGET_BLOCKED;
+        const blockedCode: HubErrorCode = channelMismatchFailure
+          ? channelMismatchFailure.code
+          : (firstBlocker?.code ?? HUB_ERROR_CODES.BUDGET_BLOCKED);
         const blockedReason = sanitizeDisplayText(
-          firstBlocker?.message ?? "该预检计划未通过放行校验，已阻断派发。",
+          channelMismatchFailure
+            ? channelMismatchFailure.reason
+            : (firstBlocker?.message ?? "该预检计划未通过放行校验，已阻断派发。"),
           240,
         );
-        const blockedStepId = firstBlocker?.stepId ?? preview.topologicalOrder[0] ?? null;
+        const blockedStepId = channelMismatchFailure
+          ? channelMismatchFailure.stepId
+          : (firstBlocker?.stepId ?? preview.topologicalOrder[0] ?? null);
         const nextAction = sanitizeDisplayText(
-          firstBlocker?.nextAction ?? "请根据阻塞项调整预算或授权后重新预检。",
+          channelMismatchFailure
+            ? channelMismatchFailure.nextAction
+            : (firstBlocker?.nextAction ?? "请根据阻塞项调整预算或授权后重新预检。"),
           200,
         );
 
@@ -818,6 +909,8 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
             basis: c.formula,
           }));
           const isTargetBlocked = stepId === blockedStepId || idx === 0;
+          const stepChannelInfo =
+            liveExecutionTruth.stepChannels[stepId] ?? plannedChannelByStep.get(stepId);
           insertStep.run(
             jobId,
             stepId,
@@ -826,7 +919,7 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
             spec.platform,
             spec.action,
             JSON.stringify(spec.dependsOn ?? []),
-            JSON.stringify(spec),
+            this.serializeStepSpecWithChannel(spec, stepChannelInfo),
             JSON.stringify(plannedCosts),
             isTargetBlocked ? "blocked" : "skipped_upstream",
             isTargetBlocked ? blockedCode : null,
@@ -1040,6 +1133,14 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
       );
 
       expandedEntries.forEach(({ stepId, spec, plannedCosts }, idx) => {
+        const parentStepId =
+          spec.flowBatchGroupId ?? spec.flowVideoBatchGroupId ?? stepId;
+        const baseChannelInfo =
+          liveExecutionTruth.stepChannels[parentStepId] ??
+          plannedChannelByStep.get(parentStepId);
+        const stepChannelInfo: StepExecutionChannelInfo | undefined = baseChannelInfo
+          ? { ...baseChannelInfo, stepId }
+          : undefined;
         insertStep.run(
           jobId,
           stepId,
@@ -1048,7 +1149,7 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
           spec.platform,
           spec.action,
           JSON.stringify(spec.dependsOn ?? []),
-          JSON.stringify(spec),
+          this.serializeStepSpecWithChannel(spec, stepChannelInfo),
           JSON.stringify(plannedCosts),
           isProjectPaused ? "paused" : "queued",
           isProjectPaused ? "当前项目处于暂停新派发状态，未派发该步骤。" : null,
@@ -1261,18 +1362,26 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
 
     const finalJob = this.loadJobDetail(projectId, initOutcome.jobId)!;
     const budgetSummary = this.policyEngine.getOverview(projectId).budgets;
+    const modeLabel =
+      finalJob.safetyAudit.executionMode === "mixed"
+        ? "混合渠道任务"
+        : finalJob.safetyAudit.executionMode === "real"
+          ? "真实渠道任务"
+          : finalJob.safetyAudit.executionMode === "handoff"
+            ? "网页接手任务"
+            : "模拟任务";
     const message =
       dispatchMode === "async" && finalJob.status === "running"
-        ? `已启动受监管异步模拟任务 ${finalJob.jobId}（共 ${finalJob.totalSteps} 步 · 控制版本 v${finalJob.controlVersion}），可通过对话 hub_control 或右侧栏随时暂停、恢复或取消；关闭侧栏不会取消任务。`
+        ? `已启动受监管异步${modeLabel} ${finalJob.jobId}（共 ${finalJob.totalSteps} 步 · 控制版本 v${finalJob.controlVersion}），可通过对话 hub_control 或右侧栏随时暂停、恢复或取消；关闭侧栏不会取消任务。`
         : finalJob.status === "waiting_handoff"
           ? `任务 ${finalJob.jobId} 已停在「等待网页接手（waiting_handoff）」：已保留本地分析草稿与附件清单（外发上传 0、自动提交 0、付费 API 回退 0），下游依赖步骤保持排队等待；请在普通 Playground 完成后通过 hub_handoff(import_result) 导入结构化结果，或随时取消任务。`
           : finalJob.status === "completed"
-            ? `模拟任务 ${finalJob.jobId} 已在授权预算内自动完成全部 ${finalJob.completedSteps}/${finalJob.totalSteps} 个步骤（产出 ${finalJob.artifacts.length} 项模拟产物；真实外部调用 0、付费 API 回退 0）。`
+            ? `${modeLabel} ${finalJob.jobId} 已在授权预算内完成全部 ${finalJob.completedSteps}/${finalJob.totalSteps} 个步骤（产出 ${finalJob.artifacts.length} 项产物；真实外部调用 ${finalJob.safetyAudit.externalRealCalls}、付费 API 回退 ${finalJob.safetyAudit.paidApiFallbacks}）。`
             : finalJob.status === "paused"
-              ? `模拟任务 ${finalJob.jobId} 已进入暂停状态（控制 v${finalJob.controlVersion}），已完成 ${finalJob.completedSteps}/${finalJob.totalSteps} 步，未派发后续步骤。`
+              ? `${modeLabel} ${finalJob.jobId} 已进入暂停状态（控制 v${finalJob.controlVersion}），已完成 ${finalJob.completedSteps}/${finalJob.totalSteps} 步，未派发后续步骤。`
               : finalJob.status === "cancelled"
-                ? `模拟任务 ${finalJob.jobId} 已取消（控制 v${finalJob.controlVersion}），已阻止后续步骤并保留此前完成的 ${finalJob.completedSteps} 步成果。`
-                : `模拟任务 ${finalJob.jobId} 在步骤 ${finalJob.blockedStepId ?? ""} 处停止（${finalJob.statusLabel}${
+                ? `${modeLabel} ${finalJob.jobId} 已取消（控制 v${finalJob.controlVersion}），已阻止后续步骤并保留此前完成的 ${finalJob.completedSteps} 步成果。`
+                : `${modeLabel} ${finalJob.jobId} 在步骤 ${finalJob.blockedStepId ?? ""} 处停止（${finalJob.statusLabel}${
                     finalJob.blockedCode ? ` · ${finalJob.blockedCode}` : ""
                   }）：${finalJob.blockedReason ?? ""}。已保留前序完成的 ${finalJob.completedSteps} 个步骤成果。`;
 
@@ -1594,7 +1703,10 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
         manualHandoff: willEnterManualHandoff || autoPlaygroundCapable,
       });
 
-      // 2b. Atomic pre-dispatch recheck (incl. pause/cancel/host-exit TOCTOU guard!) + atomic budget reservation
+      // 2b. Atomic pre-dispatch recheck (incl. pause/cancel/host-exit & execution-channel TOCTOU guard!) + atomic budget reservation
+      const plannedChannelForStep = this.extractPlannedChannelFromStepSpec(
+        freshStepSpecRow?.step_spec_json ?? storedStep.step_spec_json,
+      );
       const reserveDecision = this.recheckAndReserveStepAtomic({
         jobId,
         projectId,
@@ -1603,6 +1715,8 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
         step: spec,
         plannedCosts,
         quoteEval,
+        plannedChannelInfo: plannedChannelForStep,
+        simulationOverride: stepOverride,
       });
 
       if (!reserveDecision.allowed) {
@@ -1831,7 +1945,7 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
           tx.prepare(
             `UPDATE jobs
              SET external_real_calls = external_real_calls + ?,
-                 execution_mode = 'real',
+                 execution_mode = CASE WHEN execution_mode = 'mixed' THEN 'mixed' ELSE 'real' END,
                  updated_at = ?
              WHERE job_id = ?`,
           ).run(
@@ -3800,6 +3914,8 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
     step: PlanStepInput;
     plannedCosts: StepUnitCostView[];
     quoteEval: QuotedStepEvaluation;
+    plannedChannelInfo?: StepExecutionChannelInfo;
+    simulationOverride?: StepSimulationOverride;
   }):
     | {
         allowed: true;
@@ -4011,6 +4127,29 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
           `步骤「${params.step.title}」动作「${PLAN_ACTION_LABELS[params.step.action]}」已被撤销授权（策略 v${latestPolicy.policyVersion}），已拦截。`,
           "请由本人在右侧栏「预算」页确认恢复该动作授权。",
         );
+      }
+
+      // 1b. Strict pre-submit channel re-verification (anti-silent-fallback TOCTOU guard!)
+      if (params.plannedChannelInfo) {
+        const liveChannelInfo = this.inspectStepChannelInfo({
+          projectId: params.projectId,
+          step: params.step,
+          policy: latestPolicy,
+          simulationOverride: params.simulationOverride,
+          ...(params.step.billingStatus ? { billingStatus: params.step.billingStatus } : {}),
+          checkedAt: nowIso,
+        });
+        const channelCheck = comparePlannedAndLiveChannel(
+          params.plannedChannelInfo,
+          liveChannelInfo,
+        );
+        if (!channelCheck.ok) {
+          return recordBlockAndReturn(
+            channelCheck.code,
+            channelCheck.reason,
+            channelCheck.nextAction,
+          );
+        }
       }
 
       // 2. Output scope & attachment whitelist & script SHA-256 recheck
@@ -4665,6 +4804,9 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
       attemptsByStep.set(att.step_id, list);
     }
 
+    const storedPlanForJob = this.policyEngine.getStoredPlan(projectId, jobRow.plan_id);
+    const planStepChannels = storedPlanForJob?.preview.executionTruth?.stepChannels;
+
     const steps: JobStepView[] = stepRows.map((s) => {
       const colabRow =
         s.platform === "colab" && this.colabRuntimeLedger
@@ -4674,6 +4816,10 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
         s.platform === "colab" && this.colabRuntimeLedger
           ? this.colabRuntimeLedger.getLongJobMonitorByJobAndStep(jobId, s.step_id)
           : null;
+      const executionChannelInfo = this.extractPlannedChannelFromStepSpec(
+        s.step_spec_json,
+        planStepChannels?.[s.step_id],
+      );
       return {
         stepId: s.step_id,
         stepOrder: Number(s.step_order),
@@ -4695,12 +4841,21 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
         startedAt: s.started_at,
         finishedAt: s.finished_at,
         attempts: attemptsByStep.get(s.step_id) ?? [],
+        ...(executionChannelInfo ? { executionChannelInfo } : {}),
         ...(colabRow && this.colabRuntimeLedger
           ? { colabShortJob: this.colabRuntimeLedger.toStepSummary(colabRow) }
           : {}),
         ...(colabLongJob ? { colabLongJob } : {}),
       };
     });
+
+    const stepChannelInfosForJob = steps
+      .map((s) => s.executionChannelInfo)
+      .filter((c): c is StepExecutionChannelInfo => Boolean(c));
+    const jobExecutionTruth =
+      stepChannelInfosForJob.length > 0
+        ? summarizePlanExecutionTruth(stepChannelInfosForJob)
+        : storedPlanForJob?.preview.executionTruth;
 
     const ledgerRows = conn
       .prepare(
@@ -4829,6 +4984,7 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
     if (flowImageItems.length === 0 && flowVideoItems.length === 0) {
       return {
         ...enriched,
+        ...(jobExecutionTruth ? { executionTruth: jobExecutionTruth } : {}),
         ...(workflowContext ? { workflowContext } : {}),
         ...(deliveryManifest ? { deliveryManifest } : {}),
       };
@@ -4870,6 +5026,7 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
     return {
       ...enriched,
       artifacts: artifactsWithMeta,
+      ...(jobExecutionTruth ? { executionTruth: jobExecutionTruth } : {}),
       ...(flowImageItems.length > 0 ? { flowImageItems } : {}),
       ...(flowVideoItems.length > 0 ? { flowVideoItems } : {}),
       ...(workflowContext ? { workflowContext } : {}),
@@ -6772,7 +6929,7 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
         tx.prepare(
           `UPDATE jobs
            SET external_real_calls = external_real_calls + ?,
-               execution_mode = 'real',
+               execution_mode = CASE WHEN execution_mode = 'mixed' THEN 'mixed' ELSE 'real' END,
                updated_at = ?
            WHERE job_id = ?`,
         ).run(

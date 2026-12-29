@@ -8,6 +8,11 @@ import {
   ALLOWED_FLOW_VIDEO_RESOLUTIONS,
 } from "../adapters/flow/constants.js";
 import {
+  buildDefaultStepExecutionChannel,
+  summarizePlanExecutionTruth,
+  type StepChannelInspector,
+} from "../worker/execution-channel.js";
+import {
   FLOW_CREDIT_POOL_LABELS,
   HUB_ERROR_CODES,
   HubError,
@@ -33,6 +38,7 @@ import {
   type PolicyUnitBudgetView,
   type SanitizedAllowedDir,
   type SanitizedApprovedScript,
+  type StepExecutionChannelInfo,
 } from "../shared/index.js";
 import {
   buildThreePlatformStopConditions,
@@ -258,18 +264,29 @@ function timingSafeEqualText(a: string, b: string): boolean {
 export interface PolicyEngineOptions {
   db: HubDatabase;
   quoteProvider?: PlanQuoteProvider;
+  channelInspector?: StepChannelInspector;
   clock?: () => Date;
 }
 
 export class PolicyEngine implements PolicyProvider {
   private readonly db: HubDatabase;
   private readonly quoteProvider: PlanQuoteProvider;
+  private channelInspector?: StepChannelInspector;
   private readonly clock: () => Date;
 
   constructor(options: PolicyEngineOptions) {
     this.db = options.db;
     this.quoteProvider = options.quoteProvider ?? new DefaultReadOnlyQuoteProvider();
+    this.channelInspector = options.channelInspector;
     this.clock = options.clock ?? (() => new Date());
+  }
+
+  setChannelInspector(inspector: StepChannelInspector | undefined): void {
+    this.channelInspector = inspector;
+  }
+
+  getChannelInspector(): StepChannelInspector | undefined {
+    return this.channelInspector;
   }
 
   getOverview(projectId: string | null): PolicyOverviewSummary {
@@ -992,6 +1009,7 @@ export class PolicyEngine implements PolicyProvider {
     };
 
     const stepPreviews: PlanStepPreview[] = [];
+    const stepChannelInfos: StepExecutionChannelInfo[] = [];
     const usedPlatforms = new Set<PlatformId>();
 
     for (const stepId of topologicalOrder) {
@@ -1731,6 +1749,41 @@ export class PolicyEngine implements PolicyProvider {
         });
       }
 
+      const billingStatusForChannel =
+        step.platform === "aistudio"
+          ? (step.billingStatus ?? quote.billingStatus ?? "unknown")
+          : undefined;
+      const inspectCtx = {
+        projectId,
+        step,
+        policy,
+        ...(billingStatusForChannel !== undefined ? { billingStatus: billingStatusForChannel } : {}),
+        checkedAt: nowIso,
+      };
+      const executionChannelInfo = this.channelInspector
+        ? this.channelInspector.inspectStepChannel(inspectCtx)
+        : buildDefaultStepExecutionChannel(inspectCtx);
+      stepChannelInfos.push(executionChannelInfo);
+
+      if (
+        executionChannelInfo.blockingCode &&
+        !stepBlockers.some((b) => b.code === executionChannelInfo.blockingCode)
+      ) {
+        stepBlockers.push({
+          code: executionChannelInfo.blockingCode,
+          stepId,
+          message:
+            executionChannelInfo.blockingReason ??
+            `步骤「${step.title}」执行渠道当前受阻 [${executionChannelInfo.blockingCode}]。`,
+          nextAction:
+            executionChannelInfo.blockingCode === HUB_ERROR_CODES.BILLING_RISK_BLOCKED
+              ? "请切回非付费会员入口或改用人工接手/本地草稿，禁止回退开发者付费 API。"
+              : executionChannelInfo.blockingCode === HUB_ERROR_CODES.ACCOUNT_MISMATCH
+                ? "请核对当前绑定账号与网页/CLI 登录身份一致后重新预检。"
+                : "请检查该平台执行渠道状态或重新规划，禁止静默降级为模拟。",
+        });
+      }
+
       stepPreviews.push({
         stepId,
         title: sanitizeDisplayText(step.title, 120),
@@ -1741,6 +1794,7 @@ export class PolicyEngine implements PolicyProvider {
         estimatedCosts,
         inputChecks,
         ...(scriptCheck ? { scriptCheck } : {}),
+        executionChannelInfo,
         blockers: stepBlockers,
       });
     }
@@ -1835,6 +1889,7 @@ export class PolicyEngine implements PolicyProvider {
       ...budgetBlockers,
     ];
 
+    const executionTruth = summarizePlanExecutionTruth(stepChannelInfos);
     const workflowSummary = detectThreePlatformPlanPreview(effectiveSteps);
     const baseStopConditions = this.buildStopConditions(usedPlatforms, policy, input.stopConditions);
     const stopConditions = workflowSummary
@@ -1865,7 +1920,13 @@ export class PolicyEngine implements PolicyProvider {
         externalGenerateCalls: 0,
         externalUploadCalls: 0,
         externalRuntimeCreateCalls: 0,
+        uploads: 0,
+        reservations: 0,
+        realSubmissions: 0,
+        jobsCreated: 0,
+        externalCalls: 0,
       },
+      executionTruth,
       ...(workflowSummary ? { workflowSummary } : {}),
     };
 

@@ -3338,6 +3338,13 @@ export class FlowCombinedStepDriver implements StepExecutionDriver {
     return this.fallbackDriver ?? this.imageDriver;
   }
 
+  resolveStepMode(
+    _projectId: string,
+    step: PlanStepInput,
+  ): "simulated" | "real" {
+    return this.pickForAction(step.action).mode;
+  }
+
   supportsPerImageExpansionForStep(step: PlanStepInput): boolean {
     if (step.action === "flow:generate_image") {
       return this.imageDriver.supportsPerImageExpansionForStep(step);

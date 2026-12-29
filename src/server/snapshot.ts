@@ -35,6 +35,7 @@ import {
   GLOBAL_TOOLBOX_PROJECT_ID,
   HUB_ERROR_CODES,
   HubError,
+  JOB_EXECUTION_MODE_LABELS,
   METRIC_FRESHNESS_LABELS,
   METRIC_SOURCE_LABELS,
   SETTLEMENT_SOURCE_LABELS,
@@ -415,6 +416,9 @@ export class HubService {
         supervisionConfig: deps.supervisionConfig,
         clock: deps.clock,
       });
+    if (!this.policyEngine.getChannelInspector() && this.workerEngine.channelInspector) {
+      this.policyEngine.setChannelInspector(this.workerEngine.channelInspector);
+    }
     this.worker = deps.worker ?? this.workerEngine;
     this.diagnosticsService = new DiagnosticsService({
       db: deps.db,
@@ -3027,8 +3031,10 @@ export function formatSnapshotAsText(snapshot: HubSnapshot): string {
   if (snapshot.tasks.recentJobs.length > 0) {
     lines.push("最近任务摘要：");
     for (const job of snapshot.tasks.recentJobs.slice(0, 3)) {
+      const modeLabel = JOB_EXECUTION_MODE_LABELS[job.safetyAudit.executionMode] ?? job.safetyAudit.executionMode;
+      const chargeTag = job.executionTruth?.mayIncurRealCharge ? "可能真实扣用" : "零真实扣用";
       lines.push(
-        `- ${job.jobId} [${job.statusLabel} · 控制 v${job.controlVersion}]（${job.completedSteps}/${job.totalSteps} 步 · 日志 ${job.logs.length} 条 · 模拟产物 ${job.artifacts.length} 项${
+        `- ${job.jobId} [${job.statusLabel} · ${modeLabel} · ${chargeTag} · 控制 v${job.controlVersion}]（${job.completedSteps}/${job.totalSteps} 步 · 日志 ${job.logs.length} 条 · 产物 ${job.artifacts.length} 项${
           job.inFlightWarning ? ` · 在途风险: ${job.inFlightWarning}` : ""
         }${
           job.blockedCode ? ` · 拦截 [${job.blockedCode}]: ${job.blockedReason}` : ""
@@ -3135,22 +3141,33 @@ export function formatSubmitResultAsText(outcome: SubmitJobOperationOutcome): st
   }
 
   const { job, idempotentReplay, message, budgetSummary } = outcome.result;
+  const modeLabel =
+    JOB_EXECUTION_MODE_LABELS[job.safetyAudit.executionMode] ?? job.safetyAudit.executionMode;
+  const chargeSummary = job.executionTruth?.mayIncurRealCharge ? "可能产生真实扣用" : "零真实扣用";
   const lines: string[] = [];
   lines.push(
-    `模拟任务 ${job.jobId}（项目「${job.projectAlias}」 · 状态：${job.statusLabel}${
+    `${modeLabel}任务 ${job.jobId}（项目「${job.projectAlias}」 · 状态：${job.statusLabel}${
       idempotentReplay ? " · 幂等重放（零重复派发）" : ""
-    } · 策略 v${job.effectivePolicyVersion}）`,
+    } · ${chargeSummary} · 策略 v${job.effectivePolicyVersion}）`,
   );
   lines.push(message);
   lines.push(
-    `安全审计：模式=${job.safetyAudit.executionMode} · 真实外部调用=${job.safetyAudit.externalRealCalls} · 付费 API 回退=${job.safetyAudit.paidApiFallbacks} · 自动充值=${job.safetyAudit.autoTopups} · 未授权跨池补扣=${job.safetyAudit.unauthorizedPoolCharges}`,
+    `安全审计：模式=${job.safetyAudit.executionMode}（${modeLabel}） · 真实外部调用=${job.safetyAudit.externalRealCalls} · 付费 API 回退=${job.safetyAudit.paidApiFallbacks} · 自动充值=${job.safetyAudit.autoTopups} · 未授权跨池补扣=${job.safetyAudit.unauthorizedPoolCharges}`,
   );
+  if (job.executionTruth) {
+    lines.push(
+      `执行渠道汇总：${job.executionTruth.overallLabel}（真实 ${job.executionTruth.realExecStepCount} / 网页接手 ${job.executionTruth.handoffStepCount} / 模拟 ${job.executionTruth.simulatedStepCount} / 只读 ${job.executionTruth.readonlyStepCount} / 草稿 ${job.executionTruth.draftOnlyStepCount} / 阻塞 ${job.executionTruth.blockedStepCount}）`,
+    );
+  }
   lines.push("步骤进展：");
   for (const step of job.steps) {
+    const channelTag = step.executionChannelInfo
+      ? ` · 渠道:${step.executionChannelInfo.channelLabel}(${step.executionChannelInfo.possibleCharge ? "可能扣用" : "零真实扣用"})`
+      : "";
     const originTag = step.executionOriginLabel ? ` · ${step.executionOriginLabel}` : "";
     const countSourceTag = step.countSourceLabel ? ` · 计数来源:${step.countSourceLabel}` : "";
     lines.push(
-      `- [${step.statusLabel}${originTag}${countSourceTag}] ${step.stepId} · ${step.title}（${step.platform} / ${step.actionLabel}）${
+      `- [${step.statusLabel}${channelTag}${originTag}${countSourceTag}] ${step.stepId} · ${step.title}（${step.platform} / ${step.actionLabel}）${
         step.handoff
           ? ` — 接手凭据:${step.handoff.handoffRef} · 期望账号:${step.handoff.expectedAccountAlias} · 模型:${step.handoff.targetModel} · 附件:${step.handoff.attachments.length}个 · 纯净入口:${step.handoff.purePlaygroundUrl}`
           : step.blockedCode
@@ -3289,9 +3306,25 @@ export function formatJobsResultAsText(outcome: ListJobsOperationOutcome): strin
     lines.push("暂无任务记录。");
   }
   for (const job of r.jobs) {
+    const modeLabel =
+      JOB_EXECUTION_MODE_LABELS[job.safetyAudit.executionMode] ?? job.safetyAudit.executionMode;
+    const chargeTag = job.executionTruth?.mayIncurRealCharge ? "可能真实扣用" : "零真实扣用";
     lines.push(
-      `- ${job.jobId} [${job.statusLabel} · 控制 v${job.controlVersion}] ${job.goal}（进度 ${job.completedSteps}/${job.totalSteps} · 在途 ${job.inFlightStepCount} · 日志 ${job.logs.length} 条 · 实例 ${job.runtimes.length} 个 · 账本流水 ${job.ledgerEntries.length} 条 · 模拟产物 ${job.artifacts.length} 项）`,
+      `- ${job.jobId} [${job.statusLabel} · ${modeLabel} · ${chargeTag} · 控制 v${job.controlVersion}] ${job.goal}（进度 ${job.completedSteps}/${job.totalSteps} · 在途 ${job.inFlightStepCount} · 日志 ${job.logs.length} 条 · 实例 ${job.runtimes.length} 个 · 账本流水 ${job.ledgerEntries.length} 条 · 产物 ${job.artifacts.length} 项）`,
     );
+    if (job.steps.some((s) => s.executionChannelInfo)) {
+      lines.push(
+        `  步骤渠道：${job.steps
+          .filter((s) => s.executionChannelInfo)
+          .map(
+            (s) =>
+              `${s.stepId}[${s.platform}/${s.actionLabel}·${s.executionChannelInfo!.channelLabel}·${
+                s.executionChannelInfo!.possibleCharge ? "可能扣用" : "零真实扣用"
+              }]`,
+          )
+          .join(" → ")}`,
+      );
+    }
     if (job.waitingHandoffSteps && job.waitingHandoffSteps.length > 0) {
       for (const hoff of job.waitingHandoffSteps) {
         lines.push(
@@ -3493,7 +3526,30 @@ export function formatPlanPreviewAsText(outcome: PlanOperationOutcome): string {
   );
   lines.push(`目标：${plan.goal}`);
   lines.push(`输出目录：${plan.outputDir} · 零消费审计：已建任务 0 · 预算预留 0 · 外部生成/上传/开机 0`);
+  if (plan.executionTruth) {
+    const et = plan.executionTruth;
+    lines.push(
+      `执行渠道核验：${et.overallLabel}（${et.overallMode}） · 可能产生真实扣用：${
+        et.mayIncurRealCharge ? "是" : "否"
+      }（真实 ${et.realExecStepCount} / 网页接手 ${et.handoffStepCount} / 模拟 ${et.simulatedStepCount} / 只读 ${et.readonlyStepCount} / 草稿 ${et.draftOnlyStepCount} / 阻塞 ${et.blockedStepCount}）`,
+    );
+    for (const warn of et.warnings) {
+      lines.push(`  渠道提示：${warn}`);
+    }
+  }
   lines.push(`步骤拓扑顺序（DAG）：${plan.topologicalOrder.join(" -> ")}`);
+  if (plan.steps.some((s) => s.executionChannelInfo)) {
+    lines.push("逐步实际执行渠道与扣用提示：");
+    for (const step of plan.steps) {
+      const ch = step.executionChannelInfo;
+      if (!ch) continue;
+      lines.push(
+        `- ${step.stepId} · ${step.platform} / ${step.actionLabel} · 渠道=${ch.channelLabel}（${ch.driverId}） · 可能真实扣用=${
+          ch.possibleCharge ? "是" : "否"
+        }${ch.blockingCode ? ` · 阻塞=[${ch.blockingCode}]` : ""} · ${ch.chargeSummary}`,
+      );
+    }
+  }
   if (plan.workflowSummary?.isThreePlatformPipeline) {
     lines.push(
       `三平台串联工作流 [${plan.workflowSummary.integrationLevelLabel}（${plan.workflowSummary.integrationLevel}）]：${plan.workflowSummary.stageChainSummary}`,

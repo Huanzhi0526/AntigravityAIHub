@@ -221,7 +221,13 @@ export interface PlanStepInput {
   maxDurationMinutes?: number;
   cuRateUpperBound?: number;
   concurrency?: number;
-  executionChannel?: "simulated" | "colab_cli" | "playground_auto";
+  executionChannel?:
+    | "simulated"
+    | "readonly"
+    | "draft_only"
+    | "web_handoff"
+    | "colab_cli"
+    | "playground_auto";
   reclaimMarginMinutes?: number;
   scriptTimeoutMinutes?: number;
   expectedRemoteOutputs?: ColabExpectedOutputSpec[];

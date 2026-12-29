@@ -16,10 +16,12 @@ import type {
   ProjectAuditEvent,
   RuntimeOwnership,
   SettlementSource,
+  StepExecutionChannelInfo,
   StepUnitCostView,
   SupervisionStatusSummary,
   TaskOverviewSummary,
 } from "../shared/index.js";
+import type { StepChannelInspectContext } from "./execution-channel.js";
 
 export interface WorkerStatusProvider {
   getOverview(projectId: string | null, recentEvents: ProjectAuditEvent[]): TaskOverviewSummary;
@@ -394,6 +396,7 @@ export interface StepExecutionDriver {
     step: PlanStepInput,
     simulationOverride?: StepSimulationOverride,
   ): "simulated" | "real";
+  inspectStepChannel?(ctx: StepChannelInspectContext): StepExecutionChannelInfo;
   supportsPerImageExpansionForStep?(step: PlanStepInput): boolean;
   supportsPerVideoExpansionForStep?(step: PlanStepInput): boolean;
   shouldHandleAiStudioAutoStep?(step: PlanStepInput): boolean;

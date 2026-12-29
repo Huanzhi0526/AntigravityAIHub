@@ -21,8 +21,17 @@ import {
 } from "../adapters/index.js";
 import { syncLifecycleStateFromDiskToDb } from "../lifecycle/lockdown.js";
 import { PolicyEngine, isColabLongJobStep } from "../policy/index.js";
+import {
+  EXECUTION_CHANNEL_KIND_LABELS,
+  HUB_ERROR_CODES,
+  type StepExecutionChannelInfo,
+} from "../shared/index.js";
 import { HubDatabase } from "../storage/index.js";
-import { CompositeStepDriver, SimulatedStepDriver } from "../worker/index.js";
+import {
+  CompositeStepDriver,
+  SimulatedStepDriver,
+  buildDefaultStepExecutionChannel,
+} from "../worker/index.js";
 import { createHubMcpServer } from "./mcp-server.js";
 import { HUB_VERSION, HubService } from "./snapshot.js";
 
@@ -243,7 +252,11 @@ async function main(): Promise<void> {
       aistudio: aiStudioAutoDriver,
     },
     shouldRoute: ({ platform, projectId, step }) => {
-      if (step?.executionChannel === "simulated") {
+      if (
+        step?.executionChannel === "simulated" ||
+        step?.executionChannel === "draft_only" ||
+        step?.executionChannel === "readonly"
+      ) {
         return false;
       }
       if (platform === "colab") {
@@ -283,6 +296,297 @@ async function main(): Promise<void> {
         return aiStudioAutoDriver.shouldHandleStep(step);
       }
       return false;
+    },
+    resolveChannelInfo: ({ ctx, routedToPlatformDriver }): StepExecutionChannelInfo => {
+      const { step, projectId, policy, billingStatus } = ctx;
+      const checkedAt = ctx.checkedAt ?? new Date().toISOString();
+      const hasPolicyAccount = Boolean(policy?.accountAlias);
+
+      if (step.platform === "colab" && step.action === "colab:run_script") {
+        const winVerified = Boolean(policy?.colab.windowsExecutionVerified);
+        const colabCliConfigured = forceColabCliDriver;
+        if (!routedToPlatformDriver) {
+          return {
+            stepId: step.stepId,
+            platform: step.platform,
+            action: step.action,
+            channelKind: "simulated",
+            channelLabel: EXECUTION_CHANNEL_KIND_LABELS.simulated,
+            driverId: "simulated_driver",
+            possibleCharge: false,
+            chargeSummary: "未路由至真实 Colab CLI，当前为模拟演示，零真实 CU 扣费。",
+            channelVerified: true,
+            identityVerified: true,
+            billingVerified: true,
+            checkedAt,
+          };
+        }
+        if (!winVerified) {
+          return {
+            stepId: step.stepId,
+            platform: step.platform,
+            action: step.action,
+            channelKind: "real_exec",
+            channelLabel: EXECUTION_CHANNEL_KIND_LABELS.real_exec,
+            driverId: "colab_cli",
+            possibleCharge: true,
+            chargeSummary: "真实 Colab CLI 执行可能消耗账号 CU；当前 Windows 执行渠道未核验。",
+            channelVerified: false,
+            identityVerified: hasPolicyAccount,
+            billingVerified: false,
+            blockingCode: HUB_ERROR_CODES.READ_ONLY_BLOCKED,
+            blockingReason:
+              "当前项目尚未完成 Colab Windows 执行渠道核验（windowsExecutionVerified=false），已阻塞真实执行。",
+            checkedAt,
+          };
+        }
+        if (!colabCliConfigured && !explicitColabCliPath) {
+          return {
+            stepId: step.stepId,
+            platform: step.platform,
+            action: step.action,
+            channelKind: "real_exec",
+            channelLabel: EXECUTION_CHANNEL_KIND_LABELS.real_exec,
+            driverId: "colab_cli",
+            possibleCharge: true,
+            chargeSummary: "Colab CLI 当前未在本机显式配置，已阻止派发（禁止静默回退为模拟）。",
+            channelVerified: false,
+            identityVerified: hasPolicyAccount,
+            billingVerified: true,
+            blockingCode: HUB_ERROR_CODES.CHANNEL_UNAVAILABLE,
+            blockingReason: "Colab CLI 执行渠道当前不可用，拒绝静默回退为模拟演示。",
+            checkedAt,
+          };
+        }
+        return {
+          stepId: step.stepId,
+          platform: step.platform,
+          action: step.action,
+          channelKind: "real_exec",
+          channelLabel: EXECUTION_CHANNEL_KIND_LABELS.real_exec,
+          driverId: "colab_cli",
+          possibleCharge: true,
+          chargeSummary: "将通过本机 Colab CLI 真实申请并执行算力，可能消耗账号 CU。",
+          channelVerified: true,
+          identityVerified: hasPolicyAccount,
+          billingVerified: true,
+          checkedAt,
+        };
+      }
+
+      if (step.platform === "flow") {
+        const isVideo = step.action === "flow:generate_video";
+        const subDriver = isVideo ? flowVideoDriver : flowImageDriver;
+        if (subDriver.isDisabled()) {
+          return {
+            stepId: step.stepId,
+            platform: step.platform,
+            action: step.action,
+            channelKind: "real_exec",
+            channelLabel: EXECUTION_CHANNEL_KIND_LABELS.real_exec,
+            driverId: "flow_gflow_cli",
+            possibleCharge: false,
+            chargeSummary: isVideo
+              ? (flowVideoDriver.getDisabledReason() ?? "Flow 视频生成渠道当前已停用。")
+              : "Flow 图片生成渠道当前已停用。",
+            channelVerified: false,
+            identityVerified: hasPolicyAccount,
+            billingVerified: false,
+            blockingCode: HUB_ERROR_CODES.ADAPTER_UNAVAILABLE,
+            blockingReason: isVideo
+              ? (flowVideoDriver.getDisabledReason() ?? "Flow 视频渠道已被禁用，拒绝静默回退为模拟。")
+              : "Flow 图片渠道已被禁用，拒绝静默回退为模拟。",
+            checkedAt,
+          };
+        }
+        if (subDriver.isConfigured() && routedToPlatformDriver) {
+          const isDriverSimulated = subDriver.mode === "simulated";
+          return {
+            stepId: step.stepId,
+            platform: step.platform,
+            action: step.action,
+            channelKind: isDriverSimulated ? "simulated" : "real_exec",
+            channelLabel: isDriverSimulated
+              ? EXECUTION_CHANNEL_KIND_LABELS.simulated
+              : EXECUTION_CHANNEL_KIND_LABELS.real_exec,
+            driverId: isDriverSimulated ? "simulated_driver" : "flow_gflow_cli",
+            possibleCharge: !isDriverSimulated,
+            chargeSummary: isDriverSimulated
+              ? "受控本地 Flow CLI 测试驱动（零真实积分扣费）。"
+              : isVideo
+                ? "将通过 Flow gflow-cli 真实生成视频，按模型/时长/分辨率报价可能扣用 Flow 积分。"
+                : "将通过 Flow gflow-cli 真实生成图片，可能扣用 Flow 积分或每日张数限额。",
+            channelVerified: true,
+            identityVerified: hasPolicyAccount,
+            billingVerified: true,
+            checkedAt,
+          };
+        }
+        return buildDefaultStepExecutionChannel(ctx);
+      }
+
+      if (step.platform === "aistudio") {
+        const autoCap = aiStudioAutoDriver.getAutomationCapability(projectId || null);
+        const projectState = projectId ? aiStudioStore.getProjectState(projectId) : null;
+        const obs = projectState?.observation ?? null;
+        const expectedObsAccount = projectState?.expectedAccountAlias ?? obs?.nextExpectedAccountAlias ?? null;
+        const obsAccountMismatch = Boolean(
+          obs?.riskBlocks.some((b) => b.category === "account_mismatch") ||
+            (expectedObsAccount &&
+              obs?.accountAlias &&
+              obs.accountAlias !== expectedObsAccount) ||
+            (policy?.accountAlias &&
+              obs?.accountAlias &&
+              obs.accountAlias !== "未核实" &&
+              obs.accountAlias !== policy.accountAlias),
+        );
+        const effectiveBilling =
+          billingStatus ??
+          step.billingStatus ??
+          (obs?.billingState === "paid_key_detected"
+            ? "paid_key"
+            : obs?.billingState === "free_tier_verified"
+              ? "free_playground_verified"
+              : "unknown");
+
+        if (step.executionChannel === "web_handoff" || step.handoffMode === "manual_handoff") {
+          return {
+            stepId: step.stepId,
+            platform: step.platform,
+            action: step.action,
+            channelKind: "web_handoff",
+            channelLabel: EXECUTION_CHANNEL_KIND_LABELS.web_handoff,
+            driverId: "aistudio_handoff",
+            possibleCharge: false,
+            chargeSummary: "人工在普通网页端操作并导入结果；本机零自动上传/提交，按本机计数。",
+            channelVerified: true,
+            identityVerified: hasPolicyAccount && !obsAccountMismatch,
+            billingVerified: effectiveBilling === "free_playground_verified",
+            ...(obsAccountMismatch
+              ? {
+                  blockingCode: HUB_ERROR_CODES.ACCOUNT_MISMATCH,
+                  blockingReason: "当前 AI Studio 观测账号与期望绑定账号不符，请人工核对后再操作。",
+                }
+              : {}),
+            checkedAt,
+          };
+        }
+
+        if (step.executionChannel === "playground_auto" || step.handoffMode === "auto_or_handoff") {
+          if (obsAccountMismatch) {
+            return {
+              stepId: step.stepId,
+              platform: step.platform,
+              action: step.action,
+              channelKind: autoCap.autoRunEnabled ? "real_exec" : "web_handoff",
+              channelLabel: autoCap.autoRunEnabled
+                ? EXECUTION_CHANNEL_KIND_LABELS.real_exec
+                : EXECUTION_CHANNEL_KIND_LABELS.web_handoff,
+              driverId: autoCap.autoRunEnabled ? "aistudio_playground_auto" : "aistudio_handoff",
+              possibleCharge: false,
+              chargeSummary: "检测到 AI Studio 账号不匹配，已拦截提交。",
+              channelVerified: autoCap.autoRunEnabled,
+              identityVerified: false,
+              billingVerified: false,
+              blockingCode: HUB_ERROR_CODES.ACCOUNT_MISMATCH,
+              blockingReason: "AI Studio 观测账号与绑定期望账号不一致（ACCOUNT_MISMATCH）。",
+              checkedAt,
+            };
+          }
+          if (effectiveBilling === "paid_key") {
+            if (!autoCap.autoRunEnabled && step.handoffMode === "auto_or_handoff") {
+              return {
+                stepId: step.stepId,
+                platform: step.platform,
+                action: step.action,
+                channelKind: "web_handoff",
+                channelLabel: EXECUTION_CHANNEL_KIND_LABELS.web_handoff,
+                driverId: "aistudio_handoff",
+                possibleCharge: false,
+                chargeSummary:
+                  "检测到付费 API Key 风险，自动桥接已禁用；仅保留本地草稿转为网页人工接手（零自动外发、零付费 API 回退）。",
+                channelVerified: true,
+                identityVerified: hasPolicyAccount,
+                billingVerified: false,
+                checkedAt,
+              };
+            }
+            return {
+              stepId: step.stepId,
+              platform: step.platform,
+              action: step.action,
+              channelKind: autoCap.autoRunEnabled ? "real_exec" : "web_handoff",
+              channelLabel: autoCap.autoRunEnabled
+                ? EXECUTION_CHANNEL_KIND_LABELS.real_exec
+                : EXECUTION_CHANNEL_KIND_LABELS.web_handoff,
+              driverId: autoCap.autoRunEnabled ? "aistudio_playground_auto" : "aistudio_handoff",
+              possibleCharge: true,
+              chargeSummary: "检测到付费 API Key / 计费风险，已禁止自动外发或回退开发者付费 API。",
+              channelVerified: autoCap.autoRunEnabled,
+              identityVerified: hasPolicyAccount,
+              billingVerified: false,
+              blockingCode: HUB_ERROR_CODES.BILLING_RISK_BLOCKED,
+              blockingReason: "检测到付费 API Key / 结算项目风险，已硬性拦截自动提交。",
+              checkedAt,
+            };
+          }
+          if (autoCap.autoRunEnabled && routedToPlatformDriver) {
+            return {
+              stepId: step.stepId,
+              platform: step.platform,
+              action: step.action,
+              channelKind: "real_exec",
+              channelLabel: EXECUTION_CHANNEL_KIND_LABELS.real_exec,
+              driverId: "aistudio_playground_auto",
+              possibleCharge: false,
+              chargeSummary:
+                "通过已核实的 Playground 自动桥接执行普通非付费会话（按本机计数，不回退付费 API）。",
+              channelVerified: true,
+              identityVerified: hasPolicyAccount,
+              billingVerified: effectiveBilling === "free_playground_verified",
+              checkedAt,
+            };
+          }
+          if (step.handoffMode === "auto_or_handoff") {
+            return {
+              stepId: step.stepId,
+              platform: step.platform,
+              action: step.action,
+              channelKind: "web_handoff",
+              channelLabel: EXECUTION_CHANNEL_KIND_LABELS.web_handoff,
+              driverId: "aistudio_handoff",
+              possibleCharge: false,
+              chargeSummary:
+                "自动桥接未连接或未核实，安全转为网页人工接手（零自动外发、零真实扣费）。",
+              channelVerified: true,
+              identityVerified: hasPolicyAccount,
+              billingVerified: effectiveBilling === "free_playground_verified",
+              checkedAt,
+            };
+          }
+          return {
+            stepId: step.stepId,
+            platform: step.platform,
+            action: step.action,
+            channelKind: "real_exec",
+            channelLabel: EXECUTION_CHANNEL_KIND_LABELS.real_exec,
+            driverId: "aistudio_playground_auto",
+            possibleCharge: false,
+            chargeSummary: "自动 Playground 桥接当前不可用，已阻止提交（禁止静默回退模拟）。",
+            channelVerified: false,
+            identityVerified: hasPolicyAccount,
+            billingVerified: effectiveBilling === "free_playground_verified",
+            blockingCode: HUB_ERROR_CODES.CHANNEL_UNAVAILABLE,
+            blockingReason:
+              autoCap.disabledReason ?? "AI Studio 自动桥接当前不可用，拒绝静默回退模拟。",
+            checkedAt,
+          };
+        }
+
+        return buildDefaultStepExecutionChannel(ctx);
+      }
+
+      return buildDefaultStepExecutionChannel(ctx);
     },
   });
 
