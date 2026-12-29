@@ -210,6 +210,16 @@ export function createInitialViewState(): PanelViewState {
     colabLaunchFeedback: null,
     colabEarlyStopRuntimeId: null,
     colabEarlyStopAckChecked: false,
+    // V14 (#34)
+    flowEditSourceArtifactId: "",
+    flowEditParentVersionId: "",
+    flowEditOperation: "reference_edit",
+    flowEditInstruction: "",
+    flowEditExtraRefsDraft: "",
+    flowEditHandoffRefDraft: "",
+    flowEditImportPathDraft: "",
+    flowEditCapability: null,
+    flowEditFeedback: null,
   };
 }
 

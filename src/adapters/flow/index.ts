@@ -819,6 +819,8 @@ export * from "./executor.js";
 export * from "./image-inspector.js";
 export * from "./image-ledger.js";
 export * from "./image-driver.js";
+// V14 (#34)
+export * from "./image-editor.js";
 export * from "./video-inspector.js";
 export * from "./video-ledger.js";
 export * from "./video-driver.js";

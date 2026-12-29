@@ -8,6 +8,9 @@ import {
   // V10 (#30)
   ColabStandaloneRuntimeDriver,
   ColabStandaloneRuntimeLedger,
+  // V14 (#34)
+  FlowImageEditor,
+  type FlowImageEditDriver,
   listColabHardwareOptions,
   createColabAdapter,
   createFlowAdapter,
@@ -85,6 +88,12 @@ import {
   type ColabCalibrationEntrySummary,
   type DetectedWorkspaceCandidate,
   type DiagnosticsExportResult,
+  // V14 (#34)
+  type FlowImageEditCapabilityView,
+  type FlowImageEditExecuteResult,
+  type FlowImageEditImportResult,
+  type FlowImageEditOperation,
+  type FlowImageVersionView,
   type GlobalDraftDetail,
   type GlobalDraftSummary,
   type HostDiagnostics,
@@ -353,6 +362,9 @@ export interface HubServiceDependencies {
   colabStandaloneDriver?: ColabStandaloneRuntimeDriver;
   colabStandaloneLedger?: ColabStandaloneRuntimeLedger;
   colabTargetPlatform?: NodeJS.Platform;
+  // V14 (#34)
+  flowImageEditor?: FlowImageEditor;
+  flowImageEditDriver?: FlowImageEditDriver;
   supervisionConfig?: Partial<SupervisionConfig>;
   clock?: () => Date;
   trustedWorkspaceEnv?: string;
@@ -394,7 +406,12 @@ export type HubArtifactsAction =
   | "save_as"
   | "bind_task_workspace"
   | "get_task_binding"
-  | "revoke_task_binding";
+  | "revoke_task_binding"
+  // V14 (#34)
+  | "flow_inspect_image_edit"
+  | "flow_edit_image"
+  | "flow_import_edited_image"
+  | "flow_list_image_versions";
 
 export interface HubArtifactsActionInput {
   action?: HubArtifactsAction;
@@ -417,6 +434,22 @@ export interface HubArtifactsActionInput {
   outputSubdir?: string;
   targetAccountAlias?: string;
   targetPlatform?: PlatformId | "multi";
+  // V14 (#34) Flow Image Edit, Upscale & Asset Extraction fields
+  sourceArtifactId?: string;
+  parentVersionId?: string;
+  editOperation?: FlowImageEditOperation;
+  instruction?: string;
+  provider?: string;
+  accountAlias?: string;
+  extraReferencePaths?: string[];
+  creditPool?: "daily_flow_credits" | "monthly_flow_credits";
+  availableCredits?: number;
+  dailyCountLimit?: number;
+  upscaleFactor?: number;
+  handoffRef?: string;
+  filePath?: string;
+  base64Data?: string;
+  fileName?: string;
 }
 
 export interface HubArtifactsActionOutcome {
@@ -428,6 +461,11 @@ export interface HubArtifactsActionOutcome {
   copyRecords?: ReturnType<typeof listArtifactCopyRecords>;
   binding?: TaskWorkspaceBindingView | null;
   bindings?: TaskWorkspaceBindingView[];
+  // V14 (#34)
+  editCapability?: FlowImageEditCapabilityView;
+  editResult?: FlowImageEditExecuteResult;
+  importResult?: FlowImageEditImportResult;
+  imageVersions?: FlowImageVersionView[];
   summary?: string;
   error?: HubErrorPayload;
   snapshot?: HubSnapshot;
@@ -529,6 +567,8 @@ export class HubService {
   private readonly colabStandaloneDriver?: ColabStandaloneRuntimeDriver;
   private readonly colabStandaloneLedger: ColabStandaloneRuntimeLedger;
   private readonly colabTargetPlatform: NodeJS.Platform;
+  // V14 (#34)
+  readonly flowImageEditor: FlowImageEditor;
   private readonly ownedAiStudioStore: AiStudioStore | null;
   private readonly adapters: AdapterRegistry;
   private readonly policy: PolicyProvider;
@@ -555,6 +595,14 @@ export class HubService {
       deps.colabStandaloneDriver?.standaloneLedger ??
       new ColabStandaloneRuntimeLedger(deps.db);
     this.colabTargetPlatform = deps.colabTargetPlatform ?? process.platform;
+    // V14 (#34)
+    this.flowImageEditor =
+      deps.flowImageEditor ??
+      new FlowImageEditor({
+        db: deps.db,
+        editDriver: deps.flowImageEditDriver,
+        clock: this.clock,
+      });
     if (deps.aiStudio) {
       this.aiStudio = deps.aiStudio;
       this.ownedAiStudioStore = null;
@@ -1814,6 +1862,125 @@ export class HubService {
           action,
           binding: revoked,
           storageConfig: getToolboxStorageConfig(this.db),
+          summary,
+          snapshot,
+        };
+      }
+
+      // V14 (#34): Flow Image Edit, Upscale & Asset Extraction actions
+      if (action === "flow_inspect_image_edit") {
+        if (!input.editOperation) {
+          throw new HubError({
+            code: HUB_ERROR_CODES.INVALID_INPUT,
+            message: "请指定要核验的图片编辑操作（editOperation）。",
+            retryable: false,
+            possibleCharge: false,
+            nextAction: "可选值：reference_edit / inpaint_local / upscale / extract_asset / svg_edit。",
+          });
+        }
+        const capability = this.flowImageEditor.inspectCapability({
+          projectId: resolvedProjectId,
+          operation: input.editOperation,
+          sourceArtifactId: input.sourceArtifactId,
+          provider: input.provider,
+          accountAlias: input.accountAlias,
+          extraReferencePaths: input.extraReferencePaths,
+          creditPool: input.creditPool,
+          availableCredits: input.availableCredits,
+          dailyCountLimit: input.dailyCountLimit,
+        });
+        const summary = `图片编辑能力核验 [${capability.operationLabel}]：${capability.channelLabel} · ${capability.reason}`;
+        const snapshot = await buildMaybeSnapshot(summary);
+        return {
+          isError: false,
+          action,
+          editCapability: capability,
+          summary,
+          snapshot,
+        };
+      }
+
+      if (action === "flow_edit_image") {
+        if (!input.sourceArtifactId?.trim() || !input.editOperation) {
+          throw new HubError({
+            code: HUB_ERROR_CODES.INVALID_INPUT,
+            message: "执行或准备图片编辑需要指定原图引用（sourceArtifactId）与编辑操作（editOperation）。",
+            retryable: false,
+            possibleCharge: false,
+            nextAction: "请先选择已有 Flow 图片及编辑操作。",
+          });
+        }
+        const editResult = await this.flowImageEditor.executeOrPrepareEdit({
+          projectId: resolvedProjectId,
+          sourceArtifactId: input.sourceArtifactId,
+          parentVersionId: input.parentVersionId,
+          operation: input.editOperation,
+          instruction: input.instruction ?? "",
+          provider: input.provider,
+          accountAlias: input.accountAlias,
+          extraReferencePaths: input.extraReferencePaths,
+          creditPool: input.creditPool,
+          availableCredits: input.availableCredits,
+          dailyCountLimit: input.dailyCountLimit,
+          upscaleFactor: input.upscaleFactor,
+          jobId: input.jobId,
+        });
+        const imageVersions = this.flowImageEditor.listVersions(resolvedProjectId, {
+          limit: 24,
+        });
+        const snapshot = await buildMaybeSnapshot(editResult.reason);
+        return {
+          isError: !editResult.ok && editResult.channel === "blocked",
+          action,
+          editCapability: editResult.capability,
+          editResult,
+          imageVersions,
+          summary: editResult.reason,
+          snapshot,
+        };
+      }
+
+      if (action === "flow_import_edited_image") {
+        const importResult = this.flowImageEditor.importEditedImage({
+          projectId: resolvedProjectId,
+          sourceArtifactId: input.sourceArtifactId,
+          parentVersionId: input.parentVersionId,
+          handoffRef: input.handoffRef,
+          jobId: input.jobId,
+          operation: input.editOperation,
+          instruction: input.instruction,
+          filePath: input.filePath,
+          base64Data: input.base64Data,
+          fileName: input.fileName,
+          accountAlias: input.accountAlias,
+          provider: input.provider,
+        });
+        const imageVersions = this.flowImageEditor.listVersions(resolvedProjectId, {
+          limit: 24,
+        });
+        const snapshot = await buildMaybeSnapshot(importResult.summary);
+        return {
+          isError: false,
+          action,
+          importResult,
+          imageVersions,
+          summary: importResult.summary,
+          snapshot,
+        };
+      }
+
+      if (action === "flow_list_image_versions") {
+        const imageVersions = this.flowImageEditor.listVersions(resolvedProjectId, {
+          sourceArtifactId: input.sourceArtifactId,
+          jobId: input.jobId,
+          limit: input.limit ?? 30,
+        });
+        const summary = `已查询到 ${imageVersions.length} 条 Flow 图片版本记录。`;
+        const snapshot = await buildMaybeSnapshot(summary);
+        return {
+          isError: false,
+          action,
+          imageVersions,
           summary,
           snapshot,
         };
@@ -3595,11 +3762,16 @@ export class HubService {
           ? latestFlowVidJob?.flowVideoItems ??
             this.workerEngine.flowVideoLedger.listRecentByProject(projectId, 8)
           : [];
+        // V14 (#34)
+        const flowImageVersions = projectId
+          ? this.flowImageEditor.listVersions(projectId, { limit: 20 })
+          : [];
 
         return {
           ...plat,
           ...(recentFlowImages.length > 0 ? { flowImageItems: recentFlowImages } : {}),
           ...(recentFlowVideos.length > 0 ? { flowVideoItems: recentFlowVideos } : {}),
+          ...(flowImageVersions.length > 0 ? { flowImageVersions } : {}),
           ...(videoDisabledState.disabled
             ? {
                 flowVideoDisabled: true,
@@ -3792,6 +3964,13 @@ export class HubService {
               clock: this.clock,
             }),
           }
+        : {}),
+      // V14 (#34) Compact Flow image lineage versions on HubSnapshot
+      ...(activeProject
+        ? (() => {
+            const versions = this.flowImageEditor.listVersions(activeProject.projectId, { limit: 20 });
+            return versions.length > 0 ? { flowImageVersions: versions } : {};
+          })()
         : {}),
       warnings,
       ...(params.error ? { error: params.error } : {}),
@@ -4631,6 +4810,27 @@ export function formatArtifactsOperationAsText(outcome: HubArtifactsActionOutcom
   }
   if (outcome.binding) {
     lines.push(`任务工作区绑定：${outcome.binding.scopeSummary}`);
+  }
+  // V14 (#34)
+  if (outcome.editCapability) {
+    lines.push(
+      `能力核验：${outcome.editCapability.operationLabel} · ${outcome.editCapability.channelLabel} · 今日剩余 ${outcome.editCapability.dailyCountRemaining}/${outcome.editCapability.dailyCountLimit} 次 · 供应商锁定 ${outcome.editCapability.providerLocked}`,
+    );
+  }
+  if (outcome.editResult) {
+    lines.push(
+      `原图保护：是（SHA-256 ${outcome.editResult.originalSha256.slice(0, 12)}）${
+        outcome.editResult.handoffRef ? ` · 网页接手引用：${outcome.editResult.handoffRef}` : ""
+      }`,
+    );
+  }
+  if (outcome.importResult) {
+    lines.push(
+      `导入来源：${outcome.importResult.version.originLabel} · 尺寸：${outcome.importResult.dimensionsDisplay} · 原图保护：是`,
+    );
+  }
+  if (outcome.imageVersions && outcome.imageVersions.length > 0 && !outcome.editResult && !outcome.importResult) {
+    lines.push(`Flow 图片版本数：${outcome.imageVersions.length}`);
   }
   return lines.join("\n") || `已完成操作：${outcome.action}`;
 }

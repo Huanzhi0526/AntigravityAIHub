@@ -3,6 +3,9 @@ import type {
   CleanupExecuteResult,
   CleanupPreviewResult,
   DiagnosticsExportResult,
+  // V14 (#34)
+  FlowImageEditCapabilityView,
+  FlowImageEditOperation,
   HubMainTabId,
   HubSnapshot,
   HubTabId,
@@ -188,6 +191,16 @@ export interface PanelViewState {
   colabLaunchFeedback: { ok: boolean; text: string } | null;
   colabEarlyStopRuntimeId: string | null;
   colabEarlyStopAckChecked: boolean;
+  // V14 (#34) Flow Image Edit, Upscale & Asset Extraction UI state
+  flowEditSourceArtifactId: string;
+  flowEditParentVersionId: string;
+  flowEditOperation: FlowImageEditOperation;
+  flowEditInstruction: string;
+  flowEditExtraRefsDraft: string;
+  flowEditHandoffRefDraft: string;
+  flowEditImportPathDraft: string;
+  flowEditCapability: FlowImageEditCapabilityView | null;
+  flowEditFeedback: { ok: boolean; text: string } | null;
 }
 
 export interface AiStudioToolDef {

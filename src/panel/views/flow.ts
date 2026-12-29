@@ -2,7 +2,9 @@ import { renderIcon } from "../icons.js";
 import type { FlowModeId, PanelViewState } from "../types.js";
 import { escapeHtml, getPlatformSummary, safeRenderPlatformSection } from "../utils.js";
 import type {
+  FlowImageEditOperation,
   FlowImageItemView,
+  FlowImageVersionView,
   FlowVideoItemView,
   HubSnapshot,
   PlatformStatusSummary,
@@ -573,6 +575,285 @@ function selectOptions(options: readonly string[], current: string): string {
     .join("");
 }
 
+// V14 (#34): Flow Image Edit, Upscale & Asset Extraction UI (strictly inside mode === "edit")
+const FLOW_EDIT_OP_OPTIONS: ReadonlyArray<{ value: FlowImageEditOperation; label: string }> = [
+  { value: "reference_edit", label: "参考改图" },
+  { value: "inpaint_local", label: "局部修改" },
+  { value: "upscale", label: "放大" },
+  { value: "extract_asset", label: "提取素材" },
+  { value: "svg_edit", label: "SVG 编辑" },
+];
+
+function computeDefaultEditChannelHint(op: FlowImageEditOperation): {
+  label: string;
+  cssClass: string;
+  reason: string;
+} {
+  if (op === "svg_edit") {
+    return {
+      label: "网页接手",
+      cssClass: "tag-warn",
+      reason: "无直连矢量 SVG 编辑接口，将路由至网页接手并在导入时执行安全校验（防脚本/XSS）。",
+    };
+  }
+  if (op === "inpaint_local") {
+    return {
+      label: "网页接手",
+      cssClass: "tag-warn",
+      reason: "当前 CLI 缺乏交互式局部蒙版编辑器，将诚实路由至 Flow 网页接手并保留原图谱系。",
+    };
+  }
+  return {
+    label: "待核验",
+    cssClass: "tag",
+    reason: "点击「核验能力与限额」读取当前账号、每日次数与直连/网页接手通道状态（锁定 Flow 渠道）。",
+  };
+}
+
+function renderFlowImageEditSection(
+  state: PanelViewState,
+  snapshot: HubSnapshot,
+  plat: PlatformStatusSummary,
+): string {
+  const versions: FlowImageVersionView[] =
+    plat.flowImageVersions ?? snapshot.flowImageVersions ?? [];
+  const completedImages = (plat.flowImageItems ?? []).filter(
+    (img) => img.status === "completed" && Boolean(img.relativePath),
+  );
+
+  // Build selectable source list from existing Flow images and completed versions
+  const sourceOptions: Array<{ id: string; label: string; meta: string }> = [];
+  const seenIds = new Set<string>();
+  for (const img of completedImages) {
+    if (seenIds.has(img.itemId)) continue;
+    seenIds.add(img.itemId);
+    sourceOptions.push({
+      id: img.itemId,
+      label: `原图 #${img.itemIndex} · ${img.modelId}（${img.dimensionsDisplay}）`,
+      meta: `${img.dimensionsDisplay} · SHA-256 ${img.shortSha256 ?? "未知"} · ${img.relativePath ?? ""}`,
+    });
+  }
+  for (const v of versions) {
+    if (v.status !== "completed" || seenIds.has(v.versionId)) continue;
+    seenIds.add(v.versionId);
+    sourceOptions.push({
+      id: v.versionId,
+      label: `v${v.versionNumber} ${v.operationLabel} · ${v.originLabel}（${v.dimensionsDisplay}）`,
+      meta: `${v.dimensionsDisplay} · SHA-256 ${v.shortSha256 ?? "未知"} · 原图 ${v.sourceSha256.slice(0, 12)}`,
+    });
+  }
+
+  const selectedSourceId =
+    state.flowEditParentVersionId ||
+    state.flowEditSourceArtifactId ||
+    sourceOptions[0]?.id ||
+    "";
+  const selectedSourceMeta =
+    sourceOptions.find((o) => o.id === selectedSourceId)?.meta ??
+    (sourceOptions.length === 0 ? "暂无已完成的可编辑 Flow 原图，请先在「图片」模式生成或归档。" : "未选中图片");
+
+  const cap = state.flowEditCapability;
+  const matchesSelectedOp = cap && cap.operation === state.flowEditOperation;
+  const channelHint = matchesSelectedOp
+    ? {
+        label: cap.channelLabel,
+        cssClass:
+          cap.channel === "direct"
+            ? "tag-ok"
+            : cap.channel === "web_handoff"
+              ? "tag-warn"
+              : "tag-danger",
+        reason: `${cap.reason}（今日剩余 ${cap.dailyCountRemaining}/${cap.dailyCountLimit} 次 · 供应商锁定 ${cap.providerLocked}）`,
+      }
+    : computeDefaultEditChannelHint(state.flowEditOperation);
+
+  const feedbackHtml = state.flowEditFeedback
+    ? `<div class="notice ${state.flowEditFeedback.ok ? "notice-ok" : "notice-danger"}" role="status" data-testid="flow-edit-feedback">${escapeHtml(state.flowEditFeedback.text)}</div>`
+    : "";
+
+  const lineageListHtml =
+    versions.length > 0
+      ? `
+        <ul class="flat-list" data-testid="flow-image-lineage-list">
+          ${versions
+            .map((v) => {
+              const statusClass =
+                v.status === "completed"
+                  ? "tag tag-ok"
+                  : v.status === "waiting_web_handoff"
+                    ? "tag tag-warn"
+                    : "tag tag-danger";
+              const originClass =
+                v.origin === "original"
+                  ? "tag"
+                  : v.origin === "web_handoff_import"
+                    ? "tag tag-warn"
+                    : "tag tag-ok";
+              return `
+                <li class="flat-item" data-testid="flow-image-version-${escapeHtml(v.versionId)}">
+                  <div class="row-nowrap">
+                    <strong>v${v.versionNumber} · ${escapeHtml(v.operationLabel)}</strong>
+                    <span class="inline-group">
+                      <span class="${originClass}" data-testid="flow-version-origin-${escapeHtml(v.versionId)}">${escapeHtml(v.originLabel)}</span>
+                      <span class="${statusClass}">${escapeHtml(v.statusLabel)}</span>
+                    </span>
+                  </div>
+                  <div class="sub-text">${escapeHtml(v.dimensionsDisplay)} · SHA-256 ${escapeHtml(v.shortSha256 ?? "待导入")} · 原图 ${escapeHtml(v.sourceSha256.slice(0, 12))}${
+                    v.parentVersionId ? ` · 父版本 ${escapeHtml(v.parentVersionId)}` : ""
+                  }</div>
+                  ${v.instruction ? `<div class="sub-text">说明：${escapeHtml(v.instruction)}</div>` : ""}
+                  ${v.relativePath ? `<div class="sub-text flow-save-path">文件：${escapeHtml(v.relativePath)}</div>` : ""}
+                  ${v.handoffRef ? `<div class="sub-text">接手引用：<code>${escapeHtml(v.handoffRef)}</code></div>` : ""}
+                  ${v.errorReason ? `<div class="sub-text" style="color:var(--danger)">原因：${escapeHtml(v.errorReason)}</div>` : ""}
+                  ${
+                    v.status === "completed"
+                      ? `
+                        <div class="action-row">
+                          <button
+                            type="button"
+                            class="btn-outline"
+                            data-action="flow-edit-continue"
+                            data-version-id="${escapeHtml(v.versionId)}"
+                            data-source-artifact-id="${escapeHtml(v.sourceArtifactId)}"
+                            data-testid="btn-flow-edit-continue-${escapeHtml(v.versionId)}"
+                            ${state.busy ? "disabled" : ""}
+                          >基于此版本继续编辑</button>
+                        </div>
+                      `
+                      : ""
+                  }
+                </li>
+              `;
+            })
+            .join("")}
+        </ul>
+      `
+      : `<div class="preview-frame" data-testid="flow-image-lineage-list"><p class="sub-text">尚未产生编辑版本；原图将在首次编辑或接手时自动建立 v1 不可变基线。</p></div>`;
+
+  return `
+    <section class="section-group" data-testid="flow-image-edit-section" data-patch-key="flow-image-edit-section">
+      <div class="row-nowrap">
+        <h3>基于原图编辑、放大与提取素材</h3>
+        <span class="tag ${channelHint.cssClass}" data-testid="flow-edit-channel-badge">${escapeHtml(channelHint.label)}</span>
+      </div>
+      <div class="sub-text" data-testid="flow-edit-channel-status">${escapeHtml(channelHint.reason)}</div>
+      ${feedbackHtml}
+      <div class="composer-box">
+        <div class="field-group">
+          <label class="sub-text" for="flow-edit-source">选择原图或衍生版本（原图永不覆盖）</label>
+          <select id="flow-edit-source" class="text-input" data-testid="flow-edit-source" data-flow-edit-param="sourceArtifactId">
+            ${
+              sourceOptions.length > 0
+                ? sourceOptions
+                    .map(
+                      (o) =>
+                        `<option value="${escapeHtml(o.id)}" ${o.id === selectedSourceId ? "selected" : ""}>${escapeHtml(o.label)}</option>`,
+                    )
+                    .join("")
+                : `<option value="">暂无可用 Flow 图片</option>`
+            }
+          </select>
+          <div class="sub-text" data-testid="flow-edit-source-meta">${escapeHtml(selectedSourceMeta)}</div>
+        </div>
+        <div class="composer-params">
+          <select id="flow-edit-operation" aria-label="编辑操作" data-testid="flow-edit-operation" data-flow-edit-param="operation">
+            ${FLOW_EDIT_OP_OPTIONS.map(
+              (o) =>
+                `<option value="${o.value}" ${o.value === state.flowEditOperation ? "selected" : ""}>${escapeHtml(o.label)}</option>`,
+            ).join("")}
+          </select>
+        </div>
+        <div class="field-group">
+          <label class="sub-text" for="flow-edit-instruction">编辑说明</label>
+          <textarea
+            id="flow-edit-instruction"
+            class="field-textarea"
+            rows="2"
+            data-testid="flow-edit-instruction"
+            data-flow-edit-input="instruction"
+            placeholder="例如：提升分辨率至 2x、更换背景光效，或提取主体素材"
+          >${escapeHtml(state.flowEditInstruction)}</textarea>
+        </div>
+        <div class="field-group">
+          <label class="sub-text" for="flow-edit-extra-refs">额外参考图路径（可选，须在已授权目录内）</label>
+          <textarea
+            id="flow-edit-extra-refs"
+            class="field-textarea"
+            rows="1"
+            data-testid="flow-edit-extra-refs"
+            data-flow-edit-input="extraRefs"
+            placeholder="每行一个已授权目录内的本地图片路径"
+          >${escapeHtml(state.flowEditExtraRefsDraft)}</textarea>
+        </div>
+        <div class="action-row" style="flex-wrap:wrap;">
+          <button
+            type="button"
+            class="btn-outline"
+            id="btn-flow-edit-inspect"
+            data-testid="btn-flow-edit-inspect"
+            data-action="flow-edit-inspect"
+            ${state.busy || !state.canCallServerTools ? "disabled" : ""}
+          >核验能力与限额</button>
+          <button
+            type="button"
+            class="btn-solid"
+            id="btn-flow-edit-execute"
+            data-testid="btn-flow-edit-execute"
+            data-action="flow-edit-execute"
+            ${state.busy || !state.canCallServerTools || !selectedSourceId ? "disabled" : ""}
+          >执行或准备编辑</button>
+        </div>
+        <details class="flat-details">
+          <summary><span>网页编辑结果导入（校验任务归属与格式安全）</span></summary>
+          <div class="flat-item flat-item-subtle">
+            <div class="field-group">
+              <label class="sub-text" for="flow-edit-handoff-ref">接手引用 handoffRef</label>
+              <input
+                type="text"
+                id="flow-edit-handoff-ref"
+                class="text-input"
+                data-testid="flow-edit-handoff-ref"
+                data-flow-edit-input="handoffRef"
+                value="${escapeHtml(state.flowEditHandoffRefDraft)}"
+                placeholder="例如：flow_edit_xxxxxx"
+              />
+            </div>
+            <div class="field-group">
+              <label class="sub-text" for="flow-edit-import-path">已授权导出的图片路径</label>
+              <input
+                type="text"
+                id="flow-edit-import-path"
+                class="text-input"
+                data-testid="flow-edit-import-path"
+                data-flow-edit-input="importPath"
+                value="${escapeHtml(state.flowEditImportPathDraft)}"
+                placeholder="位于已授权输入目录内的 PNG / JPEG / WebP / 安全 SVG"
+              />
+            </div>
+            <div class="action-row">
+              <button
+                type="button"
+                class="btn-outline"
+                id="btn-flow-edit-import"
+                data-testid="btn-flow-edit-import"
+                data-action="flow-edit-import"
+                ${state.busy || !state.canCallServerTools ? "disabled" : ""}
+              >导入网页编辑结果</button>
+            </div>
+          </div>
+        </details>
+      </div>
+      <div class="section-group" style="margin-top:8px;">
+        <div class="row-nowrap">
+          <h4>原图 vs 衍生版本对照列表</h4>
+          <span class="sub-text">共 ${versions.length} 个版本</span>
+        </div>
+        ${lineageListHtml}
+      </div>
+    </section>
+  `;
+}
+
 export function renderFlowView(state: PanelViewState, snapshot: HubSnapshot): string {
   const body = safeRenderPlatformSection("flow", "Flow", () => {
     const plat = getPlatformSummary(snapshot, "flow");
@@ -677,8 +958,9 @@ export function renderFlowView(state: PanelViewState, snapshot: HubSnapshot): st
     let contentHtml = "";
     if (mode === "edit") {
       contentHtml = `
+        ${renderFlowImageEditSection(state, snapshot, plat)}
         <section class="section-group" data-patch-key="flow-edit">
-          <h3>编辑与复用素材</h3>
+          <h3>快捷复用素材</h3>
           <div class="slot-list">
             <button type="button" class="slot-btn" data-action="flow-set-mode" data-flow-mode="image">
               ${renderIcon("image")}

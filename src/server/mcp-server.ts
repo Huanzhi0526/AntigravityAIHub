@@ -229,6 +229,24 @@ const TASK_WORKSPACE_BINDING_INPUT_SCHEMA = z
     outputSubdir: z.string().min(1).max(256).optional(),
     targetAccountAlias: z.string().min(1).max(64).optional(),
     targetPlatform: z.enum(["colab", "flow", "aistudio", "multi"]).optional(),
+    // V14 (#34) Flow Image Edit, Upscale & Asset Extraction fields
+    sourceArtifactId: z.string().min(1).max(64).optional(),
+    parentVersionId: z.string().min(1).max(64).optional(),
+    editOperation: z
+      .enum(["reference_edit", "inpaint_local", "upscale", "extract_asset", "svg_edit"])
+      .optional(),
+    instruction: z.string().max(500).optional(),
+    provider: z.string().min(1).max(64).optional(),
+    accountAlias: z.string().min(1).max(64).optional(),
+    extraReferencePaths: z.array(z.string().min(1).max(512)).max(8).optional(),
+    creditPool: z.enum(["daily_flow_credits", "monthly_flow_credits"]).optional(),
+    availableCredits: z.number().min(0).max(1_000_000).optional(),
+    dailyCountLimit: z.number().int().min(1).max(1000).optional(),
+    upscaleFactor: z.number().min(1).max(8).optional(),
+    handoffRef: z.string().min(1).max(64).optional(),
+    filePath: z.string().min(1).max(512).optional(),
+    base64Data: z.string().min(1).max(28_000_000).optional(),
+    fileName: z.string().min(1).max(160).optional(),
   })
   .strict();
 
@@ -401,6 +419,11 @@ const HUB_ARTIFACTS_INPUT_SCHEMA = z
         "bind_task_workspace",
         "get_task_binding",
         "revoke_task_binding",
+        // V14 (#34)
+        "flow_inspect_image_edit",
+        "flow_edit_image",
+        "flow_import_edited_image",
+        "flow_list_image_versions",
       ])
       .optional(),
     projectId: z.string().min(1).max(64).optional(),
@@ -420,6 +443,24 @@ const HUB_ARTIFACTS_INPUT_SCHEMA = z
     outputSubdir: z.string().min(1).max(256).optional(),
     targetAccountAlias: z.string().min(1).max(64).optional(),
     targetPlatform: z.enum(["colab", "flow", "aistudio", "multi"]).optional(),
+    // V14 (#34) Flow Image Edit, Upscale & Asset Extraction fields
+    sourceArtifactId: z.string().min(1).max(64).optional(),
+    parentVersionId: z.string().min(1).max(64).optional(),
+    editOperation: z
+      .enum(["reference_edit", "inpaint_local", "upscale", "extract_asset", "svg_edit"])
+      .optional(),
+    instruction: z.string().max(500).optional(),
+    provider: z.string().min(1).max(64).optional(),
+    accountAlias: z.string().min(1).max(64).optional(),
+    extraReferencePaths: z.array(z.string().min(1).max(512)).max(8).optional(),
+    creditPool: z.enum(["daily_flow_credits", "monthly_flow_credits"]).optional(),
+    availableCredits: z.number().min(0).max(1_000_000).optional(),
+    dailyCountLimit: z.number().int().min(1).max(1000).optional(),
+    upscaleFactor: z.number().min(1).max(8).optional(),
+    handoffRef: z.string().min(1).max(64).optional(),
+    filePath: z.string().min(1).max(512).optional(),
+    base64Data: z.string().min(1).max(28_000_000).optional(),
+    fileName: z.string().min(1).max(160).optional(),
   })
   .strict();
 
@@ -1273,6 +1314,11 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
           ...(outcome.copyRecords ? { copyRecords: outcome.copyRecords } : {}),
           ...(outcome.binding !== undefined ? { binding: outcome.binding } : {}),
           ...(outcome.bindings ? { bindings: outcome.bindings } : {}),
+          // V14 (#34)
+          ...(outcome.editCapability ? { editCapability: outcome.editCapability } : {}),
+          ...(outcome.editResult ? { editResult: outcome.editResult } : {}),
+          ...(outcome.importResult ? { importResult: outcome.importResult } : {}),
+          ...(outcome.imageVersions ? { imageVersions: outcome.imageVersions } : {}),
           ...(outcome.summary ? { summary: outcome.summary } : {}),
           ...(outcome.error ? { error: outcome.error } : {}),
           ...(modelSafeSnapshot ? { snapshot: modelSafeSnapshot } : {}),

@@ -1,5 +1,14 @@
 # Antigravity AI Hub 项目交接
 
+## 2026-12-29 · V14（#34）基于原图编辑、放大和提取素材（分支 `feat/v02-34`）
+
+已完成 0.2 **Wave 4A / V14（#34）** 本地实现与自动化验证（报告见 [`docs/tickets/V14-issue-34.md`](./docs/tickets/V14-issue-34.md)；核心 Schema 保持 v5，未改 `src/storage/migrations.ts`）：
+
+- 新增 `src/adapters/flow/image-editor.ts`（幂等 `flow_image_versions` 表），支持 `reference_edit` / `inpaint_local` / `upscale` / `extract_asset` / `svg_edit` 能力与限额核验（诚实区分 `direct` / `web_handoff` / `blocked`）、严格锁定 `--provider flow`、授权目录参考图校验（`PATH_FORBIDDEN`）、原图 SHA-256 永不覆盖谱系链（`v1 -> v2 -> v3`）以及带任务归属校验和 SVG XSS 安全拦截的网页导入（显式标记 `web_handoff_import`）。
+- 扩展 `hub_artifacts`（`flow_inspect_image_edit` / `flow_edit_image` / `flow_import_edited_image` / `flow_list_image_versions`，保持 `.strict()` 与默认 `list` 向后兼容）与 `HubSnapshot.flowImageVersions` / Flow `PlatformStatusSummary.flowImageVersions`。
+- 在 `src/panel/views/flow.ts` 的 `mode === "edit"` 内新增 `renderFlowImageEditSection`（原图选择、实时通道状态、网页结果导入与原图/衍生版本对照及「基于此版本继续编辑」）；未改动图片/视频生成模式，视频场景编辑器留给 #36。
+- 验证结果：`typecheck` / `build` / `validate:plugin` 全绿（0 errors, 0 warnings），V14 单元/stdio/UI（5/5）与 V13 回归（4/4）全部通过。桌面真实交互、5 用户试用与真实 Flow 在线消费保持 `NOT_RUN`。
+
 ## 2026-12-29 16:00 +08:00 · Wave 3 全量合入主干（V08/#28 + V10/#30 + V13/#33 + V15/#35 + V18/#38）
 
 已完成 0.2 **Wave 3** 全部 5 张核心平台工作流工单的本地实现、独立验收与主干合入（Schema 保持 v5，零核心迁移冲突，全部扩展表幂等自举）：
