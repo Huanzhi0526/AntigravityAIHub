@@ -14,3 +14,5 @@ export * from "./short-job-driver.js";
 export * from "./long-job-driver.js";
 // V10 (#30)
 export * from "./standalone-runtime.js";
+// V12 (#32)
+export * from "./runtime-reuse.js";

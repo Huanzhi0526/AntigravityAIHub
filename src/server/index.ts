@@ -13,6 +13,8 @@ import {
   ColabShortJobDriver,
   // V10 (#30)
   ColabStandaloneRuntimeDriver,
+  // V12 (#32)
+  ColabRuntimeReuseDriver,
   FlowCombinedStepDriver,
   FlowImageStepDriver,
   FlowVideoStepDriver,
@@ -222,12 +224,29 @@ async function main(): Promise<void> {
     clock,
   });
 
+  // V12 (#32): Manual Colab runtime reuse driver (scripts & notebooks, zero silent re-provision!)
+  const colabReuseDriver = new ColabRuntimeReuseDriver({
+    db,
+    policyEngine,
+    runtimeLedger: colabRuntimeLedger,
+    standaloneDriver: colabStandaloneDriver,
+    runner: colabExecRunner,
+    stagingRootDir: path.join(config.dataDir, "colab-reuse-staging"),
+    targetPlatform,
+    controlTimeoutMs: parseOptionalPositiveIntEnv("AI_HUB_COLAB_CONTROL_TIMEOUT_MS"),
+    transferTimeoutMs: parseOptionalPositiveIntEnv("AI_HUB_COLAB_TRANSFER_TIMEOUT_MS"),
+    execTimeoutMsOverride: parseOptionalPositiveIntEnv("AI_HUB_COLAB_EXEC_TIMEOUT_MS"),
+    clock,
+  });
+
   const colabCombinedDriver = new ColabCombinedStepDriver({
     shortDriver: colabShortJobDriver,
     longDriver: colabLongJobDriver,
     runtimeLedger: colabRuntimeLedger,
     // V10 (#30)
     standaloneDriver: colabStandaloneDriver,
+    // V12 (#32)
+    reuseDriver: colabReuseDriver,
   });
 
   const flowImageDriver = new FlowImageStepDriver({
@@ -288,6 +307,8 @@ async function main(): Promise<void> {
         if (
           step?.action === "colab:provision_runtime" ||
           step?.executionChannel === "colab_cli" ||
+          // V12 (#32): Route reuseRuntimeId steps to ColabRuntimeReuseDriver
+          Boolean(step?.reuseRuntimeId) ||
           forceColabCliDriver ||
           isColabLongJobStep(step)
         ) {
@@ -681,6 +702,8 @@ async function main(): Promise<void> {
     colabRuntimeLedger,
     // V10 (#30)
     colabStandaloneDriver,
+    // V12 (#32)
+    colabReuseDriver,
     colabTargetPlatform: targetPlatform,
     clock,
     trustedWorkspaceEnv: process.env.AI_HUB_TRUSTED_WORKSPACE,

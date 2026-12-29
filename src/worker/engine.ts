@@ -2048,8 +2048,13 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
 
       if (execOutcome.outcome === "succeeded") {
         // V10 (#30): Standalone `colab:provision_runtime` stays active until scheduledStopAt / early_stop / expiry / cancel.
+        // V12 (#32): Reused manual runtime with `postRunPolicy === "keep_for_user"` stays active under its ORIGINAL scheduledStopAt deadline.
+        const keepReusedRuntime =
+          Boolean(spec.reuseRuntimeId) &&
+          spec.postRunPolicy === "keep_for_user" &&
+          !this.supervision.isHostExiting();
         const stopSummary =
-          spec.action === "colab:provision_runtime"
+          spec.action === "colab:provision_runtime" || keepReusedRuntime
             ? { stoppedCount: 0, pendingReleaseIds: [] as string[] }
             : await this.control.completeScheduledRuntimeStop({
                 jobId,
@@ -2469,7 +2474,14 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
         haltNextAction = nextActionWithUrl;
       } else {
         // failed_after_submit -> ensure runtime teardown state is synced, NEVER auto-release budget; settle if actual known
-        const failStopSummary = await this.control.completeScheduledRuntimeStop({
+        // V12 (#32): Keep reused manual runtime active when `postRunPolicy === "keep_for_user"` (driver already enforced original scheduledStopAt!)
+        const keepReusedOnFail =
+          Boolean(spec.reuseRuntimeId) &&
+          spec.postRunPolicy === "keep_for_user" &&
+          !this.supervision.isHostExiting();
+        const failStopSummary = keepReusedOnFail
+          ? { stoppedCount: 0, pendingReleaseIds: [] as string[] }
+          : await this.control.completeScheduledRuntimeStop({
           jobId,
           projectId,
           stepId: storedStep.step_id,
@@ -7398,8 +7410,13 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
 
     if (execOutcome.outcome === "succeeded") {
       // V10 (#30): Standalone `colab:provision_runtime` stays active until scheduledStopAt / early_stop / expiry / cancel.
+      // V12 (#32): Keep reused manual runtime active when `postRunPolicy === "keep_for_user"` under original deadline.
+      const keepReusedRuntime =
+        Boolean(params.spec.reuseRuntimeId) &&
+        params.spec.postRunPolicy === "keep_for_user" &&
+        !this.supervision.isHostExiting();
       const stopSummary =
-        params.spec.action === "colab:provision_runtime"
+        params.spec.action === "colab:provision_runtime" || keepReusedRuntime
           ? { stoppedCount: 0, pendingReleaseIds: [] as string[] }
           : await this.control.completeScheduledRuntimeStop({
               jobId: params.jobId,

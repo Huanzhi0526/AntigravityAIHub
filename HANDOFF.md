@@ -1,5 +1,12 @@
 # Antigravity AI Hub 项目交接
 
+## 2026-12-29 · V12（#32）让 Agent 复用手动实例运行脚本与 Notebook（branch `feat/v02-32`）
+
+- 新增 `src/adapters/colab/runtime-reuse.ts`（幂等自举 `colab_runtime_handoffs`，**未改 `src/storage/migrations.ts`**，Schema 保持 v5），通过 `ColabCombinedStepDriver` 路由 `reuseRuntimeId` 步骤：严格校验 `hub_owned` + `active` + 硬件匹配 + 脚本/Notebook SHA-256 + 原 `scheduledStopAt` 回收余量 + 实时 `whoami`/`sessions`；全程 `newCalls === 0`，失败绝不偷偷新开实例。
+- 支持 `postRunPolicy: "keep_for_user" | "release_after_run"`（均受原回收期限约束，任务结果与实例释放状态独立持久化与展示，`RELEASE_PENDING` 不隐藏计费风险）；`HUB_CONTROL_ACTIONS` 增量扩展 `interrupt_job` 与 `restart_kernel`（与 `early_stop_runtime` 严格区分，默认诚实报告 `supported: false` 及替代建议，未削弱既有 CLI 白名单）。
+- `src/panel/views/colab.ts` 仅新增 `renderColabReuseSection`（未改动独立开机表单/文件浏览区块），接通 `hub_handoff(platform: "colab", action: "colab_reuse_runtime")` 与 `hub_control(interrupt_job / restart_kernel)`。
+- 验证通过：`npm run typecheck`、`npm run build`、`npm run validate:plugin`（0 errors / 0 warnings），V12 新测试 7/7 PASS，回归测试 24/24 PASS（V10 / T09 / T10 / V07）。详见 [`docs/tickets/V12-issue-32.md`](./docs/tickets/V12-issue-32.md)。真实桌面交互、5 用户试用与真实云端消费保持 `NOT_RUN`。
+
 ## 2026-12-29 16:00 +08:00 · Wave 3 全量合入主干（V08/#28 + V10/#30 + V13/#33 + V15/#35 + V18/#38）
 
 已完成 0.2 **Wave 3** 全部 5 张核心平台工作流工单的本地实现、独立验收与主干合入（Schema 保持 v5，零核心迁移冲突，全部扩展表幂等自举）：

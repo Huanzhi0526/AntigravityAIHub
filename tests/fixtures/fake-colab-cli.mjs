@@ -757,6 +757,29 @@ async function main() {
     return;
   }
 
+  // V12 (#32): Optional opt-in `restart-kernel` verb for isolated reuse tests (preserves VM!)
+  if (sub === "restart-kernel") {
+    if (!b.supportRestartKernel) {
+      process.stderr.write("Unsupported command: restart-kernel\n");
+      process.exit(1);
+    }
+    const sIdx = args.indexOf("-s");
+    const sessionName = sIdx >= 0 ? args[sIdx + 1] : args[1];
+    const target = (state.sessions || []).find((s) => s.sessionName === sessionName);
+    if (!target) {
+      process.stderr.write(`Session ${sessionName} not found\n`);
+      process.exit(1);
+    }
+    updateState((st) => {
+      st.restartedKernels = st.restartedKernels || [];
+      st.restartedKernels.push(sessionName);
+      const live = (st.sessions || []).find((s) => s.sessionName === sessionName);
+      if (live) live.statusText = "IDLE (kernel restarted)";
+    });
+    process.stdout.write(`[colab] Restarted kernel for session [${sessionName}] (VM preserved)\n`);
+    return;
+  }
+
   process.stderr.write(`Unsupported fake colab subcommand: ${rawArgs.join(" ")}\n`);
   process.exit(1);
 }

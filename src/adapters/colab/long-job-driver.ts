@@ -55,6 +55,8 @@ import {
 import { ProcessColabExecRunner } from "./exec-runner.js";
 // V10 (#30)
 import type { ColabStandaloneRuntimeDriver } from "./standalone-runtime.js";
+// V12 (#32)
+import { isColabReuseStep, type ColabRuntimeReuseDriver } from "./runtime-reuse.js";
 import {
   SUPPORTED_COLAB_EXEC_HARDWARE,
   assertControlledColabExecArgs,
@@ -3424,12 +3426,15 @@ export interface ColabCombinedStepDriverOptions {
   runtimeLedger: ColabRuntimeLedger;
   // V10 (#30)
   standaloneDriver?: ColabStandaloneRuntimeDriver;
+  // V12 (#32)
+  reuseDriver?: ColabRuntimeReuseDriver;
 }
 
 /**
  * Facade driver cleanly routing Colab steps between T09 `ColabShortJobDriver` (100% preserved!),
- * T10 `ColabLongJobDriver` (long supervised training/trial jobs with checkpoints), and
- * V10 `ColabStandaloneRuntimeDriver` (script-less standalone runtime launch & release verification),
+ * T10 `ColabLongJobDriver` (long supervised training/trial jobs with checkpoints),
+ * V10 `ColabStandaloneRuntimeDriver` (script-less standalone runtime launch & release verification), and
+ * V12 `ColabRuntimeReuseDriver` (manual runtime reuse for scripts & notebooks),
  * including cold-restart persistence routing via ledger tables.
  */
 export class ColabCombinedStepDriver implements StepExecutionDriver {
@@ -3439,12 +3444,37 @@ export class ColabCombinedStepDriver implements StepExecutionDriver {
   private readonly runtimeLedger: ColabRuntimeLedger;
   // V10 (#30)
   private readonly standaloneDriver?: ColabStandaloneRuntimeDriver;
+  // V12 (#32)
+  private readonly reuseDriver?: ColabRuntimeReuseDriver;
 
   constructor(options: ColabCombinedStepDriverOptions) {
     this.shortDriver = options.shortDriver;
     this.longDriver = options.longDriver;
     this.runtimeLedger = options.runtimeLedger;
     this.standaloneDriver = options.standaloneDriver;
+    this.reuseDriver = options.reuseDriver;
+  }
+
+  // V12 (#32): Route reuseRuntimeId steps & cold-restart lookups cleanly to ColabRuntimeReuseDriver
+  private isReuseByStepOrLedger(params: {
+    step?: PlanStepInput;
+    attemptId?: string;
+    jobId?: string;
+    stepId?: string;
+  }): boolean {
+    if (!this.reuseDriver) return false;
+    if (isColabReuseStep(params.step)) return true;
+    if (params.attemptId && this.reuseDriver.handoffLedger.getByAttemptId(params.attemptId)) {
+      return true;
+    }
+    if (
+      params.jobId &&
+      params.stepId &&
+      this.reuseDriver.handoffLedger.getByJobAndStep(params.jobId, params.stepId)
+    ) {
+      return true;
+    }
+    return false;
   }
 
   // V10 (#30)
@@ -3515,6 +3545,9 @@ export class ColabCombinedStepDriver implements StepExecutionDriver {
   }
 
   async quoteStep(ctx: StepQuoteContext): Promise<StepLiveQuote> {
+    if (this.isReuseByStepOrLedger({ step: ctx.step })) {
+      return this.reuseDriver!.quoteStep(ctx);
+    }
     if (this.isStandaloneByStepOrLedger({ step: ctx.step })) {
       return this.standaloneDriver!.quoteStep(ctx);
     }
@@ -3524,6 +3557,9 @@ export class ColabCombinedStepDriver implements StepExecutionDriver {
   }
 
   async executeStep(ctx: StepExecutionContext): Promise<StepExecutionOutcome> {
+    if (this.isReuseByStepOrLedger({ step: ctx.step, attemptId: ctx.attemptId })) {
+      return this.reuseDriver!.executeStep(ctx);
+    }
     if (this.isStandaloneByStepOrLedger({ step: ctx.step, attemptId: ctx.attemptId })) {
       return this.standaloneDriver!.executeStep(ctx);
     }
@@ -3533,6 +3569,16 @@ export class ColabCombinedStepDriver implements StepExecutionDriver {
   }
 
   async cancelStep(ctx: StepCancelContext): Promise<StepCancelResult> {
+    if (
+      this.isReuseByStepOrLedger({
+        step: ctx.step,
+        attemptId: ctx.attemptId,
+        jobId: ctx.jobId,
+        stepId: ctx.stepId,
+      })
+    ) {
+      return this.reuseDriver!.cancelStep(ctx);
+    }
     if (
       this.isStandaloneByStepOrLedger({
         step: ctx.step,
@@ -3555,6 +3601,15 @@ export class ColabCombinedStepDriver implements StepExecutionDriver {
 
   async stopRuntime(ctx: RuntimeStopContext): Promise<RuntimeStopResult> {
     if (
+      this.isReuseByStepOrLedger({
+        attemptId: ctx.attemptId,
+        jobId: ctx.jobId,
+        stepId: ctx.stepId,
+      })
+    ) {
+      return this.reuseDriver!.stopRuntime(ctx);
+    }
+    if (
       this.isStandaloneByStepOrLedger({
         runtimeId: ctx.runtimeId,
         attemptId: ctx.attemptId,
@@ -3575,6 +3630,16 @@ export class ColabCombinedStepDriver implements StepExecutionDriver {
   }
 
   async lookupRemoteAttempt(ctx: RemoteAttemptLookupContext): Promise<RemoteAttemptLookupResult> {
+    if (
+      this.isReuseByStepOrLedger({
+        step: ctx.step,
+        attemptId: ctx.attemptId,
+        jobId: ctx.jobId,
+        stepId: ctx.stepId,
+      })
+    ) {
+      return this.reuseDriver!.lookupRemoteAttempt(ctx);
+    }
     if (
       this.isStandaloneByStepOrLedger({
         step: ctx.step,
@@ -3598,6 +3663,15 @@ export class ColabCombinedStepDriver implements StepExecutionDriver {
   async downloadRemoteArtifact(
     ctx: RemoteArtifactDownloadContext,
   ): Promise<RemoteArtifactDownloadResult> {
+    if (
+      this.isReuseByStepOrLedger({
+        attemptId: ctx.attemptId,
+        jobId: ctx.jobId,
+        stepId: ctx.stepId,
+      })
+    ) {
+      return this.reuseDriver!.downloadRemoteArtifact(ctx);
+    }
     return this.isLongJobByStepOrLedger({
       attemptId: ctx.attemptId,
       jobId: ctx.jobId,

@@ -9,6 +9,11 @@ import {
   ColabStandaloneRuntimeDriver,
   ColabStandaloneRuntimeLedger,
   listColabHardwareOptions,
+  // V12 (#32)
+  ColabRuntimeHandoffLedger,
+  ColabRuntimeReuseDriver,
+  listApprovedColabScriptSummaries,
+  probeColabRuntimeControlCapabilities,
   createColabAdapter,
   createFlowAdapter,
   assertNoSensitiveLeakage,
@@ -217,10 +222,13 @@ export type AiStudioHandoffAction =
   | "list_agent_shares"
   | "receive_agent_share"
   | "reclaim_agent_share"
-  | "revoke_agent_share";
+  | "revoke_agent_share"
+  // V12 (#32) Manual Colab runtime -> Agent reuse handoff actions
+  | "colab_reuse_runtime"
+  | "colab_list_handoffs";
 
 export interface AiStudioHandoffInput {
-  platform?: "aistudio";
+  platform?: "aistudio" | "colab";
   action: AiStudioHandoffAction;
   projectId?: string;
   projectAlias?: string;
@@ -295,6 +303,12 @@ export interface AiStudioHandoffInput {
   expectedSourceJobId?: string;
   shareStatus?: AgentShareStatus;
   expiresInSeconds?: number;
+  // V12 (#32) Manual Colab runtime reuse handoff fields
+  reuseRuntimeId?: string;
+  scriptId?: string;
+  postRunPolicy?: "keep_for_user" | "release_after_run";
+  scriptTimeoutMinutes?: number;
+  requestKey?: string;
 }
 
 export interface AiStudioHandoffResult {
@@ -333,6 +347,10 @@ export interface AiStudioHandoffResult {
   agentShare?: AgentShareBundleView;
   agentShares?: AgentShareBundleView[];
   agentShareReceive?: AgentShareReceiveResult;
+  // V12 (#32) Manual Colab runtime reuse handoff results
+  colabHandoff?: import("../shared/index.js").ColabRuntimeHandoffView;
+  colabHandoffs?: import("../shared/index.js").ColabRuntimeHandoffView[];
+  colabControlCapabilities?: import("../shared/index.js").ColabRuntimeControlCapability[];
   counters: AiStudioActionCounters;
   snapshot: HubSnapshot;
   error?: HubErrorPayload;
@@ -352,6 +370,9 @@ export interface HubServiceDependencies {
   // V10 (#30)
   colabStandaloneDriver?: ColabStandaloneRuntimeDriver;
   colabStandaloneLedger?: ColabStandaloneRuntimeLedger;
+  // V12 (#32)
+  colabReuseDriver?: ColabRuntimeReuseDriver;
+  colabHandoffLedger?: ColabRuntimeHandoffLedger;
   colabTargetPlatform?: NodeJS.Platform;
   supervisionConfig?: Partial<SupervisionConfig>;
   clock?: () => Date;
@@ -528,6 +549,9 @@ export class HubService {
   // V10 (#30)
   private readonly colabStandaloneDriver?: ColabStandaloneRuntimeDriver;
   private readonly colabStandaloneLedger: ColabStandaloneRuntimeLedger;
+  // V12 (#32)
+  private readonly colabReuseDriver?: ColabRuntimeReuseDriver;
+  private readonly colabHandoffLedger: ColabRuntimeHandoffLedger;
   private readonly colabTargetPlatform: NodeJS.Platform;
   private readonly ownedAiStudioStore: AiStudioStore | null;
   private readonly adapters: AdapterRegistry;
@@ -554,6 +578,12 @@ export class HubService {
       deps.colabStandaloneLedger ??
       deps.colabStandaloneDriver?.standaloneLedger ??
       new ColabStandaloneRuntimeLedger(deps.db);
+    // V12 (#32)
+    this.colabReuseDriver = deps.colabReuseDriver;
+    this.colabHandoffLedger =
+      deps.colabHandoffLedger ??
+      deps.colabReuseDriver?.handoffLedger ??
+      new ColabRuntimeHandoffLedger(deps.db);
     this.colabTargetPlatform = deps.colabTargetPlatform ?? process.platform;
     if (deps.aiStudio) {
       this.aiStudio = deps.aiStudio;
@@ -1390,6 +1420,74 @@ export class HubService {
         return { isError: false, result, snapshot };
       }
 
+      // V12 (#32): Distinct runtime control verbs (`interrupt_job`, `restart_kernel`) separated from `early_stop_runtime`
+      if (input.action === "interrupt_job" || input.action === "restart_kernel") {
+        const runtimeId = input.runtimeId?.trim() ?? "";
+        if (!runtimeId) {
+          throw new HubError({
+            code: HUB_ERROR_CODES.INVALID_INPUT,
+            message: `控制动作「${input.action}」必须提供目标实例编号 runtimeId。`,
+            retryable: false,
+            possibleCharge: false,
+            nextAction: "请在 Colab 页选择要控制的运行中 Hub 自建实例。",
+          });
+        }
+        const caps = this.colabReuseDriver
+          ? this.colabReuseDriver.getControlCapabilities()
+          : probeColabRuntimeControlCapabilities();
+        const targetCap = caps.find((c) => c.action === input.action)!;
+        const outcome = this.colabReuseDriver
+          ? input.action === "interrupt_job"
+            ? await this.colabReuseDriver.interruptJob({
+                projectId: resolvedProjectId,
+                runtimeId,
+                jobId: input.jobId,
+                reason: input.reason,
+              })
+            : await this.colabReuseDriver.restartKernel({
+                projectId: resolvedProjectId,
+                runtimeId,
+                reason: input.reason,
+              })
+          : {
+              supported: false,
+              applied: false,
+              runtimePreserved: true,
+              impactSummary: targetCap.impactSummary,
+              fallbackSuggestion: targetCap.fallbackSuggestion,
+              message: `当前服务未挂载 Colab 运行时复用控制驱动：${targetCap.reason}（虚拟机保持原状，未伪造成功）。`,
+            };
+        const refreshedProject = this.db.getProjectById(resolvedProjectId);
+        const result: HubControlResult = {
+          action: input.action,
+          targetType: "runtime",
+          targetId: runtimeId,
+          projectId: resolvedProjectId,
+          projectAlias: refreshedProject?.alias ?? activeProject?.alias ?? resolvedProjectId,
+          applied: outcome.applied,
+          idempotent: false,
+          previousVersion: 1,
+          currentVersion: 1,
+          message: outcome.message,
+          possibleCharge: outcome.runtimePreserved,
+          supported: outcome.supported,
+          impactSummary: outcome.impactSummary,
+          fallbackSuggestion: outcome.fallbackSuggestion,
+          runtimePreserved: outcome.runtimePreserved,
+          handoff: outcome.handoff,
+          projectControl: this.workerEngine.getProjectControl(resolvedProjectId),
+        };
+        const snapshot = await this.buildSnapshot({
+          sessionId,
+          activeProject: refreshedProject,
+          reusedExistingSession: Boolean(this.db.getSession(sessionId)?.openCount),
+          refresh: false,
+          host,
+          reason: result.message,
+        });
+        return { isError: false, result, snapshot };
+      }
+
       const result = await this.workerEngine.handleControl(
         {
           action: input.action,
@@ -1411,6 +1509,15 @@ export class HubService {
         },
         actor,
       );
+
+      // V12 (#32): Ensure pause explicitly records that manual runtime reuse supervision is NOT abandoned
+      if (input.action === "pause_job" || input.action === "pause_project") {
+        this.colabReuseDriver?.recordPausePreservesSupervision(
+          resolvedProjectId,
+          input.action === "pause_job" ? input.jobId : undefined,
+          input.reason,
+        );
+      }
 
       const refreshedProject = this.db.getProjectById(result.projectId);
       const snapshot = await this.buildSnapshot({
@@ -2185,6 +2292,166 @@ export class HubService {
     let resolvedProject: ActiveProjectSummary | null = null;
 
     try {
+      // V12 (#32): Manual Colab runtime -> Agent reuse handoff (`colab_reuse_runtime`, `colab_list_handoffs`)
+      if (
+        input.action === "colab_reuse_runtime" ||
+        input.action === "colab_list_handoffs"
+      ) {
+        if (callerRole === "panel") {
+          this.markPanelConnected(sessionId);
+        }
+        const activeProj = input.projectId
+          ? this.db.getProjectById(input.projectId)
+          : (existingSession?.activeProjectId
+              ? this.db.getProjectById(existingSession.activeProjectId)
+              : null) ?? this.db.ensureGlobalToolboxProject();
+        if (!activeProj) {
+          throw new HubError({
+            code: HUB_ERROR_CODES.PROJECT_NOT_FOUND,
+            message: "未找到指定的项目或全局工具箱上下文。",
+            retryable: false,
+            possibleCharge: false,
+            nextAction: "请刷新侧栏或传入有效的 projectId。",
+          });
+        }
+        resolvedProject = activeProj;
+        const caps = this.colabReuseDriver
+          ? this.colabReuseDriver.getControlCapabilities()
+          : probeColabRuntimeControlCapabilities();
+        const overview = this.aiStudio.getOverviewDetail(activeProj.projectId);
+
+        if (input.action === "colab_list_handoffs") {
+          const list = this.colabHandoffLedger.listForProject(activeProj.projectId);
+          const snapshot = await this.buildSnapshot({
+            sessionId,
+            activeProject: activeProj,
+            reusedExistingSession,
+            refresh: false,
+            host,
+            reason: `已列出 ${list.length} 条手动 Colab 实例交接记录。`,
+          });
+          return {
+            isError: false,
+            result: {
+              ok: true,
+              action: input.action,
+              platform: "aistudio",
+              projectId: activeProj.projectId,
+              summary: `当前共有 ${list.length} 条手动 Colab 实例复用交接记录。`,
+              counters: overview.counters,
+              aistudio: overview,
+              colabHandoffs: list,
+              colabControlCapabilities: caps,
+              snapshot,
+            },
+          };
+        }
+
+        const reuseRuntimeId = input.reuseRuntimeId?.trim() ?? "";
+        const scriptId = input.scriptId?.trim() ?? "";
+        const postRunPolicy = input.postRunPolicy ?? "release_after_run";
+        if (!reuseRuntimeId || !scriptId) {
+          throw new HubError({
+            code: HUB_ERROR_CODES.INVALID_INPUT,
+            message: "交接运行必须同时指定运行中的手动实例（reuseRuntimeId）和已核准脚本/Notebook（scriptId）。",
+            retryable: false,
+            possibleCharge: false,
+            nextAction: "请在 Colab 页选择运行中实例、已核准脚本与用后策略后重试。",
+          });
+        }
+        const stdRow = this.colabStandaloneLedger.getByRuntimeId(reuseRuntimeId);
+        if (!stdRow) {
+          throw new HubError({
+            code: HUB_ERROR_CODES.RUNTIME_NOT_FOUND,
+            message: `未找到指定的手动实例 ${reuseRuntimeId}（禁止偷偷新开实例）。`,
+            retryable: false,
+            possibleCharge: false,
+            nextAction: "请刷新 Colab 状态并选择有效的运行中 Hub 自建实例。",
+          });
+        }
+        const remainingMin = Math.max(
+          1,
+          Math.floor((Date.parse(stdRow.scheduled_stop_at) - this.clock().getTime()) / 60_000),
+        );
+        const planPreview = await this.policyEngine.previewPlan({
+          projectId: activeProj.projectId,
+          goal: `复用手动 Colab 实例 [${stdRow.session_name}] 运行已核准脚本/Notebook（用后策略：${
+            postRunPolicy === "keep_for_user" ? "留给我继续用（受原回收期限约束）" : "用完释放"
+          }）`,
+          steps: [
+            {
+              stepId: "s_colab_reuse",
+              title: `复用实例 ${stdRow.session_name} 运行 ${scriptId}`,
+              platform: "colab",
+              action: "colab:run_script",
+              scriptId,
+              reuseRuntimeId,
+              postRunPolicy,
+              hardware: stdRow.hardware as import("../shared/index.js").ColabHardware,
+              highMem: stdRow.high_mem === 1,
+              executionChannel: "colab_cli",
+              maxDurationMinutes: Math.max(1, Math.min(remainingMin, stdRow.max_duration_minutes)),
+              reclaimMarginMinutes: stdRow.reclaim_margin_minutes,
+              cuRateUpperBound: stdRow.cu_rate_upper_bound,
+              ...(input.scriptTimeoutMinutes !== undefined
+                ? { scriptTimeoutMinutes: input.scriptTimeoutMinutes }
+                : {}),
+            },
+          ],
+        });
+        if (!planPreview.canDispatch) {
+          const first = planPreview.blockers[0];
+          throw new HubError({
+            code: first?.code ?? HUB_ERROR_CODES.BUDGET_BLOCKED,
+            message: first?.message ?? "复用交接预检未通过，已拦截且新建实例 = 0。",
+            retryable: false,
+            possibleCharge: false,
+            nextAction: first?.nextAction ?? "请核对实例状态、脚本 SHA-256 与剩余回收期限。",
+          });
+        }
+        const reqKey =
+          input.requestKey?.trim() ||
+          `colab-reuse-${reuseRuntimeId}-${scriptId}-${postRunPolicy}-${Date.now()}`;
+        const submitRes = await this.workerEngine.submitPlan(
+          {
+            projectId: activeProj.projectId,
+            planId: planPreview.planId,
+            policyVersion: planPreview.policyVersion,
+            requestKey: reqKey,
+            dispatchMode: input.dispatchMode ?? "sync",
+            triggerSource: callerRole === "panel" ? "manual" : "agent",
+          },
+          { trustedCallerRole: callerRole },
+        );
+        const list = this.colabHandoffLedger.listForProject(activeProj.projectId);
+        const latestHof = list.find((h) => h.jobId === submitRes.job.jobId);
+        const snapshot = await this.buildSnapshot({
+          sessionId,
+          activeProject: activeProj,
+          reusedExistingSession,
+          refresh: false,
+          host,
+          reason: `已交接手动实例 ${stdRow.session_name} 给 Agent 运行（任务 ${submitRes.job.jobId}，新建实例 0）。`,
+        });
+        return {
+          isError: false,
+          result: {
+            ok: true,
+            action: input.action,
+            platform: "aistudio",
+            projectId: activeProj.projectId,
+            summary: `已将手动实例 [${stdRow.session_name}] 交给 Agent 复用运行（任务 ${submitRes.job.jobId} · 新建实例 0 · 原回收期限 ${stdRow.scheduled_stop_at} 未延长）。`,
+            counters: overview.counters,
+            aistudio: overview,
+            job: submitRes.job,
+            colabHandoff: latestHof,
+            colabHandoffs: list,
+            colabControlCapabilities: caps,
+            snapshot,
+          },
+        };
+      }
+
       // V08 (#28) Selective object handoff (artifacts/messages -> Agent)
       if (
         input.action === "create_agent_share" ||
@@ -3629,6 +3896,12 @@ export class HubService {
         windowsExecutionVerified: winVerified,
         targetPlatform: this.colabTargetPlatform,
       });
+      // V12 (#32): Approved scripts, manual runtime reuse handoffs & 3-verb control capabilities
+      const colabApprovedScripts = listApprovedColabScriptSummaries(this.policyEngine, projectId);
+      const colabRuntimeHandoffs = this.colabHandoffLedger.listForProject(projectId);
+      const colabControlCapabilities = this.colabReuseDriver
+        ? this.colabReuseDriver.getControlCapabilities()
+        : probeColabRuntimeControlCapabilities();
       const colabCalibration: ColabCalibrationEntrySummary = winVerified
         ? {
             windowsExecutionVerified: true,
@@ -3660,6 +3933,10 @@ export class HubService {
         // V10 (#30)
         colabStandaloneRuntimes,
         colabHardwareOptions,
+        // V12 (#32)
+        colabApprovedScripts,
+        colabRuntimeHandoffs,
+        colabControlCapabilities,
         ...(releasePendingAlerts.length > 0
           ? { colabReleasePendingAlerts: releasePendingAlerts }
           : {}),
@@ -4227,6 +4504,20 @@ export function formatControlResultAsText(outcome: ControlJobOperationOutcome): 
         r.inFlightNotice.warningMessage
       }`,
     );
+  }
+  // V12 (#32): Surface capability honesty, exact impact & fallback suggestion for interrupt_job/restart_kernel
+  if (r.supported !== undefined || r.impactSummary) {
+    lines.push(
+      `能力支持：${r.supported === false ? "不支持（未伪造成功）" : "支持"} · 实例保留：${
+        r.runtimePreserved ? "是（未终止虚拟机）" : "否"
+      }`,
+    );
+    if (r.impactSummary) {
+      lines.push(`操作影响：${r.impactSummary}`);
+    }
+    if (r.fallbackSuggestion) {
+      lines.push(`替代建议：${r.fallbackSuggestion}`);
+    }
   }
   if (r.job) {
     lines.push(

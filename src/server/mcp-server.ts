@@ -181,6 +181,9 @@ const PLAN_STEP_INPUT_SCHEMA = z
     expectedRemoteOutputs: z.array(COLAB_EXPECTED_OUTPUT_SCHEMA).max(10).optional(),
     colabJobMode: z.enum(["short", "long_smoke_trial", "long_full_training"]).optional(),
     templateKind: z.enum(["python_script", "notebook_ipynb"]).optional(),
+    // V12 (#32): Manual runtime reuse handoff & bounded post-run policy
+    reuseRuntimeId: z.string().min(1).max(64).optional(),
+    postRunPolicy: z.enum(["keep_for_user", "release_after_run"]).optional(),
     expectedTotalEpochs: z.number().int().min(1).max(10_000).optional(),
     checkpointIntervalSeconds: z.number().int().min(1).max(86_400).optional(),
     heartbeatIntervalMs: z.number().int().min(40).max(60_000).optional(),
@@ -514,6 +517,9 @@ const AISTUDIO_HANDOFF_ACTION_ENUM = z.enum([
   "receive_agent_share",
   "reclaim_agent_share",
   "revoke_agent_share",
+  // V12 (#32) Manual Colab runtime -> Agent reuse handoff actions
+  "colab_reuse_runtime",
+  "colab_list_handoffs",
 ]);
 
 // V08 (#28) Message input schema for single/selected message shares
@@ -554,7 +560,7 @@ const AISTUDIO_HANDOFF_STATUS_ENUM = z.enum([
 
 const HUB_HANDOFF_INPUT_SCHEMA = z
   .object({
-    platform: z.literal("aistudio").optional(),
+    platform: z.enum(["aistudio", "colab"]).optional(),
     action: AISTUDIO_HANDOFF_ACTION_ENUM,
     projectId: z.string().min(1).max(64).optional(),
     projectAlias: z.string().min(1).max(128).optional(),
@@ -623,6 +629,12 @@ const HUB_HANDOFF_INPUT_SCHEMA = z
     expectedSourceJobId: z.string().min(1).max(64).optional(),
     shareStatus: AGENT_SHARE_STATUS_ENUM.optional(),
     expiresInSeconds: z.number().int().min(1).max(604800).optional(),
+    // V12 (#32) Manual Colab runtime reuse handoff fields
+    reuseRuntimeId: z.string().min(1).max(64).optional(),
+    scriptId: z.string().min(1).max(64).optional(),
+    postRunPolicy: z.enum(["keep_for_user", "release_after_run"]).optional(),
+    scriptTimeoutMinutes: z.number().positive().max(10080).optional(),
+    requestKey: z.string().min(1).max(128).optional(),
   })
   .strict();
 
@@ -650,6 +662,12 @@ const HUB_APP_AGENT_SHARE_INPUT_SCHEMA = z
     expectedSourceJobId: z.string().min(1).max(64).optional(),
     shareStatus: AGENT_SHARE_STATUS_ENUM.optional(),
     expiresInSeconds: z.number().int().min(1).max(604800).optional(),
+    // V12 (#32) Manual Colab runtime reuse handoff fields
+    reuseRuntimeId: z.string().min(1).max(64).optional(),
+    scriptId: z.string().min(1).max(64).optional(),
+    postRunPolicy: z.enum(["keep_for_user", "release_after_run"]).optional(),
+    scriptTimeoutMinutes: z.number().positive().max(10080).optional(),
+    requestKey: z.string().min(1).max(128).optional(),
   })
   .strict();
 

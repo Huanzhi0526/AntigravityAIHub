@@ -954,6 +954,16 @@ export class JobControlController {
           possibleCharge: true,
           nextAction: "请通过 hub_control 工具调用 verify_release。",
         });
+      // V12 (#32): Handled at HubService level where ColabRuntimeReuseDriver is mounted
+      case "interrupt_job":
+      case "restart_kernel":
+        throw new HubError({
+          code: HUB_ERROR_CODES.ADAPTER_UNAVAILABLE,
+          message: `控制动作「${rawInput.action}」需通过 HubService 入口调用以核实 CLI 能力与实例归属。`,
+          retryable: false,
+          possibleCharge: true,
+          nextAction: `请通过 hub_control 工具调用 ${rawInput.action}。`,
+        });
     }
   }
 
