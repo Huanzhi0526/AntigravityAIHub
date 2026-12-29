@@ -57,6 +57,9 @@ import type {
 import {
   COLAB_OFFICIAL_MANAGE_URL,
   collectPendingJobsSnapshot,
+  collectPendingJobsSnapshotFromConn,
+  listAllScopeProjects,
+  listWaitingHandoffsFromAiStudioDb,
   preflightUninstall,
   validateHandbackConfirmation,
 } from "./uninstall-guard.js";
@@ -426,13 +429,188 @@ export async function prepareUpgrade(
   const installedManifest = readInstalledManifest(installedPluginDir);
   const sourcePluginVersion = installedManifest?.version ?? LIFECYCLE_PLUGIN_VERSION;
 
-  const db = new HubDatabase(safeDataDir);
+  const mainSqlitePath = path.join(safeDataDir, "ai-hub.sqlite");
+  let preMigrationSchemaVersion: number | null = null;
+  if (fs.existsSync(mainSqlitePath)) {
+    const roCheck = new DatabaseSync(mainSqlitePath, { readOnly: true });
+    try {
+      preMigrationSchemaVersion = getSchemaVersionFromConn(roCheck);
+    } finally {
+      roCheck.close();
+    }
+  }
+
   let tempAutoCompatibleZip: string | null = null;
+
+  // V25 (#45): Preserve a genuine pre-migration SQLite backup when upgrading from an older
+  // schema (e.g. 0.1.0 schema v4 -> 0.2 schema v5 Global Toolbox). Opening `HubDatabase` first
+  // would eagerly run migrations before the backup exists.
+  if (
+    preMigrationSchemaVersion !== null &&
+    preMigrationSchemaVersion > 0 &&
+    preMigrationSchemaVersion < COMPATIBLE_SCHEMA_CEILING
+  ) {
+    const rawConn = new DatabaseSync(mainSqlitePath);
+    rawConn.exec("PRAGMA journal_mode = WAL;");
+    rawConn.exec("PRAGMA foreign_keys = ON;");
+    rawConn.exec("PRAGMA busy_timeout = 5000;");
+    try {
+      const pausedProjectIds: string[] = [];
+      if (tableExists(rawConn, "projects") && tableExists(rawConn, "project_dispatch_controls")) {
+        const projRows = rawConn
+          .prepare("SELECT project_id FROM projects ORDER BY updated_at DESC, project_id ASC")
+          .all() as Array<{ project_id: string }>;
+        rawConn.exec("BEGIN IMMEDIATE;");
+        try {
+          for (const row of projRows) {
+            const existing = rawConn
+              .prepare(
+                "SELECT control_version FROM project_dispatch_controls WHERE project_id = ?",
+              )
+              .get(row.project_id) as { control_version: number } | undefined;
+            if (existing) {
+              rawConn
+                .prepare(
+                  `UPDATE project_dispatch_controls
+                   SET control_version = control_version + 1,
+                       dispatch_paused = 1,
+                       pause_reason = ?,
+                       paused_by = 'upgrade_guard',
+                       paused_at = ?,
+                       updated_at = ?
+                   WHERE project_id = ?`,
+                )
+                .run(pauseReason, nowIso, nowIso, row.project_id);
+            } else {
+              rawConn
+                .prepare(
+                  `INSERT INTO project_dispatch_controls (
+                     project_id, control_version, dispatch_paused, pause_reason, paused_by, paused_at, resumed_at, updated_at
+                   ) VALUES (?, 2, 1, ?, 'upgrade_guard', ?, NULL, ?)`,
+                )
+                .run(row.project_id, pauseReason, nowIso, nowIso);
+            }
+            if (tableExists(rawConn, "project_events")) {
+              rawConn
+                .prepare(
+                  "INSERT INTO project_events (project_id, event_type, summary, created_at) VALUES (?, ?, ?, ?)",
+                )
+                .run(
+                  row.project_id,
+                  "upgrade_dispatch_paused",
+                  `升级前准备（v${sourcePluginVersion} · schema v${preMigrationSchemaVersion}）：已自动暂停本项目新任务派发并进入迁移前账本备份。`,
+                  nowIso,
+                );
+            }
+            pausedProjectIds.push(row.project_id);
+          }
+          if (pausedProjectIds.length > 0 && tableExists(rawConn, "hub_meta")) {
+            const svRow = rawConn
+              .prepare("SELECT value FROM hub_meta WHERE key = 'state_version'")
+              .get() as { value: string } | undefined;
+            const nextVer = (svRow ? Number(svRow.value) || 1 : 1) + 1;
+            rawConn
+              .prepare(
+                "INSERT INTO hub_meta (key, value) VALUES ('state_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+              )
+              .run(String(nextVer));
+          }
+          rawConn.exec("COMMIT;");
+        } catch (err) {
+          try {
+            rawConn.exec("ROLLBACK;");
+          } catch {
+            // ignore rollback error
+          }
+          throw err;
+        }
+      }
+
+      const pendingJobs = collectPendingJobsSnapshotFromConn(rawConn);
+      const unsettledReservationJobCount = pendingJobs.filter(
+        (j) => j.unsettledUnits.length > 0,
+      ).length;
+
+      const unreleasedResources = tableExists(rawConn, "remote_resource_ownership")
+        ? pausedProjectIds.flatMap((pid) =>
+            listRemoteResourceOwnership(rawConn, pid, { onlyUnreleased: true }).map((rec) => ({
+              resourceId: rec.resourceId,
+              jobId: rec.jobId,
+              platform: rec.platform,
+              remoteRef: rec.remoteRef,
+              releaseState: rec.releaseState,
+              ownership: rec.ownership,
+              officialVerifyUrl: rec.officialVerifyUrl ?? COLAB_OFFICIAL_MANAGE_URL,
+              reason:
+                rec.note ??
+                "升级前检测到未证实释放的远端算力实例，已写入备份清单并在回退/卸载时持续保护。",
+            })),
+          )
+        : [];
+
+      const waitingHandoffCount = listWaitingHandoffsFromAiStudioDb(safeDataDir).length;
+
+      let compatibleZipPath = options.compatibleZipPath
+        ? path.resolve(options.compatibleZipPath)
+        : undefined;
+      if (!compatibleZipPath || !fs.existsSync(compatibleZipPath)) {
+        tempAutoCompatibleZip = path.join(
+          safeBackupRoot,
+          `.tmp-compat-${LIFECYCLE_PLUGIN_NAME}-${sourcePluginVersion}-${crypto.randomBytes(4).toString("hex")}.zip`,
+        );
+        compatibleZipPath =
+          archiveInstalledDirAsCompatibleZip(installedPluginDir, tempAutoCompatibleZip) ?? undefined;
+      }
+
+      const backupResult = await createLedgerBackup({
+        dataDir: safeDataDir,
+        backupRootDir: safeBackupRoot,
+        sourcePluginVersion,
+        databaseSchemaVersion: preMigrationSchemaVersion,
+        pausedProjectIds,
+        pendingJobsCount: pendingJobs.length,
+        unsettledReservationJobCount,
+        unreleasedResourceCount: unreleasedResources.length,
+        waitingHandoffCount,
+        compatibleZipPath,
+        compatiblePackageVersion: sourcePluginVersion,
+        nowIso,
+        openMainDbConnection: rawConn,
+      });
+
+      updateLifecycleStateFile(safeDataDir, (curr) => ({
+        ...curr,
+        updatedAt: nowIso,
+        lastBackupId: backupResult.backupId,
+        lastBackupDir: path.basename(backupResult.backupDir),
+        upgradePausedProjects: pausedProjectIds,
+      }));
+
+      return {
+        backupId: backupResult.backupId,
+        backupDir: backupResult.backupDir,
+        manifest: backupResult.manifest,
+        pausedProjectIds,
+        pendingJobs,
+        unreleasedResources,
+        waitingHandoffCount,
+        compatibleZipArchivedPath: backupResult.compatibleZipArchivedPath,
+        summary: `升级前准备完成（备份 ${backupResult.backupId} · 保留原 schema v${preMigrationSchemaVersion}）：已暂停 ${pausedProjectIds.length} 个项目的新派发，盘点未决任务 ${pendingJobs.length} 项、未结算预留 ${unsettledReservationJobCount} 项、未释放远端实例 ${unreleasedResources.length} 个，并完成迁移前 SQLite 一致性备份与兼容包（v${sourcePluginVersion}）归档。`,
+      };
+    } finally {
+      rawConn.close();
+      if (tempAutoCompatibleZip && fs.existsSync(tempAutoCompatibleZip)) {
+        fs.rmSync(tempAutoCompatibleZip, { force: true });
+      }
+    }
+  }
+
+  const db = new HubDatabase(safeDataDir);
   try {
     ensureDiagnosticsSchema(db);
     ensureReconcileSchema(db);
 
-    const projects = db.listSelectableProjects();
+    const projects = listAllScopeProjects(db);
     const pausedProjectIds: string[] = [];
 
     // 1. Pause dispatch on ALL registered projects atomically
@@ -662,7 +840,7 @@ export function runUpgrade(options: RunUpgradeOptions): RunUpgradeResult {
         db,
         state: lockdownState,
       });
-      for (const proj of db.listSelectableProjects()) {
+      for (const proj of listAllScopeProjects(db)) {
         db.appendProjectEvent(
           proj.projectId,
           "migration_failed_lockdown",
@@ -743,6 +921,7 @@ function mergePendingLedgerRecordsIntoBackupBase(params: {
   const mergePlan: Array<{ table: string; mode: "replace" | "ignore" }> = [
     { table: "projects", mode: "replace" },
     { table: "sessions", mode: "replace" },
+    { table: "global_drafts", mode: "replace" },
     { table: "project_policies", mode: "replace" },
     { table: "account_cycle_budgets", mode: "replace" },
     { table: "project_budget_usage", mode: "replace" },
@@ -1043,8 +1222,9 @@ export function rollbackAfterFailedUpgrade(
 
     // Ensure every registered project stays dispatch-paused until startup reconcile completes & user resumes
     let dispatchRemainsPaused = true;
+    const allScopeProjects = listAllScopeProjects(postDb);
     postDb.runInTransaction((conn) => {
-      for (const proj of postDb.listSelectableProjects()) {
+      for (const proj of allScopeProjects) {
         const row = conn
           .prepare(
             "SELECT dispatch_paused FROM project_dispatch_controls WHERE project_id = ?",
@@ -1076,7 +1256,7 @@ export function rollbackAfterFailedUpgrade(
       postDb.bumpStateVersionInTx();
     });
 
-    for (const proj of postDb.listSelectableProjects()) {
+    for (const proj of allScopeProjects) {
       const ctrl = postDb
         .getConnection()
         .prepare("SELECT dispatch_paused FROM project_dispatch_controls WHERE project_id = ?")

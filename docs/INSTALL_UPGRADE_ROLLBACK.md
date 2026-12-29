@@ -10,7 +10,7 @@
 
 ## 1. 本包能力边界（已验证能力 vs 尚未启用 / 待授权实测）
 
-安装前请务必核对当前版本包（`ai-hub-0.1.0.zip`，SQLite 主库 `schemaVersion = 4`）的真实边界。**自动化与模拟验证绝不等同于真实桌面宿主或真实平台消费实测。**
+安装前请务必核对当前版本包（`ai-hub-0.1.0.zip`，SQLite 主库 `schemaVersion = 5`，兼容 0.1.0 `schemaVersion = 4` 原地迁移至全局工具箱归属）的真实边界。**自动化与模拟验证绝不等同于真实桌面宿主或真实平台消费实测。**
 
 | 模块 / 平台 | 当前状态 | 已通过自动化 / 只读 / 严格校验验证的能力 | 尚未启用或待授权实测（`NOT_RUN`） | 外部工具凭据与隔离边界 |
 |---|---|---|---|---|
@@ -106,9 +106,17 @@ node scripts/lifecycle-cli.mjs prepare-upgrade `
 ```
 
 该步骤原子完成以下动作：
-1. **自动暂停全部已登记项目的新任务派发**（更新 `project_dispatch_controls.dispatch_paused = 1` 并写入审计事件）；
+1. **自动暂停全部已登记范围（含 0.2 全局工具箱 `proj_000000000000` 与全部旧项目）的新任务派发**（更新 `project_dispatch_controls.dispatch_paused = 1` 并写入审计事件）；
 2. **全量盘点**所有在途任务（`running` / `queued` / `paused` / `reconciling` / `waiting_handoff`）、未结算预留（`SUM(reserved_delta_minor) > 0`）以及未释放自建远端算力实例；
-3. 使用 Node 24 原生 `node:sqlite` `backup()`（配合 `PRAGMA wal_checkpoint(TRUNCATE)`、只读 `PRAGMA integrity_check === 'ok'` 与 SHA-256 校验）一致性备份 `ai-hub.sqlite`、`aistudio-state.sqlite` 及状态文件，并归档兼容版 `.zip` 与脱敏 `backup-manifest.json`。
+3. **迁移前先备份**：若检测到旧版 `ai-hub.sqlite`（例如 0.1.0 的 `schemaVersion = 4`），升级准备器会在**触发任何 schema v5 迁移前**直接使用原始只读/事务连接执行 Node 24 原生 `node:sqlite` `backup()`（配合 `PRAGMA wal_checkpoint(TRUNCATE)`、只读 `PRAGMA integrity_check === 'ok'` 与 SHA-256 校验），一致性备份原 `ai-hub.sqlite`、`aistudio-state.sqlite` 及状态文件，并归档兼容版 `.zip` 与脱敏 `backup-manifest.json`。
+
+### 4.1.1 0.1.0（schema v4）→ 0.2（schema v5 全局工具箱）归属不变量
+
+升级执行后必须保持以下硬边界（由 **V25 / #45** 隔离演练自动化验证）：
+- **同名旧项目绝不合并**：例如同名为 `"SharedDemo"` 的工作区项目与别名项目仍保持独立 `project_id` 与独立 `scope_kind`（`workspace` vs `legacy_alias`）；
+- **旧项目授权绝不扩大至全局**：0.1.0 窄权限项目策略（例如仅 Flow、低限额）仅继续约束原旧项目，全局工具箱 `proj_000000000000` 升级后保持无策略、无放权初始态，直至用户本人显式配置；
+- **旧数据 100% 归属可找回与持续监管**：历史任务、磁盘产物、未结算预留与活动/待释放实例（含 `RELEASE_PENDING`）均维持原 `project_id` 归属与监管状态；
+- **桌面真环境边界不变**：上述升级/回退/卸载均在隔离 `os.tmpdir()` 目录验证；真实 Antigravity 桌面主环境安装与真实在线平台消费仍严格保持 **`NOT_RUN`**。
 
 ### 4.2 迁移失败时的保护态与安全回退步骤
 
@@ -129,8 +137,8 @@ node scripts/lifecycle-cli.mjs rollback `
 
 安全回退内部防重铁律：
 - **绝对禁止**用旧备份快照盲覆盖已经发出的在途/待对账尝试记录（代码显式拒绝 `blindOverwritePendingTasks: true`）；
-- 若当前 live 账本经 `PRAGMA integrity_check` 完整且 `schemaVersion <= 4`，回退只恢复兼容版本插件包并**直接保留 live 账本**（`preserve_live_ledger_no_blind_overwrite`）；
-- 即使在极端情况下必须基于旧备份恢复，回退器也会先提取并事务合并所有更新的未决任务、尝试记录（`attempt_id` / `idempotency_token`）、远端引用（`remote_ref` / `expected_remote_ref`）、不可变预算账本流水与未释放资源归属（`backup_base_with_merged_pending_attempts`）；
+- 若当前 live 账本经 `PRAGMA integrity_check` 完整且 `schemaVersion <= 5`，回退只恢复兼容版本插件包并**直接保留 live 账本**（`preserve_live_ledger_no_blind_overwrite`）；
+- 即使在极端情况下必须基于旧备份恢复，回退器也会先提取并事务合并所有更新的未决任务、尝试记录（`attempt_id` / `idempotency_token`）、远端引用（`remote_ref` / `expected_remote_ref`）、全局草稿（`global_drafts`）、不可变预算账本流水与未释放资源归属（`backup_base_with_merged_pending_attempts`）；
 - 回退后**继续维持项目派发暂停状态**并标记 `postRollbackReconcile.pending = true`。
 3. **重启兼容版服务并核查原任务**：
    - 启动回退后的兼容版 `ai-hub-server.mjs`，服务端启动钩子第一步即自动执行 `reconcileOnStartup()`，按原远端编号找回未决任务并完成单次结算（**重复执行次数 = 0、重复扣费 = 0**）；
@@ -147,7 +155,7 @@ node scripts/lifecycle-cli.mjs rollback `
 
 ### 5.1 卸载前全量安全预检
 
-也可以在右侧栏 **「预算」页 → 「版本、能力验证矩阵与升级/卸载预检」** 卡片直接查看，或在命令行执行：
+也可以在右侧栏 **「设置 → 维护」** 卡片（`升级与卸载预检`）直接查看，或在命令行执行：
 
 ```powershell
 node scripts/lifecycle-cli.mjs preflight-uninstall `

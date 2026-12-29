@@ -1,5 +1,14 @@
 # Antigravity AI Hub 项目交接
 
+## 2026-12-29 15:40 +08:00 · V25（#45）集中设置与维护及 0.1→0.2 升级回退验证
+
+已完成 **V25（#45）** 并合入 `main`（报告见 [`docs/tickets/V25-issue-45.md`](./docs/tickets/V25-issue-45.md)）：
+
+- **设置集中诊断与维护**：`src/panel/views/settings.ts` 完善「设置 → 诊断」（宿主桥接、Colab/Flow 版本状态、AI Studio 桥接状态、全局/旧项目脱敏导出与内存摘要兜底）与「设置 → 维护」（可清理 vs 受保护计数、`RELEASE_PENDING`/`MIGRATION_LOCKDOWN`/回退待对账提示、明确区分打包隔离验证与真实桌面/消费 `NOT_RUN`）；确认 4 个日常页零工程验收矩阵与 `NOT_RUN` 墙。
+- **脱敏加固**：`src/diagnostics/exporter.ts` 将 `global_drafts.prompt_text` / `global_drafts.title` 纳入禁用列与零泄露黑名单。
+- **v4→v5 升级/回退/卸载守卫**：`src/lifecycle/manager.ts` 在旧版 schema（如 0.1.0 `v4`）上实现**备份先于迁移**（原始连接校验通过后再迁移至 `v5`），并将 `global_drafts` 纳入回退合并表；`src/lifecycle/uninstall-guard.ts` 新增 `listAllScopeProjects(db)` 覆盖全局工具箱 `proj_000000000000` 与全部旧项目；同步更新 `src/lifecycle/capabilities.ts` 与 `docs/INSTALL_UPGRADE_ROLLBACK.md`。
+- **验证**：`npm run typecheck`、`npm run build`、`npm run validate:plugin`（0 error/0 warning/0 note）、`verify-package`（`sensitiveHits: 0`）全过；新增 3 套与回归 6 套测试共 **16 / 16 PASS**。真实桌面主环境安装、5 人试用与真实三平台在线消费保持 **`NOT_RUN`**。
+
 ## 2026-12-29 15:39 +08:00 · V07（#27）全局任务中心与双端任务控制完成
 
 已完成 [Issue #27](https://github.com/Huanzhi0526/AntigravityAIHub/issues/27) 并合入 `main`（报告见 [`docs/tickets/V07-issue-27.md`](./docs/tickets/V07-issue-27.md)）：

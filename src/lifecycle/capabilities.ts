@@ -18,11 +18,12 @@ export const HUB_PACKAGE_CAPABILITY_MATRIX: readonly CapabilityMatrixEntry[] = [
     currentStageLabel: "打包与桥接已验证 · 真实桌面主环境待授权实测（NOT_RUN）",
     verifiedCapabilities: [
       "build/plugin 目录与 dist/ai-hub-0.1.0.zip 均通过 agy plugin validate --strict --json（0 error / 0 warning）",
-      "无头 Chromium + 严格默认 CSP + SEP-1865 postMessage 桥接验证右侧栏三页、深浅色与 320/375/860px 零水平溢出",
-      "隔离目录安装、升级暂停与备份、迁移失败封锁与防重安全回退、卸载前交还守卫自动化闭环",
+      "无头 Chromium + 严格默认 CSP + SEP-1865 postMessage 桥接验证原生四栏右侧栏（总览/Colab/Flow/AI Studio + 任务中心/设置）、深浅色与窄栏零水平溢出",
+      "隔离目录安装、0.1.0（schema v4）→ 0.2 全局工具箱（schema v5）迁移前一致性备份（不合并重名旧项目、不扩大旧权限至全局）、迁移失败封锁与防重安全回退、卸载前 RELEASE_PENDING 交还守卫自动化闭环",
     ],
     notEnabledOrNotRun: [
       "真实 Antigravity 桌面 App 主配置目录安装、aux_pane 实时渲染与人工点击交互（NOT_RUN）",
+      "陌生用户 5 人可用性试用（NOT_RUN）",
     ],
     externalToolBoundary:
       "严禁自动修改用户日常主配置目录（~/.gemini/config/plugins 或 config.json），正式安装由用户按手册手动或隔离验证后执行。",

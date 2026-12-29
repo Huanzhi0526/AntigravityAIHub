@@ -241,13 +241,36 @@ function renderDiagnosticsSection(state: PanelViewState, snapshot: HubSnapshot):
 
   const depRows = snapshot.platforms
     .map((p) => {
+      if (p.id === "aistudio") {
+        const autoCap = snapshot.aistudio?.automationCapability;
+        const bridgeLabel = autoCap
+          ? autoCap.capabilityStatusLabel
+          : p.connectionStatusLabel;
+        return `<div class="key-val-row" data-testid="dep-row-aistudio"><span class="key">${escapeHtml(p.displayName)}（桥接）</span><span class="val">${escapeHtml(bridgeLabel)}</span></div>`;
+      }
       const dep = p.dependency;
-      const depText = dep
-        ? dep.installed
-          ? `已安装${dep.version ? ` v${dep.version}` : ""}`
-          : "未安装"
-        : p.connectionStatusLabel;
-      return `<div class="key-val-row"><span class="key">${escapeHtml(p.displayName)}</span><span class="val">${escapeHtml(depText)}</span></div>`;
+      let depText = p.connectionStatusLabel;
+      if (dep) {
+        const toolLabel = dep.toolName ?? dep.name ?? "";
+        const detected = dep.detectedVersion ?? dep.version ?? null;
+        if (dep.installed) {
+          const verPart = detected ? ` v${detected}` : "";
+          const statusPart =
+            dep.versionStatus === "version_mismatch"
+              ? `（版本不匹配，期望 v${dep.expectedVersion ?? "已固定"}）`
+              : dep.versionStatus === "pinned_match"
+                ? "（版本匹配）"
+                : dep.versionStatus === "version_unknown"
+                  ? "（版本待核验）"
+                  : dep.versionStatus === "disabled"
+                    ? "（已禁用）"
+                    : "";
+          depText = `${toolLabel ? `${toolLabel} ` : ""}已安装${verPart}${statusPart}`;
+        } else {
+          depText = `${toolLabel ? `${toolLabel} ` : ""}未安装`;
+        }
+      }
+      return `<div class="key-val-row" data-testid="dep-row-${escapeHtml(p.id)}"><span class="key">${escapeHtml(p.displayName)}</span><span class="val">${escapeHtml(depText)}</span></div>`;
     })
     .join("");
 
@@ -256,11 +279,11 @@ function renderDiagnosticsSection(state: PanelViewState, snapshot: HubSnapshot):
       <div class="notice notice-ok" data-testid="diagnostics-export-result">
         <strong>已导出脱敏诊断</strong>
         <div class="sub-text">${escapeHtml(state.diagnosticsExport.summary)}</div>
-        <div class="sub-text">0 凭据 / 0 提示词原文 / 0 跨项目</div>
+        <div class="sub-text">0 凭据 / 0 提示词原文 / 0 跨项目 · 0 敏感路径</div>
         ${
           state.diagnosticsExport.exportedFile
             ? `<div class="sub-text mono-text">${escapeHtml(state.diagnosticsExport.exportedFile.relativePath)}</div>`
-            : ""
+            : `<div class="sub-text">内存脱敏摘要（未写入工作区）</div>`
         }
       </div>
     `
@@ -278,7 +301,7 @@ function renderDiagnosticsSection(state: PanelViewState, snapshot: HubSnapshot):
         <div class="key-val-row"><span class="key">服务版本</span><span class="val">v${escapeHtml(snapshot.hubVersion)} · 状态 v${snapshot.stateVersion}</span></div>
       </div>
       <div class="card-section">
-        <h3>依赖检查</h3>
+        <h3>平台依赖检查</h3>
         ${depRows}
       </div>
       ${errBlock}
@@ -286,7 +309,7 @@ function renderDiagnosticsSection(state: PanelViewState, snapshot: HubSnapshot):
       ${
         state.canCallServerTools && snapshot.activeProject
           ? `<div class="action-row"><button type="button" id="btn-export-diagnostics" data-testid="btn-export-diagnostics" class="btn-outline" data-action="export-diagnostics" ${state.busy ? "disabled" : ""}>导出脱敏诊断</button></div>`
-          : `<p class="sub-text">在「项目」中选定记录后可导出该项目脱敏诊断。</p>`
+          : `<p class="sub-text">请先进入全局工具箱或选定旧项目记录后导出脱敏诊断。</p>`
       }
     </section>
   `;
@@ -299,7 +322,8 @@ function renderMaintenanceSection(state: PanelViewState, snapshot: HubSnapshot):
       <div class="notice notice-warn" data-testid="cleanup-preview-panel">
         <strong>清理预览</strong>
         <div class="sub-text">${escapeHtml(preview.summary)}</div>
-        <div class="sub-text">可清理任务：<span data-testid="preview-cleanable-jobs">${preview.cleanable.cleanableJobCount}</span> · 可清理草稿：<span data-testid="preview-cleanable-drafts">${preview.cleanable.cleanableClosedDraftCount}</span> · 受保护待对账：<span data-testid="preview-protected-reconciling">${preview.protectedItems.reconcilingJobs.length} / ${preview.protectedItems.unsettledReservationJobs.length}</span></div>
+        <div class="sub-text">可清理：任务 <span data-testid="preview-cleanable-jobs">${preview.cleanable.cleanableJobCount}</span> · 事件 <span data-testid="preview-cleanable-events">${preview.cleanable.cleanableEventCount}</span> · 草稿 <span data-testid="preview-cleanable-drafts">${preview.cleanable.cleanableClosedDraftCount}</span> · 已完结提案 ${preview.cleanable.cleanableResolvedProposalCount}</div>
+        <div class="sub-text">受保护：活动/待接手 <span data-testid="preview-protected-active">${preview.protectedItems.activeJobs.length}</span> · 待对账/未结算预留 <span data-testid="preview-protected-reconciling">${preview.protectedItems.reconcilingJobs.length} / ${preview.protectedItems.unsettledReservationJobs.length}</span> · 未释放实例 <span data-testid="preview-protected-unreleased">${preview.protectedItems.unreleasedResources.length}</span></div>
         <div class="sub-text" data-testid="cleanup-preview-preserved-files">磁盘用户素材零删除（保留 ${preview.preservedUserArtifacts.length} 份）</div>
         <div class="action-row">
           ${
@@ -314,7 +338,7 @@ function renderMaintenanceSection(state: PanelViewState, snapshot: HubSnapshot):
     : "";
 
   const cleanupResult = state.lastCleanupResult
-    ? `<div class="notice notice-ok">${escapeHtml(state.lastCleanupResult.summary)}</div>`
+    ? `<div class="notice notice-ok" data-testid="cleanup-execute-result">${escapeHtml(state.lastCleanupResult.summary)}</div>`
     : "";
 
   const lc = state.lifecyclePreflight?.lifecycle ?? snapshot.lifecycle;
@@ -323,15 +347,30 @@ function renderMaintenanceSection(state: PanelViewState, snapshot: HubSnapshot):
       <div class="card-section" data-testid="lifecycle-preflight-card">
         <h3>升级与卸载预检</h3>
         <div class="key-val-row"><span class="key">插件版本</span><span class="val" data-testid="lifecycle-package-version">v${escapeHtml(lc.packageInfo.version)} · Schema v${lc.packageInfo.databaseSchemaVersion}</span></div>
+        <div class="key-val-row"><span class="key">打包与隔离验证</span><span class="val" data-testid="lifecycle-isolated-status">已验证（隔离目录，零触碰主配置）</span></div>
+        <div class="key-val-row"><span class="key">真实桌面主环境安装</span><span class="val" data-testid="lifecycle-real-desktop-status">${escapeHtml(lc.packageInfo.realDesktopHostLoadStatus)}</span></div>
+        <div class="key-val-row"><span class="key">真实平台在线消费</span><span class="val" data-testid="lifecycle-real-spend-status">${escapeHtml(lc.packageInfo.realPlatformSpendStatus)}</span></div>
         <div class="key-val-row"><span class="key">卸载状态</span><span class="val" data-testid="lifecycle-uninstall-status">${escapeHtml(lc.uninstallReadiness.statusLabel)}</span></div>
         ${
+          lc.migrationLockdown?.active
+            ? `<div class="notice notice-danger" data-testid="lifecycle-migration-lockdown-banner">迁移失败保护态（MIGRATION_LOCKDOWN）：已禁止新任务提交，请先只读对账再安全回退至 v${escapeHtml(lc.migrationLockdown.fromVersion)}。</div>`
+            : ""
+        }
+        ${
+          lc.postRollbackReconcile?.pending
+            ? `<div class="notice notice-warn" data-testid="lifecycle-post-rollback-banner">回退后待对账：请重启兼容版服务完成启动对账并核清原任务后再恢复派发。</div>`
+            : ""
+        }
+        ${
           lc.uninstallReadiness.blockingCode === "RELEASE_PENDING"
-            ? `<div class="notice notice-danger" data-testid="lifecycle-uninstall-blocked-banner">存在未释放实例（RELEASE_PENDING），卸载前请先核实释放。</div>`
+            ? `<div class="notice notice-danger" data-testid="lifecycle-uninstall-blocked-banner">存在未释放实例（RELEASE_PENDING），卸载前请先核实释放或签署交还接管。</div>`
             : ""
         }
         <div class="sub-text">${escapeHtml(lc.upgradeReadiness.recommendation)}</div>
         <details class="flat-details" open>
           <summary><span>查看维护边界明细</span></summary>
+          <div class="sub-text" data-testid="lifecycle-artifacts-guarantee">${escapeHtml(lc.uninstallReadiness.userArtifactsGuarantee)}</div>
+          <div class="sub-text" data-testid="lifecycle-credentials-note">${escapeHtml(lc.uninstallReadiness.externalCredentialsUntouchedNote)}</div>
           <ul class="flat-list">
             ${lc.capabilityMatrix
               .map(
