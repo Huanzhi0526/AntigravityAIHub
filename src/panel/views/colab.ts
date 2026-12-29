@@ -7,6 +7,7 @@ import {
   safeRenderPlatformSection,
 } from "../utils.js";
 import type {
+  ColabFileTransferView,
   ColabHardwareAvailabilityOption,
   ColabStandaloneRuntimeView,
   ColabUsageDataState,
@@ -16,6 +17,7 @@ import type {
   PlatformRuntimeSummary,
 } from "../../shared/types.js";
 import {
+  COLAB_FILE_TRANSFER_STATUS_LABELS,
   COLAB_STANDALONE_STATUS_LABELS,
   COLAB_USAGE_STATE_LABELS,
   METRIC_SOURCE_LABELS,
@@ -429,6 +431,143 @@ function renderColabRuntimeItem(
   `;
 }
 
+// V11 (#31): Verified Colab runtime file browser & transfer section (strictly isolated from launch/reuse)
+function formatByteSize(bytes: number): string {
+  const safe = Math.max(0, Math.floor(bytes));
+  if (safe < 1024) return `${safe} B`;
+  if (safe < 1024 * 1024) return `${(safe / 1024).toFixed(1)} KB`;
+  return `${(safe / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function renderColabFilesSection(
+  state: PanelViewState,
+  runtimes: readonly ColabStandaloneRuntimeView[],
+  transfers: readonly ColabFileTransferView[],
+): string {
+  const activeRuntimes = runtimes.filter((r) => r.status === "active" && r.ownership === "hub_owned");
+  const selectedRuntimeId =
+    activeRuntimes.find((r) => r.runtimeId === state.colabFilesRuntimeId)?.runtimeId ??
+    activeRuntimes[0]?.runtimeId ??
+    "";
+
+  const runtimeOptionsHtml = activeRuntimes
+    .map(
+      (rt) =>
+        `<option value="${escapeHtml(rt.runtimeId)}"${rt.runtimeId === selectedRuntimeId ? " selected" : ""}>${escapeHtml(rt.hardware.toUpperCase())} · ${escapeHtml(rt.sessionName)}</option>`,
+    )
+    .join("");
+
+  const entriesHtml =
+    state.colabFilesEntries.length > 0
+      ? `
+        <ul class="flat-list" data-testid="colab-remote-files-list">
+          ${state.colabFilesEntries
+            .map((entry) => {
+              const shortSha = entry.sha256 ? entry.sha256.slice(0, 10) : null;
+              return `
+                <li class="flat-item" data-testid="colab-remote-entry-${escapeHtml(entry.name)}">
+                  <div class="row-nowrap">
+                    <span class="inline-group">
+                      <strong>${escapeHtml(entry.name)}</strong>
+                      ${entry.isDir ? `<span class="tag">目录</span>` : `<span class="sub-text">${escapeHtml(formatByteSize(entry.sizeBytes))}</span>`}
+                      ${entry.sensitiveBlocked ? `<span class="tag tag-danger">已拦截</span>` : ""}
+                    </span>
+                    ${shortSha ? `<span class="sub-text">SHA ${escapeHtml(shortSha)}</span>` : ""}
+                  </div>
+                  <div class="sub-text"><code>${escapeHtml(entry.path)}</code></div>
+                  ${entry.sensitiveReason ? `<div class="sub-text">${escapeHtml(entry.sensitiveReason)}</div>` : ""}
+                  ${
+                    entry.isDir
+                      ? `<div class="action-row"><button type="button" class="btn-outline" data-action="colab-browse-dir" data-remote-dir="${escapeHtml(entry.path)}" ${state.busy ? "disabled" : ""}>打开目录</button></div>`
+                      : `
+                        <div class="action-row">
+                          <button type="button" class="btn-outline" data-action="colab-download-file" data-runtime-id="${escapeHtml(selectedRuntimeId)}" data-remote-path="${escapeHtml(entry.path)}" data-target-kind="toolbox_default" data-testid="btn-colab-dl-toolbox-${escapeHtml(entry.name)}" ${state.canCallServerTools && !state.busy && !entry.sensitiveBlocked && selectedRuntimeId ? "" : "disabled"}>下载到工具箱</button>
+                          <button type="button" class="btn-outline" data-action="colab-download-file" data-runtime-id="${escapeHtml(selectedRuntimeId)}" data-remote-path="${escapeHtml(entry.path)}" data-target-kind="workspace_bound" data-testid="btn-colab-dl-workspace-${escapeHtml(entry.name)}" ${state.canCallServerTools && !state.busy && !entry.sensitiveBlocked && selectedRuntimeId ? "" : "disabled"}>下载到工作区</button>
+                        </div>
+                      `
+                  }
+                </li>
+              `;
+            })
+            .join("")}
+        </ul>
+      `
+      : state.colabFilesListedDir
+        ? `<div class="sub-text" data-testid="colab-remote-files-empty">目录 <code>${escapeHtml(state.colabFilesListedDir)}</code> 下暂无可见文件。</div>`
+        : "";
+
+  const transfersHtml =
+    transfers.length > 0
+      ? `
+        <div class="colab-transfers-wrap" data-testid="colab-file-transfers">
+          <div class="field-label">已核验传输回执（两端共享）</div>
+          <ul class="flat-list">
+            ${transfers
+              .map((t) => {
+                const tagClass = t.status === "verified" ? "tag tag-ok" : "tag tag-danger";
+                const dirLabel = t.direction === "upload" ? "上传" : "下载";
+                return `
+                  <li class="flat-item" data-testid="colab-transfer-item-${escapeHtml(t.transferId)}" data-status="${escapeHtml(t.status)}">
+                    <div class="row-nowrap">
+                      <strong>${dirLabel} · ${escapeHtml(t.fileName)}</strong>
+                      <span class="${tagClass}">${escapeHtml(COLAB_FILE_TRANSFER_STATUS_LABELS[t.status] ?? t.statusLabel)}</span>
+                    </div>
+                    <div class="sub-text">目标：<code>${escapeHtml(t.localLabel)}</code> · ${escapeHtml(formatByteSize(t.sizeBytes))} · SHA-256 <code>${escapeHtml(t.shortSha256)}</code>${t.renamedOnConflict ? " · 已自动重命名未覆盖" : ""}</div>
+                    <div class="sub-text">来源：${escapeHtml(t.actor === "agent" ? "Agent" : "侧栏手动")} · Drive 归档：未授权 · 计算重跑：${t.execCountDelta} 次</div>
+                    ${t.errorMessage ? `<div class="sub-text">${escapeHtml(t.errorMessage)}</div>` : ""}
+                  </li>
+                `;
+              })
+              .join("")}
+          </ul>
+        </div>
+      `
+      : "";
+
+  return `
+    <section class="section-group section-split" data-patch-key="colab-files" data-testid="colab-files-section">
+      <div class="row-nowrap">
+        <h3>管理运行时文件</h3>
+        <span class="tag">已绑定核验</span>
+      </div>
+      <div class="notice" data-testid="colab-drive-auth-notice">Google Drive 归档：未授权（不随本地关联自动开启）</div>
+      ${
+        activeRuntimes.length === 0
+          ? `<div class="sub-text" data-testid="colab-files-no-runtime">当前暂无运行中的 Hub 自建实例；启动实例后可在此浏览远端目录、安全上传并核验下载。</div>`
+          : `
+            <div class="colab-files-controls">
+              <div class="field-group">
+                <label class="field-label" for="colab-files-runtime">目标实例（仅 Hub 自建运行中）</label>
+                <select id="colab-files-runtime" class="select-input" data-field="colab-files-runtime" data-testid="select-colab-files-runtime">
+                  ${runtimeOptionsHtml}
+                </select>
+              </div>
+              <div class="colab-files-row">
+                <input id="colab-files-remote-dir" type="text" class="text-input" data-field="colab-files-remote-dir" data-testid="input-colab-files-remote-dir" value="${escapeHtml(state.colabFilesRemoteDir)}" placeholder="/content" />
+                <button type="button" class="btn-outline" data-action="colab-list-files" data-runtime-id="${escapeHtml(selectedRuntimeId)}" data-testid="btn-colab-list-files" ${state.canCallServerTools && !state.busy && selectedRuntimeId ? "" : "disabled"}>浏览远端目录</button>
+              </div>
+              ${entriesHtml}
+              <div class="colab-files-upload-box">
+                <div class="field-label">从已授权位置上传到实例</div>
+                <input id="colab-files-upload-local" type="text" class="text-input" data-field="colab-files-upload-local" data-testid="input-colab-files-upload-local" value="${escapeHtml(state.colabFilesUploadLocalPath)}" placeholder="已授权目录内的本地文件绝对路径" />
+                <input id="colab-files-upload-remote" type="text" class="text-input" data-field="colab-files-upload-remote" data-testid="input-colab-files-upload-remote" value="${escapeHtml(state.colabFilesUploadRemotePath)}" placeholder="/content/input.csv" />
+                <div class="action-row">
+                  <button type="button" class="btn-outline" data-action="colab-upload-file" data-runtime-id="${escapeHtml(selectedRuntimeId)}" data-testid="btn-colab-upload-file" ${state.canCallServerTools && !state.busy && selectedRuntimeId ? "" : "disabled"}>上传到实例</button>
+                </div>
+              </div>
+            </div>
+          `
+      }
+      ${
+        state.colabFilesFeedback
+          ? `<div class="notice ${state.colabFilesFeedback.ok ? "notice-ok" : "notice-danger"}" role="status" data-testid="colab-files-feedback">${escapeHtml(state.colabFilesFeedback.text)}</div>`
+          : ""
+      }
+      ${transfersHtml}
+    </section>
+  `;
+}
+
 export function renderColabView(state: PanelViewState, snapshot: HubSnapshot): string {
   const body = safeRenderPlatformSection("colab", "Colab", () => {
     const plat = getPlatformSummary(snapshot, "colab");
@@ -649,6 +788,7 @@ export function renderColabView(state: PanelViewState, snapshot: HubSnapshot): s
         2,
       )}
       ${renderStandaloneRuntimesList(state, plat.colabStandaloneRuntimes ?? [], plat.officialUrl)}
+      ${renderColabFilesSection(state, plat.colabStandaloneRuntimes ?? [], plat.colabFileTransfers ?? [])}
       <section class="section-group section-split" data-patch-key="colab-runtimes">
         <div class="row-nowrap">
           <h3>运行时</h3>

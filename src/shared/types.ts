@@ -426,6 +426,72 @@ export interface PlatformStatusSummary {
   // V10 (#30)
   colabStandaloneRuntimes?: ColabStandaloneRuntimeView[];
   colabHardwareOptions?: ColabHardwareAvailabilityOption[];
+  // V11 (#31)
+  colabFileTransfers?: ColabFileTransferView[];
+  colabDriveArchiveAuthorized?: boolean;
+}
+
+// V11 (#31): Verified Colab runtime file browser & transfer types
+export type ColabFileTransferDirection = "upload" | "download";
+
+export type ColabFileTransferTargetKind = "runtime" | "toolbox_default" | "workspace_bound";
+
+export type ColabFileTransferStatus = "verified" | "failed" | "corrupted" | "blocked";
+
+export const COLAB_FILE_TRANSFER_STATUS_LABELS: Record<ColabFileTransferStatus, string> = {
+  verified: "已校验",
+  failed: "传输失败",
+  corrupted: "校验异常",
+  blocked: "已拦截",
+};
+
+export interface ColabRemoteFileEntry {
+  path: string;
+  name: string;
+  isDir: boolean;
+  sizeBytes: number;
+  sha256: string | null;
+  modifiedAt: string | null;
+  isSymlink: boolean;
+  sensitiveBlocked: boolean;
+  sensitiveReason: string | null;
+}
+
+export interface ColabRemoteDirListingResult {
+  runtimeId: string;
+  sessionName: string;
+  accountAlias: string;
+  remoteDir: string;
+  entries: ColabRemoteFileEntry[];
+  driveArchiveAuthorized: false;
+  listedAt: string;
+}
+
+export interface ColabFileTransferView {
+  transferId: string;
+  projectId: string;
+  runtimeId: string;
+  sessionName: string;
+  accountAlias: string;
+  direction: ColabFileTransferDirection;
+  targetKind: ColabFileTransferTargetKind;
+  remotePath: string;
+  localLabel: string;
+  fileName: string;
+  sizeBytes: number;
+  expectedSha256: string | null;
+  actualSha256: string | null;
+  shortSha256: string;
+  digestMatched: boolean;
+  status: ColabFileTransferStatus;
+  statusLabel: string;
+  renamedOnConflict: boolean;
+  driveArchiveAuthorized: false;
+  errorCode: string | null;
+  errorMessage: string | null;
+  execCountDelta: number;
+  actor: "agent" | "panel";
+  createdAt: string;
 }
 
 // V09 (#29): Explicit Colab usage data state & real read-only history samples

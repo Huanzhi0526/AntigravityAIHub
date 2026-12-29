@@ -13,6 +13,8 @@ import {
   ColabShortJobDriver,
   // V10 (#30)
   ColabStandaloneRuntimeDriver,
+  // V11 (#31)
+  ColabFileBrowserService,
   FlowCombinedStepDriver,
   FlowImageStepDriver,
   FlowVideoStepDriver,
@@ -228,6 +230,17 @@ async function main(): Promise<void> {
     runtimeLedger: colabRuntimeLedger,
     // V10 (#30)
     standaloneDriver: colabStandaloneDriver,
+  });
+
+  // V11 (#31): Verified Colab runtime file browser & transfer service
+  const colabFileBrowser = new ColabFileBrowserService({
+    db,
+    policyEngine,
+    standaloneLedger: colabStandaloneDriver.standaloneLedger,
+    runner: colabExecRunner,
+    controlTimeoutMs: parseOptionalPositiveIntEnv("AI_HUB_COLAB_CONTROL_TIMEOUT_MS"),
+    transferTimeoutMs: parseOptionalPositiveIntEnv("AI_HUB_COLAB_TRANSFER_TIMEOUT_MS"),
+    clock,
   });
 
   const flowImageDriver = new FlowImageStepDriver({
@@ -682,6 +695,8 @@ async function main(): Promise<void> {
     // V10 (#30)
     colabStandaloneDriver,
     colabTargetPlatform: targetPlatform,
+    // V11 (#31)
+    colabFileBrowser,
     clock,
     trustedWorkspaceEnv: process.env.AI_HUB_TRUSTED_WORKSPACE,
     getFlowVideoDisabledState: () => ({

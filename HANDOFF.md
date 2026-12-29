@@ -1,5 +1,14 @@
 # Antigravity AI Hub 项目交接
 
+## 2026-12-29 · V11（#31）浏览指定运行时并核验文件传输（分支 `feat/v02-31`）
+
+已完成 V11（#31）本地实现与隔离验收（报告见 [`docs/tickets/V11-issue-31.md`](./docs/tickets/V11-issue-31.md)，Schema 保持 v5，未改 `src/storage/migrations.ts`）：
+
+- 新增 `src/adapters/colab/file-browser.ts`（幂等 `colab_file_transfers` 表），提供 `listRemoteFiles` / `uploadFileToRuntime` / `downloadFileFromRuntime` / `listTransfers`，强制校验账号（`whoami`）、活跃 `hub_owned` 实例与后端 `sessions`、路径越界/软链接逃逸/敏感文件与显式授权输入清单。
+- 原子 `.part` + SHA-256 校验下载至工具箱默认目录或已绑定工作区目录；断线、`ENOSPC`、摘要损坏或同名冲突均保留已有文件且零重跑计算（`execCount === 0`）；`driveArchiveAuthorized` 显式固定为 `false`（不随本地关联自动开启）。
+- 扩展 `hub_artifacts`（`colab_list_files` / `colab_upload_file` / `colab_download_file` / `colab_list_transfers`）与 `HubSnapshot` Colab 平台摘要，并在 Colab 侧栏新增独立 `renderColabFilesSection`（未改动开机表单与复用区域）。
+- 验证：`typecheck` / `build` / `validate:plugin`（0 errors, 0 warnings）PASS；V11 新增测试 6/6 PASS；相关回归 17/17 PASS。真实桌面交互、5 用户试用与真实在线 Colab/Drive 实测保持 `NOT_RUN`。
+
 ## 2026-12-29 16:00 +08:00 · Wave 3 全量合入主干（V08/#28 + V10/#30 + V13/#33 + V15/#35 + V18/#38）
 
 已完成 0.2 **Wave 3** 全部 5 张核心平台工作流工单的本地实现、独立验收与主干合入（Schema 保持 v5，零核心迁移冲突，全部扩展表幂等自举）：

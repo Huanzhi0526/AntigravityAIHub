@@ -80,6 +80,24 @@ export function assertSafeColabRemotePath(remotePath: string): string {
   return trimmed;
 }
 
+// V11 (#31): Allow listing `/content` root or any `/content/...` subdirectory safely.
+export function assertSafeColabRemoteDirPath(remoteDir: string): string {
+  const trimmed = remoteDir.trim();
+  if (
+    !trimmed ||
+    trimmed.length > 240 ||
+    CONTROL_CHAR_RE.test(trimmed) ||
+    SHELL_METACHAR_RE.test(trimmed) ||
+    (trimmed !== "/content" && !trimmed.startsWith("/content/")) ||
+    trimmed.split("/").includes("..")
+  ) {
+    rejectExecViolation(
+      `非法的 Colab 远端目录「${trimmed}」：仅允许 /content 或 /content/ 下的无穿越目录路径。`,
+    );
+  }
+  return trimmed === "/content" ? "/content" : trimmed.replace(/\/+$/, "") || "/content";
+}
+
 export function assertSafeColabLocalFileArg(localPath: string, label: string): string {
   const trimmed = localPath.trim();
   if (
@@ -261,6 +279,24 @@ export function assertControlledColabExecArgs(args: readonly string[]): readonly
     validateHubColabSessionName(tail[2]);
     assertSafeColabRemotePath(tail[3]!);
     assertSafeColabLocalFileArg(tail[4]!, "下载落盘");
+    return [...args];
+  }
+
+  // V11 (#31): Session-bound read-only directory listing `files ls -s <aihub-*> </content|/content/...>`
+  if (subcommand === "files") {
+    if (
+      tail.length !== 5 ||
+      tail[1]?.toLowerCase() !== "ls" ||
+      tail[2] !== "-s" ||
+      !tail[3] ||
+      !tail[4]
+    ) {
+      rejectExecViolation(
+        "`colab files ls` 必须严格符合 `files ls -s <aihub-*> <remoteDir>`。",
+      );
+    }
+    validateHubColabSessionName(tail[3]);
+    assertSafeColabRemoteDirPath(tail[4]);
     return [...args];
   }
 

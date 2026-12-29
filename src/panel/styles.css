@@ -1519,3 +1519,29 @@ details.flat-details[open] > summary {
   overflow-wrap: anywhere;
   word-break: break-all;
 }
+
+/* V11 (#31): Colab runtime file browser & verified transfer controls */
+.colab-files-controls,
+.colab-files-upload-box,
+.colab-transfers-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.colab-files-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  min-width: 0;
+}
+
+.colab-files-row .text-input {
+  flex: 1 1 auto;
+}
+
+.colab-files-upload-box {
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}

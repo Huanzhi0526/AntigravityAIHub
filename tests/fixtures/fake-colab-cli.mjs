@@ -546,6 +546,8 @@ async function main() {
     }
     const content = fs.readFileSync(localFile);
     const sha256 = crypto.createHash("sha256").update(content).digest("hex");
+    // V11 (#31): Persist uploaded bytes in session remoteFiles & sidecar so `files ls` and `download` observe them.
+    writeRemoteFileSidecar(sessionName, remotePath, content);
     updateState((st) => {
       st.uploadedFiles = st.uploadedFiles || [];
       st.uploadedFiles.push({
@@ -555,6 +557,9 @@ async function main() {
         sizeBytes: content.byteLength,
         sha256,
       });
+      st.remoteFiles = st.remoteFiles || {};
+      st.remoteFiles[sessionName] = st.remoteFiles[sessionName] || {};
+      st.remoteFiles[sessionName][remotePath] = content.toString("base64");
       if (remotePath.endsWith("aihub_save_checkpoint.flag")) {
         st.saveCheckpointFlags = st.saveCheckpointFlags || {};
         st.saveCheckpointFlags[sessionName] = true;
@@ -720,6 +725,103 @@ async function main() {
     fs.mkdirSync(path.dirname(localDest), { recursive: true });
     fs.writeFileSync(localDest, bytes);
     process.stdout.write(`[colab] Downloaded ${remotePath} (${bytes.byteLength} bytes)\n`);
+    return;
+  }
+
+  // V11 (#31): Session-bound remote directory listing: `files ls -s <sessionName> <remoteDir>`
+  if (sub === "files" && (args[1] || "").toLowerCase() === "ls") {
+    const sIdx = args.indexOf("-s");
+    const sessionName = sIdx >= 0 ? args[sIdx + 1] : "";
+    const rawDir = sIdx >= 0 ? args[sIdx + 2] || "/content" : "/content";
+    const remoteDir = rawDir === "/content" ? "/content" : rawDir.replace(/\/+$/, "") || "/content";
+    const exists = (state.sessions || []).some((s) => s.sessionName === sessionName);
+    if (!exists) {
+      process.stderr.write(`Session ${sessionName} not found\n`);
+      process.exit(1);
+    }
+    if (b.filesLsFailMessage) {
+      process.stderr.write(`${b.filesLsFailMessage}\n`);
+      process.exit(1);
+    }
+    if (Number(b.filesLsFailNextN || 0) > 0) {
+      updateState((st) => {
+        st.behaviors.filesLsFailNextN = Math.max(0, Number(st.behaviors.filesLsFailNextN || 0) - 1);
+      });
+      process.stderr.write("Transient error listing remote directory\n");
+      process.exit(1);
+    }
+
+    const sessionFiles = state.remoteFiles?.[sessionName] || {};
+    const sessionMeta = state.remoteFileMeta?.[sessionName] || {};
+    const sessionSymlinks = state.remoteSymlinks?.[sessionName] || {};
+    const dirPrefix = remoteDir === "/content" ? "/content/" : `${remoteDir}/`;
+
+    const entriesMap = new Map();
+    const recordEntry = (entry) => {
+      if (!entriesMap.has(entry.path)) {
+        entriesMap.set(entry.path, entry);
+      }
+    };
+
+    const allPaths = new Set([
+      ...Object.keys(sessionFiles),
+      ...Object.keys(sessionMeta),
+      ...Object.keys(sessionSymlinks),
+    ]);
+
+    for (const fullPath of allPaths) {
+      if (!fullPath.startsWith(dirPrefix)) continue;
+      const rest = fullPath.slice(dirPrefix.length);
+      if (!rest) continue;
+      const slashIdx = rest.indexOf("/");
+      if (slashIdx >= 0) {
+        const subDirName = rest.slice(0, slashIdx);
+        const subDirPath = `${dirPrefix}${subDirName}`;
+        recordEntry({
+          path: subDirPath,
+          name: subDirName,
+          isDir: true,
+          sizeBytes: 0,
+          sha256: null,
+          modifiedAt: null,
+          isSymlink: false,
+          symlinkTarget: null,
+        });
+        continue;
+      }
+
+      const symlinkInfo = sessionSymlinks[fullPath];
+      const meta = sessionMeta[fullPath] || {};
+      const encoded = sessionFiles[fullPath];
+      const sidecarBytes = encoded ? null : readRemoteFileSidecar(sessionName, fullPath);
+      const bytes = encoded ? Buffer.from(encoded, "base64") : sidecarBytes;
+      const sizeBytes =
+        typeof meta.sizeBytes === "number" ? meta.sizeBytes : bytes ? bytes.byteLength : 0;
+      const sha256 =
+        typeof meta.sha256 === "string"
+          ? meta.sha256
+          : bytes
+            ? crypto.createHash("sha256").update(bytes).digest("hex")
+            : null;
+      recordEntry({
+        path: fullPath,
+        name: rest,
+        isDir: meta.isDir === true,
+        sizeBytes,
+        sha256,
+        modifiedAt: meta.modifiedAt || null,
+        isSymlink: Boolean(symlinkInfo || meta.isSymlink),
+        symlinkTarget: typeof symlinkInfo === "string" ? symlinkInfo : meta.symlinkTarget || null,
+      });
+    }
+
+    const entries = [...entriesMap.values()].sort((a, c) => {
+      if (a.isDir !== c.isDir) return a.isDir ? -1 : 1;
+      return a.name.localeCompare(c.name);
+    });
+    process.stdout.write(
+      `AIHUB_FILES_JSON:${JSON.stringify({ sessionName, remoteDir, entries })}\n`,
+    );
     return;
   }
 
