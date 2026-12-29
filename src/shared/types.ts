@@ -364,12 +364,66 @@ export interface PlatformStatusSummary {
 
 export type ProjectResolution = "resolved" | "selection_required";
 
+/**
+ * Stable internal project ownership ID for AI Hub 0.2 Global Toolbox.
+ * Defined in browser-safe types.ts so both Node server and panel bundle can import it.
+ */
+export const GLOBAL_TOOLBOX_PROJECT_ID = "proj_000000000000";
+export const GLOBAL_TOOLBOX_ALIAS = "全局工具箱";
+
+export function isGlobalToolboxId(projectId: string | null | undefined): boolean {
+  return projectId === GLOBAL_TOOLBOX_PROJECT_ID;
+}
+
+export type ProjectScopeKind = "global" | "workspace" | "legacy_alias";
+
+export const PROJECT_SCOPE_KIND_LABELS: Record<ProjectScopeKind, string> = {
+  global: "全局工具箱",
+  workspace: "工作区项目",
+  legacy_alias: "别名项目",
+};
+
+export type HubScopeMode = "global" | "workspace_bound" | "legacy_project";
+
+export interface DetectedWorkspaceCandidate {
+  available: boolean;
+  alias: string | null;
+  fingerprint: string | null;
+  trusted: boolean;
+  boundToCurrentTask: false;
+  note: string;
+}
+
+export type GlobalDraftStatus = "open" | "closed";
+
+export interface GlobalDraftSummary {
+  draftId: string;
+  scopeId: string;
+  sessionId: string;
+  platform: PlatformId | "general";
+  toolId: string;
+  title: string;
+  promptPreview: string;
+  attachmentCount: number;
+  sharedWithAgent: boolean;
+  status: GlobalDraftStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface GlobalDraftDetail extends GlobalDraftSummary {
+  promptText: string;
+  params: Record<string, unknown>;
+  attachments: string[];
+}
+
 export type HubTabId = "overview" | "tasks" | "budget";
 
 export interface SelectableProject {
   projectId: string;
   alias: string;
   updatedAt: string;
+  scopeKind?: ProjectScopeKind;
 }
 
 export interface ActiveProjectSummary {
@@ -378,6 +432,7 @@ export interface ActiveProjectSummary {
   outputDirLabel: string;
   createdAt: string;
   updatedAt: string;
+  scopeKind?: ProjectScopeKind;
 }
 
 export interface ProjectAuditEvent {
@@ -1676,6 +1731,10 @@ export interface HubSnapshot {
   session: HubSessionSummary;
   projectResolution: ProjectResolution;
   projectResolutionReason: string;
+  scopeMode?: HubScopeMode;
+  detectedWorkspace?: DetectedWorkspaceCandidate | null;
+  legacyProjects?: SelectableProject[];
+  globalDrafts?: GlobalDraftSummary[];
   activeProject: ActiveProjectSummary | null;
   availableProjects: SelectableProject[];
   platforms: PlatformStatusSummary[];

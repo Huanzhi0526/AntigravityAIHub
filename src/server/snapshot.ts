@@ -31,12 +31,16 @@ import {
 import {
   CAPABILITY_LEVEL_LABELS,
   CONNECTION_STATUS_LABELS,
+  GLOBAL_TOOLBOX_ALIAS,
+  GLOBAL_TOOLBOX_PROJECT_ID,
   HUB_ERROR_CODES,
   HubError,
   METRIC_FRESHNESS_LABELS,
   METRIC_SOURCE_LABELS,
   SETTLEMENT_SOURCE_LABELS,
+  isGlobalToolboxId,
   isHubError,
+  normalizeAndValidateWorkspacePath,
   sanitizeDisplayText,
   type ActiveProjectSummary,
   type AiStudioActionCounters,
@@ -52,12 +56,16 @@ import {
   type CleanupExecuteResult,
   type CleanupPreviewResult,
   type ColabCalibrationEntrySummary,
+  type DetectedWorkspaceCandidate,
   type DiagnosticsExportResult,
+  type GlobalDraftDetail,
+  type GlobalDraftSummary,
   type HostDiagnostics,
   type HubControlAction,
   type HubControlResult,
   type HubDiagnosticsAction,
   type HubErrorPayload,
+  type HubScopeMode,
   type HubSnapshot,
   type HubTabId,
   type JobArtifactView,
@@ -65,6 +73,7 @@ import {
   type JobStatus,
   type LifecyclePreflightResult,
   type PlanPreviewResult,
+  type PlatformId,
   type PlatformStatusSummary,
 } from "../shared/index.js";
 import { HubDatabase } from "../storage/index.js";
@@ -98,6 +107,7 @@ export interface OpenOrStatusInput {
   tab?: HubTabId;
   refresh?: boolean;
   sinceVersion?: number;
+  callerRole?: "panel" | "agent";
 }
 
 export interface SelectProjectInput {
@@ -106,12 +116,14 @@ export interface SelectProjectInput {
   projectAlias?: string;
   sessionId?: string;
   clearSelection?: boolean;
+  callerRole?: "panel" | "agent";
 }
 
 export interface PollInput {
   sinceVersion?: number;
   sessionId?: string;
   refresh?: boolean;
+  callerRole?: "panel" | "agent";
 }
 
 export interface PollResult {
@@ -126,6 +138,10 @@ export type AiStudioHandoffAction =
   | "list_drafts"
   | "get_draft"
   | "close_draft"
+  | "save_global_draft"
+  | "list_global_drafts"
+  | "get_global_draft"
+  | "close_global_draft"
   | "get_playground_entry"
   | "inspect_attachments"
   | "export_diagnostics"
@@ -173,6 +189,13 @@ export interface AiStudioHandoffInput {
   targetModel?: string;
   promptText?: string;
   attachmentPaths?: string[];
+  // V01 Global Toolbox draft fields
+  globalPlatform?: PlatformId | "general";
+  toolId?: string;
+  params?: Record<string, unknown>;
+  attachments?: string[];
+  sharedWithAgent?: boolean;
+  includeClosed?: boolean;
   // Pure Playground entry optional candidate check
   entryUrl?: string;
   // T13 workflow handoff & validated result import fields
@@ -210,6 +233,8 @@ export interface AiStudioHandoffResult {
   aistudio: AiStudioOverviewDetail;
   draft?: AiStudioDraftDetail;
   drafts?: AiStudioDraftSummary[];
+  globalDraft?: GlobalDraftDetail;
+  globalDrafts?: GlobalDraftSummary[];
   closedDraftId?: string | null;
   attachments?: AiStudioAttachmentManifestItem[];
   playgroundEntry?: PureUrlCheckResult;
@@ -439,16 +464,26 @@ export class HubService {
     host: HostDiagnostics,
   ): Promise<{ snapshot: HubSnapshot; isError: boolean }> {
     const sessionId = normalizeSessionId(input.sessionId);
+    const callerRole = input.callerRole ?? "panel";
 
     if (input.clearSelection) {
-      this.db.clearSessionProject(sessionId);
-      return this.resolveAndBuildSnapshot({ sessionId }, host, { incrementOpenCount: false });
+      const globalProj = this.db.ensureGlobalToolboxProject();
+      this.db.selectSessionProject(sessionId, globalProj.projectId);
+      return this.resolveAndBuildSnapshot(
+        { sessionId, projectId: globalProj.projectId, callerRole },
+        host,
+        { incrementOpenCount: false },
+      );
     }
 
     if (input.projectId) {
       try {
         this.db.selectSessionProject(sessionId, input.projectId);
-        return this.resolveAndBuildSnapshot({ sessionId }, host, { incrementOpenCount: false });
+        return this.resolveAndBuildSnapshot(
+          { sessionId, projectId: input.projectId, callerRole },
+          host,
+          { incrementOpenCount: false },
+        );
       } catch (error) {
         const payload = this.toErrorPayload(error);
         const fallback = await this.buildSnapshot({
@@ -459,6 +494,7 @@ export class HubService {
           host,
           reason: payload.message,
           error: payload,
+          callerRole,
         });
         return { snapshot: fallback, isError: true };
       }
@@ -471,7 +507,11 @@ export class HubService {
           projectAlias: input.projectAlias,
         });
         this.db.selectSessionProject(sessionId, project.projectId);
-        return this.resolveAndBuildSnapshot({ sessionId }, host, { incrementOpenCount: false });
+        return this.resolveAndBuildSnapshot(
+          { sessionId, projectId: project.projectId, callerRole },
+          host,
+          { incrementOpenCount: false },
+        );
       } catch (error) {
         const payload = this.toErrorPayload(error);
         const fallback = await this.buildSnapshot({
@@ -482,6 +522,7 @@ export class HubService {
           host,
           reason: payload.message,
           error: payload,
+          callerRole,
         });
         return { snapshot: fallback, isError: true };
       }
@@ -491,7 +532,11 @@ export class HubService {
       try {
         const project = this.db.upsertAliasProject({ projectAlias: input.projectAlias });
         this.db.selectSessionProject(sessionId, project.projectId);
-        return this.resolveAndBuildSnapshot({ sessionId }, host, { incrementOpenCount: false });
+        return this.resolveAndBuildSnapshot(
+          { sessionId, projectId: project.projectId, callerRole },
+          host,
+          { incrementOpenCount: false },
+        );
       } catch (error) {
         const payload = this.toErrorPayload(error);
         const fallback = await this.buildSnapshot({
@@ -502,6 +547,7 @@ export class HubService {
           host,
           reason: payload.message,
           error: payload,
+          callerRole,
         });
         return { snapshot: fallback, isError: true };
       }
@@ -512,25 +558,27 @@ export class HubService {
       message: "请提供要选择的 projectId、项目别名或有效的工作区路径。",
       retryable: false,
       possibleCharge: false,
-      nextAction: "从已登记项目列表中选择一项，或输入项目别名进行登记。",
+      nextAction: "从已登记项目列表中选择一项，或返回全局工具箱。",
     };
     const fallback = await this.buildSnapshot({
       sessionId,
-      activeProject: null,
+      activeProject: this.db.ensureGlobalToolboxProject(),
       reusedExistingSession: Boolean(this.db.getSession(sessionId)?.openCount),
       refresh: false,
       host,
       reason: errorPayload.message,
       error: errorPayload,
+      callerRole,
     });
     return { snapshot: fallback, isError: true };
   }
 
   async setActiveTab(
-    input: { tab: HubTabId; sessionId?: string },
+    input: { tab: HubTabId; sessionId?: string; callerRole?: "panel" | "agent" },
     host: HostDiagnostics,
   ): Promise<HubSnapshot> {
     const sessionId = normalizeSessionId(input.sessionId);
+    const callerRole = input.callerRole ?? "panel";
     const touched = this.db.touchSessionOpen({
       sessionId,
       tab: input.tab,
@@ -538,16 +586,18 @@ export class HubService {
     });
     const activeProject = touched.session.activeProjectId
       ? this.db.getProjectById(touched.session.activeProjectId)
-      : null;
+      : this.db.ensureGlobalToolboxProject();
     return this.buildSnapshot({
       sessionId,
       activeProject,
       reusedExistingSession: touched.reusedExistingSession,
       refresh: false,
       host,
-      reason: activeProject
-        ? `已恢复当前会话绑定的项目「${activeProject.alias}」。`
-        : "尚未确认当前项目，请先选择或登记项目。",
+      reason:
+        activeProject && !isGlobalToolboxId(activeProject.projectId)
+          ? `已恢复当前会话绑定的项目「${activeProject.alias}」。`
+          : `已进入${GLOBAL_TOOLBOX_ALIAS}（无需创建项目）。`,
+      callerRole,
     });
   }
 
@@ -567,7 +617,11 @@ export class HubService {
     }
 
     const { snapshot } = await this.getStatus(
-      { sessionId, refresh: input.refresh ?? false },
+      {
+        sessionId,
+        refresh: input.refresh ?? false,
+        callerRole: input.callerRole ?? "panel",
+      },
       host,
     );
     return {
@@ -1160,16 +1214,66 @@ export class HubService {
     return session?.activeProjectId ?? null;
   }
 
+  private detectWorkspaceCandidate(rawWorkspacePath?: string): DetectedWorkspaceCandidate | null {
+    const envRaw = this.trustedWorkspaceEnv?.trim();
+    let envParsed: ReturnType<typeof normalizeAndValidateWorkspacePath> | null = null;
+    if (envRaw) {
+      try {
+        envParsed = normalizeAndValidateWorkspacePath(envRaw);
+      } catch {
+        envParsed = null;
+      }
+    }
+
+    if (rawWorkspacePath !== undefined && rawWorkspacePath.trim().length > 0) {
+      const parsed = normalizeAndValidateWorkspacePath(rawWorkspacePath);
+      const trusted = Boolean(envParsed && envParsed.workspaceFingerprint === parsed.workspaceFingerprint);
+      return {
+        available: true,
+        alias: parsed.defaultAlias,
+        fingerprint: parsed.workspaceFingerprint,
+        trusted,
+        boundToCurrentTask: false,
+        note: "已检测到工作区候选（仅只读展示）；默认进入全局工具箱，未自动关联、授权或读取工作区文件。",
+      };
+    }
+
+    if (envParsed) {
+      return {
+        available: true,
+        alias: envParsed.defaultAlias,
+        fingerprint: envParsed.workspaceFingerprint,
+        trusted: true,
+        boundToCurrentTask: false,
+        note: "已检测到受信任工作区环境（仅只读展示）；默认进入全局工具箱，未自动关联、授权或读取工作区文件。",
+      };
+    }
+
+    return null;
+  }
+
+  private resolveScopeMode(activeProject: ActiveProjectSummary | null): HubScopeMode {
+    if (!activeProject || isGlobalToolboxId(activeProject.projectId) || activeProject.scopeKind === "global") {
+      return "global";
+    }
+    if (activeProject.scopeKind === "workspace") {
+      return "workspace_bound";
+    }
+    return "legacy_project";
+  }
+
   private async resolveAndBuildSnapshot(
     input: OpenOrStatusInput,
     host: HostDiagnostics,
     options: { incrementOpenCount: boolean },
   ): Promise<{ snapshot: HubSnapshot; isError: boolean }> {
     const sessionId = normalizeSessionId(input.sessionId);
+    const callerRole = input.callerRole ?? "agent";
 
     try {
       let resolvedProject: ActiveProjectSummary | null = null;
       let resolutionReason = "";
+      let detectedWorkspace: DetectedWorkspaceCandidate | null = null;
 
       if (input.projectId) {
         const found = this.db.getProjectById(input.projectId);
@@ -1179,50 +1283,61 @@ export class HubService {
             message: "未找到指定的项目标识，未切换或展示其他项目数据。",
             retryable: false,
             possibleCharge: false,
-            nextAction: "请从可用项目列表中选择已登记项目，或提供工作区路径重新登记。",
+            nextAction: "请从可用项目列表中选择已登记项目，或返回全局工具箱。",
           });
         }
         resolvedProject = found;
-        resolutionReason = `已按指定项目标识锁定「${found.alias}」。`;
-      } else if (input.workspacePath) {
+        detectedWorkspace = this.detectWorkspaceCandidate(input.workspacePath);
+        resolutionReason = isGlobalToolboxId(found.projectId)
+          ? `已进入${GLOBAL_TOOLBOX_ALIAS}（无需创建项目；如需查看旧项目请在列表显式选择）。`
+          : `已按指定项目标识锁定「${found.alias}」。`;
+      } else if (input.projectAlias && input.workspacePath) {
         resolvedProject = this.db.upsertWorkspaceProject({
           workspacePath: input.workspacePath,
           projectAlias: input.projectAlias,
         });
-        resolutionReason = `已根据当前工作区上下文核对并锁定项目「${resolvedProject.alias}」。`;
+        resolutionReason = `已根据显式项目别名与工作区锁定项目「${resolvedProject.alias}」。`;
       } else if (input.projectAlias) {
         resolvedProject = this.db.upsertAliasProject({
           projectAlias: input.projectAlias,
         });
-        resolutionReason = `已按项目别名锁定项目「${resolvedProject.alias}」。`;
+        resolutionReason = `已按显式项目别名锁定项目「${resolvedProject.alias}」。`;
+      } else if (input.workspacePath) {
+        // V01: Passing workspacePath alone NEVER auto-registers, auto-binds, or authorizes the workspace.
+        detectedWorkspace = this.detectWorkspaceCandidate(input.workspacePath);
+        resolvedProject = this.db.ensureGlobalToolboxProject();
+        resolutionReason = `已直接进入${GLOBAL_TOOLBOX_ALIAS}（检测到工作区「${
+          detectedWorkspace?.alias ?? "未知"
+        }」，仅只读展示，未自动关联或授权）。`;
       } else {
+        detectedWorkspace = this.detectWorkspaceCandidate(undefined);
         const existingSession = this.db.getSession(sessionId);
         if (existingSession?.activeProjectId) {
           const bound = this.db.getProjectById(existingSession.activeProjectId);
           if (bound) {
             resolvedProject = bound;
-            resolutionReason = `已沿用当前会话已确认的项目「${bound.alias}」。`;
+            resolutionReason = isGlobalToolboxId(bound.projectId)
+              ? `已沿用当前会话的${GLOBAL_TOOLBOX_ALIAS}（无需创建项目）。`
+              : `已沿用当前会话显式选定的项目「${bound.alias}」。`;
           }
-        } else if (this.trustedWorkspaceEnv?.trim()) {
-          resolvedProject = this.db.upsertWorkspaceProject({
-            workspacePath: this.trustedWorkspaceEnv.trim(),
-          });
-          resolutionReason = `已根据受信任工作区环境锁定项目「${resolvedProject.alias}」。`;
         }
-      }
-
-      if (!resolvedProject) {
-        resolutionReason =
-          "当前为空参数启动且会话尚未绑定可信项目。为防止跨项目信息泄露，请先选择已登记项目或登记新项目别名。";
+        if (!resolvedProject) {
+          resolvedProject = this.db.ensureGlobalToolboxProject();
+          resolutionReason = detectedWorkspace?.available
+            ? `已直接进入${GLOBAL_TOOLBOX_ALIAS}（检测到工作区「${
+                detectedWorkspace.alias ?? "未知"
+              }」，仅只读展示，未自动关联或授权）。`
+            : `已直接进入${GLOBAL_TOOLBOX_ALIAS}（无需创建项目，未检测到工作区也不阻塞使用）。`;
+        }
       }
 
       const touched = this.db.touchSessionOpen({
         sessionId,
-        activeProjectId: resolvedProject ? resolvedProject.projectId : undefined,
+        activeProjectId: resolvedProject.projectId,
         tab: input.tab,
         incrementOpenCount: options.incrementOpenCount,
         eventSummary:
-          options.incrementOpenCount && resolvedProject
+          options.incrementOpenCount && !isGlobalToolboxId(resolvedProject.projectId)
             ? `已打开或刷新 AI Hub 视图（第 ${
                 (this.db.getSession(sessionId)?.openCount ?? 0) + 1
               } 次 · 项目：${resolvedProject.alias}）。`
@@ -1236,6 +1351,8 @@ export class HubService {
         refresh: input.refresh ?? false,
         host,
         reason: resolutionReason,
+        detectedWorkspace,
+        callerRole,
       });
 
       return { snapshot, isError: false };
@@ -1250,6 +1367,7 @@ export class HubService {
         host,
         reason: payload.message,
         error: payload,
+        callerRole,
       });
       return { snapshot, isError: true };
     }
@@ -1258,13 +1376,224 @@ export class HubService {
   async handleAiStudioHandoff(
     input: AiStudioHandoffInput,
     host: HostDiagnostics,
+    trustedCallerRole?: "panel" | "agent",
   ): Promise<{ result: AiStudioHandoffResult; isError: boolean }> {
     const sessionId = normalizeSessionId(input.sessionId);
+    const callerRole: "panel" | "agent" = trustedCallerRole ?? "agent";
     const existingSession = this.db.getSession(sessionId);
     const reusedExistingSession = Boolean(existingSession && existingSession.openCount > 0);
     let resolvedProject: ActiveProjectSummary | null = null;
 
     try {
+      // V01 Global Toolbox draft operations (strict cross-session & Agent privacy isolation)
+      if (
+        input.action === "save_global_draft" ||
+        input.action === "list_global_drafts" ||
+        input.action === "get_global_draft" ||
+        input.action === "close_global_draft"
+      ) {
+        const globalProject = this.db.ensureGlobalToolboxProject();
+        const scopeId = input.projectId && isGlobalToolboxId(input.projectId)
+          ? input.projectId
+          : GLOBAL_TOOLBOX_PROJECT_ID;
+        const overview = this.aiStudio.getOverviewDetail(globalProject.projectId);
+
+        if (input.action === "save_global_draft") {
+          const draft = this.db.saveGlobalDraft({
+            draftId: input.draftId,
+            scopeId,
+            sessionId,
+            callerRole,
+            platform: input.globalPlatform ?? "general",
+            toolId: input.toolId ?? "general",
+            title: input.title ?? "",
+            promptText: input.promptText ?? "",
+            params: input.params,
+            attachments: input.attachments ?? input.attachmentPaths,
+            sharedWithAgent: input.sharedWithAgent ?? false,
+          });
+          const globalDrafts = this.db.listGlobalDrafts({
+            scopeId,
+            sessionId,
+            callerRole,
+          });
+          const snapshot = await this.buildSnapshot({
+            sessionId,
+            activeProject: globalProject,
+            reusedExistingSession,
+            refresh: false,
+            host,
+            reason: `已在${GLOBAL_TOOLBOX_ALIAS}保存草稿「${draft.title}」（${
+              draft.sharedWithAgent ? "已显式共享给 Agent" : "仅当前会话可见"
+            }）。`,
+            callerRole,
+          });
+          const result: AiStudioHandoffResult = {
+            ok: true,
+            action: input.action,
+            platform: "aistudio",
+            projectId: globalProject.projectId,
+            summary: `已在${GLOBAL_TOOLBOX_ALIAS}保存草稿「${draft.title}」（${draft.draftId} · ${
+              draft.sharedWithAgent ? "已显式共享给 Agent" : "未共享，仅当前会话可见"
+            }，外发上传 0 次）。`,
+            aistudio: overview,
+            globalDraft: draft,
+            globalDrafts,
+            counters: overview.counters,
+            snapshot,
+          };
+          assertNoSensitiveLeakage(result);
+          return { result, isError: false };
+        }
+
+        if (input.action === "list_global_drafts") {
+          const globalDrafts = this.db.listGlobalDrafts({
+            scopeId,
+            sessionId,
+            callerRole,
+            includeClosed: input.includeClosed ?? false,
+            platform: input.globalPlatform,
+          });
+          const snapshot = await this.buildSnapshot({
+            sessionId,
+            activeProject: globalProject,
+            reusedExistingSession,
+            refresh: false,
+            host,
+            reason: `已读取${GLOBAL_TOOLBOX_ALIAS}草稿列表（${globalDrafts.length} 份）。`,
+            callerRole,
+          });
+          const result: AiStudioHandoffResult = {
+            ok: true,
+            action: input.action,
+            platform: "aistudio",
+            projectId: globalProject.projectId,
+            summary:
+              globalDrafts.length > 0
+                ? `${GLOBAL_TOOLBOX_ALIAS}当前可见 ${globalDrafts.length} 份草稿（未共享内容严格隔离）。`
+                : `${GLOBAL_TOOLBOX_ALIAS}当前暂无可见草稿。`,
+            aistudio: overview,
+            globalDrafts,
+            counters: overview.counters,
+            snapshot,
+          };
+          assertNoSensitiveLeakage(result);
+          return { result, isError: false };
+        }
+
+        if (input.action === "get_global_draft") {
+          if (!input.draftId?.trim()) {
+            throw new HubError({
+              code: HUB_ERROR_CODES.INVALID_INPUT,
+              message: "找回全局草稿必须提供 draftId。",
+              retryable: false,
+              possibleCharge: false,
+              nextAction: "请先通过 list_global_drafts 获取可见草稿编号。",
+            });
+          }
+          const found = this.db.getGlobalDraft({
+            draftId: input.draftId,
+            scopeId,
+            sessionId,
+            callerRole,
+          });
+          if (!found) {
+            throw new HubError({
+              code: HUB_ERROR_CODES.DRAFT_NOT_FOUND,
+              message: "未找到指定的全局草稿或无权访问（未共享内容不对其他会话或 Agent 暴露）。",
+              retryable: false,
+              possibleCharge: false,
+              nextAction: "请确认 draftId 是否属于当前会话，或由用户在面板显式勾选共享。",
+            });
+          }
+          const globalDrafts = this.db.listGlobalDrafts({
+            scopeId,
+            sessionId,
+            callerRole,
+          });
+          const snapshot = await this.buildSnapshot({
+            sessionId,
+            activeProject: globalProject,
+            reusedExistingSession,
+            refresh: false,
+            host,
+            reason: `已找回全局草稿「${found.title}」（${found.draftId}）。`,
+            callerRole,
+          });
+          const result: AiStudioHandoffResult = {
+            ok: true,
+            action: input.action,
+            platform: "aistudio",
+            projectId: globalProject.projectId,
+            summary: `已从${GLOBAL_TOOLBOX_ALIAS}找回草稿「${found.title}」（${found.draftId} · ${
+              found.sharedWithAgent ? "已共享给 Agent" : "仅当前会话可见"
+            }）。`,
+            aistudio: overview,
+            globalDraft: found,
+            globalDrafts,
+            counters: overview.counters,
+            snapshot,
+          };
+          assertNoSensitiveLeakage(result);
+          return { result, isError: false };
+        }
+
+        // close_global_draft
+        if (!input.draftId?.trim()) {
+          throw new HubError({
+            code: HUB_ERROR_CODES.INVALID_INPUT,
+            message: "关闭全局草稿必须提供 draftId。",
+            retryable: false,
+            possibleCharge: false,
+            nextAction: "请提供要关闭的草稿编号。",
+          });
+        }
+        const closed = this.db.closeGlobalDraft({
+          draftId: input.draftId,
+          scopeId,
+          sessionId,
+          callerRole,
+        });
+        if (!closed) {
+          throw new HubError({
+            code: HUB_ERROR_CODES.DRAFT_NOT_FOUND,
+            message: "未找到指定的全局草稿或无权访问。",
+            retryable: false,
+            possibleCharge: false,
+            nextAction: "请确认草稿属于当前会话或已显式共享。",
+          });
+        }
+        const globalDrafts = this.db.listGlobalDrafts({
+          scopeId,
+          sessionId,
+          callerRole,
+        });
+        const snapshot = await this.buildSnapshot({
+          sessionId,
+          activeProject: globalProject,
+          reusedExistingSession,
+          refresh: false,
+          host,
+          reason: `已关闭全局草稿「${closed.title}」（${closed.draftId}）。`,
+          callerRole,
+        });
+        const result: AiStudioHandoffResult = {
+          ok: true,
+          action: input.action,
+          platform: "aistudio",
+          projectId: globalProject.projectId,
+          summary: `已关闭全局草稿「${closed.title}」（${closed.draftId}），内容仍保存在本地历史中可按需找回。`,
+          aistudio: overview,
+          globalDraft: closed,
+          globalDrafts,
+          closedDraftId: closed.draftId,
+          counters: overview.counters,
+          snapshot,
+        };
+        assertNoSensitiveLeakage(result);
+        return { result, isError: false };
+      }
+
       if (input.projectId) {
         const found = this.db.getProjectById(input.projectId);
         if (!found) {
@@ -1277,7 +1606,7 @@ export class HubService {
           });
         }
         resolvedProject = found;
-      } else if (input.workspacePath) {
+      } else if (input.workspacePath && input.projectAlias) {
         resolvedProject = this.db.upsertWorkspaceProject({
           workspacePath: input.workspacePath,
           projectAlias: input.projectAlias,
@@ -1288,6 +1617,13 @@ export class HubService {
         });
       } else if (existingSession?.activeProjectId) {
         resolvedProject = this.db.getProjectById(existingSession.activeProjectId);
+      } else if (
+        input.action === "save_draft" ||
+        input.action === "list_drafts" ||
+        input.action === "get_draft" ||
+        input.action === "close_draft"
+      ) {
+        resolvedProject = this.db.ensureGlobalToolboxProject();
       } else if (this.trustedWorkspaceEnv?.trim()) {
         resolvedProject = this.db.upsertWorkspaceProject({
           workspacePath: this.trustedWorkspaceEnv.trim(),
@@ -2147,7 +2483,10 @@ export class HubService {
     host: HostDiagnostics;
     reason: string;
     error?: HubErrorPayload;
+    detectedWorkspace?: DetectedWorkspaceCandidate | null;
+    callerRole?: "panel" | "agent";
   }): Promise<HubSnapshot> {
+    const callerRole = params.callerRole ?? "agent";
     const session = this.db.getSession(params.sessionId) ?? {
       sessionId: params.sessionId,
       activeProjectId: params.activeProject?.projectId ?? null,
@@ -2159,7 +2498,20 @@ export class HubService {
 
     const activeProject = params.activeProject;
     const projectId = activeProject?.projectId ?? null;
-    const availableProjects = this.db.listSelectableProjects();
+    const scopeMode = this.resolveScopeMode(activeProject);
+    const legacyProjects = this.db.listLegacyProjects();
+    const availableProjects = legacyProjects;
+    const detectedWorkspace =
+      params.detectedWorkspace !== undefined
+        ? params.detectedWorkspace
+        : this.detectWorkspaceCandidate(undefined);
+    const globalDrafts =
+      scopeMode === "global"
+        ? this.db.listGlobalDrafts({
+            sessionId: params.sessionId,
+            callerRole,
+          })
+        : [];
     const recentEvents = projectId ? this.db.listProjectEvents(projectId, 10) : [];
     const rawPlatforms = await this.adapters.collectAllStatuses({
       projectId,
@@ -2343,6 +2695,10 @@ export class HubService {
       },
       projectResolution: activeProject ? "resolved" : "selection_required",
       projectResolutionReason: params.reason,
+      scopeMode,
+      detectedWorkspace,
+      legacyProjects,
+      globalDrafts,
       activeProject,
       availableProjects,
       platforms,
@@ -2381,9 +2737,28 @@ export function formatSnapshotAsText(snapshot: HubSnapshot): string {
   );
 
   if (snapshot.activeProject) {
-    lines.push(
-      `当前项目：${snapshot.activeProject.alias}（${snapshot.activeProject.projectId} · 输出目录：${snapshot.activeProject.outputDirLabel}）`,
-    );
+    if (snapshot.scopeMode === "global" || isGlobalToolboxId(snapshot.activeProject.projectId)) {
+      lines.push(
+        `当前范围：${snapshot.activeProject.alias}（无需创建项目 · 默认输出目录：${snapshot.activeProject.outputDirLabel}）`,
+      );
+      if (snapshot.detectedWorkspace?.available) {
+        lines.push(
+          `工作区候选：${snapshot.detectedWorkspace.alias ?? "未知"}（仅只读展示，未自动关联或授权）`,
+        );
+      }
+      const legacyCount = snapshot.legacyProjects?.length ?? snapshot.availableProjects.length;
+      if (legacyCount > 0) {
+        lines.push(`旧项目兼容查阅：共 ${legacyCount} 个（未合并、未改写，按需显式切换）`);
+      }
+      const draftCount = snapshot.globalDrafts?.length ?? 0;
+      if (draftCount > 0) {
+        lines.push(`当前可见全局草稿：${draftCount} 份`);
+      }
+    } else {
+      lines.push(
+        `当前项目：${snapshot.activeProject.alias}（${snapshot.activeProject.projectId} · 输出目录：${snapshot.activeProject.outputDirLabel}）`,
+      );
+    }
   } else {
     lines.push("当前项目：未确认（需选择项目；为防止跨项目泄露，未展示其他项目记录）");
     if (snapshot.availableProjects.length > 0) {

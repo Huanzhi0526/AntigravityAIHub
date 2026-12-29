@@ -1,17 +1,26 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
+  GLOBAL_TOOLBOX_ALIAS,
+  GLOBAL_TOOLBOX_PROJECT_ID,
   HUB_ERROR_CODES,
   HubError,
   deriveAliasProjectId,
+  isGlobalToolboxId,
   normalizeAndValidateWorkspacePath,
   sanitizeDisplayText,
   sanitizeProjectAlias,
   validateProjectId,
   type ActiveProjectSummary,
+  type GlobalDraftDetail,
+  type GlobalDraftStatus,
+  type GlobalDraftSummary,
   type HubTabId,
+  type PlatformId,
   type ProjectAuditEvent,
+  type ProjectScopeKind,
   type SelectableProject,
 } from "../shared/index.js";
 import { runMigrations, type Migration } from "./migrations.js";
@@ -42,6 +51,138 @@ export interface TouchSessionOpenResult {
   session: SessionRecord;
   reusedExistingSession: boolean;
   stateVersion: number;
+}
+
+export type GlobalDraftPlatform = PlatformId | "general";
+
+export interface SaveGlobalDraftInput {
+  draftId?: string;
+  scopeId?: string;
+  sessionId: string;
+  callerRole: "panel" | "agent";
+  platform?: GlobalDraftPlatform;
+  toolId?: string;
+  title: string;
+  promptText: string;
+  params?: Record<string, unknown>;
+  attachments?: string[];
+  sharedWithAgent?: boolean;
+  status?: GlobalDraftStatus;
+}
+
+export interface ListGlobalDraftsParams {
+  scopeId?: string;
+  sessionId: string;
+  callerRole: "panel" | "agent";
+  includeClosed?: boolean;
+  platform?: GlobalDraftPlatform;
+}
+
+export interface GlobalDraftLookupParams {
+  draftId: string;
+  scopeId?: string;
+  sessionId: string;
+  callerRole: "panel" | "agent";
+}
+
+const VALID_GLOBAL_DRAFT_PLATFORMS = new Set<GlobalDraftPlatform>([
+  "colab",
+  "flow",
+  "aistudio",
+  "general",
+]);
+
+function normalizeScopeKind(raw: string | null | undefined, projectId: string, hasFingerprint: boolean): ProjectScopeKind {
+  if (isGlobalToolboxId(projectId) || raw === "global") {
+    return "global";
+  }
+  if (raw === "workspace" || (raw !== "legacy_alias" && hasFingerprint)) {
+    return "workspace";
+  }
+  return "legacy_alias";
+}
+
+function normalizeGlobalDraftPlatform(raw?: string): GlobalDraftPlatform {
+  if (raw && VALID_GLOBAL_DRAFT_PLATFORMS.has(raw as GlobalDraftPlatform)) {
+    return raw as GlobalDraftPlatform;
+  }
+  return "general";
+}
+
+function safeParseJsonObject(raw: string): Record<string, unknown> {
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+  } catch {
+    // ignore invalid json
+  }
+  return {};
+}
+
+function safeParseStringArray(raw: string): string[] {
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (Array.isArray(parsed)) {
+      return parsed.filter((item): item is string => typeof item === "string");
+    }
+  } catch {
+    // ignore invalid json
+  }
+  return [];
+}
+
+function makePromptPreview(promptText: string, maxLen = 96): string {
+  const compact = promptText.replace(/\s+/g, " ").trim();
+  if (compact.length <= maxLen) {
+    return compact;
+  }
+  return `${compact.slice(0, maxLen - 1)}…`;
+}
+
+interface GlobalDraftRow {
+  draft_id: string;
+  scope_id: string;
+  session_id: string;
+  platform: string;
+  tool_id: string;
+  title: string;
+  prompt_text: string;
+  params_json: string;
+  attachments_json: string;
+  shared_with_agent: number;
+  status: string;
+  created_at: string;
+  updated_at: string;
+}
+
+function mapGlobalDraftSummary(row: GlobalDraftRow): GlobalDraftSummary {
+  const attachments = safeParseStringArray(row.attachments_json);
+  return {
+    draftId: row.draft_id,
+    scopeId: row.scope_id,
+    sessionId: row.session_id,
+    platform: normalizeGlobalDraftPlatform(row.platform),
+    toolId: row.tool_id || "general",
+    title: row.title,
+    promptPreview: makePromptPreview(row.prompt_text),
+    attachmentCount: attachments.length,
+    sharedWithAgent: Number(row.shared_with_agent) === 1,
+    status: row.status === "closed" ? "closed" : "open",
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function mapGlobalDraftDetail(row: GlobalDraftRow): GlobalDraftDetail {
+  const attachments = safeParseStringArray(row.attachments_json);
+  return {
+    ...mapGlobalDraftSummary(row),
+    promptText: row.prompt_text,
+    params: safeParseJsonObject(row.params_json),
+    attachments,
+  };
 }
 
 const VALID_TABS = new Set<HubTabId>(["overview", "tasks", "budget"]);
@@ -89,6 +230,48 @@ export class HubDatabase {
     this.schemaVersion = runMigrations(this.db, {
       extraMigrations: options?.extraMigrations,
     });
+    this.ensureGlobalToolboxProject();
+  }
+
+  ensureGlobalToolboxProject(): ActiveProjectSummary {
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT OR IGNORE INTO projects (
+          project_id,
+          alias,
+          workspace_fingerprint,
+          workspace_real_path,
+          output_dir_label,
+          scope_kind,
+          created_at,
+          updated_at
+        ) VALUES (?, ?, NULL, NULL, 'AIHub/outputs/', 'global', ?, ?)`,
+      )
+      .run(GLOBAL_TOOLBOX_PROJECT_ID, GLOBAL_TOOLBOX_ALIAS, now, now);
+
+    const row = this.db
+      .prepare(
+        "SELECT project_id, alias, output_dir_label, workspace_fingerprint, scope_kind, created_at, updated_at FROM projects WHERE project_id = ?",
+      )
+      .get(GLOBAL_TOOLBOX_PROJECT_ID) as {
+      project_id: string;
+      alias: string;
+      output_dir_label: string;
+      workspace_fingerprint: string | null;
+      scope_kind: string | null;
+      created_at: string;
+      updated_at: string;
+    };
+
+    return {
+      projectId: row.project_id,
+      alias: row.alias,
+      outputDirLabel: row.output_dir_label,
+      scopeKind: normalizeScopeKind(row.scope_kind, row.project_id, row.workspace_fingerprint !== null),
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
   }
 
   close(): void {
@@ -240,6 +423,7 @@ export class HubDatabase {
           projectId: existing.project_id,
           alias: nextAlias,
           outputDirLabel: existing.output_dir_label,
+          scopeKind: "workspace",
           createdAt: existing.created_at,
           updatedAt: now,
         };
@@ -248,7 +432,7 @@ export class HubDatabase {
       const outputDirLabel = "AIHub/outputs/";
       this.db
         .prepare(
-          "INSERT INTO projects (project_id, alias, workspace_fingerprint, workspace_real_path, output_dir_label, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+          "INSERT INTO projects (project_id, alias, workspace_fingerprint, workspace_real_path, output_dir_label, scope_kind, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'workspace', ?, ?)",
         )
         .run(
           parsed.projectId,
@@ -273,6 +457,7 @@ export class HubDatabase {
         projectId: parsed.projectId,
         alias,
         outputDirLabel,
+        scopeKind: "workspace",
         createdAt: now,
         updatedAt: now,
       };
@@ -311,6 +496,7 @@ export class HubDatabase {
           projectId: existing.project_id,
           alias,
           outputDirLabel: existing.output_dir_label,
+          scopeKind: "legacy_alias",
           createdAt: existing.created_at,
           updatedAt: now,
         };
@@ -319,7 +505,7 @@ export class HubDatabase {
       const outputDirLabel = "AIHub/outputs/";
       this.db
         .prepare(
-          "INSERT INTO projects (project_id, alias, workspace_fingerprint, output_dir_label, created_at, updated_at) VALUES (?, ?, NULL, ?, ?, ?)",
+          "INSERT INTO projects (project_id, alias, workspace_fingerprint, output_dir_label, scope_kind, created_at, updated_at) VALUES (?, ?, NULL, ?, 'legacy_alias', ?, ?)",
         )
         .run(projectId, alias, outputDirLabel, now, now);
 
@@ -336,6 +522,7 @@ export class HubDatabase {
         projectId,
         alias,
         outputDirLabel,
+        scopeKind: "legacy_alias",
         createdAt: now,
         updatedAt: now,
       };
@@ -348,12 +535,16 @@ export class HubDatabase {
   getProjectById(rawProjectId: string): ActiveProjectSummary | null {
     const projectId = validateProjectId(rawProjectId);
     const row = this.db
-      .prepare("SELECT project_id, alias, output_dir_label, created_at, updated_at FROM projects WHERE project_id = ?")
+      .prepare(
+        "SELECT project_id, alias, output_dir_label, workspace_fingerprint, scope_kind, created_at, updated_at FROM projects WHERE project_id = ?",
+      )
       .get(projectId) as
       | {
           project_id: string;
           alias: string;
           output_dir_label: string;
+          workspace_fingerprint: string | null;
+          scope_kind: string | null;
           created_at: string;
           updated_at: string;
         }
@@ -366,21 +557,35 @@ export class HubDatabase {
       projectId: row.project_id,
       alias: row.alias,
       outputDirLabel: row.output_dir_label,
+      scopeKind: normalizeScopeKind(row.scope_kind, row.project_id, row.workspace_fingerprint !== null),
       createdAt: row.created_at,
       updatedAt: row.updated_at,
     };
   }
 
-  listSelectableProjects(): SelectableProject[] {
+  listLegacyProjects(): SelectableProject[] {
     const rows = this.db
-      .prepare("SELECT project_id, alias, updated_at FROM projects ORDER BY updated_at DESC, project_id ASC")
-      .all() as Array<{ project_id: string; alias: string; updated_at: string }>;
+      .prepare(
+        "SELECT project_id, alias, workspace_fingerprint, scope_kind, updated_at FROM projects WHERE project_id != ? ORDER BY updated_at DESC, project_id ASC",
+      )
+      .all(GLOBAL_TOOLBOX_PROJECT_ID) as Array<{
+      project_id: string;
+      alias: string;
+      workspace_fingerprint: string | null;
+      scope_kind: string | null;
+      updated_at: string;
+    }>;
 
     return rows.map((row) => ({
       projectId: row.project_id,
       alias: row.alias,
       updatedAt: row.updated_at,
+      scopeKind: normalizeScopeKind(row.scope_kind, row.project_id, row.workspace_fingerprint !== null),
     }));
+  }
+
+  listSelectableProjects(): SelectableProject[] {
+    return this.listLegacyProjects();
   }
 
   getSession(sessionId: string): SessionRecord | null {
@@ -567,5 +772,214 @@ export class HubDatabase {
       summary: row.summary,
       createdAt: row.created_at,
     }));
+  }
+
+  saveGlobalDraft(input: SaveGlobalDraftInput): GlobalDraftDetail {
+    const scopeId = input.scopeId ? validateProjectId(input.scopeId) : GLOBAL_TOOLBOX_PROJECT_ID;
+    const sessionId = sanitizeDisplayText(input.sessionId, 64) || "session_primary";
+    const title = sanitizeDisplayText(input.title, 160);
+    if (!title) {
+      throw new HubError({
+        code: HUB_ERROR_CODES.INVALID_INPUT,
+        message: "全局草稿标题不能为空。",
+        retryable: false,
+        possibleCharge: false,
+        nextAction: "请填写草稿标题后重新保存。",
+      });
+    }
+    const promptText = input.promptText.trim();
+    if (!promptText || promptText.length > 20_000) {
+      throw new HubError({
+        code: HUB_ERROR_CODES.INVALID_INPUT,
+        message: "全局草稿正文不能为空且不超过 20000 字符。",
+        retryable: false,
+        possibleCharge: false,
+        nextAction: "请填写有效的草稿正文后重试。",
+      });
+    }
+
+    const platform = normalizeGlobalDraftPlatform(input.platform);
+    const toolId = sanitizeDisplayText(input.toolId ?? "general", 64) || "general";
+    const paramsJson = JSON.stringify(input.params ?? {});
+    const safeAttachments = (input.attachments ?? [])
+      .map((item) => sanitizeDisplayText(item, 240))
+      .filter((item) => item.length > 0)
+      .slice(0, 20);
+    const attachmentsJson = JSON.stringify(safeAttachments);
+    const sharedFlag = input.sharedWithAgent ? 1 : 0;
+    const status: GlobalDraftStatus = input.status === "closed" ? "closed" : "open";
+    const now = new Date().toISOString();
+
+    const rawDraftId = input.draftId?.trim();
+    if (rawDraftId && !/^[a-zA-Z0-9._:-]{3,64}$/.test(rawDraftId)) {
+      throw new HubError({
+        code: HUB_ERROR_CODES.INVALID_INPUT,
+        message: "无效的全局草稿编号格式。",
+        retryable: false,
+        possibleCharge: false,
+        nextAction: "请留空以自动生成编号，或传入有效的草稿编号。",
+      });
+    }
+
+    return this.runInTransaction((conn) => {
+      if (rawDraftId) {
+        const existing = conn
+          .prepare("SELECT * FROM global_drafts WHERE draft_id = ? AND scope_id = ?")
+          .get(rawDraftId, scopeId) as GlobalDraftRow | undefined;
+        if (existing) {
+          const accessible =
+            input.callerRole === "agent"
+              ? Number(existing.shared_with_agent) === 1
+              : existing.session_id === sessionId || Number(existing.shared_with_agent) === 1;
+          if (!accessible) {
+            throw new HubError({
+              code: HUB_ERROR_CODES.DRAFT_NOT_FOUND,
+              message: "未找到指定的全局草稿或无权访问。",
+              retryable: false,
+              possibleCharge: false,
+              nextAction: "请仅访问当前会话或已显式共享的草稿。",
+            });
+          }
+          const nextShared =
+            input.sharedWithAgent !== undefined
+              ? sharedFlag
+              : Number(existing.shared_with_agent);
+          const nextStatus: GlobalDraftStatus = input.status ?? (existing.status === "closed" ? "closed" : "open");
+          conn
+            .prepare(
+              `UPDATE global_drafts
+               SET platform = ?, tool_id = ?, title = ?, prompt_text = ?, params_json = ?, attachments_json = ?, shared_with_agent = ?, status = ?, updated_at = ?
+               WHERE draft_id = ? AND scope_id = ?`,
+            )
+            .run(
+              platform,
+              toolId,
+              title,
+              promptText,
+              paramsJson,
+              attachmentsJson,
+              nextShared,
+              nextStatus,
+              now,
+              rawDraftId,
+              scopeId,
+            );
+          this.bumpStateVersionInTx();
+          const updated = conn
+            .prepare("SELECT * FROM global_drafts WHERE draft_id = ? AND scope_id = ?")
+            .get(rawDraftId, scopeId) as unknown as GlobalDraftRow;
+          return mapGlobalDraftDetail(updated);
+        }
+      }
+
+      const draftId = rawDraftId || `gdraft_${crypto.randomBytes(6).toString("hex")}`;
+      conn
+        .prepare(
+          `INSERT INTO global_drafts (
+            draft_id, scope_id, session_id, platform, tool_id, title, prompt_text,
+            params_json, attachments_json, shared_with_agent, status, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          draftId,
+          scopeId,
+          sessionId,
+          platform,
+          toolId,
+          title,
+          promptText,
+          paramsJson,
+          attachmentsJson,
+          sharedFlag,
+          status,
+          now,
+          now,
+        );
+      this.bumpStateVersionInTx();
+      const inserted = conn
+        .prepare("SELECT * FROM global_drafts WHERE draft_id = ? AND scope_id = ?")
+        .get(draftId, scopeId) as unknown as GlobalDraftRow;
+      return mapGlobalDraftDetail(inserted);
+    });
+  }
+
+  listGlobalDrafts(params: ListGlobalDraftsParams): GlobalDraftSummary[] {
+    const scopeId = params.scopeId ? validateProjectId(params.scopeId) : GLOBAL_TOOLBOX_PROJECT_ID;
+    const sessionId = sanitizeDisplayText(params.sessionId, 64) || "session_primary";
+    const conditions: string[] = ["scope_id = ?"];
+    const args: Array<string | number> = [scopeId];
+
+    if (params.callerRole === "agent") {
+      conditions.push("shared_with_agent = 1");
+    } else {
+      conditions.push("(session_id = ? OR shared_with_agent = 1)");
+      args.push(sessionId);
+    }
+
+    if (!params.includeClosed) {
+      conditions.push("status = 'open'");
+    }
+    if (params.platform) {
+      conditions.push("platform = ?");
+      args.push(normalizeGlobalDraftPlatform(params.platform));
+    }
+
+    const sql = `SELECT * FROM global_drafts WHERE ${conditions.join(" AND ")} ORDER BY updated_at DESC, draft_id ASC`;
+    const rows = this.db.prepare(sql).all(...args) as unknown as GlobalDraftRow[];
+    return rows.map(mapGlobalDraftSummary);
+  }
+
+  getGlobalDraft(params: GlobalDraftLookupParams): GlobalDraftDetail | null {
+    const scopeId = params.scopeId ? validateProjectId(params.scopeId) : GLOBAL_TOOLBOX_PROJECT_ID;
+    const sessionId = sanitizeDisplayText(params.sessionId, 64) || "session_primary";
+    const draftId = params.draftId.trim();
+    if (!draftId) {
+      return null;
+    }
+
+    const sql =
+      params.callerRole === "agent"
+        ? "SELECT * FROM global_drafts WHERE draft_id = ? AND scope_id = ? AND shared_with_agent = 1"
+        : "SELECT * FROM global_drafts WHERE draft_id = ? AND scope_id = ? AND (session_id = ? OR shared_with_agent = 1)";
+    const row =
+      params.callerRole === "agent"
+        ? (this.db.prepare(sql).get(draftId, scopeId) as GlobalDraftRow | undefined)
+        : (this.db.prepare(sql).get(draftId, scopeId, sessionId) as GlobalDraftRow | undefined);
+
+    return row ? mapGlobalDraftDetail(row) : null;
+  }
+
+  closeGlobalDraft(params: GlobalDraftLookupParams): GlobalDraftDetail | null {
+    const scopeId = params.scopeId ? validateProjectId(params.scopeId) : GLOBAL_TOOLBOX_PROJECT_ID;
+    const sessionId = sanitizeDisplayText(params.sessionId, 64) || "session_primary";
+    const draftId = params.draftId.trim();
+    if (!draftId) {
+      return null;
+    }
+    const now = new Date().toISOString();
+
+    return this.runInTransaction((conn) => {
+      const sql =
+        params.callerRole === "agent"
+          ? "SELECT * FROM global_drafts WHERE draft_id = ? AND scope_id = ? AND shared_with_agent = 1"
+          : "SELECT * FROM global_drafts WHERE draft_id = ? AND scope_id = ? AND (session_id = ? OR shared_with_agent = 1)";
+      const existing =
+        params.callerRole === "agent"
+          ? (conn.prepare(sql).get(draftId, scopeId) as GlobalDraftRow | undefined)
+          : (conn.prepare(sql).get(draftId, scopeId, sessionId) as GlobalDraftRow | undefined);
+
+      if (!existing) {
+        return null;
+      }
+
+      conn
+        .prepare("UPDATE global_drafts SET status = 'closed', updated_at = ? WHERE draft_id = ? AND scope_id = ?")
+        .run(now, draftId, scopeId);
+      this.bumpStateVersionInTx();
+      const updated = conn
+        .prepare("SELECT * FROM global_drafts WHERE draft_id = ? AND scope_id = ?")
+        .get(draftId, scopeId) as unknown as GlobalDraftRow;
+      return mapGlobalDraftDetail(updated);
+    });
   }
 }

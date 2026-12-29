@@ -63,7 +63,7 @@ describe("T08 ReconcileCoordinator & WorkerEngine: lost-receipt reconciliation, 
     try {
       db1 = new HubDatabase(dir);
       // Verify T07 migration v4 and T08 ensureReconcileSchema coexist cleanly with zero migration conflict
-      assert.equal(db1.schemaVersion, 4, "Merged Wave 3 schemaVersion MUST be 4 (v4 control + T08 reconcile tables)");
+      assert.equal(db1.schemaVersion, 5, "Schema version is now v5 (Global Toolbox + v4 control + T08 reconcile tables)");
       // Verify ensureReconcileSchema is strictly idempotent
       ensureReconcileSchema(db1);
       ensureReconcileSchema(db1);

@@ -427,6 +427,10 @@ const AISTUDIO_HANDOFF_ACTION_ENUM = z.enum([
   "list_drafts",
   "get_draft",
   "close_draft",
+  "save_global_draft",
+  "list_global_drafts",
+  "get_global_draft",
+  "close_global_draft",
   "get_playground_entry",
   "inspect_attachments",
   "export_diagnostics",
@@ -442,6 +446,8 @@ const AISTUDIO_HANDOFF_ACTION_ENUM = z.enum([
   "reconcile_auto_result",
   "list_permits",
 ]);
+
+const GLOBAL_DRAFT_PLATFORM_ENUM = z.enum(["colab", "flow", "aistudio", "general"]);
 
 const AISTUDIO_DOM_CONTROLS_SCHEMA = z
   .object({
@@ -490,6 +496,12 @@ const HUB_HANDOFF_INPUT_SCHEMA = z
     targetModel: z.string().min(1).max(120).optional(),
     promptText: z.string().min(1).max(20000).optional(),
     attachmentPaths: z.array(z.string().min(1).max(512)).max(20).optional(),
+    globalPlatform: GLOBAL_DRAFT_PLATFORM_ENUM.optional(),
+    toolId: z.string().min(1).max(64).optional(),
+    params: z.record(z.string(), z.unknown()).optional(),
+    attachments: z.array(z.string().min(1).max(240)).max(20).optional(),
+    sharedWithAgent: z.boolean().optional(),
+    includeClosed: z.boolean().optional(),
     entryUrl: z.string().min(1).max(1024).optional(),
     handoffRef: z.string().min(1).max(64).optional(),
     jobId: z.string().min(1).max(64).optional(),
@@ -535,6 +547,27 @@ const HUB_APP_AISTUDIO_DRAFT_INPUT_SCHEMA = z
     promptText: z.string().min(1).max(20000).optional(),
     attachmentPaths: z.array(z.string().min(1).max(512)).max(20).optional(),
     entryUrl: z.string().min(1).max(1024).optional(),
+  })
+  .strict();
+
+const HUB_APP_GLOBAL_DRAFT_INPUT_SCHEMA = z
+  .object({
+    action: z.enum([
+      "save_global_draft",
+      "list_global_drafts",
+      "get_global_draft",
+      "close_global_draft",
+    ]),
+    sessionId: z.string().min(1).max(64).optional(),
+    draftId: z.string().min(1).max(64).optional(),
+    globalPlatform: GLOBAL_DRAFT_PLATFORM_ENUM.optional(),
+    toolId: z.string().min(1).max(64).optional(),
+    title: z.string().min(1).max(160).optional(),
+    promptText: z.string().min(1).max(20000).optional(),
+    params: z.record(z.string(), z.unknown()).optional(),
+    attachments: z.array(z.string().min(1).max(240)).max(20).optional(),
+    sharedWithAgent: z.boolean().optional(),
+    includeClosed: z.boolean().optional(),
   })
   .strict();
 
@@ -729,7 +762,7 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
     {
       title: "打开 AI Hub 右侧栏",
       description:
-        "打开或更新 Antigravity AI Hub 会话右侧栏，核对当前项目上下文并展示 Colab、Flow、AI Studio 的连接状态与能力级别。所有参数均为可选，支持空参数手动启动。",
+        "打开或更新 Antigravity AI Hub 会话右侧栏。空参数或仅传入工作区路径时直接进入全局工具箱（无需创建项目，也不自动关联或授权工作区），并保留旧项目显式查阅能力。",
       inputSchema: HUB_OPEN_INPUT_SCHEMA,
       annotations: {
         readOnlyHint: false,
@@ -754,7 +787,10 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
     },
     async (args, ctx): Promise<CallToolResult> => {
       const host = extractHostDiagnostics(server, ctx);
-      const { snapshot, isError } = await service.openHub(args, host);
+      const { snapshot, isError } = await service.openHub(
+        { ...args, callerRole: "agent" },
+        host,
+      );
       const modelSafe = redactSnapshotForModel(snapshot);
       return {
         isError,
@@ -769,7 +805,7 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
     {
       title: "查询 AI Hub 状态摘要",
       description:
-        "只读查询当前项目与 Colab、Flow、AI Studio 的连接诊断、能力级别与未核实额度标记。返回与右侧栏同源的中文文字摘要与结构化快照。",
+        "只读查询当前全局工具箱或显式选定项目与 Colab、Flow、AI Studio 的连接诊断、能力级别与未核实额度标记。返回与右侧栏同源的中文文字摘要与结构化快照。",
       inputSchema: HUB_STATUS_INPUT_SCHEMA,
       annotations: {
         readOnlyHint: true,
@@ -784,7 +820,10 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
     },
     async (args, ctx): Promise<CallToolResult> => {
       const host = extractHostDiagnostics(server, ctx);
-      const { snapshot, isError } = await service.getStatus(args, host);
+      const { snapshot, isError } = await service.getStatus(
+        { ...args, callerRole: "agent" },
+        host,
+      );
       const modelSafe = redactSnapshotForModel(snapshot);
       return {
         isError,
@@ -1121,7 +1160,7 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
     },
     async (args, ctx): Promise<CallToolResult> => {
       const host = extractHostDiagnostics(server, ctx);
-      const result = await service.pollState(args, host);
+      const result = await service.pollState({ ...args, callerRole: "panel" }, host);
       const text = result.snapshot
         ? formatSnapshotAsText(result.snapshot)
         : `状态未变化（当前版本 v${result.stateVersion}）。`;
@@ -1138,7 +1177,7 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
     {
       title: "面板选择或切换当前项目",
       description:
-        "仅限右侧栏界面调用：在项目未确认或主动切换时选定已登记项目、登记项目别名，或返回项目选择列表。",
+        "仅限右侧栏界面调用：在项目未确认或主动切换时选定已登记项目、登记项目别名，或返回全局工具箱。",
       inputSchema: HUB_APP_SELECT_PROJECT_INPUT_SCHEMA,
       annotations: {
         readOnlyHint: false,
@@ -1153,7 +1192,10 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
     },
     async (args, ctx): Promise<CallToolResult> => {
       const host = extractHostDiagnostics(server, ctx);
-      const { snapshot, isError } = await service.selectProject(args, host);
+      const { snapshot, isError } = await service.selectProject(
+        { ...args, callerRole: "panel" },
+        host,
+      );
       return {
         isError,
         content: [{ type: "text", text: formatSnapshotAsText(snapshot) }],
@@ -1182,7 +1224,7 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
     },
     async (args, ctx): Promise<CallToolResult> => {
       const host = extractHostDiagnostics(server, ctx);
-      const { result, isError } = await service.handleAiStudioHandoff(args, host);
+      const { result, isError } = await service.handleAiStudioHandoff(args, host, "agent");
       const modelSafeResult = {
         ...result,
         snapshot: redactSnapshotForModel(result.snapshot),
@@ -1191,6 +1233,43 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
         isError,
         content: [{ type: "text", text: formatAiStudioHandoffAsText(modelSafeResult) }],
         structuredContent: modelSafeResult as unknown as Record<string, unknown>,
+      };
+    },
+  );
+
+  registerAppTool(
+    server,
+    "hub_app_global_draft",
+    {
+      title: "面板全局工具箱草稿管理",
+      description:
+        "仅限右侧栏界面调用：在全局工具箱内保存、列出、找回或关闭会话级草稿；默认仅当前会话可见，仅在显式勾选 sharedWithAgent 后对 Agent 可见。",
+      inputSchema: HUB_APP_GLOBAL_DRAFT_INPUT_SCHEMA,
+      annotations: {
+        readOnlyHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: {
+          visibility: ["app"],
+        },
+      },
+    },
+    async (args, ctx): Promise<CallToolResult> => {
+      const host = extractHostDiagnostics(server, ctx);
+      const { result, isError } = await service.handleAiStudioHandoff(
+        {
+          platform: "aistudio",
+          ...args,
+        },
+        host,
+        "panel",
+      );
+      return {
+        isError,
+        content: [{ type: "text", text: formatAiStudioHandoffAsText(result) }],
+        structuredContent: result as unknown as Record<string, unknown>,
       };
     },
   );
@@ -1222,6 +1301,7 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
           ...args,
         },
         host,
+        "panel",
       );
       return {
         isError,
@@ -1251,7 +1331,7 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
     },
     async (args, ctx): Promise<CallToolResult> => {
       const host = extractHostDiagnostics(server, ctx);
-      const snapshot = await service.setActiveTab(args, host);
+      const snapshot = await service.setActiveTab({ ...args, callerRole: "panel" }, host);
       return {
         content: [{ type: "text", text: `已切换至标签页：${args.tab}` }],
         structuredContent: snapshot as unknown as Record<string, unknown>,

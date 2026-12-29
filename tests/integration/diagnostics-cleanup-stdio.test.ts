@@ -465,7 +465,7 @@ describe("T16 Standalone Bundled MCP Server stdio integration: desensitized diag
       // Register an unreleased Colab runtime record in SQLite for Project A
       const helperDb = new HubDatabase(dataDir);
       try {
-        assert.equal(helperDb.schemaVersion, 4, "Database migration schemaVersion MUST stay 4");
+        assert.equal(helperDb.schemaVersion, 5, "Database migration schemaVersion MUST be 5");
         registerRemoteResourceOwnership(helperDb, {
           projectId: projAId,
           platform: "colab",
@@ -497,7 +497,7 @@ describe("T16 Standalone Bundled MCP Server stdio integration: desensitized diag
       const diag = exportPayload.result.diagnostics;
       const exportedFile = exportPayload.result.exportedFile!;
       assert.ok(exportedFile, "Diagnostics file must be written");
-      assert.equal(diag.databaseSchemaVersion, 4);
+      assert.equal(diag.databaseSchemaVersion, 5);
       assert.equal(diag.platforms.length, 3);
       assert.ok(diag.recentFailuresAndBlocks.some((f) => f.errorCode === HUB_ERROR_CODES.SUBMISSION_UNKNOWN));
 

@@ -181,7 +181,7 @@ describe("T18 Lifecycle Manager — isolation guards, safe upgrade/rollback, and
       // 2. Seed two projects, a completed job (with disk artifact), and a reconciling job (pending attempt + reservation)
       const remoteLedgerPath = path.join(dataDir, "simulated-remote-ledger.json");
       let db = new HubDatabase(dataDir);
-      assert.equal(db.schemaVersion, 4, "Production schemaVersion must remain 4");
+      assert.equal(db.schemaVersion, 5, "Production schemaVersion must be 5");
 
       const projA = db.upsertWorkspaceProject({ workspacePath: workspaceA, projectAlias: "测试项目A" });
       const projB = db.upsertWorkspaceProject({ workspacePath: workspaceB, projectAlias: "测试项目B" });
@@ -323,18 +323,18 @@ describe("T18 Lifecycle Manager — isolation guards, safe upgrade/rollback, and
       const windowAttemptId = subWindow.job.steps[0]!.attempts[0]!.attemptId;
       db.close();
 
-      // 5. Run upgrade with a deliberately failing v5 migration (first statement creates table, second fails)
+      // 5. Run upgrade with a deliberately failing v6 migration (first statement creates table, second fails)
       const targetZipPath = buildSyntheticTargetZip(
         distZipPath,
         path.join(sandbox, "ai-hub-0.2.0.zip"),
         "0.2.0",
       );
-      const failingV5Migration: Migration = {
-        version: 5,
-        name: "005_simulated_broken_upgrade",
+      const failingV6Migration: Migration = {
+        version: 6,
+        name: "006_simulated_broken_upgrade",
         sql: `
-          CREATE TABLE temp_v5_should_rollback (id INTEGER PRIMARY KEY);
-          ALTER TABLE non_existent_table_for_v5_failure ADD COLUMN broken TEXT;
+          CREATE TABLE temp_v6_should_rollback (id INTEGER PRIMARY KEY);
+          ALTER TABLE non_existent_table_for_v6_failure ADD COLUMN broken TEXT;
         `,
       };
 
@@ -344,7 +344,7 @@ describe("T18 Lifecycle Manager — isolation guards, safe upgrade/rollback, and
         backupDir: prep.backupDir,
         targetZipPath,
         targetVersionLabel: "0.2.0",
-        extraMigrations: [failingV5Migration],
+        extraMigrations: [failingV6Migration],
       });
 
       assert.equal(upg.ok, false);
@@ -352,17 +352,17 @@ describe("T18 Lifecycle Manager — isolation guards, safe upgrade/rollback, and
       assert.equal(upg.errorCode, HUB_ERROR_CODES.MIGRATION_LOCKDOWN);
       assert.equal(upg.newSubmissionsDisabled, true);
       assert.equal(upg.requiresReconcileOnRollback, true);
-      assert.equal(upg.schemaVersionBefore, 4);
-      assert.equal(upg.schemaVersionAfter, 4, "SQLite transaction rollback must keep schema at v4");
+      assert.equal(upg.schemaVersionBefore, 5);
+      assert.equal(upg.schemaVersionAfter, 5, "SQLite transaction rollback must keep schema at v5");
 
       // Verify migration lockdown blocks ALL new hub_submit calls while read-only inspection works
       db = new HubDatabase(dataDir);
-      assert.equal(db.schemaVersion, 4);
+      assert.equal(db.schemaVersion, 5);
       const dirtyTable = db
         .getConnection()
-        .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='temp_v5_should_rollback'")
+        .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='temp_v6_should_rollback'")
         .get();
-      assert.equal(dirtyTable, undefined, "Failed v5 migration DDL must be completely rolled back");
+      assert.equal(dirtyTable, undefined, "Failed v6 migration DDL must be completely rolled back");
       assert.ok(getMigrationLockdownState(db)?.active, "MIGRATION_LOCKDOWN must be active");
 
       const peLocked = new PolicyEngine({ db });

@@ -362,10 +362,10 @@ describe("T12 Flow Video Generation: Container Inspector, Allowlist, Independent
     assert.equal(reuseKeyCheck.ok, false);
     assert.equal(reuseKeyCheck.code, HUB_ERROR_CODES.POLICY_CONFLICT);
 
-    // Schema version stays strictly 4 (no migration v5!)
+    // Schema version is now v5 (Global Toolbox migration)
     const db = new HubDatabase(":memory:");
     try {
-      assert.equal(db.schemaVersion, 4);
+      assert.equal(db.schemaVersion, 5);
     } finally {
       db.close();
     }

@@ -1,5 +1,9 @@
 # Antigravity AI Hub 项目交接
 
+## 2026-12-29 · V01（#21）分支完成待合入 · 无需创建项目即可打开全局工具箱
+
+在隔离工作树 `.worktrees/issue-21`（分支 `feat/v02-21`，基线 `438eb58`）完成 [Issue #21](https://github.com/Huanzhi0526/AntigravityAIHub/issues/21) 实现与验收报告 [`docs/tickets/V01-issue-21.md`](./docs/tickets/V01-issue-21.md)。新增 Migration v5（`005_global_toolbox_and_drafts`：`projects.scope_kind` 无损回填并保留同名工作区与别名项目、稳定全局归属 `proj_000000000000`、`global_drafts` 会话隔离草稿表），`scripts/build.mjs` 与 `COMPATIBLE_SCHEMA_CEILING` 同步至 `5`。空参、仅传 `workspacePath` 或设 `AI_HUB_TRUSTED_WORKSPACE` 均直接进入全局工具箱且不自动关联或授权工作区；支持面板 `hub_app_global_draft` 与共享 `hub_handoff` 草稿操作并强制服务端 `trustedCallerRole` 隔离（默认未共享草稿不对其他会话或 Agent 暴露）。面板完成最小接入（保存按钮改为 `type="button"` 兼容无 `allow-forms` 严格沙箱 iframe），四主导航完整重设计留给 #23。未修改用户主配置目录、未推送远端、未触发真实外部调用或消费。真实桌面宿主交互、5 人试用与真实平台在线实测为 `NOT_RUN`。
+
 ## 2026-12-29 14:38 +08:00 · 0.2 文档与原型共同基线
 
 用户要求将文档和两版原型提交并推送到 GitHub main。以 f877e3d 为父版本，本批 11 个文件包含 0.2 方案、两版离线 HTML 和预览图、派工指南、README、协作规则及交接等文档。以原生风格稿为准，首轮稿仅供对比。下方历史记录中的“只在主工作树”“未提交”不再适用于含本条记录的提交。未改插件代码，未安装、分派开发任务或运行云端资源。

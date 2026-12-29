@@ -234,8 +234,7 @@ describe("T16 DiagnosticsService: desensitized diagnostics export, cross-project
     });
 
     try {
-      // Confirm merged Wave 4 migration schemaVersion remains 4 (zero migration conflict across #10/#12/#14/#17!)
-      assert.equal(db.schemaVersion, 4, "Merged Wave 4 migration schemaVersion MUST remain 4");
+      assert.equal(db.schemaVersion, 5, "Production migration schemaVersion MUST be 5");
 
       const projA = db.upsertWorkspaceProject({ workspacePath: wsA, projectAlias: "诊断目标项目Alpha" });
       const projB = db.upsertWorkspaceProject({ workspacePath: wsB, projectAlias: "机密竞品项目Beta" });
@@ -441,7 +440,7 @@ describe("T16 DiagnosticsService: desensitized diagnostics export, cross-project
       assert.equal(diagnostics.diagnosticsSchemaVersion, 1);
       assert.equal(diagnostics.hubVersion, "0.1.0");
       assert.equal(diagnostics.snapshotSchemaVersion, 1);
-      assert.equal(diagnostics.databaseSchemaVersion, 4);
+      assert.equal(diagnostics.databaseSchemaVersion, 5);
       assert.equal(diagnostics.project.projectId, projA.projectId);
       assert.equal(diagnostics.project.alias, "诊断目标项目Alpha");
       assert.equal(diagnostics.host.uiRenderMode, "aux_pane_capable");

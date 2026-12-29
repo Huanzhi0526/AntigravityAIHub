@@ -173,7 +173,7 @@ describe("Standalone bundled MCP Server over stdio", () => {
         const openAlpha2 = await client.callTool({
           name: "hub_open",
           arguments: {
-            workspacePath: "D:\\IsolatedWork\\AlphaRepo",
+            projectId: snapAlpha1.activeProject!.projectId,
             sessionId: "agent-alpha",
           },
         });
@@ -195,7 +195,7 @@ describe("Standalone bundled MCP Server over stdio", () => {
         const snapBeta = openBeta.structuredContent as unknown as HubSnapshot;
         assert.equal(snapBeta.activeProject?.alias, "项目 Beta");
 
-        // 5. Manual empty-args {} launch on fresh default session -> MUST require selection & leak NOTHING
+        // 5. Manual empty-args {} launch on fresh default session -> MUST enter Global Toolbox & leak NOTHING
         const manualEmpty = await client.callTool({
           name: "hub_open",
           arguments: {},
@@ -203,14 +203,16 @@ describe("Standalone bundled MCP Server over stdio", () => {
         assert.equal(manualEmpty.isError, false);
         const snapManual = manualEmpty.structuredContent as unknown as HubSnapshot;
         const textManual = getTextContent(manualEmpty);
-        assert.equal(snapManual.projectResolution, "selection_required");
-        assert.equal(snapManual.activeProject, null);
+        assert.equal(snapManual.projectResolution, "resolved");
+        assert.equal(snapManual.scopeMode, "global");
+        assert.equal(snapManual.activeProject?.projectId, "proj_000000000000");
         assert.equal(snapManual.availableProjects.length, 2);
+        assert.equal(snapManual.legacyProjects?.length, 2);
         assert.equal(snapManual.tasks.recentEvents.length, 0);
         assert.ok(!JSON.stringify(snapManual).includes("AlphaRepo"));
         assert.ok(!JSON.stringify(snapManual).includes("BetaRepo"));
         assert.ok(!JSON.stringify(snapManual).includes("第 2 次"));
-        assert.ok(textManual.includes("未确认"));
+        assert.ok(textManual.includes("全局工具箱"));
         assert.ok(textManual.includes("Google Colab"));
         assert.ok(textManual.includes("未知"));
         assert.equal(detectSensitivePatterns(textManual).length, 0);

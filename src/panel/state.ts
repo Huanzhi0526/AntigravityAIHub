@@ -1,8 +1,11 @@
 import {
   FLOW_CREDIT_POOL_LABELS,
+  GLOBAL_TOOLBOX_PROJECT_ID,
   METRIC_FRESHNESS_LABELS,
   METRIC_SOURCE_LABELS,
+  PROJECT_SCOPE_KIND_LABELS,
   SETTLEMENT_SOURCE_LABELS,
+  isGlobalToolboxId,
   type AiStudioAttachmentManifestItem,
   type AiStudioAutomationCapabilitySummary,
   type AiStudioDraftDetail,
@@ -21,6 +24,7 @@ import {
   type FlowImageItemView,
   type FlowVideoItemStatus,
   type FlowVideoItemView,
+  type GlobalDraftDetail,
   type HubSnapshot,
   type HubTabId,
   type JobDetailView,
@@ -104,6 +108,14 @@ export interface PanelViewState {
   lastCleanupResult: CleanupExecuteResult | null;
   lifecyclePreflight: LifecyclePreflightResult | null;
   diagnosticsError: string | null;
+  // V01 Global Toolbox draft UI state
+  globalDraftFormOpen: boolean;
+  globalDraftId: string | null;
+  globalDraftTitle: string;
+  globalDraftPrompt: string;
+  globalDraftPlatform: PlatformId | "general";
+  globalDraftShared: boolean;
+  globalDraftError: string | null;
 }
 
 export const TAB_ORDER: readonly HubTabId[] = ["overview", "tasks", "budget"];
@@ -540,7 +552,33 @@ export function createInitialViewState(): PanelViewState {
     lastCleanupResult: null,
     lifecyclePreflight: null,
     diagnosticsError: null,
+    globalDraftFormOpen: false,
+    globalDraftId: null,
+    globalDraftTitle: "",
+    globalDraftPrompt: "",
+    globalDraftPlatform: "general",
+    globalDraftShared: false,
+    globalDraftError: null,
   };
+}
+
+export function resetGlobalDraftForm(state: PanelViewState): void {
+  state.globalDraftId = null;
+  state.globalDraftTitle = "";
+  state.globalDraftPrompt = "";
+  state.globalDraftPlatform = "general";
+  state.globalDraftShared = false;
+  state.globalDraftError = null;
+}
+
+export function applyGlobalDraftDetailToForm(state: PanelViewState, draft: GlobalDraftDetail): void {
+  state.globalDraftFormOpen = true;
+  state.globalDraftId = draft.draftId;
+  state.globalDraftTitle = draft.title;
+  state.globalDraftPrompt = draft.promptText;
+  state.globalDraftPlatform = draft.platform;
+  state.globalDraftShared = draft.sharedWithAgent;
+  state.globalDraftError = null;
 }
 
 export function resetDiagnosticsUiState(state: PanelViewState): void {
@@ -646,17 +684,37 @@ export function renderHubMarkup(state: PanelViewState): string {
   }
 
   const projectResolved = snapshot.projectResolution === "resolved" && snapshot.activeProject !== null;
+  const isGlobalMode =
+    snapshot.scopeMode === "global" || isGlobalToolboxId(snapshot.activeProject?.projectId);
   const shouldShowPicker = !projectResolved || state.showProjectSwitcher;
+  const legacyCount = snapshot.legacyProjects?.length ?? snapshot.availableProjects.length;
+
+  const detectedWorkspaceNote =
+    isGlobalMode && snapshot.detectedWorkspace?.available
+      ? `<div class="sub-text" data-testid="detected-workspace-note">检测到工作区「${escapeHtml(
+          snapshot.detectedWorkspace.alias ?? "未知",
+        )}」（未自动关联或授权）</div>`
+      : "";
 
   const projectHeaderHtml =
-    projectResolved && snapshot.activeProject
+    isGlobalMode && snapshot.activeProject
       ? `
+      <div class="project-meta">
+        <div class="project-name" data-testid="active-project-name">全局工具箱</div>
+        <div class="sub-text">无需创建项目 · 默认输出 ${escapeHtml(snapshot.activeProject.outputDirLabel)}${
+          legacyCount > 0 ? ` · 旧项目 ${legacyCount} 个` : ""
+        }</div>
+        ${detectedWorkspaceNote}
+      </div>
+    `
+      : projectResolved && snapshot.activeProject
+        ? `
       <div class="project-meta">
         <div class="project-name" data-testid="active-project-name">项目：${escapeHtml(snapshot.activeProject.alias)}</div>
         <div class="sub-text">标识 ${escapeHtml(snapshot.activeProject.projectId)} · 输出 ${escapeHtml(snapshot.activeProject.outputDirLabel)} · 账号 ${escapeHtml(snapshot.policy.accountAlias ?? "未绑定")}</div>
       </div>
     `
-      : `
+        : `
       <div class="project-meta">
         <div class="project-name" data-testid="active-project-name">当前项目：未确认</div>
         <div class="sub-text">为防止跨项目泄露，请先选择或登记项目</div>
@@ -668,6 +726,16 @@ export function renderHubMarkup(state: PanelViewState): string {
       ? `<span class="badge badge-warn">待核准 ${snapshot.policy.pendingProposals.length}</span>`
       : "";
 
+  const switcherButtonLabel = isGlobalMode
+    ? shouldShowPicker
+      ? "收起旧项目"
+      : legacyCount > 0
+        ? `旧项目 (${legacyCount})`
+        : "旧项目"
+    : shouldShowPicker && projectResolved
+      ? "收起项目列表"
+      : "切换项目";
+
   const headerHtml = `
     <header class="hub-header">
       <div class="header-top">
@@ -678,8 +746,8 @@ export function renderHubMarkup(state: PanelViewState): string {
           </div>
         </div>
         <div class="badge-group">
-          <span class="badge ${projectResolved ? "badge-ok" : "badge-warn"}">
-            ${projectResolved ? "项目已核对" : "待确认项目"}
+          <span class="badge ${isGlobalMode || projectResolved ? "badge-ok" : "badge-warn"}" data-testid="scope-mode-badge">
+            ${isGlobalMode ? "全局工具箱" : projectResolved ? "项目已核对" : "待确认项目"}
           </span>
           <span class="badge badge-neutral">${escapeHtml(snapshot.policy.autonomousModeLabel)}</span>
           ${pendingBadge}
@@ -692,7 +760,7 @@ export function renderHubMarkup(state: PanelViewState): string {
             state.canCallServerTools
               ? `<button type="button" id="btn-switch-project" data-action="toggle-switcher" ${
                   state.busy ? "disabled" : ""
-                }>${shouldShowPicker && projectResolved ? "收起项目列表" : "切换项目"}</button>`
+                }>${switcherButtonLabel}</button>`
               : ""
           }
           ${
@@ -778,24 +846,31 @@ function renderProjectSelector(
   snapshot: HubSnapshot,
   projectResolved: boolean,
 ): string {
+  const isGlobalMode =
+    snapshot.scopeMode === "global" || isGlobalToolboxId(snapshot.activeProject?.projectId);
+  const projectList = snapshot.legacyProjects ?? snapshot.availableProjects;
   const listMarkup =
-    snapshot.availableProjects.length > 0
+    projectList.length > 0
       ? `
-        <div class="project-list" role="group" aria-label="已登记项目列表">
-          ${snapshot.availableProjects
+        <div class="project-list" role="group" aria-label="旧项目列表（兼容只读查阅）">
+          ${projectList
             .map((project) => {
               const isCurrent = snapshot.activeProject?.projectId === project.projectId;
+              const scopeLabel = project.scopeKind
+                ? PROJECT_SCOPE_KIND_LABELS[project.scopeKind]
+                : "旧项目";
               return `<button
                 type="button"
                 class="project-option"
                 data-action="select-project"
                 data-project-id="${escapeHtml(project.projectId)}"
+                data-testid="legacy-project-${escapeHtml(project.projectId)}"
                 ${state.busy ? "disabled" : ""}
               >
-                <span class="project-option-title">${escapeHtml(project.alias)}${
-                  isCurrent ? "（当前）" : ""
-                }</span>
-                <span class="sub-text">项目标识 ${escapeHtml(project.projectId)} · 最近更新 ${escapeHtml(
+                <span class="project-option-title">${escapeHtml(project.alias)} · ${escapeHtml(
+                  scopeLabel,
+                )}${isCurrent ? "（当前）" : ""}</span>
+                <span class="sub-text">标识 ${escapeHtml(project.projectId)} · 最近更新 ${escapeHtml(
                   formatShortTime(project.updatedAt),
                 )}</span>
               </button>`;
@@ -803,20 +878,29 @@ function renderProjectSelector(
             .join("")}
         </div>
       `
-      : `<p class="sub-text">当前尚未登记任何项目。请在下方输入项目别名，或从对话中由 Agent 传入工作区路径打开。</p>`;
+      : `<p class="sub-text">暂无旧项目记录，可直接在全局工具箱使用全部功能。</p>`;
+
+  const returnGlobalBtn = !isGlobalMode
+    ? `<button type="button" class="btn-subtle" data-action="select-project" data-project-id="${GLOBAL_TOOLBOX_PROJECT_ID}" data-testid="btn-return-global-toolbox" ${
+        state.busy ? "disabled" : ""
+      }>返回全局工具箱</button>`
+    : "";
 
   return `
     <section class="card selector-card" aria-labelledby="project-selector-title" data-testid="project-selector">
       <div class="card-head">
         <h2 id="project-selector-title" class="card-title">${
-          projectResolved ? "切换当前项目" : "请先确认当前项目"
+          isGlobalMode ? "旧项目查阅（不合并同名记录）" : projectResolved ? "切换当前项目" : "请先确认当前项目"
         }</h2>
-        <span class="badge badge-warn">严格项目隔离</span>
+        <div class="badge-group">
+          ${returnGlobalBtn}
+          <span class="badge badge-neutral">兼容只读</span>
+        </div>
       </div>
       <p class="sub-text">${escapeHtml(snapshot.projectResolutionReason)}</p>
       ${listMarkup}
       <form id="register-project-form" class="register-form">
-        <label for="project-alias-input" class="sub-text">登记并进入新项目（仅保存脱敏别名）</label>
+        <label for="project-alias-input" class="sub-text">可选：登记独立项目别名（仅保存脱敏别名）</label>
         <div class="register-row">
           <input
             id="project-alias-input"
@@ -831,6 +915,117 @@ function renderProjectSelector(
           <button type="submit" class="btn-primary" ${state.busy ? "disabled" : ""}>确认并进入</button>
         </div>
       </form>
+    </section>
+  `;
+}
+
+function renderGlobalDraftsCard(state: PanelViewState, snapshot: HubSnapshot): string {
+  const isGlobalMode =
+    snapshot.scopeMode === "global" || isGlobalToolboxId(snapshot.activeProject?.projectId);
+  if (!isGlobalMode) {
+    return "";
+  }
+  const drafts = snapshot.globalDrafts ?? [];
+  const draftsListHtml =
+    drafts.length > 0
+      ? `<ul class="runtime-list" data-testid="global-drafts-list">
+          ${drafts
+            .map(
+              (d) => `
+              <li class="runtime-item" data-testid="global-draft-item-${escapeHtml(d.draftId)}">
+                <div class="runtime-head">
+                  <strong class="runtime-name">${escapeHtml(d.title)}</strong>
+                  <div class="badge-group">
+                    <span class="badge ${d.sharedWithAgent ? "badge-ok" : "badge-neutral"}">${
+                      d.sharedWithAgent ? "已共享给 Agent" : "仅当前会话"
+                    }</span>
+                  </div>
+                </div>
+                <div class="sub-text">${escapeHtml(d.promptPreview)}</div>
+                <div class="header-actions">
+                  ${
+                    state.canCallServerTools
+                      ? `<button type="button" class="btn-subtle" data-action="global-draft-open" data-draft-id="${escapeHtml(
+                          d.draftId,
+                        )}" data-testid="btn-global-draft-open-${escapeHtml(d.draftId)}" ${
+                          state.busy ? "disabled" : ""
+                        }>打开编辑</button>
+                        <button type="button" class="btn-subtle" data-action="global-draft-close" data-draft-id="${escapeHtml(
+                          d.draftId,
+                        )}" data-testid="btn-global-draft-close-${escapeHtml(d.draftId)}" ${
+                          state.busy ? "disabled" : ""
+                        }>关闭草稿</button>`
+                      : ""
+                  }
+                </div>
+              </li>`,
+            )
+            .join("")}
+        </ul>`
+      : `<p class="sub-text" data-testid="global-drafts-empty">暂无全局草稿。点击「新建草稿」可随时保存，无需创建项目。</p>`;
+
+  const formHtml = state.globalDraftFormOpen
+    ? `<form id="global-draft-form" class="register-form" data-testid="global-draft-form">
+        ${
+          state.globalDraftError
+            ? `<div class="banner banner-danger" role="alert">${escapeHtml(state.globalDraftError)}</div>`
+            : ""
+        }
+        <label for="global-draft-title" class="sub-text">草稿标题</label>
+        <input
+          id="global-draft-title"
+          class="text-input"
+          type="text"
+          maxlength="160"
+          placeholder="例如：本周海报提示词草稿"
+          value="${escapeHtml(state.globalDraftTitle)}"
+          ${state.busy ? "disabled" : ""}
+        >
+        <label for="global-draft-prompt" class="sub-text">提示词或备注内容</label>
+        <textarea
+          id="global-draft-prompt"
+          class="text-input"
+          rows="3"
+          maxlength="20000"
+          placeholder="输入内容后仅保存在本机当前会话，不自动上传或运行"
+          ${state.busy ? "disabled" : ""}
+        >${escapeHtml(state.globalDraftPrompt)}</textarea>
+        <label class="sub-text">
+          <input
+            id="global-draft-shared"
+            type="checkbox"
+            data-action="toggle-global-draft-shared"
+            ${state.globalDraftShared ? "checked" : ""}
+            ${state.busy ? "disabled" : ""}
+          > 显式共享给 Agent（默认仅当前会话可见）
+        </label>
+        <div class="header-actions">
+          <button type="button" id="btn-global-draft-save" class="btn-primary" data-action="global-draft-save" data-testid="btn-global-draft-save" ${
+            state.busy ? "disabled" : ""
+          }>保存草稿</button>
+          <button type="button" class="btn-subtle" data-action="global-draft-cancel" ${
+            state.busy ? "disabled" : ""
+          }>收起</button>
+        </div>
+      </form>`
+    : "";
+
+  return `
+    <section class="card" data-testid="global-drafts-card" aria-label="全局工具箱草稿">
+      <div class="card-head">
+        <h2 class="card-title">全局草稿（${drafts.length}）</h2>
+        <div class="header-actions">
+          ${
+            state.canCallServerTools
+              ? `<button type="button" id="btn-global-draft-new" class="btn-primary" data-action="global-draft-new" data-testid="btn-global-draft-new" ${
+                  state.busy ? "disabled" : ""
+                }>新建草稿</button>`
+              : ""
+          }
+        </div>
+      </div>
+      ${formHtml}
+      ${draftsListHtml}
     </section>
   `;
 }
@@ -1164,10 +1359,13 @@ function renderOverviewPanel(state: PanelViewState, snapshot: HubSnapshot): stri
     })
     .join("");
 
+  const globalDraftsCardHtml = renderGlobalDraftsCard(state, snapshot);
+
   return `
     <section id="panel-overview" role="tabpanel" aria-labelledby="tab-overview" class="panel-stack">
       ${releasePendingOverviewBanner}
       ${hostBanner}
+      ${globalDraftsCardHtml}
       ${handoffAlert}
       ${pendingAlert}
       ${blockedAlert}

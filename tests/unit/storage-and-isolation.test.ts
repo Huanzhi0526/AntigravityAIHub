@@ -23,7 +23,7 @@ describe("HubDatabase storage, migrations, monotonic versioning, and project iso
     const dir = createTempDir("ai-hub-unit-db-");
     try {
       const db1 = new HubDatabase(dir);
-      assert.equal(db1.schemaVersion, 4);
+      assert.equal(db1.schemaVersion, 5);
       const v0 = db1.getStateVersion();
       assert.equal(v0, 1);
 
@@ -59,7 +59,7 @@ describe("HubDatabase storage, migrations, monotonic versioning, and project iso
 
       // Reopen the same SQLite directory to verify idempotent migrations & state retention
       const db2 = new HubDatabase(dir);
-      assert.equal(db2.schemaVersion, 4);
+      assert.equal(db2.schemaVersion, 5);
       assert.equal(db2.getStateVersion(), lastVersionBeforeClose);
       const restoredSession = db2.getSession("sess-1");
       assert.ok(restoredSession);
@@ -141,9 +141,9 @@ describe("HubDatabase storage, migrations, monotonic versioning, and project iso
         );
       raw.close();
 
-      // Open with HubDatabase -> must run migrations 2, 3 & 4 cleanly without losing v1 project!
+      // Open with HubDatabase -> must run migrations 2, 3, 4 & 5 cleanly without losing v1 project!
       const upgraded = new HubDatabase(dir);
-      assert.equal(upgraded.schemaVersion, 4);
+      assert.equal(upgraded.schemaVersion, 5);
       const restored = upgraded.getProjectById("proj_0123456789ab");
       assert.equal(restored?.alias, "旧版项目");
 
@@ -162,8 +162,9 @@ describe("HubDatabase storage, migrations, monotonic versioning, and project iso
         "job_logs",
         "job_runtimes",
         "control_commands",
+        "global_drafts",
       ]) {
-        assert.ok(tableNames.has(requiredTable), `Missing migrated v4 table: ${requiredTable}`);
+        assert.ok(tableNames.has(requiredTable), `Missing migrated v5 table: ${requiredTable}`);
       }
 
       const engine = new PolicyEngine({ db: upgraded });

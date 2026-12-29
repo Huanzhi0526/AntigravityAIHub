@@ -256,7 +256,9 @@ describe("Real Chromium + SEP-1865 MCP Apps postMessage bridge + live MCP Server
       arguments: {},
     });
     const initialSnap = initialOpenResult.structuredContent as unknown as HubSnapshot;
-    assert.equal(initialSnap.projectResolution, "selection_required");
+    assert.equal(initialSnap.projectResolution, "resolved");
+    assert.equal(initialSnap.scopeMode, "global");
+    assert.equal(initialSnap.activeProject?.projectId, "proj_000000000000");
 
     // Local test server enforcing strict MCP Apps default CSP on /panel.html
     const server = http.createServer((req, res) => {
@@ -319,15 +321,21 @@ describe("Real Chromium + SEP-1865 MCP Apps postMessage bridge + live MCP Server
 
       const frame = page.frameLocator("#mcp-app-frame");
 
-      // 1. Verify handshake completed and empty-args launch displays project selector without leaking data
-      await frame.getByTestId("project-selector").waitFor({ state: "visible", timeout: 10000 });
-      const activeHeader = await frame.getByTestId("active-project-name").textContent();
-      assert.ok(activeHeader?.includes("未确认"));
+      // 1. Verify handshake completed and empty-args launch enters Global Toolbox without forced selector
+      await frame.getByTestId("active-project-name").filter({ hasText: "全局工具箱" }).waitFor({
+        state: "visible",
+        timeout: 10000,
+      });
+      await frame.getByTestId("project-selector").waitFor({ state: "hidden", timeout: 10000 });
 
       const initCount = await page.evaluate(
         () => (window as unknown as { __hostBridge: { initializedCount: number } }).__hostBridge.initializedCount,
       );
       assert.equal(initCount, 1, "App must complete ui/initialize + ui/notifications/initialized handshake");
+
+      // Open collapsible legacy project selector
+      await frame.locator("#btn-switch-project").click();
+      await frame.getByTestId("project-selector").waitFor({ state: "visible", timeout: 10000 });
 
       // 2. Select "项目甲" using keyboard (focus + Enter)
       const projectOneButton = frame.locator("button.project-option", { hasText: "项目甲" });

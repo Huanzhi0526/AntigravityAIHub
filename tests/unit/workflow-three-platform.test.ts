@@ -535,8 +535,8 @@ describe("T15 Three-Platform Pipeline, 4-Image Colab Gate, Partial Stop, and Del
       },
     });
     try {
-      // Zero migration version conflict check (must remain schemaVersion === 4!)
-      assert.equal(h.db.schemaVersion, 4);
+      // Schema version is now v5 (Global Toolbox migration)
+      assert.equal(h.db.schemaVersion, 5);
 
       const plan = await h.policyEngine.previewPlan({
         projectId: h.project.projectId,

@@ -307,13 +307,13 @@ describe("T18 Full Isolated Lifecycle E2E (install zip -> run -> upgrade fail lo
       assert.equal(verifyBackupIntegrity(prep.backupDir).valid, true);
 
       // ------------------------------------------------------------------
-      // STAGE 4: Simulated v0.2.0 upgrade with failing v5 migration -> MIGRATION_LOCKDOWN
+      // STAGE 4: Simulated v0.2.0 upgrade with failing v6 migration -> MIGRATION_LOCKDOWN
       // ------------------------------------------------------------------
       const v020Zip = buildSyntheticV020Zip(distZipPath, path.join(sandbox, "ai-hub-0.2.0.zip"));
-      const failingV5: Migration = {
-        version: 5,
-        name: "005_e2e_failed_schema_upgrade",
-        sql: "CREATE TABLE v5_temp_e2e (x INT); SELECT * FROM table_that_does_not_exist_v5;",
+      const failingV6: Migration = {
+        version: 6,
+        name: "006_e2e_failed_schema_upgrade",
+        sql: "CREATE TABLE v6_temp_e2e (x INT); SELECT * FROM table_that_does_not_exist_v6;",
       };
       const upgRes = runUpgrade({
         pluginsDir,
@@ -321,11 +321,11 @@ describe("T18 Full Isolated Lifecycle E2E (install zip -> run -> upgrade fail lo
         backupDir: prep.backupDir,
         targetZipPath: v020Zip,
         targetVersionLabel: "0.2.0",
-        extraMigrations: [failingV5],
+        extraMigrations: [failingV6],
       });
       assert.equal(upgRes.ok, false);
       assert.equal(upgRes.errorCode, HUB_ERROR_CODES.MIGRATION_LOCKDOWN);
-      assert.equal(upgRes.schemaVersionAfter, 4);
+      assert.equal(upgRes.schemaVersionAfter, 5);
 
       // Start MCP Server while in MIGRATION_LOCKDOWN: new hub_submit MUST be rejected,
       // while hub_diagnostics(lifecycle_preflight) & read-only queries still succeed!
