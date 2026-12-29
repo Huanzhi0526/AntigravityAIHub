@@ -13,6 +13,8 @@ import {
   type FlowImageEditDriver,
   // V19 (#39)
   GeminiChatEngine,
+  // V24 (#44)
+  AiStudioExperimentsEngine,
   listColabHardwareOptions,
   // V11 (#31)
   ColabFileBrowserService,
@@ -108,6 +110,13 @@ import {
   type AiStudioChatSessionSummary,
   type AiStudioChatShareReplyResult,
   type AiStudioChatTurnView,
+  // V24 (#44)
+  type AiStudioExperimentEntryId,
+  type AiStudioExperimentEntryMatrixItem,
+  type AiStudioExperimentMediaKind,
+  type AiStudioExperimentRecordView,
+  type AiStudioExperimentsSummary,
+  type AiStudioVideoAnalysisPayload,
   type AiStudioDraftDetail,
   type AiStudioDraftSummary,
   type AiStudioHandoffStepStatus,
@@ -280,7 +289,12 @@ export type AiStudioHandoffAction =
   | "chat_fork_session"
   // V12 (#32) Manual Colab runtime -> Agent reuse handoff actions
   | "colab_reuse_runtime"
-  | "colab_list_handoffs";
+  | "colab_list_handoffs"
+  // V24 (#44) AI Studio music (Lyria), video, live & experimental availability matrix
+  | "experiment_matrix"
+  | "experiment_prepare"
+  | "experiment_import_result"
+  | "experiment_list_records";
 
 export interface AiStudioHandoffInput {
   platform?: "aistudio" | "colab";
@@ -373,6 +387,28 @@ export interface AiStudioHandoffInput {
   scriptId?: string;
   postRunPolicy?: "keep_for_user" | "release_after_run";
   scriptTimeoutMinutes?: number;
+  // V24 (#44) AI Studio music, video, live & experiments fields
+  experimentEntryId?: AiStudioExperimentEntryId;
+  experimentMode?: "direct_controlled" | "web_handoff" | "local_draft";
+  experimentMediaKind?: AiStudioExperimentMediaKind;
+  experimentMediaPath?: string;
+  experimentMediaBase64?: string;
+  experimentExpectedSha256?: string;
+  experimentResultText?: string;
+  experimentAnalysis?: AiStudioVideoAnalysisPayload | Record<string, unknown>;
+  experimentExecutionOrigin?: "controlled_direct" | "web_handoff" | "manual_import" | "local_draft";
+  experimentLimit?: number;
+  enableMicrophone?: boolean;
+  enableCamera?: boolean;
+  enableScreenShare?: boolean;
+  autoDeviceEnabled?: boolean;
+  allowPaidApiFallback?: boolean;
+  autoPaidEnabled?: boolean;
+  autoDeploy?: boolean;
+  autoPublish?: boolean;
+  autoDeployOrPublish?: boolean;
+  treatLinkAsDirectVerified?: boolean;
+  claimDirectFromUrlOnly?: boolean;
 }
 
 export interface AiStudioHandoffResult {
@@ -424,6 +460,12 @@ export interface AiStudioHandoffResult {
   colabHandoff?: import("../shared/index.js").ColabRuntimeHandoffView;
   colabHandoffs?: import("../shared/index.js").ColabRuntimeHandoffView[];
   colabControlCapabilities?: import("../shared/index.js").ColabRuntimeControlCapability[];
+  // V24 (#44) AI Studio music, video, live & experiments result fields
+  experimentMatrix?: AiStudioExperimentEntryMatrixItem[];
+  experimentEntry?: AiStudioExperimentEntryMatrixItem;
+  experimentRecord?: AiStudioExperimentRecordView;
+  experimentRecords?: AiStudioExperimentRecordView[];
+  experimentSummary?: AiStudioExperimentsSummary;
   counters: AiStudioActionCounters;
   snapshot: HubSnapshot;
   error?: HubErrorPayload;
@@ -726,6 +768,8 @@ export class HubService {
   readonly aiStudio: AiStudioAdapter;
   // V19 (#39)
   readonly geminiChat: GeminiChatEngine;
+  // V24 (#44)
+  readonly aiStudioExperiments: AiStudioExperimentsEngine;
   readonly colabRuntimeLedger: ColabRuntimeLedger;
   // V10 (#30)
   private readonly colabStandaloneDriver?: ColabStandaloneRuntimeDriver;
@@ -804,6 +848,10 @@ export class HubService {
     }
     // V19 (#39): Co-located idempotent multi-turn Gemini chat engine
     this.geminiChat = new GeminiChatEngine(this.aiStudio.store, { clock: this.clock });
+    // V24 (#44): Co-located idempotent AI Studio music/video/live/experiments engine
+    this.aiStudioExperiments = new AiStudioExperimentsEngine(this.aiStudio.store, {
+      clock: this.clock,
+    });
 
     this.adapters =
       deps.adapters ??
@@ -873,6 +921,11 @@ export class HubService {
   // V19 (#39): Register/clear controlled local responder (never calls live online APIs!)
   setAiStudioChatControlledResponder(responder: GeminiChatControlledResponder | null): void {
     this.geminiChat.setControlledResponder(responder);
+  }
+
+  // V24 (#44): Configure controlled direct experiment entries (default empty; never real online spend!)
+  setAiStudioExperimentControlledEntries(entries: readonly AiStudioExperimentEntryId[]): void {
+    this.aiStudioExperiments.setControlledDirectEntries(entries);
   }
 
   markPanelConnected(rawSessionId?: string): string {
@@ -3385,6 +3438,220 @@ export class HubService {
         }
       }
 
+      // V24 (#44): AI Studio music (Lyria), video, live & experimental availability matrix
+      if (
+        input.action === "experiment_matrix" ||
+        input.action === "experiment_prepare" ||
+        input.action === "experiment_import_result" ||
+        input.action === "experiment_list_records"
+      ) {
+        if (callerRole === "panel") {
+          this.markPanelConnected(sessionId);
+        }
+        const activeProj = input.projectId
+          ? this.db.getProjectById(input.projectId)
+          : (existingSession?.activeProjectId
+              ? this.db.getProjectById(existingSession.activeProjectId)
+              : null) ?? this.db.ensureGlobalToolboxProject();
+        if (!activeProj) {
+          throw new HubError({
+            code: HUB_ERROR_CODES.PROJECT_NOT_FOUND,
+            message: "未找到指定的项目或全局工具箱上下文。",
+            retryable: false,
+            possibleCharge: false,
+            nextAction: "请刷新侧栏或传入有效的 projectId。",
+          });
+        }
+        resolvedProject = activeProj;
+        const overview = this.aiStudio.getOverviewDetail(activeProj.projectId);
+
+        if (input.action === "experiment_matrix") {
+          const experimentSummary = this.aiStudioExperiments.buildSummary(
+            activeProj.projectId,
+            overview,
+            input.experimentLimit ?? 15,
+          );
+          const snapshot = await this.buildSnapshot({
+            sessionId,
+            activeProject: activeProj,
+            reusedExistingSession,
+            refresh: false,
+            host,
+            reason: "已返回 AI Studio 音乐、视频、实时与开发实验可用性矩阵。",
+            callerRole,
+          });
+          const result: AiStudioHandoffResult = {
+            ok: true,
+            action: input.action,
+            platform: "aistudio",
+            projectId: activeProj.projectId,
+            summary: `已评估 ${experimentSummary.entries.length} 个入口（默认关闭设备权限、付费 API 回退、部署与发布，单纯链接不计为直连验收）。`,
+            aistudio: overview,
+            experimentMatrix: experimentSummary.entries,
+            experimentRecords: experimentSummary.recentRecords,
+            experimentSummary,
+            counters: overview.counters,
+            snapshot,
+          };
+          assertNoSensitiveLeakage(result);
+          return { result, isError: false };
+        }
+
+        if (input.action === "experiment_list_records") {
+          const records = this.aiStudioExperiments.listRecords(activeProj.projectId, {
+            entryId: input.experimentEntryId,
+            limit: input.experimentLimit ?? 30,
+          });
+          const experimentSummary = this.aiStudioExperiments.buildSummary(
+            activeProj.projectId,
+            overview,
+          );
+          const snapshot = await this.buildSnapshot({
+            sessionId,
+            activeProject: activeProj,
+            reusedExistingSession,
+            refresh: false,
+            host,
+            reason: `已列出 ${records.length} 条实验/媒体记录。`,
+            callerRole,
+          });
+          const result: AiStudioHandoffResult = {
+            ok: true,
+            action: input.action,
+            platform: "aistudio",
+            projectId: activeProj.projectId,
+            summary: `共 ${records.length} 条实验/媒体记录（严格按当前项目隔离）。`,
+            aistudio: overview,
+            experimentRecords: records,
+            experimentSummary,
+            counters: overview.counters,
+            snapshot,
+          };
+          assertNoSensitiveLeakage(result);
+          return { result, isError: false };
+        }
+
+        if (input.action === "experiment_prepare") {
+          if (!input.experimentEntryId) {
+            throw new HubError({
+              code: HUB_ERROR_CODES.INVALID_INPUT,
+              message: "缺少 experimentEntryId。",
+              retryable: false,
+              possibleCharge: false,
+              nextAction: "请指定 lyria_music / aistudio_video_gen_understand / aistudio_live / aistudio_build / aistudio_agents。",
+            });
+          }
+          const outcome = this.aiStudioExperiments.prepareEntry(activeProj.projectId, overview, {
+            entryId: input.experimentEntryId,
+            title: input.title,
+            promptText: input.promptText ?? "",
+            jobId: input.jobId,
+            handoffRef: input.handoffRef,
+            draftId: input.draftId,
+            targetUrl: input.entryUrl,
+            mode: input.experimentMode,
+            enableMicrophone: input.enableMicrophone,
+            enableCamera: input.enableCamera,
+            enableScreenShare: input.enableScreenShare,
+            autoDeviceEnabled: input.autoDeviceEnabled,
+            allowPaidApiFallback: input.allowPaidApiFallback,
+            autoPaidEnabled: input.autoPaidEnabled,
+            autoDeploy: input.autoDeploy,
+            autoPublish: input.autoPublish,
+            autoDeployOrPublish: input.autoDeployOrPublish,
+            treatLinkAsDirectVerified: input.treatLinkAsDirectVerified,
+            claimDirectFromUrlOnly: input.claimDirectFromUrlOnly,
+          });
+          const updatedOverview = this.aiStudio.getOverviewDetail(activeProj.projectId);
+          const snapshot = await this.buildSnapshot({
+            sessionId,
+            activeProject: activeProj,
+            reusedExistingSession,
+            refresh: false,
+            host,
+            reason: outcome.record.verificationSummary,
+            callerRole,
+          });
+          const result: AiStudioHandoffResult = {
+            ok: true,
+            action: input.action,
+            platform: "aistudio",
+            projectId: activeProj.projectId,
+            summary: outcome.record.verificationSummary,
+            aistudio: updatedOverview,
+            draft: outcome.draft,
+            experimentEntry: outcome.entry,
+            experimentRecord: outcome.record,
+            experimentSummary: outcome.summary,
+            counters: updatedOverview.counters,
+            snapshot,
+          };
+          assertNoSensitiveLeakage(result);
+          return { result, isError: false };
+        }
+
+        // experiment_import_result
+        if (!input.experimentEntryId) {
+          throw new HubError({
+            code: HUB_ERROR_CODES.INVALID_INPUT,
+            message: "缺少 experimentEntryId。",
+            retryable: false,
+            possibleCharge: false,
+            nextAction: "请指定目标入口 experimentEntryId。",
+          });
+        }
+        const outcome = this.aiStudioExperiments.importResult(activeProj.projectId, overview, {
+          entryId: input.experimentEntryId,
+          jobId: input.jobId,
+          handoffRef: input.handoffRef,
+          draftId: input.draftId,
+          promptText: input.promptText,
+          targetUrl: input.entryUrl,
+          mediaKind: input.experimentMediaKind ?? "none",
+          mediaPath: input.experimentMediaPath,
+          mediaBase64: input.experimentMediaBase64,
+          expectedSha256: input.experimentExpectedSha256,
+          executionOrigin: input.experimentExecutionOrigin,
+          analysis: input.experimentAnalysis,
+          resultText: input.experimentResultText,
+          enableMicrophone: input.enableMicrophone,
+          enableCamera: input.enableCamera,
+          enableScreenShare: input.enableScreenShare,
+          autoDeviceEnabled: input.autoDeviceEnabled,
+          allowPaidApiFallback: input.allowPaidApiFallback,
+          autoPaidEnabled: input.autoPaidEnabled,
+          autoDeploy: input.autoDeploy,
+          autoPublish: input.autoPublish,
+          autoDeployOrPublish: input.autoDeployOrPublish,
+          treatLinkAsDirectVerified: input.treatLinkAsDirectVerified,
+          claimDirectFromUrlOnly: input.claimDirectFromUrlOnly,
+        });
+        const snapshot = await this.buildSnapshot({
+          sessionId,
+          activeProject: activeProj,
+          reusedExistingSession,
+          refresh: false,
+          host,
+          reason: outcome.record.verificationSummary,
+          callerRole,
+        });
+        const result: AiStudioHandoffResult = {
+          ok: true,
+          action: input.action,
+          platform: "aistudio",
+          projectId: activeProj.projectId,
+          summary: outcome.record.verificationSummary,
+          aistudio: overview,
+          experimentEntry: outcome.entry,
+          experimentRecord: outcome.record,
+          experimentSummary: outcome.summary,
+          counters: overview.counters,
+          snapshot,
+        };
+        assertNoSensitiveLeakage(result);
+        return { result, isError: false };
+      }
+
       // V12 (#32): Manual Colab runtime -> Agent reuse handoff (`colab_reuse_runtime`, `colab_list_handoffs`)
       if (
         input.action === "colab_reuse_runtime" ||
@@ -5186,6 +5453,12 @@ export class HubService {
             aistudioChatSessions: this.geminiChat.listSessions(activeProject.projectId, 20),
           }
         : {}),
+      // V24 (#44) Compact AI Studio music, video, live & experimental availability matrix
+      aistudioExperiments: this.aiStudioExperiments.buildSummary(
+        activeProject?.projectId ?? null,
+        aistudio,
+        15,
+      ),
       // V16 (#36)
       flowVideoScenes: buildFlowVideoScenesSummary(
         this.db,

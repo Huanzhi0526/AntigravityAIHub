@@ -2259,6 +2259,8 @@ export interface HubSnapshot {
   aistudioChatSessions?: AiStudioChatSessionSummary[];
   // V16 (#36)
   flowVideoScenes?: FlowVideoScenesSnapshotSummary;
+  // V24 (#44) AI Studio music, video, live & experimental availability matrix
+  aistudioExperiments?: AiStudioExperimentsSummary;
   warnings: string[];
   error?: HubErrorPayload;
 }
@@ -3832,4 +3834,161 @@ export interface FlowRecoverySummary {
   officialVerifyUrl: string;
   continuationGuard: FlowContinuationGuardView;
   items: FlowRecoveryItemDecisionView[];
+}
+
+// ============================================================
+// V24 (#44) AI Studio Music (Lyria), Video, Live & Experiments
+// ============================================================
+
+export type AiStudioExperimentEntryId =
+  | "lyria_music"
+  | "aistudio_video_gen_understand"
+  | "aistudio_live"
+  | "aistudio_build"
+  | "aistudio_agents";
+
+export type AiStudioExperimentToolTab = "music" | "video" | "experiments";
+
+export type AiStudioBillingBoundary =
+  | "ai_studio_web_membership"
+  | "developer_paid_api"
+  | "flow_credits";
+
+export const AI_STUDIO_BILLING_BOUNDARY_LABELS: Record<AiStudioBillingBoundary, string> = {
+  ai_studio_web_membership: "AI Studio 网页会员权益（非付费核验）",
+  developer_paid_api: "开发者付费 API（严禁自动回退）",
+  flow_credits: "Flow 独立积分池（不自动跨渠道切换）",
+};
+
+export type AiStudioExperimentAvailability =
+  | "direct"
+  | "web_handoff"
+  | "draft_only"
+  | "blocked";
+
+export const AI_STUDIO_EXPERIMENT_AVAILABILITY_LABELS: Record<
+  AiStudioExperimentAvailability,
+  string
+> = {
+  direct: "受控直连可用",
+  web_handoff: "需网页接手",
+  draft_only: "仅本地草稿",
+  blocked: "默认安全阻断",
+};
+
+export interface AiStudioDevicePermissionState {
+  microphone: boolean;
+  camera: boolean;
+  screenShare: boolean;
+  defaultState: "denied";
+}
+
+export interface AiStudioExperimentSafetyGates {
+  autoDeviceEnabled: false;
+  autoPaidEnabled: false;
+  autoDeployOrPublish: false;
+  linkOnlyIsDirectVerified: false;
+  paidApiFallbackCount: 0;
+}
+
+export interface AiStudioExperimentEntryMatrixItem {
+  entryId: AiStudioExperimentEntryId;
+  toolId: AiStudioExperimentToolTab;
+  title: string;
+  subtitle: string;
+  officialUrl: string;
+  accountCondition: string;
+  devicePermissions: AiStudioDevicePermissionState;
+  requiresDevicePermission: boolean;
+  requiresDeployOrPublishAuth: boolean;
+  billingBoundary: AiStudioBillingBoundary;
+  billingBoundaryLabel: string;
+  billingComparisonNote: string;
+  separatedFromPlatforms: string[];
+  inputs: string[];
+  outputs: string[];
+  manualAvailability: AiStudioExperimentAvailability;
+  manualAvailabilityLabel: string;
+  agentAvailability: AiStudioExperimentAvailability;
+  agentAvailabilityLabel: string;
+  blockedReason: string | null;
+  handoffPath: string;
+  retestCondition: string;
+  autoDeviceEnabled: false;
+  autoPaidEnabled: false;
+  autoDeployOrPublish: false;
+  linkOnlyIsDirectVerified: false;
+  paidApiFallbackCount: 0;
+  verifiedAt: string | null;
+  verificationOrigin: "controlled_verification" | "web_handoff_only" | "not_run_online";
+}
+
+export type AiStudioExperimentMediaKind =
+  | "audio_wav"
+  | "audio_mp3"
+  | "video_mp4"
+  | "video_webm"
+  | "video_analysis"
+  | "web_handoff_draft"
+  | "none";
+
+export type AiStudioExperimentChannelKind =
+  | "ai_studio_web_membership"
+  | "web_handoff"
+  | "local_draft";
+
+export type AiStudioExperimentExecutionOrigin =
+  | "controlled_direct"
+  | "web_handoff"
+  | "manual_import"
+  | "local_draft";
+
+export interface AiStudioVideoAnalysisPayload {
+  summary: string;
+  segments?: Array<{
+    startMs: number | null;
+    endMs: number | null;
+    timestampStatus: "verified" | "unknown";
+    label: string;
+  }>;
+  tags?: string[];
+  sourceModel?: string;
+}
+
+export interface AiStudioExperimentRecordView {
+  recordId: string;
+  projectId: string;
+  entryId: AiStudioExperimentEntryId;
+  toolId: AiStudioExperimentToolTab;
+  jobId: string | null;
+  handoffRef: string | null;
+  channelKind: AiStudioExperimentChannelKind;
+  executionOrigin: AiStudioExperimentExecutionOrigin;
+  draftId: string | null;
+  promptText: string;
+  sanitizedUrl: string;
+  mediaPath: string | null;
+  mediaKind: AiStudioExperimentMediaKind;
+  mimeType: string | null;
+  sizeBytes: number;
+  sha256: string | null;
+  playableVerified: boolean;
+  verificationSummary: string;
+  analysis: AiStudioVideoAnalysisPayload | null;
+  autoDeviceEnabled: false;
+  autoPaidEnabled: false;
+  autoDeployOrPublish: false;
+  linkOnlyIsDirectVerified: false;
+  paidApiFallbackCount: 0;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AiStudioExperimentsSummary {
+  entries: AiStudioExperimentEntryMatrixItem[];
+  recentRecords: AiStudioExperimentRecordView[];
+  recordCount: number;
+  safetyGates: AiStudioExperimentSafetyGates;
+  billingBoundaryLabels: Record<AiStudioBillingBoundary, string>;
+  evaluatedAt: string;
 }

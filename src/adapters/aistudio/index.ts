@@ -40,6 +40,8 @@ export * from "./auto-playground-driver.js";
 export * from "./gemini-chat.js";
 export * from "./handoff-step-driver.js";
 export * from "./loopback-http-bridge.js";
+// V24 (#44): Music (Lyria), Video, Live & Experiments availability matrix
+export * from "./media-experiments.js";
 export * from "./result-importer.js";
 export * from "./risk-evaluator.js";
 export * from "./sanitizer.js";

@@ -128,6 +128,14 @@ export interface PanelViewState {
   aiStudioChatCopiedTurnId: string | null;
   aiStudioChatFeedback: string | null;
   aiStudioChatError: string | null;
+  // V24 (#44): Music (Lyria), Video, Live & Experiments view state
+  aiStudioExpEntryId: string;
+  aiStudioExpJobId: string;
+  aiStudioExpPrompt: string;
+  aiStudioExpImportKind: string;
+  aiStudioExpImportInput: string;
+  aiStudioExpFeedback: string | null;
+  aiStudioExpError: string | null;
   panelConnected: boolean;
   showProjectSwitcher: boolean;
   showPolicyForm: boolean;

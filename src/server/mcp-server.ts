@@ -658,6 +658,30 @@ const AISTUDIO_HANDOFF_ACTION_ENUM = z.enum([
   // V12 (#32) Manual Colab runtime -> Agent reuse handoff actions
   "colab_reuse_runtime",
   "colab_list_handoffs",
+  // V24 (#44) AI Studio music (Lyria), video, live & experimental availability matrix
+  "experiment_matrix",
+  "experiment_prepare",
+  "experiment_import_result",
+  "experiment_list_records",
+]);
+
+// V24 (#44) Experiment enums
+const AISTUDIO_EXPERIMENT_ENTRY_ENUM = z.enum([
+  "lyria_music",
+  "aistudio_video_gen_understand",
+  "aistudio_live",
+  "aistudio_build",
+  "aistudio_agents",
+]);
+
+const AISTUDIO_EXPERIMENT_MEDIA_KIND_ENUM = z.enum([
+  "audio_wav",
+  "audio_mp3",
+  "video_mp4",
+  "video_webm",
+  "video_analysis",
+  "web_handoff_draft",
+  "none",
 ]);
 
 // V19 (#39) Chat mode enum
@@ -785,6 +809,30 @@ const HUB_HANDOFF_INPUT_SCHEMA = z
     scriptId: z.string().min(1).max(64).optional(),
     postRunPolicy: z.enum(["keep_for_user", "release_after_run"]).optional(),
     scriptTimeoutMinutes: z.number().positive().max(10080).optional(),
+    // V24 (#44) AI Studio music, video, live & experiments fields
+    experimentEntryId: AISTUDIO_EXPERIMENT_ENTRY_ENUM.optional(),
+    experimentMode: z.enum(["direct_controlled", "web_handoff", "local_draft"]).optional(),
+    experimentMediaKind: AISTUDIO_EXPERIMENT_MEDIA_KIND_ENUM.optional(),
+    experimentMediaPath: z.string().min(1).max(512).optional(),
+    experimentMediaBase64: z.string().max(16_000_000).optional(),
+    experimentExpectedSha256: z.string().min(8).max(128).optional(),
+    experimentResultText: z.string().max(16_000).optional(),
+    experimentAnalysis: z.record(z.string(), z.unknown()).optional(),
+    experimentExecutionOrigin: z
+      .enum(["controlled_direct", "web_handoff", "manual_import", "local_draft"])
+      .optional(),
+    experimentLimit: z.number().int().min(1).max(100).optional(),
+    enableMicrophone: z.boolean().optional(),
+    enableCamera: z.boolean().optional(),
+    enableScreenShare: z.boolean().optional(),
+    autoDeviceEnabled: z.boolean().optional(),
+    allowPaidApiFallback: z.boolean().optional(),
+    autoPaidEnabled: z.boolean().optional(),
+    autoDeploy: z.boolean().optional(),
+    autoPublish: z.boolean().optional(),
+    autoDeployOrPublish: z.boolean().optional(),
+    treatLinkAsDirectVerified: z.boolean().optional(),
+    claimDirectFromUrlOnly: z.boolean().optional(),
   })
   .strict();
 
@@ -827,6 +875,30 @@ const HUB_APP_AGENT_SHARE_INPUT_SCHEMA = z
     scriptId: z.string().min(1).max(64).optional(),
     postRunPolicy: z.enum(["keep_for_user", "release_after_run"]).optional(),
     scriptTimeoutMinutes: z.number().positive().max(10080).optional(),
+    // V24 (#44) AI Studio music, video, live & experiments fields
+    experimentEntryId: AISTUDIO_EXPERIMENT_ENTRY_ENUM.optional(),
+    experimentMode: z.enum(["direct_controlled", "web_handoff", "local_draft"]).optional(),
+    experimentMediaKind: AISTUDIO_EXPERIMENT_MEDIA_KIND_ENUM.optional(),
+    experimentMediaPath: z.string().min(1).max(512).optional(),
+    experimentMediaBase64: z.string().max(16_000_000).optional(),
+    experimentExpectedSha256: z.string().min(8).max(128).optional(),
+    experimentResultText: z.string().max(16_000).optional(),
+    experimentAnalysis: z.record(z.string(), z.unknown()).optional(),
+    experimentExecutionOrigin: z
+      .enum(["controlled_direct", "web_handoff", "manual_import", "local_draft"])
+      .optional(),
+    experimentLimit: z.number().int().min(1).max(100).optional(),
+    enableMicrophone: z.boolean().optional(),
+    enableCamera: z.boolean().optional(),
+    enableScreenShare: z.boolean().optional(),
+    autoDeviceEnabled: z.boolean().optional(),
+    allowPaidApiFallback: z.boolean().optional(),
+    autoPaidEnabled: z.boolean().optional(),
+    autoDeploy: z.boolean().optional(),
+    autoPublish: z.boolean().optional(),
+    autoDeployOrPublish: z.boolean().optional(),
+    treatLinkAsDirectVerified: z.boolean().optional(),
+    claimDirectFromUrlOnly: z.boolean().optional(),
   })
   .strict();
 
