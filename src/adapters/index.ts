@@ -24,5 +24,6 @@ export {
   type FlowVideoCommandExecutor,
   type FlowVideoCommandRequest,
 } from "./flow/index.js";
+export type { FlowCommandResult } from "./flow/types.js";
 export * as flowAdapter from "./flow/index.js";
 export * from "./aistudio/index.js";
