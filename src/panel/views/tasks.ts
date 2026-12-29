@@ -24,6 +24,7 @@ import type {
 } from "../../shared/types.js";
 import {
   AGENT_SHARE_AUTH_BOUNDARY_NOTICE,
+  CROSS_PLATFORM_ORIGIN_LABELS,
   HUB_SCOPE_MODE_LABELS,
   JOB_EXECUTION_MODE_LABELS,
   JOB_TRIGGER_SOURCE_LABELS,
@@ -568,20 +569,84 @@ function renderJobCard(state: PanelViewState, job: JobDetailView, allShares: rea
     : "";
 
   const deliveryHtml = job.deliveryManifest
-    ? `
+    ? (() => {
+        const dm = job.deliveryManifest;
+        // V26 (#46): Additive honest 4-tier cross-platform delivery summary
+        const cp = dm.crossPlatformVerification;
+        const originsHtml =
+          dm.executionOriginsPresent && dm.executionOriginsPresent.length > 0
+            ? `<div class="v26-chip-row" data-testid="delivery-origins-${escapeHtml(job.jobId)}">${dm.executionOriginsPresent
+                .map(
+                  (origin) =>
+                    `<span class="tag">${escapeHtml(CROSS_PLATFORM_ORIGIN_LABELS[origin] ?? origin)}</span>`,
+                )
+                .join("")}</div>`
+            : "";
+        const selectiveHtml = dm.selectiveHandoffEvidence
+          ? `<div class="sub-text" data-testid="delivery-selective-handoff-${escapeHtml(job.jobId)}">受限选图交接 ${escapeHtml(dm.selectiveHandoffEvidence.shareRef)}：仅交接 ${dm.selectiveHandoffEvidence.transferredArtifactIds.length}/${dm.selectiveHandoffEvidence.totalAvailableArtifacts} 项 · 未选暴露 ${dm.selectiveHandoffEvidence.unselectedExposedCount} · 不隐含新消费授权</div>`
+          : "";
+        const reuseHtml = dm.runtimeReuseEvidence
+          ? `<div class="sub-text" data-testid="delivery-runtime-reuse-${escapeHtml(job.jobId)}">${escapeHtml(dm.runtimeReuseEvidence.summary)}</div>`
+          : "";
+        const tierMatrixHtml = cp
+          ? `
+            <div class="v26-tier-box" data-testid="delivery-verification-tiers-${escapeHtml(job.jobId)}">
+              <div class="row-nowrap">
+                <span class="sub-text"><strong>四级验证分级</strong></span>
+                <span class="tag ${cp.activeTier === "real_three_platform_autonomous" || cp.activeTier === "real_single_platform" ? "tag-ok" : "tag-warn"}" data-testid="delivery-active-tier-${escapeHtml(job.jobId)}">${escapeHtml(cp.activeTierLabel)}</span>
+              </div>
+              <ul class="v26-tier-list">
+                ${cp.tiers
+                  .map(
+                    (t) =>
+                      `<li class="v26-tier-item" data-testid="delivery-tier-${escapeHtml(job.jobId)}-${escapeHtml(t.tier)}">
+                        <span>${escapeHtml(t.label)}</span>
+                        <span class="tag ${t.status === "passed" ? "tag-ok" : t.status === "not_run" ? "tag-warn" : ""}">${t.status === "passed" ? "通过" : t.status === "not_run" ? "NOT_RUN" : "未触发"}</span>
+                      </li>`,
+                  )
+                  .join("")}
+              </ul>
+            </div>
+          `
+          : "";
+        const interventionsHtml =
+          dm.humanInterventions && dm.humanInterventions.length > 0
+            ? `
+              <details class="flat-details" data-testid="delivery-interventions-${escapeHtml(job.jobId)}">
+                <summary><span>人工介入与关键事件（${dm.humanInterventions.length}）</span></summary>
+                <ul class="flat-list">
+                  ${dm.humanInterventions
+                    .slice(0, 10)
+                    .map(
+                      (item) =>
+                        `<li class="sub-text">[${escapeHtml(CROSS_PLATFORM_ORIGIN_LABELS[item.origin] ?? item.origin)} / ${escapeHtml(item.category)}] ${escapeHtml(item.summary)}</li>`,
+                    )
+                    .join("")}
+                </ul>
+              </details>
+            `
+            : "";
+
+        return `
       <div class="flat-item flat-item-subtle" data-testid="delivery-manifest-card-${escapeHtml(job.jobId)}">
         <div class="row-nowrap">
           <strong>交付清单</strong>
-          <span class="tag tag-ok">${escapeHtml(job.deliveryManifest.trialConclusion.label)}</span>
+          <span class="tag tag-ok">${escapeHtml(dm.trialConclusion.label)}</span>
         </div>
-        <div class="sub-text">${job.deliveryManifest.resourceReleaseEvidence.allOwnedRuntimesReleasedVerified ? "后端已核实释放 · " : ""}${escapeHtml(job.deliveryManifest.resourceReleaseEvidence.summary)}</div>
-        <div class="sub-text" data-testid="delivery-step-breakdown-${escapeHtml(job.jobId)}">产物 ${job.deliveryManifest.artifacts.length} 项 · 人工 ${job.deliveryManifest.stepExecutionBreakdown.manualStepsCount} 步 · 自动 ${job.deliveryManifest.stepExecutionBreakdown.automatedStepsCount} 步</div>
+        <div class="sub-text">${dm.resourceReleaseEvidence.allOwnedRuntimesReleasedVerified ? "后端已核实释放 · " : ""}${escapeHtml(dm.resourceReleaseEvidence.summary)}</div>
+        <div class="sub-text" data-testid="delivery-step-breakdown-${escapeHtml(job.jobId)}">产物 ${dm.artifacts.length} 项 · 人工 ${dm.stepExecutionBreakdown.manualStepsCount} 步 · 自动 ${dm.stepExecutionBreakdown.automatedStepsCount} 步</div>
+        ${originsHtml}
+        ${selectiveHtml}
+        ${reuseHtml}
+        ${tierMatrixHtml}
+        ${interventionsHtml}
         <div class="sub-text" data-testid="delivery-autonomy-verdict-${escapeHtml(job.jobId)}">
-          ${escapeHtml(job.deliveryManifest.autonomyVerdict.controlledAutomatedStatusLabel)} · ${escapeHtml(job.deliveryManifest.autonomyVerdict.dualLayerSummaryBanner)}
-          ${job.deliveryManifest.autonomyVerdict.realAutonomyBlockers.length > 0 ? ` · 缺口：${escapeHtml(job.deliveryManifest.autonomyVerdict.realAutonomyBlockers.join("、"))}` : ""}
+          ${escapeHtml(dm.autonomyVerdict.controlledAutomatedStatusLabel)} · ${escapeHtml(dm.autonomyVerdict.dualLayerSummaryBanner)}
+          ${dm.autonomyVerdict.realAutonomyBlockers.length > 0 ? ` · 缺口：${escapeHtml(dm.autonomyVerdict.realAutonomyBlockers.join("、"))}` : ""}
         </div>
       </div>
-    `
+    `;
+      })()
     : "";
 
   const ledgerHtml = ledgerExpanded

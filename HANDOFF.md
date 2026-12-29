@@ -1,5 +1,17 @@
 # Antigravity AI Hub 项目交接
 
+## 2026-12-29 · Wave 4B + Wave 5 全量合入主干（V20/#40 + V21/#41 + V22/#42 + V23/#43 + V24/#44 + V26/#46）
+
+已完成 0.2 **Wave 4B**（AI Studio 全用途工具箱补齐）与 **Wave 5**（跨平台接续、故障恢复与四层诚实裁决）全部 6 张工单的本地实现、独立验收与主干合入（核心 Schema 保持 **v5**，零核心迁移冲突，全部扩展表幂等自举，累计完成 **26 / 27** 张工单）：
+
+- **V20（#40）AI Studio Nano Banana 生图与连续改图**（[`docs/tickets/V20-issue-40.md`](./docs/tickets/V20-issue-40.md)）：新增 `src/adapters/aistudio/nano-banana-studio.ts`（`aistudio_image_versions`）与 `src/panel/views/aistudio-image.ts`，支持 `Nano Banana` / `Nano Banana Pro` 能力核验、严格锁定 `ai_studio_web`（零 Flow / 付费 API 回退）、原图不覆盖连续两次改图（`v0 -> v1 -> v2`）谱系与真实字节检验，绝不将草稿标为已生成。
+- **V21（#41）AI Studio 单人与多人语音合成**（[`docs/tickets/V21-issue-41.md`](./docs/tickets/V21-issue-41.md)）：新增 `src/adapters/aistudio/speech-studio.ts`（`aistudio_speech_runs`）与 `src/panel/views/aistudio-speech.ts`，支持搜索「配音」直达、手动与 Agent 一致的角色音色分配预览（`planHash`）、单人/多人音频容器可播放核验（WAV/MP3/OGG）、失败保留脚本与设置、按原任务归属导入（`HANDOFF_MISMATCH`）及单独标注 `voiceQualityAudit: NOT_RUN`。
+- **V22（#42）录音转写与按时间点核对摘要**（[`docs/tickets/V22-issue-42.md`](./docs/tickets/V22-issue-42.md)）：新增 `src/adapters/aistudio/audio-transcriber.ts`（`aistudio_audio_transcripts`）与 `src/panel/views/aistudio-audio.ts`，强制音频路径/授权目录/魔数/真实时长与大小预检（零未授权上传）、严格时间点边界校验（缺失/越界一律标为「未知」，永不编造）、片段复核定位与重复回执幂等去重。
+- **V23（#43）按模型使用推理、评分与开发工具**（[`docs/tickets/V23-issue-43.md`](./docs/tickets/V23-issue-43.md)）：新增 `src/adapters/aistudio/reasoning-tools.ts`（`aistudio_reasoning_runs`）与 `src/panel/views/aistudio-reasoning.ts`，明确区分普通推理与专门决策模型（标注 `Gemini Decision` 仅作示例不设发布门槛）、切换模型自动移除不兼容参数/工具、结构化输出校验导出与引用追踪、严禁工具调用扩权（`UNAUTHORIZED_TOOL_CALL` / `STRUCTURED_OUTPUT_INVALID` / 计费未知转接网页）。
+- **V24（#44）音乐（Lyria）、视频、实时与实验能力矩阵**（[`docs/tickets/V24-issue-44.md`](./docs/tickets/V24-issue-44.md)）：新增 `src/adapters/aistudio/media-experiments.ts`（`aistudio_experiment_records`）与 `src/panel/views/aistudio-experiments.ts`，覆盖 5 项入口逐项条件/设备权限/计费边界（网页会员 vs 开发者 API vs Flow）/手动与 Agent 可用性矩阵，默认硬锁麦克风/摄像头/付费/部署/发布，且绝不把链接当直连验收。
+- **V26（#46）跨平台接续选图、分析、试跑与回收**（[`docs/tickets/V26-issue-46.md`](./docs/tickets/V26-issue-46.md)）：新增 `src/workflow/cross-platform-orchestrator.ts`（`cross_platform_runs`）并增强 `autonomy-verdict.ts` / `delivery-manifest.ts` / `pipeline.ts` / `tasks.ts`，贯通 Flow 4 选 2 → V08 选择性交接 → V19 Gemini 分析 → V11/V12 复用手动 Colab 运行时（`colabNewRuntimeCallsDelta === 0`）、自主 4 图门禁、四类故障（网页接手/#3 失联零重生成补下载/手动暂停/冷重启）恢复原任务，以及防伪四层验证分级（`controlled_verification` / `web_handoff_verification` vs `real_single_platform` / `real_three_platform_autonomous = NOT_RUN`）。
+- **诚实边界**：桌面真机冷启动/重开/主题与缩放交互、5 位陌生用户试用、主观语音质量人工试听及真实云端三平台小额消费实测均严格保持 **`NOT_RUN`**。
+
 ## 2026-12-29 · Wave 4A 全量合入主干（V11/#31 + V12/#32 + V14/#34 + V16/#36 + V17/#37 + V19/#39）
 
 已完成 0.2 **Wave 4A** 全部 6 张平台深度能力工单的本地实现、独立验收与主干合入（Schema 保持 **v5**，零核心迁移冲突，全部扩展表幂等自举）：
