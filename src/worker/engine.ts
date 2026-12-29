@@ -25,8 +25,10 @@ import {
   DEFAULT_FLOW_IMAGE_MODEL,
   DEFAULT_FLOW_VIDEO_ASPECT_RATIO,
   DEFAULT_FLOW_VIDEO_DURATION_SECONDS,
+  DEFAULT_FLOW_VIDEO_INPUT_MODE,
   DEFAULT_FLOW_VIDEO_MODEL,
   DEFAULT_FLOW_VIDEO_RESOLUTION,
+  computeFlowVideoSpecKey,
 } from "../adapters/flow/constants.js";
 import { FlowImageLedger } from "../adapters/flow/image-ledger.js";
 import { FlowVideoLedger } from "../adapters/flow/video-ledger.js";
@@ -4035,6 +4037,98 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
       const effectiveCreditsPerItem =
         liveCreditsPerItem !== null ? liveCreditsPerItem : liveQuote.known ? callerCreditsPerItem : null;
 
+      // V15 (#35): Re-verify spec fingerprint, quote expiry, and live price drift for Flow video
+      if (isVideo) {
+        const nowMs = this.clock().getTime();
+        const vidMode =
+          step.videoInputMode ??
+          (step.startFramePath && step.endFramePath
+            ? "first_last_frame"
+            : step.referenceAssetPaths && step.referenceAssetPaths.length > 0
+              ? "reference_assets"
+              : step.startFramePath || (step.inputs && step.inputs.length > 0)
+                ? "image_to_video"
+                : DEFAULT_FLOW_VIDEO_INPUT_MODE);
+        const canonicalSpecKey = computeFlowVideoSpecKey({
+          modelId: (step.modelId ?? DEFAULT_FLOW_VIDEO_MODEL).trim().toLowerCase(),
+          durationSeconds: step.durationSeconds ?? DEFAULT_FLOW_VIDEO_DURATION_SECONDS,
+          resolution: (step.resolution ?? DEFAULT_FLOW_VIDEO_RESOLUTION).trim().toLowerCase(),
+          aspectRatio: (step.aspectRatio ?? DEFAULT_FLOW_VIDEO_ASPECT_RATIO).trim(),
+          videoInputMode: vidMode,
+        });
+
+        if (
+          step.quoteSpecFingerprint &&
+          step.quoteSpecFingerprint.trim() !== canonicalSpecKey
+        ) {
+          return {
+            needs,
+            quoteFailure: {
+              code: HUB_ERROR_CODES.COST_UNKNOWN,
+              reason: `步骤「${step.title}」报价规格指纹（${sanitizeDisplayText(
+                step.quoteSpecFingerprint.trim(),
+                96,
+              )}）与当前提交规格（${canonicalSpecKey}）不匹配，严禁复用其他规格或图片报价，请重新按规格核价。`,
+              nextAction: "请针对当前规格重新调用 hub_plan 按规格核价后再生成。",
+            },
+            quoteNote: liveQuote.note,
+          };
+        }
+
+        if (
+          liveQuote.quoteSpecFingerprint &&
+          liveQuote.quoteSpecFingerprint !== canonicalSpecKey
+        ) {
+          return {
+            needs,
+            quoteFailure: {
+              code: HUB_ERROR_CODES.COST_UNKNOWN,
+              reason: `步骤「${step.title}」实时核价回传规格（${sanitizeDisplayText(
+                liveQuote.quoteSpecFingerprint,
+                96,
+              )}）与提交规格（${canonicalSpecKey}）不一致，已拦截，请重新核价。`,
+              nextAction: "请针对当前规格重新核价后再提交。",
+            },
+            quoteNote: liveQuote.note,
+          };
+        }
+
+        const expiryToCheck = step.quoteExpiresAt ?? liveQuote.quoteExpiresAt;
+        if (expiryToCheck && expiryToCheck.trim() !== "") {
+          const expMs = Date.parse(expiryToCheck.trim());
+          if (!Number.isFinite(expMs) || expMs <= nowMs) {
+            return {
+              needs,
+              quoteFailure: {
+                code: HUB_ERROR_CODES.COST_UNKNOWN,
+                reason: `步骤「${step.title}」视频报价已过期失效（${sanitizeDisplayText(
+                  expiryToCheck.trim(),
+                  40,
+                )}），已停止提交并要求重新核价。`,
+                nextAction: "请重新点击「按规格核价」（hub_plan）获取最新有效报价。",
+              },
+              quoteNote: liveQuote.note,
+            };
+          }
+        }
+
+        if (
+          liveCreditsPerItem !== null &&
+          callerCreditsPerItem !== null &&
+          liveCreditsPerItem > callerCreditsPerItem
+        ) {
+          return {
+            needs,
+            quoteFailure: {
+              code: HUB_ERROR_CODES.BUDGET_BLOCKED,
+              reason: `步骤「${step.title}」预估与提交之间发生变价（预估 ${callerCreditsPerItem} 积分/条 -> 实时 ${liveCreditsPerItem} 积分/条），已立即停下并要求重新核价（绝不自动换渠道）。`,
+              nextAction: "请核对最新规格报价并重新按规格核价（hub_plan）后再确认生成。",
+            },
+            quoteNote: liveQuote.note,
+          };
+        }
+      }
+
       if (effectiveCreditsPerItem === null) {
         needs.push({
           platform: "flow",
@@ -4328,8 +4422,13 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
       }
 
       if (!latestPolicy.accountAlias || latestPolicy.accountAlias !== params.expectedAccountAlias) {
+        // V15 (#35): Return explicit ACCOUNT_MISMATCH for Flow video account switches
+        const mismatchCode =
+          params.step.platform === "flow" && params.step.action === "flow:generate_video"
+            ? HUB_ERROR_CODES.ACCOUNT_MISMATCH
+            : HUB_ERROR_CODES.AUTH_REQUIRED;
         return recordBlockAndReturn(
-          HUB_ERROR_CODES.AUTH_REQUIRED,
+          mismatchCode,
           `步骤「${params.step.title}」派发前复核发现绑定账号已变化（原账号「${params.expectedAccountAlias}」，当前「${latestPolicy.accountAlias ?? "未绑定"}」），已拦截。`,
           "请核对项目绑定账号并重新预检后再提交。",
         );

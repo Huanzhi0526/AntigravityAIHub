@@ -1,4 +1,6 @@
 import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 import {
   ALLOWED_FLOW_ASPECT_RATIOS,
   ALLOWED_FLOW_IMAGE_MODELS,
@@ -6,6 +8,17 @@ import {
   ALLOWED_FLOW_VIDEO_DURATIONS_SECONDS,
   ALLOWED_FLOW_VIDEO_MODELS,
   ALLOWED_FLOW_VIDEO_RESOLUTIONS,
+  DEFAULT_FLOW_VIDEO_ASPECT_RATIO,
+  DEFAULT_FLOW_VIDEO_DURATION_SECONDS,
+  DEFAULT_FLOW_VIDEO_INPUT_MODE,
+  DEFAULT_FLOW_VIDEO_MODEL,
+  DEFAULT_FLOW_VIDEO_RESOLUTION,
+  FLOW_VIDEO_INPUT_MODES,
+  FLOW_VIDEO_MAX_REFERENCE_ASSETS,
+  FLOW_VIDEO_SUPPORTED_IMAGE_EXTENSIONS,
+  checkFlowVideoSpecCompatibility,
+  computeFlowVideoSpecKey,
+  type FlowVideoInputMode,
 } from "../adapters/flow/constants.js";
 import {
   buildDefaultStepExecutionChannel,
@@ -107,6 +120,48 @@ const ALLOWED_FLOW_VIDEO_MODEL_SET = new Set<string>(ALLOWED_FLOW_VIDEO_MODELS);
 const ALLOWED_FLOW_VIDEO_DURATION_SET = new Set<number>(ALLOWED_FLOW_VIDEO_DURATIONS_SECONDS);
 const ALLOWED_FLOW_VIDEO_RESOLUTION_SET = new Set<string>(ALLOWED_FLOW_VIDEO_RESOLUTIONS);
 const ALLOWED_FLOW_VIDEO_ASPECT_SET = new Set<string>(ALLOWED_FLOW_VIDEO_ASPECT_RATIOS);
+// V15 (#35)
+const FLOW_VIDEO_INPUT_MODE_SET = new Set<string>(FLOW_VIDEO_INPUT_MODES);
+const FLOW_VIDEO_IMAGE_EXT_SET = new Set<string>(FLOW_VIDEO_SUPPORTED_IMAGE_EXTENSIONS);
+
+function resolveVideoInputModeForPolicy(step: HubPlanInput["steps"][number]): FlowVideoInputMode {
+  if (step.videoInputMode) return step.videoInputMode;
+  if (step.startFramePath && step.endFramePath) return "first_last_frame";
+  if (step.referenceAssetPaths && step.referenceAssetPaths.length > 0) return "reference_assets";
+  if (step.startFramePath || (step.inputs && step.inputs.length > 0)) return "image_to_video";
+  return DEFAULT_FLOW_VIDEO_INPUT_MODE;
+}
+
+function checkImageMagicHeader(realPath: string): { ok: true } | { ok: false; reason: string } {
+  const ext = path.extname(realPath).toLowerCase();
+  if (!FLOW_VIDEO_IMAGE_EXT_SET.has(ext)) {
+    return {
+      ok: false,
+      reason: `文件格式「${ext || "无扩展名"}」不受支持（仅支持 ${FLOW_VIDEO_SUPPORTED_IMAGE_EXTENSIONS.join(" / ")}）。`,
+    };
+  }
+  try {
+    const fd = fs.openSync(realPath, "r");
+    try {
+      const header = Buffer.alloc(12);
+      const n = fs.readSync(fd, header, 0, 12, 0);
+      const isPng = n >= 8 && header[0] === 0x89 && header[1] === 0x50 && header[2] === 0x4e && header[3] === 0x47;
+      const isJpeg = n >= 4 && header[0] === 0xff && header[1] === 0xd8 && header[2] === 0xff;
+      const isWebp =
+        n >= 12 &&
+        header.subarray(0, 4).toString("ascii") === "RIFF" &&
+        header.subarray(8, 12).toString("ascii") === "WEBP";
+      if (!isPng && !isJpeg && !isWebp) {
+        return { ok: false, reason: "文件头不是有效的 PNG / JPEG / WebP 图片。" };
+      }
+      return { ok: true };
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return { ok: false, reason: "图片文件不存在或不可读。" };
+  }
+}
 const PAID_OR_NON_FLOW_MODEL_RE = /(?:gemini|openai|dall[-_]?e|gpt[-_]?image|midjourney|vertex|paid|api[-_]?key|elevenlabs|sora|runway|kling|luma|pika)/i;
 
 function expandFlowMediaStepsIfRequested(
@@ -1098,6 +1153,11 @@ export class PolicyEngine implements PolicyProvider {
         durationSeconds: step.durationSeconds,
         resolution: step.resolution,
         aspectRatio: step.aspectRatio,
+        // V15 (#35)
+        videoInputMode:
+          step.platform === "flow" && step.action === "flow:generate_video"
+            ? resolveVideoInputModeForPolicy(step)
+            : undefined,
       });
 
       if (step.platform === "colab") {
@@ -1525,7 +1585,7 @@ export class PolicyEngine implements PolicyProvider {
               )}s）不在 Flow 白名单内（允许：${ALLOWED_FLOW_VIDEO_DURATIONS_SECONDS.map(
                 (d) => `${d}s`,
               ).join("、")}）。`,
-              nextAction: "请选择允许的视频时长（5s 或 8s）并重新核价。",
+              nextAction: "请选择允许的视频时长（4s、5s 或 8s）并重新核价。",
             });
           }
 
@@ -1555,6 +1615,218 @@ export class PolicyEngine implements PolicyProvider {
                   24,
                 )}」不在 Flow 视频白名单内（允许：${ALLOWED_FLOW_VIDEO_ASPECT_RATIOS.join("、")}）。`,
                 nextAction: "请选择支持的 Flow 视频宽高比（16:9、9:16 或 1:1）。",
+              });
+            }
+          }
+
+          // V15 (#35): Four video input modes, compatibility matrix, authorized image validation & spec-bound quote checks
+          const vidModel = (step.modelId ?? DEFAULT_FLOW_VIDEO_MODEL).trim().toLowerCase();
+          const vidDuration = step.durationSeconds ?? DEFAULT_FLOW_VIDEO_DURATION_SECONDS;
+          const vidRes = (step.resolution ?? DEFAULT_FLOW_VIDEO_RESOLUTION).trim().toLowerCase();
+          const vidAspect = (step.aspectRatio ?? DEFAULT_FLOW_VIDEO_ASPECT_RATIO).trim();
+          const vidMode = resolveVideoInputModeForPolicy(step);
+
+          if (!FLOW_VIDEO_INPUT_MODE_SET.has(vidMode)) {
+            stepBlockers.push({
+              code: HUB_ERROR_CODES.INVALID_INPUT,
+              stepId,
+              message: `步骤「${step.title}」的视频输入模式「${sanitizeDisplayText(
+                String(vidMode),
+                32,
+              )}」不受支持。`,
+              nextAction: "请选择 text_to_video / image_to_video / first_last_frame / reference_assets。",
+            });
+          } else if (
+            ALLOWED_FLOW_VIDEO_MODEL_SET.has(vidModel) &&
+            ALLOWED_FLOW_VIDEO_DURATION_SET.has(vidDuration) &&
+            ALLOWED_FLOW_VIDEO_RESOLUTION_SET.has(vidRes) &&
+            ALLOWED_FLOW_VIDEO_ASPECT_SET.has(vidAspect)
+          ) {
+            const compat = checkFlowVideoSpecCompatibility({
+              modelId: vidModel,
+              durationSeconds: vidDuration,
+              resolution: vidRes,
+              aspectRatio: vidAspect,
+              videoInputMode: vidMode,
+            });
+            if (!compat.ok) {
+              stepBlockers.push({
+                code: HUB_ERROR_CODES.INVALID_INPUT,
+                stepId,
+                message: `步骤「${step.title}」视频规格不兼容：${compat.reason}`,
+                nextAction: compat.nextAction,
+              });
+            }
+          }
+
+          // Validate mode-specific image file inputs
+          const checkSingleVideoImage = (rawPath: string, roleLabel: string): void => {
+            const authCheck = resolveAndValidateAttachmentFile(rawPath, policy.allowedInputDirs);
+            inputChecks.push({
+              label: authCheck.label,
+              allowed: authCheck.allowed,
+              reason: authCheck.reason,
+            });
+            if (!authCheck.allowed) {
+              stepBlockers.push({
+                code: HUB_ERROR_CODES.PATH_FORBIDDEN,
+                stepId,
+                message: `步骤「${step.title}」${roleLabel}「${authCheck.label}」未通过授权目录校验：${authCheck.reason}`,
+                nextAction: "请仅引用当前项目已授权目录中的非敏感图片文件。",
+              });
+              return;
+            }
+            const realPath = fs.realpathSync(rawPath.trim());
+            const imgCheck = checkImageMagicHeader(realPath);
+            if (!imgCheck.ok) {
+              stepBlockers.push({
+                code: HUB_ERROR_CODES.INVALID_INPUT,
+                stepId,
+                message: `步骤「${step.title}」${roleLabel}「${authCheck.label}」无效：${imgCheck.reason}`,
+                nextAction: "请提供可读的 PNG / JPEG / WebP 图片文件。",
+              });
+            }
+          };
+
+          if (vidMode === "text_to_video") {
+            if (
+              step.startFramePath?.trim() ||
+              step.endFramePath?.trim() ||
+              (step.referenceAssetPaths && step.referenceAssetPaths.length > 0)
+            ) {
+              stepBlockers.push({
+                code: HUB_ERROR_CODES.INVALID_INPUT,
+                stepId,
+                message: `步骤「${step.title}」选择「文字生成」模式，但传入了首帧/尾帧/参考图文件，输入与模式不兼容。`,
+                nextAction: "请移除图片附件，或切换至对应视觉输入模式。",
+              });
+            }
+          } else if (vidMode === "image_to_video") {
+            const sourcePath = step.startFramePath?.trim() || step.inputs?.[0]?.trim();
+            if (!sourcePath) {
+              stepBlockers.push({
+                code: HUB_ERROR_CODES.INVALID_INPUT,
+                stepId,
+                message: `步骤「${step.title}」选择「图片生视频」模式，但缺少 1 张已授权图片文件。`,
+                nextAction: "请提供 startFramePath 或 inputs[0] 后重新核价。",
+              });
+            } else if (step.startFramePath?.trim()) {
+              checkSingleVideoImage(step.startFramePath.trim(), "首帧图片");
+            }
+            if (step.endFramePath?.trim()) {
+              stepBlockers.push({
+                code: HUB_ERROR_CODES.INVALID_INPUT,
+                stepId,
+                message: `步骤「${step.title}」选择「图片生视频」模式，但传入了尾帧；如需首尾帧过渡请切换为 first_last_frame。`,
+                nextAction: "请移除 endFramePath 或切换至首尾帧过渡模式。",
+              });
+            }
+          } else if (vidMode === "first_last_frame") {
+            const startPath = step.startFramePath?.trim() || step.inputs?.[0]?.trim();
+            const endPath = step.endFramePath?.trim() || step.inputs?.[1]?.trim();
+            if (!startPath || !endPath) {
+              stepBlockers.push({
+                code: HUB_ERROR_CODES.INVALID_INPUT,
+                stepId,
+                message: `步骤「${step.title}」选择「首尾帧过渡」模式，必须同时提供首帧与尾帧图片（当前${
+                  !startPath ? "缺少首帧" : "缺少尾帧"
+                }）。`,
+                nextAction: "请补齐 startFramePath 与 endFramePath 后重新核价。",
+              });
+            }
+            if (step.startFramePath?.trim()) {
+              checkSingleVideoImage(step.startFramePath.trim(), "首帧图片");
+            }
+            if (step.endFramePath?.trim()) {
+              checkSingleVideoImage(step.endFramePath.trim(), "尾帧图片");
+            }
+          } else if (vidMode === "reference_assets") {
+            const refs = (
+              step.referenceAssetPaths && step.referenceAssetPaths.length > 0
+                ? step.referenceAssetPaths
+                : (step.inputs ?? [])
+            )
+              .map((p) => p.trim())
+              .filter(Boolean);
+            if (refs.length === 0) {
+              stepBlockers.push({
+                code: HUB_ERROR_CODES.INVALID_INPUT,
+                stepId,
+                message: `步骤「${step.title}」选择「角色/素材参考」模式，但未提供参考图片（需 1–${FLOW_VIDEO_MAX_REFERENCE_ASSETS} 张）。`,
+                nextAction: `请提供 1–${FLOW_VIDEO_MAX_REFERENCE_ASSETS} 张已授权参考图。`,
+              });
+            } else if (refs.length > FLOW_VIDEO_MAX_REFERENCE_ASSETS) {
+              stepBlockers.push({
+                code: HUB_ERROR_CODES.INVALID_INPUT,
+                stepId,
+                message: `步骤「${step.title}」提供了 ${refs.length} 张参考图，超出上限（最多 ${FLOW_VIDEO_MAX_REFERENCE_ASSETS} 张）。`,
+                nextAction: `请精简至 1–${FLOW_VIDEO_MAX_REFERENCE_ASSETS} 张参考图。`,
+              });
+            }
+            if (step.referenceAssetPaths && step.referenceAssetPaths.length > 0) {
+              for (const refPath of step.referenceAssetPaths) {
+                checkSingleVideoImage(refPath, "参考素材");
+              }
+            }
+          }
+
+          // Canonical specKey anti-reuse check (NEVER reuse image quote or another video spec quote!)
+          const canonicalSpecKey = computeFlowVideoSpecKey({
+            modelId: vidModel,
+            durationSeconds: vidDuration,
+            resolution: vidRes,
+            aspectRatio: vidAspect,
+            videoInputMode: vidMode,
+          });
+          if (step.quoteSpecFingerprint !== undefined && step.quoteSpecFingerprint.trim() !== "") {
+            if (step.quoteSpecFingerprint.trim() !== canonicalSpecKey) {
+              stepBlockers.push({
+                code: HUB_ERROR_CODES.COST_UNKNOWN,
+                stepId,
+                message: `步骤「${step.title}」报价规格指纹不匹配（传入：${sanitizeDisplayText(
+                  step.quoteSpecFingerprint.trim(),
+                  96,
+                )}，当前：${canonicalSpecKey}），严禁复用图片或其他规格报价！`,
+                nextAction: "请针对当前确切规格重新按规格核价。",
+              });
+            }
+          }
+          if (quote.quoteSpecFingerprint && quote.quoteSpecFingerprint !== canonicalSpecKey) {
+            stepBlockers.push({
+              code: HUB_ERROR_CODES.COST_UNKNOWN,
+              stepId,
+              message: `步骤「${step.title}」核价服务返回的规格（${sanitizeDisplayText(
+                quote.quoteSpecFingerprint,
+                96,
+              )}）与当前请求（${canonicalSpecKey}）不一致，已拦截。`,
+              nextAction: "请重新按规格核价后再提交。",
+            });
+          }
+          if (step.quoteExpiresAt !== undefined && step.quoteExpiresAt.trim() !== "") {
+            const expMs = Date.parse(step.quoteExpiresAt.trim());
+            if (!Number.isFinite(expMs) || expMs <= now.getTime()) {
+              stepBlockers.push({
+                code: HUB_ERROR_CODES.COST_UNKNOWN,
+                stepId,
+                message: `步骤「${step.title}」视频报价已过期失效（${sanitizeDisplayText(
+                  step.quoteExpiresAt.trim(),
+                  40,
+                )}），必须重新核价！`,
+                nextAction: "请重新点击「按规格核价」获取有效报价。",
+              });
+            }
+          }
+          if (quote.quoteExpiresAt !== undefined && quote.quoteExpiresAt.trim() !== "") {
+            const expMs = Date.parse(quote.quoteExpiresAt.trim());
+            if (!Number.isFinite(expMs) || expMs <= now.getTime()) {
+              stepBlockers.push({
+                code: HUB_ERROR_CODES.COST_UNKNOWN,
+                stepId,
+                message: `步骤「${step.title}」核价服务返回的报价已过期（${sanitizeDisplayText(
+                  quote.quoteExpiresAt.trim(),
+                  40,
+                )}），请重新核价。`,
+                nextAction: "请重新调用 hub_plan 获取有效报价。",
               });
             }
           }

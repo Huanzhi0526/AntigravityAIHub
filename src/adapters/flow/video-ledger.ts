@@ -14,8 +14,12 @@ import {
 } from "../../shared/index.js";
 import type { HubDatabase } from "../../storage/index.js";
 import {
+  DEFAULT_FLOW_VIDEO_INPUT_MODE,
   FLOW_OFFICIAL_URL,
   FLOW_VIDEO_IN_FLIGHT_RISK_NOTICE,
+  FLOW_VIDEO_INPUT_MODE_LABELS,
+  FLOW_VIDEO_INPUT_MODES,
+  type FlowVideoInputMode,
 } from "./constants.js";
 
 interface StoredFlowVideoItemRow {
@@ -184,11 +188,32 @@ function toNullableFlag(value: boolean | null | undefined): number | null {
   return value ? 1 : 0;
 }
 
+function parseVideoInputModeFromSignature(sig: string): FlowVideoInputMode {
+  if (!sig) return DEFAULT_FLOW_VIDEO_INPUT_MODE;
+  const parts = sig.split("|");
+  const last = parts[parts.length - 1]?.trim();
+  if (last && (FLOW_VIDEO_INPUT_MODES as readonly string[]).includes(last)) {
+    return last as FlowVideoInputMode;
+  }
+  return DEFAULT_FLOW_VIDEO_INPUT_MODE;
+}
+
 function mapRowToView(row: StoredFlowVideoItemRow): FlowVideoItemView {
   const sha256 = row.sha256 ?? null;
   const status = row.status;
   const chargeBasis = row.charge_basis;
   const remoteStage = row.remote_stage;
+  // V15 (#35): expose spec-bound input mode & preserved remote ref metadata
+  const videoInputMode = parseVideoInputModeFromSignature(row.quote_signature);
+  const remoteId = row.remote_id ?? null;
+  const remoteRefPreserved =
+    Boolean(remoteId) &&
+    (status === "reconciling" ||
+      status === "redownload_needed" ||
+      status === "failed" ||
+      status === "cancelled_unverified" ||
+      status === "remote_queued" ||
+      status === "rendering");
 
   return {
     itemId: row.item_id,
@@ -237,6 +262,11 @@ function mapRowToView(row: StoredFlowVideoItemRow): FlowVideoItemView {
     reconcileCount: Number(row.reconcile_count),
     officialVerifyUrl: FLOW_OFFICIAL_URL,
     updatedAt: row.updated_at,
+    // V15 (#35)
+    videoInputMode,
+    videoInputModeLabel: FLOW_VIDEO_INPUT_MODE_LABELS[videoInputMode] ?? videoInputMode,
+    specKey: row.quote_signature,
+    remoteRefPreserved,
   };
 }
 

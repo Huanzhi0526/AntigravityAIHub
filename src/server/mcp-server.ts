@@ -198,6 +198,15 @@ const PLAN_STEP_INPUT_SCHEMA = z
     durationSeconds: z.number().int().min(1).max(60).optional(),
     resolution: z.string().min(1).max(16).optional(),
     expandPerVideo: z.boolean().optional(),
+    // V15 (#35): 4 video input modes & spec-bound quote fingerprint/expiry
+    videoInputMode: z
+      .enum(["text_to_video", "image_to_video", "first_last_frame", "reference_assets"])
+      .optional(),
+    startFramePath: z.string().min(1).max(512).optional(),
+    endFramePath: z.string().min(1).max(512).optional(),
+    referenceAssetPaths: z.array(z.string().min(1).max(512)).max(10).optional(),
+    quoteSpecFingerprint: z.string().min(1).max(160).optional(),
+    quoteExpiresAt: z.string().min(1).max(64).optional(),
     submissionCount: z.number().int().min(1).max(1000).optional(),
     billingStatus: AISTUDIO_BILLING_ENUM.optional(),
     handoffMode: z.enum(["manual_handoff", "auto_or_handoff"]).optional(),

@@ -1358,6 +1358,12 @@ export interface FlowVideoItemView {
   reconcileCount: number;
   officialVerifyUrl: string;
   updatedAt: string;
+  // V15 (#35): Spec-bound video input mode & preserved remote ref metadata
+  videoInputMode?: "text_to_video" | "image_to_video" | "first_last_frame" | "reference_assets";
+  videoInputModeLabel?: string;
+  specKey?: string;
+  quoteExpiresAt?: string | null;
+  remoteRefPreserved?: boolean;
 }
 
 export interface JobStepView {

@@ -42,6 +42,7 @@ import {
   ALLOWED_FLOW_VIDEO_RESOLUTIONS,
   DEFAULT_FLOW_VIDEO_ASPECT_RATIO,
   DEFAULT_FLOW_VIDEO_DURATION_SECONDS,
+  DEFAULT_FLOW_VIDEO_INPUT_MODE,
   DEFAULT_FLOW_VIDEO_MAX_POLLS,
   DEFAULT_FLOW_VIDEO_MODEL,
   DEFAULT_FLOW_VIDEO_POLL_INTERVAL_MS,
@@ -49,8 +50,16 @@ import {
   FLOW_ENV_KEYS,
   FLOW_OFFICIAL_URL,
   FLOW_VIDEO_IN_FLIGHT_RISK_NOTICE,
+  FLOW_VIDEO_INPUT_MODE_LABELS,
+  FLOW_VIDEO_INPUT_MODES,
+  FLOW_VIDEO_MAX_REFERENCE_ASSETS,
+  FLOW_VIDEO_QUOTE_DEFAULT_TTL_MS,
+  FLOW_VIDEO_SUPPORTED_IMAGE_EXTENSIONS,
   GFLOW_DEFAULT_TIMEOUT_MS,
   GFLOW_EXIT_CODE_CREDIT_CAP,
+  checkFlowVideoSpecCompatibility,
+  computeFlowVideoSpecKey,
+  type FlowVideoInputMode,
 } from "./constants.js";
 import type { FlowImageStepDriver } from "./image-driver.js";
 import { DefaultFlowExecutableLocator } from "./locator.js";
@@ -264,8 +273,80 @@ export function computeVideoQuoteSignature(params: {
   resolution: string;
   aspectRatio: string;
   count: number;
+  videoInputMode?: FlowVideoInputMode;
 }): string {
+  // V15 (#35): canonical specKey bound to (model, duration, resolution, aspectRatio, videoInputMode)
+  if (params.videoInputMode) {
+    return computeFlowVideoSpecKey({
+      modelId: params.modelId,
+      durationSeconds: params.durationSeconds,
+      resolution: params.resolution,
+      aspectRatio: params.aspectRatio,
+      videoInputMode: params.videoInputMode,
+    });
+  }
   return `${params.modelId}|${params.durationSeconds}s|${params.resolution}|${params.aspectRatio}|x${params.count}`;
+}
+
+const FLOW_VIDEO_INPUT_MODE_SET = new Set<string>(FLOW_VIDEO_INPUT_MODES);
+const FLOW_VIDEO_IMAGE_EXT_SET = new Set<string>(FLOW_VIDEO_SUPPORTED_IMAGE_EXTENSIONS);
+
+/**
+ * V15 (#35): Verify a local file is a real readable image (PNG / JPEG / WebP) by extension + magic bytes.
+ */
+export function verifyReadableVideoInputImage(realPath: string): { ok: true } | { ok: false; reason: string } {
+  const ext = path.extname(realPath).toLowerCase();
+  if (!FLOW_VIDEO_IMAGE_EXT_SET.has(ext)) {
+    return {
+      ok: false,
+      reason: `文件扩展名「${ext || "无"}」不是支持的图片格式（仅支持 ${FLOW_VIDEO_SUPPORTED_IMAGE_EXTENSIONS.join(" / ")}）。`,
+    };
+  }
+  try {
+    const fd = fs.openSync(realPath, "r");
+    try {
+      const header = Buffer.alloc(12);
+      const bytesRead = fs.readSync(fd, header, 0, 12, 0);
+      if (bytesRead < 4) {
+        return { ok: false, reason: "图片文件内容过短或为空，无法读取有效图像头。" };
+      }
+      const isPng =
+        bytesRead >= 8 &&
+        header[0] === 0x89 &&
+        header[1] === 0x50 &&
+        header[2] === 0x4e &&
+        header[3] === 0x47;
+      const isJpeg = header[0] === 0xff && header[1] === 0xd8 && header[2] === 0xff;
+      const isWebp =
+        bytesRead >= 12 &&
+        header.subarray(0, 4).toString("ascii") === "RIFF" &&
+        header.subarray(8, 12).toString("ascii") === "WEBP";
+      if (!isPng && !isJpeg && !isWebp) {
+        return { ok: false, reason: "文件头不符合 PNG / JPEG / WebP 图片魔数，拒绝作为视频参考图使用。" };
+      }
+      return { ok: true };
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return { ok: false, reason: "图片文件不存在或不可读。" };
+  }
+}
+
+export function resolveFlowVideoInputMode(step: PlanStepInput): FlowVideoInputMode {
+  if (step.videoInputMode) {
+    return step.videoInputMode;
+  }
+  if (step.startFramePath && step.endFramePath) {
+    return "first_last_frame";
+  }
+  if (step.referenceAssetPaths && step.referenceAssetPaths.length > 0) {
+    return "reference_assets";
+  }
+  if (step.startFramePath || (step.inputs && step.inputs.length > 0)) {
+    return "image_to_video";
+  }
+  return DEFAULT_FLOW_VIDEO_INPUT_MODE;
 }
 
 /**
@@ -371,13 +452,13 @@ export function assertFlowVideoCommandArgv(argv: readonly string[]): void {
   if (isQuote || isGenerate) {
     const durIdx = argv.indexOf("--duration");
     const durVal = durIdx >= 0 ? argv[durIdx + 1] : undefined;
-    if (!durVal || !/^(?:5|8)s$/.test(durVal)) {
+    if (!durVal || !/^(?:4|5|8)s$/.test(durVal)) {
       throw new HubError({
         code: HUB_ERROR_CODES.INVALID_INPUT,
-        message: "Flow 视频命令缺少允许白名单时长参数（--duration 5s|8s）。",
+        message: "Flow 视频命令缺少允许白名单时长参数（--duration 4s|5s|8s）。",
         retryable: false,
         possibleCharge: false,
-        nextAction: "请指定允许的视频时长（5s 或 8s）。",
+        nextAction: "请指定允许的视频时长（4s、5s 或 8s）。",
       });
     }
 
@@ -428,10 +509,17 @@ export interface ValidatedFlowVideoParams {
   count: number;
   prompt: string | null;
   quoteSignature: string;
+  // V15 (#35)
+  videoInputMode: FlowVideoInputMode;
+  specKey: string;
+  startFramePath?: string;
+  endFramePath?: string;
+  referenceAssetPaths: string[];
 }
 
 export function validateFlowVideoStepParams(
   step: PlanStepInput,
+  nowDate?: Date,
 ):
   | { ok: true; params: ValidatedFlowVideoParams }
   | { ok: false; code: HubErrorCode; reason: string; nextAction: string } {
@@ -499,7 +587,7 @@ export function validateFlowVideoStepParams(
       )}s）不在 Flow 视频白名单内（允许：${ALLOWED_FLOW_VIDEO_DURATIONS_SECONDS.map(
         (d) => `${d}s`,
       ).join("、")}）。`,
-      nextAction: "请选择允许的视频时长（5s 或 8s）并重新核价。",
+      nextAction: "请选择允许的视频时长（4s、5s 或 8s）并重新核价。",
     };
   }
 
@@ -529,6 +617,111 @@ export function validateFlowVideoStepParams(
     };
   }
 
+  // V15 (#35): Validate videoInputMode, compatibility matrix, required inputs, spec fingerprint & quote expiry
+  const videoInputMode = resolveFlowVideoInputMode(step);
+  if (!FLOW_VIDEO_INPUT_MODE_SET.has(videoInputMode)) {
+    return {
+      ok: false,
+      code: HUB_ERROR_CODES.INVALID_INPUT,
+      reason: `步骤「${step.title}」指定的视频输入模式「${sanitizeDisplayText(
+        String(videoInputMode),
+        32,
+      )}」不受支持（允许：${FLOW_VIDEO_INPUT_MODES.join(" / ")}）。`,
+      nextAction: "请选择支持的视频输入模式并重新核价。",
+    };
+  }
+
+  const compat = checkFlowVideoSpecCompatibility({
+    modelId,
+    durationSeconds,
+    resolution,
+    aspectRatio,
+    videoInputMode,
+  });
+  if (!compat.ok) {
+    return {
+      ok: false,
+      code: HUB_ERROR_CODES.INVALID_INPUT,
+      reason: `步骤「${step.title}」规格不兼容：${compat.reason}`,
+      nextAction: compat.nextAction,
+    };
+  }
+
+  const legacyInputs = step.inputs ?? [];
+  let startFramePath: string | undefined;
+  let endFramePath: string | undefined;
+  let referenceAssetPaths: string[] = [];
+
+  if (videoInputMode === "text_to_video") {
+    if (
+      step.startFramePath?.trim() ||
+      step.endFramePath?.trim() ||
+      (step.referenceAssetPaths && step.referenceAssetPaths.length > 0)
+    ) {
+      return {
+        ok: false,
+        code: HUB_ERROR_CODES.INVALID_INPUT,
+        reason: `步骤「${step.title}」选择「文字生成」模式，但同时传入了首帧、尾帧或参考图附件，输入与模式不兼容。`,
+        nextAction: "请移除图片附件，或切换为图片生视频 / 首尾帧过渡 / 角色参考模式。",
+      };
+    }
+  } else if (videoInputMode === "image_to_video") {
+    startFramePath = step.startFramePath?.trim() || legacyInputs[0]?.trim();
+    if (!startFramePath) {
+      return {
+        ok: false,
+        code: HUB_ERROR_CODES.INVALID_INPUT,
+        reason: `步骤「${step.title}」选择「图片生视频」模式，但缺少 1 张已授权的首帧/源图片。`,
+        nextAction: "请提供 1 张已授权且可读的 PNG / JPEG / WebP 图片后重新核价。",
+      };
+    }
+    if (step.endFramePath?.trim()) {
+      return {
+        ok: false,
+        code: HUB_ERROR_CODES.INVALID_INPUT,
+        reason: `步骤「${step.title}」选择「图片生视频」模式，但传入了尾帧文件；如需首尾帧过渡请切换为 first_last_frame。`,
+        nextAction: "请移除 endFramePath 或切换至「首尾帧过渡」模式。",
+      };
+    }
+  } else if (videoInputMode === "first_last_frame") {
+    startFramePath = step.startFramePath?.trim() || legacyInputs[0]?.trim();
+    endFramePath = step.endFramePath?.trim() || legacyInputs[1]?.trim();
+    if (!startFramePath || !endFramePath) {
+      return {
+        ok: false,
+        code: HUB_ERROR_CODES.INVALID_INPUT,
+        reason: `步骤「${step.title}」选择「首尾帧过渡」模式，必须同时提供首帧与尾帧两张已授权图片（当前${
+          !startFramePath ? "缺少首帧" : "缺少尾帧"
+        }）。`,
+        nextAction: "请同时补齐首帧（startFramePath）与尾帧（endFramePath）后重新核价。",
+      };
+    }
+  } else if (videoInputMode === "reference_assets") {
+    referenceAssetPaths = (
+      step.referenceAssetPaths && step.referenceAssetPaths.length > 0
+        ? step.referenceAssetPaths
+        : legacyInputs
+    )
+      .map((p) => p.trim())
+      .filter(Boolean);
+    if (referenceAssetPaths.length === 0) {
+      return {
+        ok: false,
+        code: HUB_ERROR_CODES.INVALID_INPUT,
+        reason: `步骤「${step.title}」选择「角色/素材参考」模式，但未提供参考图片（需 1–${FLOW_VIDEO_MAX_REFERENCE_ASSETS} 张）。`,
+        nextAction: `请添加 1–${FLOW_VIDEO_MAX_REFERENCE_ASSETS} 张已授权的 PNG / JPEG / WebP 参考图。`,
+      };
+    }
+    if (referenceAssetPaths.length > FLOW_VIDEO_MAX_REFERENCE_ASSETS) {
+      return {
+        ok: false,
+        code: HUB_ERROR_CODES.INVALID_INPUT,
+        reason: `步骤「${step.title}」提供了 ${referenceAssetPaths.length} 张参考图，超过 Flow 角色/素材参考上限（最多 ${FLOW_VIDEO_MAX_REFERENCE_ASSETS} 张）。`,
+        nextAction: `请精简至 1–${FLOW_VIDEO_MAX_REFERENCE_ASSETS} 张参考图后重新核价。`,
+      };
+    }
+  }
+
   const count = step.count ?? 1;
   if (!Number.isInteger(count) || count < 1) {
     return {
@@ -537,6 +730,44 @@ export function validateFlowVideoStepParams(
       reason: `步骤「${step.title}」的视频生成条数必须为正整数。`,
       nextAction: "请指定不少于 1 的整数条数。",
     };
+  }
+
+  const specKey = computeFlowVideoSpecKey({
+    modelId,
+    durationSeconds,
+    resolution,
+    aspectRatio,
+    videoInputMode,
+  });
+
+  if (step.quoteSpecFingerprint !== undefined && step.quoteSpecFingerprint.trim() !== "") {
+    if (step.quoteSpecFingerprint.trim() !== specKey) {
+      return {
+        ok: false,
+        code: HUB_ERROR_CODES.COST_UNKNOWN,
+        reason: `报价规格指纹不匹配（报价指纹：${sanitizeDisplayText(
+          step.quoteSpecFingerprint.trim(),
+          96,
+        )}，当前请求：${specKey}），严禁复用图片或其他视频规格的报价！`,
+        nextAction: "请针对当前确切的模型、时长、分辨率、画幅与输入模式重新按规格核价。",
+      };
+    }
+  }
+
+  if (step.quoteExpiresAt !== undefined && step.quoteExpiresAt.trim() !== "") {
+    const expMs = Date.parse(step.quoteExpiresAt.trim());
+    const nowMs = (nowDate ?? new Date()).getTime();
+    if (!Number.isFinite(expMs) || expMs <= nowMs) {
+      return {
+        ok: false,
+        code: HUB_ERROR_CODES.COST_UNKNOWN,
+        reason: `步骤「${step.title}」的视频报价已过期失效（${sanitizeDisplayText(
+          step.quoteExpiresAt.trim(),
+          40,
+        )}），已阻止提交！`,
+        nextAction: "请重新点击「按规格核价」（hub_plan）获取最新有效报价后再生成。",
+      };
+    }
   }
 
   const prompt = step.prompt
@@ -552,13 +783,12 @@ export function validateFlowVideoStepParams(
       aspectRatio,
       count,
       prompt: prompt || null,
-      quoteSignature: computeVideoQuoteSignature({
-        modelId,
-        durationSeconds,
-        resolution,
-        aspectRatio,
-        count,
-      }),
+      quoteSignature: specKey,
+      videoInputMode,
+      specKey,
+      startFramePath,
+      endFramePath,
+      referenceAssetPaths,
     },
   };
 }
@@ -571,6 +801,9 @@ export function buildFlowVideoQuoteArgv(params: {
   count: number;
   creditPool?: FlowCreditPool;
   referencePaths?: readonly string[];
+  videoInputMode?: FlowVideoInputMode;
+  startFramePath?: string;
+  endFramePath?: string;
 }): string[] {
   const argv = [
     "video",
@@ -588,8 +821,17 @@ export function buildFlowVideoQuoteArgv(params: {
     "--count",
     String(Math.max(1, Math.floor(params.count))),
   ];
+  if (params.videoInputMode) {
+    argv.push("--input-mode", params.videoInputMode);
+  }
   if (params.creditPool) {
     argv.push("--pool", params.creditPool);
+  }
+  if (params.startFramePath) {
+    argv.push("--start-frame", params.startFramePath);
+  }
+  if (params.endFramePath) {
+    argv.push("--end-frame", params.endFramePath);
   }
   for (const refPath of params.referencePaths ?? []) {
     argv.push("--ref", refPath);
@@ -611,9 +853,17 @@ export function buildFlowVideoGenerateArgv(params: {
   referencePaths?: readonly string[];
   prompt?: string | null;
   itemIndex?: number;
+  videoInputMode?: FlowVideoInputMode;
+  startFramePath?: string;
+  endFramePath?: string;
 }): string[] {
   const refs = params.referencePaths ?? [];
-  const subcommand = refs.length > 0 ? "i2v" : "t2v";
+  const hasVisualInput =
+    refs.length > 0 ||
+    Boolean(params.startFramePath) ||
+    Boolean(params.endFramePath) ||
+    (params.videoInputMode !== undefined && params.videoInputMode !== "text_to_video");
+  const subcommand = hasVisualInput ? "i2v" : "t2v";
   const safeCap = Math.max(0, Math.floor(params.creditCap));
 
   const argv = [
@@ -638,11 +888,20 @@ export function buildFlowVideoGenerateArgv(params: {
     "--output",
     params.outputPath,
   ];
+  if (params.videoInputMode) {
+    argv.push("--input-mode", params.videoInputMode);
+  }
   if (params.creditPool) {
     argv.push("--pool", params.creditPool);
   }
   if (params.itemIndex !== undefined) {
     argv.push("--item-index", String(Math.max(1, Math.floor(params.itemIndex))));
+  }
+  if (params.startFramePath) {
+    argv.push("--start-frame", params.startFramePath);
+  }
+  if (params.endFramePath) {
+    argv.push("--end-frame", params.endFramePath);
   }
   for (const refPath of refs) {
     argv.push("--ref", refPath);
@@ -1157,7 +1416,7 @@ export class FlowVideoStepDriver implements StepExecutionDriver {
     inputs: readonly string[] | undefined,
   ):
     | { ok: true; realPaths: string[]; labels: string[] }
-    | { ok: false; reason: string } {
+    | { ok: false; code: HubErrorCode; reason: string } {
     if (!inputs || inputs.length === 0) {
       return { ok: true, realPaths: [], labels: [] };
     }
@@ -1170,13 +1429,87 @@ export class FlowVideoStepDriver implements StepExecutionDriver {
       if (!check.allowed) {
         return {
           ok: false,
+          code: HUB_ERROR_CODES.PATH_FORBIDDEN,
           reason: `视频参考图「${check.label}」未通过项目授权目录真实路径（realpath）校验：${check.reason}`,
         };
       }
-      realPaths.push(fs.realpathSync(rawPath.trim()));
+      const realPath = fs.realpathSync(rawPath.trim());
+      const imgCheck = verifyReadableVideoInputImage(realPath);
+      if (!imgCheck.ok) {
+        return {
+          ok: false,
+          code: HUB_ERROR_CODES.INVALID_INPUT,
+          reason: `视频输入文件「${check.label}」无效：${imgCheck.reason}`,
+        };
+      }
+      realPaths.push(realPath);
       labels.push(check.label);
     }
     return { ok: true, realPaths, labels };
+  }
+
+  private resolveVideoModeInputs(
+    projectId: string,
+    validated: ValidatedFlowVideoParams,
+    legacyInputs: readonly string[] | undefined,
+  ):
+    | {
+        ok: true;
+        startFrameRealPath?: string;
+        endFrameRealPath?: string;
+        referenceRealPaths: string[];
+        labels: string[];
+      }
+    | { ok: false; code: HubErrorCode; reason: string } {
+    if (validated.videoInputMode === "image_to_video") {
+      const res = this.resolveAuthorizedReferencePaths(
+        projectId,
+        validated.startFramePath ? [validated.startFramePath] : legacyInputs,
+      );
+      if (!res.ok) return res;
+      return {
+        ok: true,
+        startFrameRealPath: res.realPaths[0],
+        referenceRealPaths: res.realPaths,
+        labels: res.labels,
+      };
+    }
+    if (validated.videoInputMode === "first_last_frame") {
+      const startRes = this.resolveAuthorizedReferencePaths(
+        projectId,
+        validated.startFramePath ? [validated.startFramePath] : [],
+      );
+      if (!startRes.ok) return startRes;
+      const endRes = this.resolveAuthorizedReferencePaths(
+        projectId,
+        validated.endFramePath ? [validated.endFramePath] : [],
+      );
+      if (!endRes.ok) return endRes;
+      return {
+        ok: true,
+        startFrameRealPath: startRes.realPaths[0],
+        endFrameRealPath: endRes.realPaths[0],
+        referenceRealPaths: [...startRes.realPaths, ...endRes.realPaths],
+        labels: [...startRes.labels, ...endRes.labels],
+      };
+    }
+    if (validated.videoInputMode === "reference_assets") {
+      const res = this.resolveAuthorizedReferencePaths(projectId, validated.referenceAssetPaths);
+      if (!res.ok) return res;
+      return {
+        ok: true,
+        referenceRealPaths: res.realPaths,
+        labels: res.labels,
+      };
+    }
+    // text_to_video (if legacy inputs exist unexpectedly, validate them cleanly)
+    const res = this.resolveAuthorizedReferencePaths(projectId, legacyInputs);
+    if (!res.ok) return res;
+    return {
+      ok: true,
+      referenceRealPaths: res.realPaths,
+      labels: res.labels,
+    };
   }
 
   private async runFlowVideoCli(params: {
@@ -1283,8 +1616,8 @@ export class FlowVideoStepDriver implements StepExecutionDriver {
       };
     }
 
-    // 3. Validate 4D video params & anti-image-model/anti-paid-provider guards
-    const validated = validateFlowVideoStepParams(ctx.step);
+    // 3. Validate 4D+mode video params, compatibility matrix, spec fingerprint & anti-image-model/anti-paid-provider guards
+    const validated = validateFlowVideoStepParams(ctx.step, this.now());
     if (!validated.ok) {
       recordBlocked(validated.code, validated.reason);
       return {
@@ -1296,20 +1629,23 @@ export class FlowVideoStepDriver implements StepExecutionDriver {
       };
     }
 
-    // 4. Validate reference images against project's authorized dirs via realpath
-    const refCheck = this.resolveAuthorizedReferencePaths(ctx.projectId, ctx.step.inputs);
+    // 4. Validate frame/reference images against project's authorized dirs via realpath & image magic bytes
+    const refCheck = this.resolveVideoModeInputs(ctx.projectId, validated.params, ctx.step.inputs);
     if (!refCheck.ok) {
-      recordBlocked(HUB_ERROR_CODES.PATH_FORBIDDEN, refCheck.reason);
+      recordBlocked(refCheck.code, refCheck.reason);
       return {
         known: false,
-        blockCode: HUB_ERROR_CODES.PATH_FORBIDDEN,
+        blockCode: refCheck.code,
         blockReason: refCheck.reason,
-        blockNextAction: "请仅引用项目已授权目录内的非敏感首帧/参考图文件。",
+        blockNextAction:
+          refCheck.code === HUB_ERROR_CODES.INVALID_INPUT
+            ? "请仅提供可读的 PNG / JPEG / WebP 图片文件作为视频输入。"
+            : "请仅引用项目已授权目录内的非敏感首帧/尾帧/参考图文件。",
         note: refCheck.reason,
       };
     }
 
-    // 5. Independent 4D video quote via CLI (NEVER reuses image quote!)
+    // 5. Independent spec-bound video quote via CLI (NEVER reuses image quote or other video spec!)
     const quoteArgv = buildFlowVideoQuoteArgv({
       modelId: validated.params.modelId,
       durationSeconds: validated.params.durationSeconds,
@@ -1317,7 +1653,10 @@ export class FlowVideoStepDriver implements StepExecutionDriver {
       aspectRatio: validated.params.aspectRatio,
       count: validated.params.count,
       creditPool: ctx.step.creditPool,
-      referencePaths: refCheck.realPaths,
+      referencePaths: refCheck.referenceRealPaths,
+      videoInputMode: validated.params.videoInputMode,
+      startFramePath: refCheck.startFrameRealPath,
+      endFramePath: refCheck.endFrameRealPath,
     });
 
     const cliRes = await this.runFlowVideoCli({
@@ -1438,7 +1777,7 @@ export class FlowVideoStepDriver implements StepExecutionDriver {
       };
     }
 
-    // 5g. Verify echoed 4D video parameter match if returned by upstream (prevent stale/mismatched parameter quote!)
+    // 5g. Verify echoed spec parameters & expiry if returned by upstream (prevent stale/mismatched spec quote!)
     const echoedModel =
       typeof parsedJson.model === "string" ? parsedJson.model.trim().toLowerCase() : null;
     const echoedRes =
@@ -1447,26 +1786,68 @@ export class FlowVideoStepDriver implements StepExecutionDriver {
         : null;
     const echoedDurRaw =
       asNonNegNumber(parsedJson.duration_seconds) ?? asNonNegNumber(parsedJson.durationSeconds);
+    const echoedAspect =
+      typeof parsedJson.aspect_ratio === "string"
+        ? parsedJson.aspect_ratio.trim()
+        : typeof parsedJson.aspectRatio === "string"
+          ? parsedJson.aspectRatio.trim()
+          : null;
+    const echoedInputMode =
+      typeof parsedJson.input_mode === "string"
+        ? parsedJson.input_mode.trim().toLowerCase()
+        : typeof parsedJson.videoInputMode === "string"
+          ? parsedJson.videoInputMode.trim().toLowerCase()
+          : null;
+    const echoedSpecKey =
+      typeof parsedJson.spec_key === "string"
+        ? parsedJson.spec_key.trim()
+        : typeof parsedJson.quote_spec_fingerprint === "string"
+          ? parsedJson.quote_spec_fingerprint.trim()
+          : null;
     if (
       (echoedModel && echoedModel !== validated.params.modelId) ||
       (echoedRes && echoedRes !== validated.params.resolution) ||
-      (echoedDurRaw !== null && Math.round(echoedDurRaw) !== validated.params.durationSeconds)
+      (echoedDurRaw !== null && Math.round(echoedDurRaw) !== validated.params.durationSeconds) ||
+      (echoedAspect && echoedAspect !== validated.params.aspectRatio) ||
+      (echoedInputMode && echoedInputMode !== validated.params.videoInputMode) ||
+      (echoedSpecKey && echoedSpecKey !== validated.params.specKey)
     ) {
-      const reason = `远端核价回传的参数（${echoedModel ?? "?"}/${echoedDurRaw ?? "?"}s/${
-        echoedRes ?? "?"
-      }）与本次视频请求（${validated.params.modelId}/${validated.params.durationSeconds}s/${
-        validated.params.resolution
-      }）不一致，已按 COST_UNKNOWN 拦截！`;
+      const reason = `远端核价回传的参数（${echoedSpecKey ?? `${echoedModel ?? "?"}/${echoedDurRaw ?? "?"}s/${echoedRes ?? "?"}/${echoedAspect ?? "?"}/${echoedInputMode ?? "?"}`}）与本次视频请求（${validated.params.specKey}）不一致，已按 COST_UNKNOWN 拦截！`;
       recordBlocked(HUB_ERROR_CODES.COST_UNKNOWN, reason);
       return {
         known: false,
         flowCreditsPerItem: null,
         blockCode: HUB_ERROR_CODES.COST_UNKNOWN,
         blockReason: reason,
-        blockNextAction: "请针对当前确切视频参数重新核价。",
+        blockNextAction: "请针对当前确切视频规格重新按规格核价。",
         note: reason,
       };
     }
+
+    const rawQuoteExpiresAt =
+      typeof parsedJson.quote_expires_at === "string"
+        ? parsedJson.quote_expires_at.trim()
+        : typeof parsedJson.expires_at === "string"
+          ? parsedJson.expires_at.trim()
+          : null;
+    if (rawQuoteExpiresAt) {
+      const expMs = Date.parse(rawQuoteExpiresAt);
+      if (!Number.isFinite(expMs) || expMs <= this.now().getTime()) {
+        const reason = `远端视频核价报价已过期（${sanitizeDisplayText(rawQuoteExpiresAt, 40)}），已按 COST_UNKNOWN 拦截，必须重新核价！`;
+        recordBlocked(HUB_ERROR_CODES.COST_UNKNOWN, reason);
+        return {
+          known: false,
+          flowCreditsPerItem: null,
+          blockCode: HUB_ERROR_CODES.COST_UNKNOWN,
+          blockReason: reason,
+          blockNextAction: "请重新按规格核价获取最新有效报价。",
+          note: reason,
+        };
+      }
+    }
+    const effectiveQuoteExpiresAt =
+      rawQuoteExpiresAt ??
+      new Date(this.now().getTime() + FLOW_VIDEO_QUOTE_DEFAULT_TTL_MS).toISOString();
 
     // 5h. Verify credit pool source (NEVER touch unauthorized AI credits!)
     const cliPool = normalizePoolFromCli(
@@ -1591,7 +1972,12 @@ export class FlowVideoStepDriver implements StepExecutionDriver {
       creditPool: resolvedPool,
       platformVerifiedAvailableMinor:
         platformAvailable !== null ? Math.floor(platformAvailable) : null,
-      note: `Flow 视频独立核价通过（${validated.params.quoteSignature}）：${quotedCredits} 积分 / 条（池：${FLOW_CREDIT_POOL_LABELS[resolvedPool]}）`,
+      // V15 (#35)
+      quoteSpecFingerprint: validated.params.specKey,
+      quoteExpiresAt: effectiveQuoteExpiresAt,
+      mediaType: "video",
+      videoQuoteVerified: true,
+      note: `Flow 视频独立核价通过（${validated.params.specKey}）：${quotedCredits} 积分 / 条（池：${FLOW_CREDIT_POOL_LABELS[resolvedPool]} · 输入：${FLOW_VIDEO_INPUT_MODE_LABELS[validated.params.videoInputMode]}）`,
     };
   }
 
@@ -1609,7 +1995,7 @@ export class FlowVideoStepDriver implements StepExecutionDriver {
       };
     }
 
-    const validated = validateFlowVideoStepParams(ctx.step);
+    const validated = validateFlowVideoStepParams(ctx.step, this.now());
     if (!validated.ok) {
       return {
         outcome: "failed_before_submit",
@@ -1619,13 +2005,16 @@ export class FlowVideoStepDriver implements StepExecutionDriver {
       };
     }
 
-    const refCheck = this.resolveAuthorizedReferencePaths(ctx.projectId, ctx.step.inputs);
+    const refCheck = this.resolveVideoModeInputs(ctx.projectId, validated.params, ctx.step.inputs);
     if (!refCheck.ok) {
       return {
         outcome: "failed_before_submit",
-        code: HUB_ERROR_CODES.PATH_FORBIDDEN,
+        code: refCheck.code,
         reason: refCheck.reason,
-        nextAction: "请仅引用项目已授权目录内的参考图文件。",
+        nextAction:
+          refCheck.code === HUB_ERROR_CODES.INVALID_INPUT
+            ? "请仅提供可读的 PNG / JPEG / WebP 图片文件作为视频输入。"
+            : "请仅引用项目已授权目录内的参考图文件。",
       };
     }
 
@@ -1657,9 +2046,12 @@ export class FlowVideoStepDriver implements StepExecutionDriver {
       creditPool,
       idempotencyToken: ctx.idempotencyToken,
       outputPath: tempOutPath,
-      referencePaths: refCheck.realPaths,
+      referencePaths: refCheck.referenceRealPaths,
       prompt: validated.params.prompt,
       itemIndex: seq.itemIndex,
+      videoInputMode: validated.params.videoInputMode,
+      startFramePath: refCheck.startFrameRealPath,
+      endFramePath: refCheck.endFrameRealPath,
     });
 
     this.ledger.upsertItem({
@@ -2335,6 +2727,19 @@ export class FlowVideoStepDriver implements StepExecutionDriver {
       const outputDir = normalizeRelativeDir(jobOutRow?.output_dir ?? "AIHub/outputs");
       const relPath = `${outputDir}/${ctx.jobId}/${ctx.stepId}/flow-video-${paddedIdx}.${ext}`;
 
+      const cancelMode: FlowVideoInputMode = validated.ok
+        ? validated.params.videoInputMode
+        : existingItem?.videoInputMode ?? DEFAULT_FLOW_VIDEO_INPUT_MODE;
+      const cancelSpecKey = validated.ok
+        ? validated.params.specKey
+        : existingItem?.specKey ||
+          computeFlowVideoSpecKey({
+            modelId,
+            durationSeconds,
+            resolution,
+            aspectRatio,
+            videoInputMode: cancelMode,
+          });
       this.recordInspectionIntoLedger({
         ctx: { jobId: ctx.jobId, stepId: ctx.stepId, projectId: ctx.projectId },
         seq,
@@ -2345,13 +2750,10 @@ export class FlowVideoStepDriver implements StepExecutionDriver {
           aspectRatio,
           count: 1,
           prompt: null,
-          quoteSignature: computeVideoQuoteSignature({
-            modelId,
-            durationSeconds,
-            resolution,
-            aspectRatio,
-            count: 1,
-          }),
+          quoteSignature: cancelSpecKey,
+          videoInputMode: cancelMode,
+          specKey: cancelSpecKey,
+          referenceAssetPaths: validated.ok ? validated.params.referenceAssetPaths : [],
         },
         refLabels: existingItem?.referenceImageLabels ?? [],
         creditPool: String(creditPool),
@@ -2662,6 +3064,19 @@ export class FlowVideoStepDriver implements StepExecutionDriver {
       const paddedIdx = String(seq.itemIndex).padStart(2, "0");
       const relPath = `${normalizeRelativeDir(ctx.outputDir)}/${ctx.jobId}/${ctx.stepId}/flow-video-${paddedIdx}.${ext}`;
 
+      const lookupMode: FlowVideoInputMode = validated.ok
+        ? validated.params.videoInputMode
+        : existingItem?.videoInputMode ?? DEFAULT_FLOW_VIDEO_INPUT_MODE;
+      const lookupSpecKey = validated.ok
+        ? validated.params.specKey
+        : existingItem?.specKey ||
+          computeFlowVideoSpecKey({
+            modelId,
+            durationSeconds,
+            resolution,
+            aspectRatio,
+            videoInputMode: lookupMode,
+          });
       this.recordInspectionIntoLedger({
         ctx: { jobId: ctx.jobId, stepId: ctx.stepId, projectId: ctx.projectId },
         seq,
@@ -2672,13 +3087,10 @@ export class FlowVideoStepDriver implements StepExecutionDriver {
           aspectRatio,
           count: 1,
           prompt: null,
-          quoteSignature: computeVideoQuoteSignature({
-            modelId,
-            durationSeconds,
-            resolution,
-            aspectRatio,
-            count: 1,
-          }),
+          quoteSignature: lookupSpecKey,
+          videoInputMode: lookupMode,
+          specKey: lookupSpecKey,
+          referenceAssetPaths: validated.ok ? validated.params.referenceAssetPaths : [],
         },
         refLabels: existingItem?.referenceImageLabels ?? [],
         creditPool: String(creditPool),
