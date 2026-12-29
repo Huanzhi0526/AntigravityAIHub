@@ -10,6 +10,11 @@ import type {
   AiStudioChatSaveReplyResult,
   AiStudioChatSessionDetail,
   AiStudioChatShareReplyResult,
+  // V22 (#42)
+  AiStudioAudioInspectionResult,
+  AiStudioAudioSaveResult,
+  AiStudioAudioSegmentInput,
+  AiStudioAudioTranscriptView,
   AiStudioDraftDetail,
   CleanupExecuteResult,
   CleanupPreviewResult,
@@ -387,6 +392,12 @@ function ingestSnapshotFromStructuredContent(
     state.aiStudioChatImportDrafts = {};
     state.aiStudioChatError = null;
     state.aiStudioChatFeedback = null;
+    // V22 (#42): Isolate audio transcription state when switching workspace/project context
+    state.aiStudioAudioInspection = null;
+    state.aiStudioAudioActiveTranscript = null;
+    state.aiStudioAudioSelectedSegmentIndex = null;
+    state.aiStudioAudioError = null;
+    state.aiStudioAudioFeedback = null;
     // V16 (#36): Isolate Flow video scene editor state when switching workspace/project context
     state.flowSceneSelectedVersionId = null;
     state.flowSceneSelectedSceneId = null;
@@ -748,6 +759,72 @@ async function callGlobalDraftTool(
   } finally {
     state.busy = false;
     render(options.focusAfter);
+  }
+}
+
+// V22 (#42): App-only audio transcription & timestamped summary caller
+async function callAiStudioAudioTool(
+  args: Record<string, unknown>,
+  options?: { focusAfter?: string; clearImportOnSuccess?: boolean },
+): Promise<void> {
+  if (!state.canCallServerTools) {
+    state.aiStudioAudioError = "当前宿主未开放工具调用能力，无法执行录音转写操作。";
+    render(options?.focusAfter);
+    return;
+  }
+  state.busy = true;
+  state.aiStudioAudioError = null;
+  state.aiStudioAudioFeedback = null;
+  render(options?.focusAfter);
+  try {
+    const projectId = state.snapshot?.activeProject?.projectId;
+    const payload = projectId ? { projectId, ...args } : { ...args };
+    const result = await app.callServerTool({
+      name: "hub_app_aistudio_audio",
+      arguments: payload,
+    });
+    const structured = (result.structuredContent ?? {}) as {
+      ok?: boolean;
+      summary?: string;
+      audioInspection?: AiStudioAudioInspectionResult;
+      audioTranscript?: AiStudioAudioTranscriptView;
+      audioSaveResult?: AiStudioAudioSaveResult;
+      snapshot?: HubSnapshot;
+      error?: { message?: string; nextAction?: string };
+    };
+    if (structured.snapshot && isHubSnapshot(structured.snapshot)) {
+      ingestSnapshotFromStructuredContent(structured.snapshot);
+    }
+    if (structured.audioInspection) {
+      state.aiStudioAudioInspection = structured.audioInspection;
+    }
+    if (structured.audioTranscript) {
+      state.aiStudioAudioActiveTranscript = structured.audioTranscript;
+      state.aiStudioAudioSelectedSegmentIndex = null;
+    }
+    if (result.isError || structured.ok === false) {
+      const msg = structured.error?.message ?? structured.summary ?? "录音转写操作未通过。";
+      const next = structured.error?.nextAction ? ` ${structured.error.nextAction}` : "";
+      state.aiStudioAudioError = `${msg}${next}`;
+      state.liveMessage = msg;
+      return;
+    }
+    if (options?.clearImportOnSuccess) {
+      state.aiStudioAudioImportTranscript = "";
+      state.aiStudioAudioImportSummary = "";
+      state.aiStudioAudioImportSegmentsJson = "";
+      state.aiStudioAudioImportReceipt = "";
+    }
+    if (structured.summary) {
+      state.aiStudioAudioFeedback = structured.summary;
+      state.liveMessage = structured.summary;
+    }
+  } catch (err) {
+    state.aiStudioAudioError = err instanceof Error ? err.message : "录音转写调用异常。";
+    state.liveMessage = state.aiStudioAudioError;
+  } finally {
+    state.busy = false;
+    render(options?.focusAfter);
   }
 }
 
@@ -3445,6 +3522,111 @@ rootEl.addEventListener("click", (event) => {
     return;
   }
 
+  // V22 (#42): Audio transcription & timestamp anchor actions (all type="button")
+  if (action === "aistudio-audio-inspect") {
+    const audioPath = state.aiStudioAudioPathInput.trim();
+    const authDir = state.aiStudioAudioAuthorizedDirInput.trim();
+    void callAiStudioAudioTool(
+      {
+        action: "audio_inspect",
+        audioPath,
+        ...(authDir ? { authorizedAudioDirs: [authDir] } : {}),
+      },
+      { focusAfter: "#aistudio-audio-path" },
+    );
+    return;
+  }
+
+  if (action === "aistudio-audio-transcribe") {
+    const audioPath = state.aiStudioAudioPathInput.trim();
+    const authDir = state.aiStudioAudioAuthorizedDirInput.trim();
+    void callAiStudioAudioTool(
+      {
+        action: "audio_transcribe",
+        audioPath,
+        ...(authDir ? { authorizedAudioDirs: [authDir] } : {}),
+      },
+      { focusAfter: "#aistudio-audio-path" },
+    );
+    return;
+  }
+
+  if (action === "aistudio-audio-import") {
+    let audioSegments: AiStudioAudioSegmentInput[] | undefined;
+    const rawSeg = state.aiStudioAudioImportSegmentsJson.trim();
+    if (rawSeg) {
+      try {
+        const parsed: unknown = JSON.parse(rawSeg);
+        if (!Array.isArray(parsed)) {
+          state.aiStudioAudioError = "时间点 JSON 片段必须为数组格式。";
+          render("#aistudio-audio-import-segments");
+          return;
+        }
+        audioSegments = parsed as AiStudioAudioSegmentInput[];
+      } catch {
+        state.aiStudioAudioError = "时间点 JSON 片段解析失败，请检查 JSON 语法。";
+        render("#aistudio-audio-import-segments");
+        return;
+      }
+    }
+    const audioPath = state.aiStudioAudioPathInput.trim();
+    const authDir = state.aiStudioAudioAuthorizedDirInput.trim();
+    const receipt = state.aiStudioAudioImportReceipt.trim();
+    void callAiStudioAudioTool(
+      {
+        action: "audio_import_transcript",
+        ...(state.aiStudioAudioActiveTranscript
+          ? { transcriptId: state.aiStudioAudioActiveTranscript.transcriptId }
+          : {}),
+        ...(audioPath ? { audioPath } : {}),
+        ...(authDir ? { authorizedAudioDirs: [authDir] } : {}),
+        transcriptText: state.aiStudioAudioImportTranscript,
+        ...(state.aiStudioAudioImportSummary.trim()
+          ? { summaryText: state.aiStudioAudioImportSummary }
+          : {}),
+        ...(audioSegments ? { audioSegments } : {}),
+        ...(receipt ? { audioReceiptHash: receipt } : {}),
+      },
+      { clearImportOnSuccess: true },
+    );
+    return;
+  }
+
+  if (action === "aistudio-audio-save-md" || action === "aistudio-audio-save-json") {
+    const transcriptId = target.dataset.transcriptId;
+    if (!transcriptId) return;
+    void callAiStudioAudioTool({
+      action: "audio_save_transcript",
+      transcriptId,
+      audioSaveFormat: action === "aistudio-audio-save-json" ? "json" : "md",
+    });
+    return;
+  }
+
+  if (action === "aistudio-audio-select") {
+    const transcriptId = target.dataset.transcriptId;
+    if (!transcriptId) return;
+    const match = (state.snapshot?.aistudioAudioTranscripts ?? []).find(
+      (item) => item.transcriptId === transcriptId,
+    );
+    if (match) {
+      state.aiStudioAudioActiveTranscript = match;
+      state.aiStudioAudioSelectedSegmentIndex = null;
+      state.aiStudioAudioError = null;
+      render();
+    }
+    return;
+  }
+
+  if (action === "aistudio-audio-jump-segment") {
+    const idxRaw = target.dataset.segmentIndex;
+    const parsedIdx = idxRaw !== undefined ? Number(idxRaw) : Number.NaN;
+    if (!Number.isFinite(parsedIdx)) return;
+    state.aiStudioAudioSelectedSegmentIndex = parsedIdx;
+    render(`[data-testid="aistudio-audio-seg-${parsedIdx}"]`);
+    return;
+  }
+
   // V19 (#39): Multi-turn Gemini chat button actions (all type="button")
   if (action === "aistudio-chat-new-session") {
     void callAiStudioChatTool(
@@ -4023,6 +4205,31 @@ rootEl.addEventListener("input", (event) => {
   }
   if (target.id === "aistudio-draft-attachments") {
     state.draftAttachmentsInput = target.value;
+    return;
+  }
+  // V22 (#42): Audio transcription text inputs
+  if (target.id === "aistudio-audio-path") {
+    state.aiStudioAudioPathInput = target.value;
+    return;
+  }
+  if (target.id === "aistudio-audio-auth-dir") {
+    state.aiStudioAudioAuthorizedDirInput = target.value;
+    return;
+  }
+  if (target.id === "aistudio-audio-import-transcript") {
+    state.aiStudioAudioImportTranscript = target.value;
+    return;
+  }
+  if (target.id === "aistudio-audio-import-summary") {
+    state.aiStudioAudioImportSummary = target.value;
+    return;
+  }
+  if (target.id === "aistudio-audio-import-segments") {
+    state.aiStudioAudioImportSegmentsJson = target.value;
+    return;
+  }
+  if (target.id === "aistudio-audio-import-receipt") {
+    state.aiStudioAudioImportReceipt = target.value;
     return;
   }
   // V19 (#39): Multi-turn Gemini chat text inputs
