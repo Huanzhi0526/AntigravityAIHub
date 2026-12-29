@@ -373,6 +373,11 @@ function ingestSnapshotFromStructuredContent(
     // V13 (#33): Isolate Flow Image zero-spend estimate when switching workspace/project context
     state.flowImageLastPlan = null;
     state.flowImageEstimateError = null;
+    // V16 (#36): Isolate Flow video scene editor state when switching workspace/project context
+    state.flowSceneSelectedVersionId = null;
+    state.flowSceneSelectedSceneId = null;
+    state.flowSceneFeedback = null;
+    state.flowSceneExportPreview = null;
     resetAiStudioDraftEditor(state, candidate.aistudio?.selectedModel ?? "gemini-2.5-pro");
     resetDiagnosticsUiState(state);
   }
@@ -500,6 +505,87 @@ function submitGlobalDraftForm(): void {
     payload.draftId = state.globalDraftId;
   }
   void callGlobalDraftTool(payload, { focusAfter: "#btn-global-draft-save" });
+}
+
+// V16 (#36): Shared hub_artifacts caller for Flow video editing & scene delivery
+async function callFlowVideoSceneTool(
+  args: Record<string, unknown>,
+  focusAfter?: string | null,
+): Promise<void> {
+  if (!state.canCallServerTools) return;
+  const requestProjectId = state.loadedProjectId;
+  state.busy = true;
+  state.flowSceneFeedback = null;
+  render(focusAfter);
+  try {
+    const result = await app.callServerTool({ name: "hub_artifacts", arguments: args });
+    const structured = result.structuredContent as
+      | {
+          action?: string;
+          summary?: string;
+          flowScene?: { sceneId?: string };
+          flowVideoEditResult?: { derivedVersion?: { versionId?: string } | null };
+          flowSceneExportResult?: {
+            scene?: { sceneId?: string };
+            previewOrder?: string[];
+            exportOrder?: string[];
+            previewMatchesExport?: boolean;
+            manifestRelativePath?: string | null;
+            missingClips?: unknown[];
+            manifest?: { parityHash?: string } | null;
+            sceneParityHash?: string;
+          };
+          error?: { message?: string; nextAction?: string };
+          snapshot?: unknown;
+        }
+      | undefined;
+
+    if (structured?.snapshot) {
+      ingestSnapshotFromStructuredContent(structured.snapshot, {
+        liveMessage: structured.summary,
+      });
+    }
+    if (requestProjectId !== state.loadedProjectId) {
+      return;
+    }
+    if (structured?.flowScene?.sceneId) {
+      state.flowSceneSelectedSceneId = structured.flowScene.sceneId;
+    }
+    if (structured?.flowVideoEditResult?.derivedVersion?.versionId) {
+      state.flowSceneSelectedVersionId =
+        structured.flowVideoEditResult.derivedVersion.versionId;
+    }
+    if (args.action === "flow_export_scene" && structured?.flowSceneExportResult) {
+      const exp = structured.flowSceneExportResult;
+      const sc = state.snapshot?.flowVideoScenes?.scenes.find(
+        (s) => s.sceneId === exp.scene?.sceneId,
+      );
+      state.flowSceneExportPreview = {
+        sceneId: exp.scene?.sceneId ?? String(args.sceneId ?? ""),
+        parityHash: exp.manifest?.parityHash ?? sc?.parityHash ?? "",
+        previewOrder: exp.previewOrder ?? [],
+        exportOrder: exp.exportOrder ?? [],
+        previewMatchesExport: Boolean(exp.previewMatchesExport),
+        manifestRelativePath: exp.manifestRelativePath ?? null,
+        missingClipsCount: Array.isArray(exp.missingClips) ? exp.missingClips.length : 0,
+      };
+    } else if (args.action === "flow_manage_scene") {
+      state.flowSceneExportPreview = null;
+    }
+    const msg =
+      structured?.summary ??
+      structured?.error?.message ??
+      (result.isError ? "操作未完成。" : "已完成操作。");
+    state.flowSceneFeedback = { ok: !result.isError && !structured?.error, text: msg };
+    state.liveMessage = msg;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "调用场景编辑接口失败。";
+    state.flowSceneFeedback = { ok: false, text: msg };
+    state.liveMessage = msg;
+  } finally {
+    state.busy = false;
+    render(focusAfter);
+  }
 }
 
 // V05 (#25): Shared hub_artifacts caller for global storage config, one-time copy & save-as
@@ -1417,6 +1503,138 @@ rootEl.addEventListener("click", (event) => {
       "hub_app_poll",
       { refresh: true },
       { liveMessage: "已重新加载任务列表。", focusAfter: "#btn-tasks-back", isPoll: true },
+    );
+    return;
+  }
+
+  // V16 (#36): Flow Video & Scene Editor handlers (strictly routed via hub_artifacts)
+  if (action === "flow-video-edit-op") {
+    const editOp = target.dataset.editOp as "extend_clip" | "edit_video" | "extract_frame" | undefined;
+    const boundary = target.dataset.boundary as
+      | "local_processing"
+      | "web_handoff"
+      | "cloud_regeneration"
+      | undefined;
+    const versions = state.snapshot?.flowVideoScenes?.versions ?? [];
+    const activeVersionId =
+      state.flowSceneSelectedVersionId && versions.some((v) => v.versionId === state.flowSceneSelectedVersionId)
+        ? state.flowSceneSelectedVersionId
+        : versions[0]?.versionId ?? null;
+    if (!editOp || !activeVersionId) {
+      state.flowSceneFeedback = { ok: false, text: "请先选定一个已有视频版本。" };
+      render("#flow-scene-version-select");
+      return;
+    }
+    void callFlowVideoSceneTool(
+      {
+        action: "flow_video_edit_op",
+        editOperation: editOp,
+        sourceVersionId: activeVersionId,
+        ...(boundary ? { boundaryKind: boundary } : {}),
+      },
+      `[data-action="flow-video-edit-op"][data-edit-op="${CSS.escape(editOp)}"]`,
+    );
+    return;
+  }
+
+  if (action === "flow-scene-create") {
+    const versions = state.snapshot?.flowVideoScenes?.versions ?? [];
+    const activeVersionId =
+      state.flowSceneSelectedVersionId && versions.some((v) => v.versionId === state.flowSceneSelectedVersionId)
+        ? state.flowSceneSelectedVersionId
+        : versions[0]?.versionId ?? null;
+    const sceneCount = (state.snapshot?.flowVideoScenes?.scenes ?? []).length;
+    void callFlowVideoSceneTool(
+      {
+        action: "flow_manage_scene",
+        sceneAction: "create_scene",
+        title: state.flowSceneTitleDraft.trim() || `场景 ${sceneCount + 1}`,
+        ...(activeVersionId ? { versionIds: [activeVersionId] } : {}),
+      },
+      '[data-action="flow-scene-create"]',
+    );
+    return;
+  }
+
+  if (action === "flow-scene-add-clip") {
+    const summary = state.snapshot?.flowVideoScenes;
+    const versions = summary?.versions ?? [];
+    const scenes = summary?.scenes ?? [];
+    const activeVersionId =
+      state.flowSceneSelectedVersionId && versions.some((v) => v.versionId === state.flowSceneSelectedVersionId)
+        ? state.flowSceneSelectedVersionId
+        : versions[0]?.versionId ?? null;
+    const activeSceneId =
+      state.flowSceneSelectedSceneId && scenes.some((s) => s.sceneId === state.flowSceneSelectedSceneId)
+        ? state.flowSceneSelectedSceneId
+        : scenes[0]?.sceneId ?? null;
+    if (!activeVersionId || !activeSceneId) {
+      state.flowSceneFeedback = { ok: false, text: "请先选择场景与视频版本。" };
+      render("#flow-scene-select");
+      return;
+    }
+    void callFlowVideoSceneTool(
+      {
+        action: "flow_manage_scene",
+        sceneAction: "add_clip",
+        sceneId: activeSceneId,
+        versionId: activeVersionId,
+      },
+      '[data-action="flow-scene-add-clip"]',
+    );
+    return;
+  }
+
+  if (action === "flow-scene-move") {
+    const sceneId = target.dataset.sceneId;
+    const clipId = target.dataset.clipId;
+    const direction = target.dataset.direction as "move_up" | "move_down" | undefined;
+    if (!sceneId || !clipId || !direction) return;
+    void callFlowVideoSceneTool(
+      {
+        action: "flow_manage_scene",
+        sceneAction: direction,
+        sceneId,
+        clipEntryId: clipId,
+      },
+      `[data-action="flow-scene-move"][data-clip-id="${CSS.escape(clipId)}"]`,
+    );
+    return;
+  }
+
+  if (action === "flow-scene-remove") {
+    const sceneId = target.dataset.sceneId;
+    const clipId = target.dataset.clipId;
+    if (!sceneId || !clipId) return;
+    void callFlowVideoSceneTool(
+      {
+        action: "flow_manage_scene",
+        sceneAction: "remove_clip",
+        sceneId,
+        clipEntryId: clipId,
+      },
+      "#btn-flow-scene-export",
+    );
+    return;
+  }
+
+  if (action === "flow-scene-export") {
+    const scenes = state.snapshot?.flowVideoScenes?.scenes ?? [];
+    const activeSceneId =
+      state.flowSceneSelectedSceneId && scenes.some((s) => s.sceneId === state.flowSceneSelectedSceneId)
+        ? state.flowSceneSelectedSceneId
+        : scenes[0]?.sceneId ?? null;
+    if (!activeSceneId) {
+      state.flowSceneFeedback = { ok: false, text: "请先创建或选择要导出的场景。" };
+      render("#btn-flow-scene-export");
+      return;
+    }
+    void callFlowVideoSceneTool(
+      {
+        action: "flow_export_scene",
+        sceneId: activeSceneId,
+      },
+      "#btn-flow-scene-export",
     );
     return;
   }
@@ -3046,6 +3264,21 @@ rootEl.addEventListener("change", (event) => {
         state.flowVideoSubmitError = null;
         render("#flow-video-pool");
       }
+    }
+
+    // V16 (#36): Flow video & scene editor selectors
+    const flowSceneSelect = target.dataset.flowSceneSelect;
+    if (flowSceneSelect === "version") {
+      state.flowSceneSelectedVersionId = target.value || null;
+      state.flowSceneFeedback = null;
+      render("#flow-scene-version-select");
+      return;
+    } else if (flowSceneSelect === "scene") {
+      state.flowSceneSelectedSceneId = target.value || null;
+      state.flowSceneExportPreview = null;
+      state.flowSceneFeedback = null;
+      render("#flow-scene-select");
+      return;
     }
 
     const aiToolId = target.dataset.aistudioToolId;

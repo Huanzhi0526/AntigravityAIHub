@@ -1,5 +1,14 @@
 # Antigravity AI Hub 项目交接
 
+## 2026-12-29 16:15 +08:00 · V16（#36）编辑 Flow 视频并组织场景交付（分支 `feat/v02-36`）
+
+已完成 **V16（#36）** 的本地实现、独立测试与严格校验（报告见 [`docs/tickets/V16-issue-36.md`](./docs/tickets/V16-issue-36.md)），核心 Schema 保持 **v5**（零修改 `src/storage/migrations.ts`）：
+
+- 新增 `src/adapters/flow/video-scene-editor.ts`（幂等自举 `flow_video_versions` / `flow_video_scenes` / `flow_scene_clips`），明确区分 5 类操作边界：`extend_clip`（`cloud_regeneration`，强制核价 + `--provider flow` 锁 + 禁第三方）、`edit_video`（`web_handoff` 定位原素材回导校验 / `cloud_regeneration` 核价）、`extract_frame` / `arrange_scenes` / `export_scene_deliverable`（均 `local_processing` · 0 积分）；原片永不覆盖，预览与导出清单按 `parityHash` 100% 一致，缺失/损坏片段精确定位远端补下载引用且 `regenerateCalls === 0`。
+- 向后兼容扩展 `hub_artifacts`（`flow_inspect_video_edit` / `flow_video_edit_op` / `flow_manage_scene` / `flow_export_scene`）与 `HubSnapshot.flowVideoScenes`。
+- 仅在 `src/panel/views/flow.ts` 的 `mode === "edit"` 新增 `renderFlowVideoSceneSection`（未改动图片/视频生成模式，为 #34 留出图片编辑位置），并补齐稳定 `data-patch-key` 槽位修复动态反馈插入导致的相邻未键控元素重复问题。
+- 验证通过：`typecheck`、`build`、`validate:plugin`（0 errors / 0 warnings）、`tests/unit/v16-flow-video-scenes.test.ts`、`tests/integration/v16-flow-video-scenes-stdio.test.ts`、`tests/ui/v16-flow-video-scenes-panel.test.ts` 与 `tests/unit/v15-flow-video-spec-pricing.test.ts` 全绿；`tests/ui/v15-flow-video-panel.test.ts` 断言全过（首轮全绿，复跑偶发 Windows `rmSync` 临时目录 `EPERM`）。桌面真机交互、5 用户试用与真实 Flow 在线消费保持 `NOT_RUN`。
+
 ## 2026-12-29 16:00 +08:00 · Wave 3 全量合入主干（V08/#28 + V10/#30 + V13/#33 + V15/#35 + V18/#38）
 
 已完成 0.2 **Wave 3** 全部 5 张核心平台工作流工单的本地实现、独立验收与主干合入（Schema 保持 v5，零核心迁移冲突，全部扩展表幂等自举）：

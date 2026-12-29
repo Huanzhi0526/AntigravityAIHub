@@ -12,6 +12,18 @@ import {
   createColabAdapter,
   createFlowAdapter,
   assertNoSensitiveLeakage,
+  // V16 (#36)
+  buildFlowVideoScenesSummary,
+  exportFlowVideoSceneDeliverable,
+  getFlowVideoEditCapabilities,
+  listFlowVideoScenes,
+  listFlowVideoVersions,
+  manageFlowVideoScene,
+  registerOriginalFlowVideoClip,
+  runFlowVideoEditOperation,
+  type FlowSceneManageAction,
+  type FlowVideoEditOpResult,
+  type ExportFlowVideoSceneResult,
   resolveAndVerifyHandoffTarget,
   type AiStudioDiagnosticsReport,
   type AiStudioObservationInput,
@@ -94,6 +106,13 @@ import {
   type TaskWorkspaceBindingInput,
   type TaskWorkspaceBindingView,
   type ToolboxStorageConfigView,
+  // V16 (#36)
+  type FlowVideoEditBoundaryKind,
+  type FlowVideoEditCapabilityView,
+  type FlowVideoFramePosition,
+  type FlowVideoSceneView,
+  type FlowVideoScenesSnapshotSummary,
+  type FlowVideoVersionView,
   type HubErrorPayload,
   type HubScopeMode,
   type HubSnapshot,
@@ -394,7 +413,12 @@ export type HubArtifactsAction =
   | "save_as"
   | "bind_task_workspace"
   | "get_task_binding"
-  | "revoke_task_binding";
+  | "revoke_task_binding"
+  // V16 (#36)
+  | "flow_inspect_video_edit"
+  | "flow_video_edit_op"
+  | "flow_manage_scene"
+  | "flow_export_scene";
 
 export interface HubArtifactsActionInput {
   action?: HubArtifactsAction;
@@ -417,6 +441,53 @@ export interface HubArtifactsActionInput {
   outputSubdir?: string;
   targetAccountAlias?: string;
   targetPlatform?: PlatformId | "multi";
+  // V16 (#36) Flow video editing & scene delivery fields
+  verifyDisk?: boolean;
+  registerOriginal?: {
+    versionId?: string;
+    title: string;
+    relativePath?: string;
+    videoBase64?: string;
+    modelId?: string;
+    durationSeconds?: number;
+    resolution?: string;
+    aspectRatio?: string;
+    remoteId?: string;
+    remoteArtifactRef?: string;
+    origin?: string;
+  };
+  editOperation?: "extend_clip" | "edit_video" | "extract_frame";
+  sourceVersionId?: string;
+  boundaryKind?: FlowVideoEditBoundaryKind;
+  title?: string;
+  description?: string;
+  prompt?: string;
+  provider?: string;
+  endpointUrl?: string;
+  modelId?: string;
+  durationSeconds?: number;
+  resolution?: string;
+  aspectRatio?: string;
+  creditPool?: "daily_flow_credits" | "monthly_flow_credits";
+  quotedCredits?: number | null;
+  creditCap?: number | null;
+  quoteSpecKey?: string | null;
+  quoteExpiresAt?: string | null;
+  framePosition?: FlowVideoFramePosition;
+  frameTimestampMs?: number;
+  resultBase64?: string;
+  importFilePath?: string;
+  handoffRef?: string;
+  remoteId?: string;
+  remoteArtifactRef?: string;
+  actualCredits?: number;
+  sceneAction?: FlowSceneManageAction;
+  sceneId?: string;
+  versionId?: string;
+  versionIds?: string[];
+  clipEntryId?: string;
+  orderedClipEntryIds?: string[];
+  writeManifest?: boolean;
 }
 
 export interface HubArtifactsActionOutcome {
@@ -428,6 +499,14 @@ export interface HubArtifactsActionOutcome {
   copyRecords?: ReturnType<typeof listArtifactCopyRecords>;
   binding?: TaskWorkspaceBindingView | null;
   bindings?: TaskWorkspaceBindingView[];
+  // V16 (#36)
+  flowVideoCapabilities?: FlowVideoEditCapabilityView[];
+  flowVideoVersions?: FlowVideoVersionView[];
+  flowVideoScenes?: FlowVideoSceneView[];
+  flowVideoScenesSummary?: FlowVideoScenesSnapshotSummary;
+  flowVideoEditResult?: FlowVideoEditOpResult;
+  flowScene?: FlowVideoSceneView;
+  flowSceneExportResult?: ExportFlowVideoSceneResult;
   summary?: string;
   error?: HubErrorPayload;
   snapshot?: HubSnapshot;
@@ -1815,6 +1894,187 @@ export class HubService {
           binding: revoked,
           storageConfig: getToolboxStorageConfig(this.db),
           summary,
+          snapshot,
+        };
+      }
+
+      // V16 (#36) Flow Video Editing & Scene Delivery handlers
+      if (action === "flow_inspect_video_edit") {
+        let registeredVersion: FlowVideoVersionView | undefined;
+        if (input.registerOriginal) {
+          const reg = input.registerOriginal;
+          const bytes = reg.videoBase64
+            ? Buffer.from(reg.videoBase64, "base64")
+            : undefined;
+          registeredVersion = registerOriginalFlowVideoClip({
+            db: this.db,
+            projectId: resolvedProjectId,
+            versionId: reg.versionId,
+            title: reg.title,
+            relativePath: reg.relativePath,
+            bytes,
+            modelId: reg.modelId,
+            durationSeconds: reg.durationSeconds,
+            resolution: reg.resolution,
+            aspectRatio: reg.aspectRatio,
+            remoteId: reg.remoteId,
+            remoteArtifactRef: reg.remoteArtifactRef,
+            origin: reg.origin,
+            nowIso: (this.clock ? this.clock() : new Date()).toISOString(),
+          });
+        }
+        const capabilities = getFlowVideoEditCapabilities();
+        const versions = listFlowVideoVersions(this.db, resolvedProjectId);
+        const scenes = listFlowVideoScenes(
+          this.db,
+          resolvedProjectId,
+          input.verifyDisk !== false,
+        );
+        const flowVideoScenesSummary = buildFlowVideoScenesSummary(
+          this.db,
+          resolvedProjectId,
+        );
+        const summary = registeredVersion
+          ? `已登记 Flow 原片「${registeredVersion.title}」（${registeredVersion.versionId} · SHA-256 ${registeredVersion.shortSha256}）；当前共 ${versions.length} 个版本、${scenes.length} 个场景。`
+          : `已核实 Flow 视频编辑 5 项能力边界（本机处理/网页接手/云端重生成）；当前共 ${versions.length} 个版本、${scenes.length} 个场景。`;
+        const snapshot = await buildMaybeSnapshot(summary);
+        return {
+          isError: false,
+          action,
+          flowVideoCapabilities: capabilities,
+          flowVideoVersions: versions,
+          flowVideoScenes: scenes,
+          flowVideoScenesSummary,
+          summary,
+          snapshot,
+        };
+      }
+
+      if (action === "flow_video_edit_op") {
+        if (!input.editOperation || !input.sourceVersionId) {
+          throw new HubError({
+            code: HUB_ERROR_CODES.INVALID_INPUT,
+            message: "flow_video_edit_op 必须指定 editOperation 与 sourceVersionId。",
+            retryable: false,
+            possibleCharge: false,
+            nextAction: "请选择要操作的原视频版本与编辑动作（extend_clip / edit_video / extract_frame）。",
+          });
+        }
+        const resultBytes = input.resultBase64
+          ? Buffer.from(input.resultBase64, "base64")
+          : undefined;
+        const editResult = runFlowVideoEditOperation({
+          db: this.db,
+          projectId: resolvedProjectId,
+          operation: input.editOperation,
+          sourceVersionId: input.sourceVersionId,
+          boundaryKind: input.boundaryKind,
+          title: input.title,
+          prompt: input.prompt,
+          provider: input.provider,
+          endpointUrl: input.endpointUrl,
+          modelId: input.modelId,
+          durationSeconds: input.durationSeconds,
+          resolution: input.resolution,
+          aspectRatio: input.aspectRatio,
+          creditPool: input.creditPool,
+          quotedCredits: input.quotedCredits,
+          creditCap: input.creditCap,
+          quoteSpecKey: input.quoteSpecKey,
+          quoteExpiresAt: input.quoteExpiresAt,
+          framePosition: input.framePosition,
+          frameTimestampMs: input.frameTimestampMs,
+          resultBytes,
+          importFilePath: input.importFilePath,
+          handoffRef: input.handoffRef,
+          remoteId: input.remoteId,
+          remoteArtifactRef: input.remoteArtifactRef,
+          actualCredits: input.actualCredits,
+          now: this.clock ? this.clock() : new Date(),
+        });
+        const flowVideoScenesSummary = buildFlowVideoScenesSummary(
+          this.db,
+          resolvedProjectId,
+        );
+        const snapshot = await buildMaybeSnapshot(editResult.summary);
+        return {
+          isError: !editResult.ok,
+          action,
+          flowVideoEditResult: editResult,
+          flowVideoScenesSummary,
+          summary: editResult.summary,
+          snapshot,
+        };
+      }
+
+      if (action === "flow_manage_scene") {
+        if (!input.sceneAction) {
+          throw new HubError({
+            code: HUB_ERROR_CODES.INVALID_INPUT,
+            message: "flow_manage_scene 必须指定 sceneAction。",
+            retryable: false,
+            possibleCharge: false,
+            nextAction: "请指定 create_scene / add_clip / move_up / move_down / reorder / remove_clip / select_version / rename_scene。",
+          });
+        }
+        const flowScene = manageFlowVideoScene({
+          db: this.db,
+          projectId: resolvedProjectId,
+          sceneAction: input.sceneAction,
+          sceneId: input.sceneId,
+          title: input.title,
+          description: input.description,
+          versionId: input.versionId,
+          versionIds: input.versionIds,
+          clipEntryId: input.clipEntryId,
+          orderedClipEntryIds: input.orderedClipEntryIds,
+          nowIso: (this.clock ? this.clock() : new Date()).toISOString(),
+        });
+        const flowVideoScenesSummary = buildFlowVideoScenesSummary(
+          this.db,
+          resolvedProjectId,
+        );
+        const summary = `已更新场景「${flowScene.title}」（${flowScene.clipCount} 段 · parity=${flowScene.parityHash.slice(0, 12)} · 本机处理 0 积分）。`;
+        const snapshot = await buildMaybeSnapshot(summary);
+        return {
+          isError: false,
+          action,
+          flowScene,
+          flowVideoScenesSummary,
+          summary,
+          snapshot,
+        };
+      }
+
+      if (action === "flow_export_scene") {
+        if (!input.sceneId) {
+          throw new HubError({
+            code: HUB_ERROR_CODES.INVALID_INPUT,
+            message: "flow_export_scene 必须指定 sceneId。",
+            retryable: false,
+            possibleCharge: false,
+            nextAction: "请先选择要预览导出的场景。",
+          });
+        }
+        const exportResult = exportFlowVideoSceneDeliverable({
+          db: this.db,
+          projectId: resolvedProjectId,
+          sceneId: input.sceneId,
+          writeManifest: input.writeManifest,
+          nowIso: (this.clock ? this.clock() : new Date()).toISOString(),
+        });
+        const flowVideoScenesSummary = buildFlowVideoScenesSummary(
+          this.db,
+          resolvedProjectId,
+        );
+        const snapshot = await buildMaybeSnapshot(exportResult.summary);
+        return {
+          isError: !exportResult.ok,
+          action,
+          flowSceneExportResult: exportResult,
+          flowScene: exportResult.scene,
+          flowVideoScenesSummary,
+          summary: exportResult.summary,
           snapshot,
         };
       }
@@ -3793,6 +4053,11 @@ export class HubService {
             }),
           }
         : {}),
+      // V16 (#36)
+      flowVideoScenes: buildFlowVideoScenesSummary(
+        this.db,
+        activeProject?.projectId ?? null,
+      ),
       warnings,
       ...(params.error ? { error: params.error } : {}),
     };

@@ -573,6 +573,214 @@ function selectOptions(options: readonly string[], current: string): string {
     .join("");
 }
 
+function renderFlowVideoSceneSection(
+  state: PanelViewState,
+  snapshot: HubSnapshot,
+): string {
+  const summary = snapshot.flowVideoScenes;
+  const versions = summary?.versions ?? [];
+  const scenes = summary?.scenes ?? [];
+
+  const activeVersionId =
+    state.flowSceneSelectedVersionId && versions.some((v) => v.versionId === state.flowSceneSelectedVersionId)
+      ? state.flowSceneSelectedVersionId
+      : versions[0]?.versionId ?? null;
+  const activeVersion = activeVersionId
+    ? versions.find((v) => v.versionId === activeVersionId) ?? null
+    : null;
+
+  const activeSceneId =
+    state.flowSceneSelectedSceneId && scenes.some((s) => s.sceneId === state.flowSceneSelectedSceneId)
+      ? state.flowSceneSelectedSceneId
+      : scenes[0]?.sceneId ?? null;
+  const activeScene = activeSceneId
+    ? scenes.find((s) => s.sceneId === activeSceneId) ?? null
+    : null;
+
+  const versionOptionsHtml =
+    versions.length > 0
+      ? versions
+          .map(
+            (v) =>
+              `<option value="${escapeHtml(v.versionId)}" ${v.versionId === activeVersionId ? "selected" : ""}>${escapeHtml(v.title)}（${escapeHtml(v.operationLabel)} · ${escapeHtml(v.shortSha256)}）</option>`,
+          )
+          .join("")
+      : `<option value="">暂无已登记视频版本</option>`;
+
+  const sceneOptionsHtml =
+    scenes.length > 0
+      ? scenes
+          .map(
+            (s) =>
+              `<option value="${escapeHtml(s.sceneId)}" ${s.sceneId === activeSceneId ? "selected" : ""}>${escapeHtml(s.title)}（${s.clipCount} 段 · ${escapeHtml(s.statusLabel)}）</option>`,
+          )
+          .join("")
+      : `<option value="">暂无场景</option>`;
+
+  const opBarHtml = `
+    <div class="composer-box" data-testid="flow-video-op-bar">
+      <div class="field-group">
+        <label class="sub-text" for="flow-scene-version-select">选定原片或派生版本（原片永不覆盖）</label>
+        <select id="flow-scene-version-select" data-testid="flow-scene-version-select" data-flow-scene-select="version" ${versions.length === 0 ? "disabled" : ""}>
+          ${versionOptionsHtml}
+        </select>
+      </div>
+      ${
+        activeVersion
+          ? `<div class="sub-text" data-testid="flow-scene-active-version-meta">当前：${escapeHtml(activeVersion.boundaryLabel)} · 来源 ${escapeHtml(activeVersion.origin)} · 根片段 <code>${escapeHtml(activeVersion.rootClipId)}</code> · SHA-256 <code>${escapeHtml(activeVersion.shortSha256)}</code>${activeVersion.isOriginal ? "（原片受保护）" : ""}</div>`
+          : `<div class="sub-text">请先通过已核验视频生成或 Hub 接口登记视频片段，再执行延长、网页编辑、抽帧或场景编排。</div>`
+      }
+      <div class="action-row" style="flex-wrap:wrap;gap:6px;">
+        <button
+          type="button"
+          class="btn-outline"
+          data-testid="btn-flow-video-extend"
+          data-action="flow-video-edit-op"
+          data-edit-op="extend_clip"
+          data-boundary="cloud_regeneration"
+          ${!activeVersion || state.busy || !state.canCallServerTools ? "disabled" : ""}
+        >延长片段 <span class="tag tag-warn">云端重新生成·需核价</span></button>
+        <button
+          type="button"
+          class="btn-outline"
+          data-testid="btn-flow-video-handoff-edit"
+          data-action="flow-video-edit-op"
+          data-edit-op="edit_video"
+          data-boundary="web_handoff"
+          ${!activeVersion || state.busy || !state.canCallServerTools ? "disabled" : ""}
+        >修改视频 <span class="tag">网页编辑器接手</span></button>
+        <button
+          type="button"
+          class="btn-outline"
+          data-testid="btn-flow-video-extract-frame"
+          data-action="flow-video-edit-op"
+          data-edit-op="extract_frame"
+          data-boundary="local_processing"
+          ${!activeVersion || activeVersion.mimeType.startsWith("image/") || state.busy || !state.canCallServerTools ? "disabled" : ""}
+        >提取首/关键帧 <span class="tag tag-ok">本机处理·0 积分</span></button>
+      </div>
+    </div>
+  `;
+
+  const missingAlertHtml =
+    activeScene && activeScene.missingClips.length > 0
+      ? `
+        <div class="notice notice-danger" role="alert" data-testid="flow-scene-missing-alert">
+          <strong>检测到 ${activeScene.missingClips.length} 个缺失或损坏片段（绝不盲目重生成）：</strong>
+          <ul class="flat-list" style="margin-top:4px;">
+            ${activeScene.missingClips
+              .map(
+                (m) =>
+                  `<li class="sub-text">第 ${m.clipOrder} 段「${escapeHtml(m.title)}」（<code>${escapeHtml(m.versionId)}</code>）· ${escapeHtml(m.reason)}${
+                    m.remoteArtifactRef
+                      ? ` · 远端补下载引用：<code>${escapeHtml(m.remoteArtifactRef)}</code>`
+                      : m.remoteId
+                        ? ` · 远端引用：<code>${escapeHtml(m.remoteId)}</code>`
+                        : ""
+                  } · 重生成次数：0</li>`,
+              )
+              .join("")}
+          </ul>
+        </div>
+      `
+      : "";
+
+  const clipsListHtml =
+    activeScene && activeScene.clips.length > 0
+      ? `
+        <ul class="flat-list" data-testid="flow-scene-clips-list">
+          ${activeScene.clips
+            .map((clip, idx) => {
+              const isFirst = idx === 0;
+              const isLast = idx === activeScene.clips.length - 1;
+              return `
+                <li class="flat-item" data-testid="flow-scene-clip-${escapeHtml(clip.versionId)}">
+                  <div class="row-nowrap">
+                    <strong>#${clip.clipOrder} · ${escapeHtml(clip.title)}</strong>
+                    <span class="tag ${clip.boundaryKind === "local_processing" ? "tag-ok" : clip.boundaryKind === "cloud_regeneration" ? "tag-warn" : ""}">${escapeHtml(clip.boundaryLabel)}</span>
+                  </div>
+                  <div class="sub-text">版本 <code>${escapeHtml(clip.versionId)}</code> · 来源 ${escapeHtml(clip.origin)} · 根片段 <code>${escapeHtml(clip.sourceClipId)}</code> · SHA-256 <code>${escapeHtml(clip.shortSha256)}</code>${clip.durationSeconds ? ` · ${clip.durationSeconds}s` : ""}</div>
+                  <div class="action-row" style="flex-wrap:wrap;gap:4px;">
+                    <button type="button" class="btn-outline" data-testid="btn-clip-up-${escapeHtml(clip.clipEntryId)}" data-action="flow-scene-move" data-direction="move_up" data-scene-id="${escapeHtml(activeScene.sceneId)}" data-clip-id="${escapeHtml(clip.clipEntryId)}" ${isFirst || state.busy || !state.canCallServerTools ? "disabled" : ""}>上移</button>
+                    <button type="button" class="btn-outline" data-testid="btn-clip-down-${escapeHtml(clip.clipEntryId)}" data-action="flow-scene-move" data-direction="move_down" data-scene-id="${escapeHtml(activeScene.sceneId)}" data-clip-id="${escapeHtml(clip.clipEntryId)}" ${isLast || state.busy || !state.canCallServerTools ? "disabled" : ""}>下移</button>
+                    <button type="button" class="btn-outline" data-testid="btn-clip-remove-${escapeHtml(clip.clipEntryId)}" data-action="flow-scene-remove" data-scene-id="${escapeHtml(activeScene.sceneId)}" data-clip-id="${escapeHtml(clip.clipEntryId)}" ${state.busy || !state.canCallServerTools ? "disabled" : ""}>移除</button>
+                  </div>
+                </li>
+              `;
+            })
+            .join("")}
+        </ul>
+      `
+      : `<div class="sub-text" data-testid="flow-scene-clips-list">当前场景暂无片段，可从上方选定版本加入场景编排。</div>`;
+
+  const exportPreview =
+    state.flowSceneExportPreview && activeScene && state.flowSceneExportPreview.sceneId === activeScene.sceneId
+      ? state.flowSceneExportPreview
+      : null;
+
+  const exportStatusHtml = exportPreview
+    ? `
+      <div class="notice ${exportPreview.missingClipsCount === 0 && exportPreview.previewMatchesExport ? "notice-ok" : "notice-danger"}" role="status" data-testid="flow-scene-export-result">
+        <div><strong>${exportPreview.missingClipsCount === 0 ? "场景交付清单已导出（0 积分 · 0 重生成）" : `导出中止：缺失 ${exportPreview.missingClipsCount} 个片段`}</strong></div>
+        <div class="sub-text">预览与导出一致性：${exportPreview.previewMatchesExport ? "100% 一致" : "未完成导出"} · parity <code>${escapeHtml(exportPreview.parityHash.slice(0, 12))}</code></div>
+        ${exportPreview.manifestRelativePath ? `<div class="sub-text">清单文件：<code>${escapeHtml(exportPreview.manifestRelativePath)}</code></div>` : ""}
+      </div>
+    `
+    : activeScene?.lastExportPath
+      ? `<div class="sub-text" data-testid="flow-scene-last-export">最近导出：<code>${escapeHtml(activeScene.lastExportPath)}</code> · parity <code>${escapeHtml(activeScene.parityHash.slice(0, 12))}</code></div>`
+      : "";
+
+  const feedbackHtml = state.flowSceneFeedback
+    ? `<div class="notice ${state.flowSceneFeedback.ok ? "notice-ok" : "notice-warn"}" role="status" data-testid="flow-scene-feedback">${escapeHtml(state.flowSceneFeedback.text)}</div>`
+    : "";
+
+  return `
+    <section class="section-group" data-testid="flow-video-scene-section" data-patch-key="flow-video-scene-section">
+      <div class="row-nowrap">
+        <h3>视频编辑与场景交付</h3>
+        <span class="tag tag-ok">边界已分明 · 原片不覆盖</span>
+      </div>
+      <div data-patch-key="flow-scene-feedback-slot">${feedbackHtml}</div>
+      ${opBarHtml}
+      <div class="composer-box" data-patch-key="flow-scene-editor-box" style="margin-top:8px;">
+        <div class="row-nowrap" style="gap:6px;flex-wrap:wrap;">
+          <select id="flow-scene-select" data-testid="flow-scene-select" data-flow-scene-select="scene" aria-label="选择场景" ${scenes.length === 0 ? "disabled" : ""}>
+            ${sceneOptionsHtml}
+          </select>
+          <button
+            type="button"
+            class="btn-outline"
+            data-testid="btn-flow-scene-add-clip"
+            data-action="flow-scene-add-clip"
+            ${!activeVersion || !activeScene || state.busy || !state.canCallServerTools ? "disabled" : ""}
+          >加入当前版本</button>
+          <button
+            type="button"
+            class="btn-outline"
+            data-testid="btn-flow-scene-create"
+            data-action="flow-scene-create"
+            ${state.busy || !state.canCallServerTools ? "disabled" : ""}
+          >新建场景</button>
+        </div>
+        <div data-patch-key="flow-scene-missing-slot">${missingAlertHtml}</div>
+        <div data-patch-key="flow-scene-clips-slot">${clipsListHtml}</div>
+        <div data-patch-key="flow-scene-export-slot">${exportStatusHtml}</div>
+        <div class="action-row" style="justify-content:space-between;flex-wrap:wrap;">
+          <span class="sub-text">${activeScene ? `共 ${activeScene.clipCount} 段 · parity ${escapeHtml(activeScene.parityHash.slice(0, 12))}` : "尚未选中场景"}</span>
+          <button
+            type="button"
+            class="btn-solid"
+            id="btn-flow-scene-export"
+            data-testid="btn-flow-scene-export"
+            data-action="flow-scene-export"
+            ${!activeScene || activeScene.clipCount === 0 || state.busy || !state.canCallServerTools ? "disabled" : ""}
+          >预览并导出场景</button>
+        </div>
+      </div>
+    </section>
+  `;
+}
+
 export function renderFlowView(state: PanelViewState, snapshot: HubSnapshot): string {
   const body = safeRenderPlatformSection("flow", "Flow", () => {
     const plat = getPlatformSummary(snapshot, "flow");
@@ -706,6 +914,7 @@ export function renderFlowView(state: PanelViewState, snapshot: HubSnapshot): st
             </button>
           </div>
         </section>
+        ${renderFlowVideoSceneSection(state, snapshot)}
       `;
     } else if (mode === "image") {
       // V13 (#33): Dedicated Flow Image mode UI
