@@ -1695,6 +1695,8 @@ export const AI_STUDIO_BILLING_LABELS: Record<AiStudioBillingState, string> = {
 
 export type AiStudioPageMode =
   | "playground_normal"
+  // V18 (#38): Specialized AI Studio tool pages (e.g., generate-speech, image, lyria)
+  | "specialized_tool"
   | "api_key_page"
   | "agents_mode"
   | "login_challenge"
@@ -1703,11 +1705,26 @@ export type AiStudioPageMode =
 
 export const AI_STUDIO_PAGE_MODE_LABELS: Record<AiStudioPageMode, string> = {
   playground_normal: "普通 Playground 对话页",
+  specialized_tool: "AI Studio 专用工具页",
   api_key_page: "API Key / 付费结算页（禁止）",
   agents_mode: "AI Studio Agents 未核实计费页（禁止）",
   login_challenge: "登录 / 二次验证挑战页",
   dom_changed: "页面结构变化（无法可靠识别）",
   unknown: "尚未核实页面模式",
+};
+
+// V18 (#38): Explicit 4-state AI Studio page & billing surface verification classification
+export type AiStudioSurfaceVerificationState =
+  | "playground_free_verified"
+  | "specialized_tool_verified"
+  | "paid_risk_blocked"
+  | "billing_or_identity_unknown";
+
+export const AI_STUDIO_SURFACE_STATE_LABELS: Record<AiStudioSurfaceVerificationState, string> = {
+  playground_free_verified: "普通 Playground（已核实非付费）",
+  specialized_tool_verified: "专用工具页（已核实非付费）",
+  paid_risk_blocked: "付费风险已拦截",
+  billing_or_identity_unknown: "计费或身份待核实",
 };
 
 export type AiStudioRiskCategory =
@@ -1768,6 +1785,8 @@ export type AiStudioDraftViewState = "open" | "closed";
 export interface AiStudioDraftSummary {
   draftId: string;
   projectId: string;
+  /** V18 (#38): Optional purpose entry toolId binding (chat, image, reasoning, speech, etc.). */
+  toolId?: string | null;
   title: string;
   targetModel: string;
   promptPreview: string;
@@ -1933,6 +1952,10 @@ export interface AiStudioOverviewDetail {
   billingStateLabel: string;
   pageMode: AiStudioPageMode;
   pageModeLabel: string;
+  // V18 (#38): 4-state page & billing surface verification + sanitized entry URL
+  surfaceVerificationState?: AiStudioSurfaceVerificationState;
+  surfaceVerificationLabel?: string;
+  sanitizedEntryUrl?: string;
   dataSourceLabel: string;
   sampledAt: string | null;
   webVisibleLimit: AiStudioWebVisibleLimit;
@@ -2068,6 +2091,10 @@ export interface DiagnosticsAiStudioSummary {
   billingStateLabel: string;
   pageMode: AiStudioPageMode;
   pageModeLabel: string;
+  // V18 (#38): 4-state page & billing surface verification + sanitized entry URL
+  surfaceVerificationState?: AiStudioSurfaceVerificationState;
+  surfaceVerificationLabel?: string;
+  sanitizedEntryUrl?: string;
   dataSourceLabel: string;
   sampledAt: string | null;
   webVisibleLimit: AiStudioWebVisibleLimit;

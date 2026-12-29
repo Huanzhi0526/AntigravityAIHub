@@ -74,6 +74,10 @@ export interface PanelViewState {
   aiStudioToolDrafts: Record<string, string>;
   aiStudioToolParams: Record<string, Record<string, string>>;
   aiStudioPreviewMessage: string | null;
+  // V18 (#38): Per-tool attachment manifest draft, copy feedback & error state
+  aiStudioToolAttachments: Record<string, string>;
+  aiStudioToolCopiedId: string | null;
+  aiStudioToolError: string | null;
   panelConnected: boolean;
   showProjectSwitcher: boolean;
   showPolicyForm: boolean;

@@ -35,6 +35,7 @@ import {
   buildPromptPreview,
   deepSanitizeForOutput,
   sanitizeAccountAlias,
+  sanitizeAiStudioToolId,
   sanitizeDraftPrompt,
   sanitizeDraftTitle,
   sanitizeModelName,
@@ -50,6 +51,8 @@ export interface StoredAiStudioProjectState {
 
 export interface SaveDraftRecordInput {
   draftId?: string;
+  /** V18 (#38): Optional purpose entry toolId binding. */
+  toolId?: string | null;
   title: string;
   targetModel?: string;
   promptText: string;
@@ -259,6 +262,10 @@ export class AiStudioStore {
     this.db.exec("PRAGMA foreign_keys = ON;");
     this.db.exec("PRAGMA busy_timeout = 5000;");
     this.bootstrapSchema();
+    // V18 (#38): On persisted restart, move any in-flight `submitting` permit to `reconciling` (reconcile-first!).
+    if (this.dbPath !== ":memory:") {
+      this.recoverSubmittingPermitsToReconciling();
+    }
   }
 
   private bootstrapSchema(): void {
@@ -437,6 +444,14 @@ export class AiStudioStore {
       CREATE INDEX IF NOT EXISTS idx_aistudio_permit_events_permit
         ON aistudio_step_permit_events (project_id, permit_id, created_at DESC);
     `);
+
+    // V18 (#38): Idempotently add tool_id column to aistudio_drafts for purpose-entry binding
+    const draftCols = this.db
+      .prepare("PRAGMA table_info(aistudio_drafts)")
+      .all() as Array<{ name: string }>;
+    if (!draftCols.some((c) => c.name === "tool_id")) {
+      this.db.exec("ALTER TABLE aistudio_drafts ADD COLUMN tool_id TEXT NULL;");
+    }
   }
 
   close(): void {
@@ -609,6 +624,7 @@ export class AiStudioStore {
     const projectId = validateProjectId(rawProjectId);
     const title = sanitizeDraftTitle(input.title);
     const targetModel = sanitizeModelName(input.targetModel) ?? "gemini-2.5-pro";
+    const toolId = sanitizeAiStudioToolId(input.toolId);
     const promptText = sanitizeDraftPrompt(input.promptText);
     const promptPreview = buildPromptPreview(promptText, 88);
     const promptCharCount = promptText.length;
@@ -618,6 +634,7 @@ export class AiStudioStore {
     assertNoSensitiveLeakage({
       title,
       targetModel,
+      toolId,
       promptText,
       promptPreview,
       attachments: safeAttachments,
@@ -630,12 +647,13 @@ export class AiStudioStore {
     try {
       let draftId: string;
       let createdAt = now;
+      let effectiveToolId: string | null = toolId;
 
       if (requestedDraftId) {
         const existing = this.db
-          .prepare("SELECT draft_id, created_at FROM aistudio_drafts WHERE draft_id = ? AND project_id = ?")
+          .prepare("SELECT draft_id, created_at, tool_id FROM aistudio_drafts WHERE draft_id = ? AND project_id = ?")
           .get(requestedDraftId, projectId) as
-          | { draft_id: string; created_at: string }
+          | { draft_id: string; created_at: string; tool_id: string | null }
           | undefined;
 
         if (!existing) {
@@ -650,16 +668,18 @@ export class AiStudioStore {
 
         draftId = existing.draft_id;
         createdAt = existing.created_at;
+        effectiveToolId = input.toolId !== undefined ? toolId : (existing.tool_id ?? null);
         this.db
           .prepare(
             `UPDATE aistudio_drafts
-             SET title = ?, target_model = ?, prompt_text = ?, prompt_preview = ?,
+             SET title = ?, target_model = ?, tool_id = ?, prompt_text = ?, prompt_preview = ?,
                  prompt_char_count = ?, prompt_sha256 = ?, view_state = 'open', updated_at = ?
              WHERE draft_id = ? AND project_id = ?`,
           )
           .run(
             title,
             targetModel,
+            effectiveToolId,
             promptText,
             promptPreview,
             promptCharCount,
@@ -676,15 +696,16 @@ export class AiStudioStore {
         this.db
           .prepare(
             `INSERT INTO aistudio_drafts (
-               draft_id, project_id, title, target_model, prompt_text, prompt_preview,
+               draft_id, project_id, title, target_model, tool_id, prompt_text, prompt_preview,
                prompt_char_count, prompt_sha256, view_state, created_at, updated_at
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)`,
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)`,
           )
           .run(
             draftId,
             projectId,
             title,
             targetModel,
+            effectiveToolId,
             promptText,
             promptPreview,
             promptCharCount,
@@ -732,6 +753,7 @@ export class AiStudioStore {
       return {
         draftId,
         projectId,
+        ...(effectiveToolId ? { toolId: effectiveToolId } : {}),
         title,
         targetModel,
         promptText,
@@ -793,7 +815,7 @@ export class AiStudioStore {
     const projectId = validateProjectId(rawProjectId);
     const rows = this.db
       .prepare(
-        `SELECT draft_id, project_id, title, target_model, prompt_preview,
+        `SELECT draft_id, project_id, tool_id, title, target_model, prompt_preview,
                 prompt_char_count, prompt_sha256, view_state, created_at, updated_at
          FROM aistudio_drafts
          WHERE project_id = ?
@@ -802,6 +824,7 @@ export class AiStudioStore {
       .all(projectId) as Array<{
       draft_id: string;
       project_id: string;
+      tool_id: string | null;
       title: string;
       target_model: string;
       prompt_preview: string;
@@ -817,6 +840,7 @@ export class AiStudioStore {
       return {
         draftId: row.draft_id,
         projectId: row.project_id,
+        ...(row.tool_id ? { toolId: row.tool_id } : {}),
         title: row.title,
         targetModel: row.target_model,
         promptPreview: row.prompt_preview,
@@ -841,7 +865,7 @@ export class AiStudioStore {
 
     const row = this.db
       .prepare(
-        `SELECT draft_id, project_id, title, target_model, prompt_text, prompt_preview,
+        `SELECT draft_id, project_id, tool_id, title, target_model, prompt_text, prompt_preview,
                 prompt_char_count, prompt_sha256, view_state, created_at, updated_at
          FROM aistudio_drafts
          WHERE draft_id = ? AND project_id = ?`,
@@ -850,6 +874,7 @@ export class AiStudioStore {
       | {
           draft_id: string;
           project_id: string;
+          tool_id: string | null;
           title: string;
           target_model: string;
           prompt_text: string;
@@ -897,6 +922,7 @@ export class AiStudioStore {
     return {
       draftId: row.draft_id,
       projectId: row.project_id,
+      ...(row.tool_id ? { toolId: row.tool_id } : {}),
       title: row.title,
       targetModel: row.target_model,
       promptText: row.prompt_text,
@@ -2100,6 +2126,8 @@ export class AiStudioStore {
     }
   }
 
+
+
   /**
    * IRREVERSIBLE PRE-CLICK ATOMIC CAS LOCK:
    * Transitions `pre_submit_verified` -> `submitting` and atomically consumes the single-use permit quota (0 -> 1).
@@ -2242,6 +2270,8 @@ export class AiStudioStore {
     }
   }
 
+
+
   /**
    * Pre-submit safe abort & revoke: transitions unsubmitted permit -> `fallback_handoff`
    * so caller can losslessly downgrade to T13 manual waiting_handoff with submitCount = 0.
@@ -2331,6 +2361,8 @@ export class AiStudioStore {
       throw error;
     }
   }
+
+
 
   attachFallbackHandoffRef(
     rawProjectId: string,
@@ -2437,6 +2469,66 @@ export class AiStudioStore {
       throw error;
     }
   }
+
+  /**
+   * V18 (#38): Post-submit disconnect/restart recovery — forces any in-flight `submitting` permit
+   * into `reconciling` with SUBMISSION_UNKNOWN so the hub reconciles FIRST instead of re-running
+   * or falling back to any paid API.
+   */
+  recoverSubmittingPermitsToReconciling(nowIso = new Date().toISOString()): number {
+    this.db.exec("BEGIN IMMEDIATE;");
+    try {
+      const stuck = this.db
+        .prepare(
+          "SELECT permit_id, project_id, job_id, step_id FROM aistudio_step_permits WHERE status = 'submitting'",
+        )
+        .all() as Array<{
+        permit_id: string;
+        project_id: string;
+        job_id: string;
+        step_id: string;
+      }>;
+
+      if (stuck.length === 0) {
+        this.db.exec("COMMIT;");
+        return 0;
+      }
+
+      const reason =
+        "服务重启或连接断开时该步骤处于 submitting 状态（SUBMISSION_UNKNOWN）。严禁盲目重交或回退付费 API，已强制转入 reconciling 优先对账。";
+      const updateStmt = this.db.prepare(
+        `UPDATE aistudio_step_permits
+         SET status = 'reconciling',
+             fallback_reason_code = ?,
+             fallback_reason = ?,
+             updated_at = ?
+         WHERE permit_id = ? AND status = 'submitting'`,
+      );
+
+      for (const row of stuck) {
+        updateStmt.run(HUB_ERROR_CODES.SUBMISSION_UNKNOWN, reason, nowIso, row.permit_id);
+        this.appendPermitEventInTx({
+          permitId: row.permit_id,
+          projectId: row.project_id,
+          jobId: row.job_id,
+          stepId: row.step_id,
+          stage: "restart_reconcile_first",
+          outcome: "reconciling",
+          code: HUB_ERROR_CODES.SUBMISSION_UNKNOWN,
+          note: reason,
+          nowIso,
+        });
+      }
+
+      this.db.exec("COMMIT;");
+      return stuck.length;
+    } catch (error) {
+      this.db.exec("ROLLBACK;");
+      throw error;
+    }
+  }
+
+
 
   /**
    * Atomic CAS completion of an automated Playground readback (normal or reconciled):

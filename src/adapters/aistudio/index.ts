@@ -1,6 +1,7 @@
 import {
   AI_STUDIO_BILLING_LABELS,
   AI_STUDIO_PAGE_MODE_LABELS,
+  AI_STUDIO_SURFACE_STATE_LABELS,
   CAPABILITY_LEVEL_LABELS,
   CONNECTION_STATUS_LABELS,
   HUB_ERROR_CODES,
@@ -11,6 +12,7 @@ import {
   type AiStudioDraftDetail,
   type AiStudioDraftSummary,
   type AiStudioOverviewDetail,
+  type AiStudioSurfaceVerificationState,
   type PlatformMetric,
   type PlatformStatusSummary,
 } from "../../shared/index.js";
@@ -61,6 +63,10 @@ export interface AiStudioDiagnosticsReport {
   billingStateLabel: string;
   pageMode: AiStudioOverviewDetail["pageMode"];
   pageModeLabel: string;
+  // V18 (#38): 4-state surface verification & sanitized entry URL
+  surfaceVerificationState: AiStudioSurfaceVerificationState;
+  surfaceVerificationLabel: string;
+  sanitizedEntryUrl: string;
   dataSourceLabel: string;
   sampledAt: string | null;
   webVisibleLimit: AiStudioOverviewDetail["webVisibleLimit"];
@@ -255,6 +261,30 @@ export class AiStudioAdapter implements PlatformAdapter {
       },
     ];
 
+    // V18 (#38): Verified non-paid specialized tool page routes cleanly to manual web handoff (0 auto-submit!)
+    if (obs.surfaceVerificationState === "specialized_tool_verified") {
+      return {
+        id: this.id,
+        displayName: this.displayName,
+        connectionStatus: "connected",
+        connectionStatusLabel: CONNECTION_STATUS_LABELS.connected,
+        capabilityLevel: "handoff_required",
+        capabilityLevelLabel: CAPABILITY_LEVEL_LABELS.handoff_required,
+        accountAlias: obs.accountAlias,
+        sampledAt: obs.sampledAt,
+        dataSourceLabel: obs.dataSourceLabel,
+        metrics,
+        missingPreconditions: [
+          "当前处于专用工具页（已核实非付费），仅支持人工网页接手（自动提交 0 次、付费 API 回退 0 次）",
+        ],
+        nextStep:
+          draftCount > 0
+            ? `已核实为非付费专用工具页。当前已保存 ${draftCount} 份本地草稿，可复制提示词并通过净化入口在网页完成后导入结果。`
+            : "已核实为非付费专用工具页。可先准备本地草稿与附件预检清单，再通过净化入口手动完成并导入结果。",
+        officialUrl: obs.sanitizedEntryUrl || PURE_PLAYGROUND_URL,
+      };
+    }
+
     if (obs.canProceedToWebSubmit) {
       const autoCap = this.getAutomationCapability(projectId);
       const isAutoVerified = autoCap.autoRunEnabled;
@@ -331,6 +361,9 @@ export class AiStudioAdapter implements PlatformAdapter {
         billingStateLabel: AI_STUDIO_BILLING_LABELS.billing_unknown,
         pageMode: "unknown",
         pageModeLabel: AI_STUDIO_PAGE_MODE_LABELS.unknown,
+        surfaceVerificationState: "billing_or_identity_unknown",
+        surfaceVerificationLabel: AI_STUDIO_SURFACE_STATE_LABELS.billing_or_identity_unknown,
+        sanitizedEntryUrl: PURE_PLAYGROUND_URL,
         dataSourceLabel: "尚未确认当前项目",
         sampledAt: null,
         webVisibleLimit: buildUnknownWebVisibleLimit(),
@@ -387,6 +420,9 @@ export class AiStudioAdapter implements PlatformAdapter {
         billingStateLabel: AI_STUDIO_BILLING_LABELS.billing_unknown,
         pageMode: "unknown",
         pageModeLabel: AI_STUDIO_PAGE_MODE_LABELS.unknown,
+        surfaceVerificationState: "billing_or_identity_unknown",
+        surfaceVerificationLabel: AI_STUDIO_SURFACE_STATE_LABELS.billing_or_identity_unknown,
+        sanitizedEntryUrl: PURE_PLAYGROUND_URL,
         dataSourceLabel: "尚未同步普通 Playground 观测快照",
         sampledAt: null,
         webVisibleLimit: buildUnknownWebVisibleLimit(),
@@ -416,6 +452,36 @@ export class AiStudioAdapter implements PlatformAdapter {
       billingStateLabel: obs.billingStateLabel,
       pageMode: obs.pageMode,
       pageModeLabel: obs.pageModeLabel,
+      surfaceVerificationState:
+        obs.surfaceVerificationState ??
+        (obs.billingState === "paid_key_detected" || obs.pageMode === "api_key_page"
+          ? "paid_risk_blocked"
+          : obs.billingState === "free_tier_verified" &&
+              obs.pageMode === "playground_normal" &&
+              obs.riskBlocks.length === 0
+            ? "playground_free_verified"
+            : obs.billingState === "free_tier_verified" &&
+                obs.pageMode === "specialized_tool" &&
+                obs.riskBlocks.length === 0
+              ? "specialized_tool_verified"
+              : "billing_or_identity_unknown"),
+      surfaceVerificationLabel:
+        obs.surfaceVerificationLabel ??
+        AI_STUDIO_SURFACE_STATE_LABELS[
+          obs.surfaceVerificationState ??
+            (obs.billingState === "paid_key_detected" || obs.pageMode === "api_key_page"
+              ? "paid_risk_blocked"
+              : obs.billingState === "free_tier_verified" &&
+                  obs.pageMode === "playground_normal" &&
+                  obs.riskBlocks.length === 0
+                ? "playground_free_verified"
+                : obs.billingState === "free_tier_verified" &&
+                    obs.pageMode === "specialized_tool" &&
+                    obs.riskBlocks.length === 0
+                  ? "specialized_tool_verified"
+                  : "billing_or_identity_unknown")
+        ],
+      sanitizedEntryUrl: obs.sanitizedEntryUrl ?? PURE_PLAYGROUND_URL,
       dataSourceLabel: obs.dataSourceLabel,
       sampledAt: obs.sampledAt,
       webVisibleLimit: obs.webVisibleLimit,
@@ -462,6 +528,8 @@ export class AiStudioAdapter implements PlatformAdapter {
     projectId: string,
     input: {
       draftId?: string;
+      /** V18 (#38): Optional purpose entry toolId binding. */
+      toolId?: string | null;
       title: string;
       targetModel?: string;
       promptText: string;
@@ -488,6 +556,7 @@ export class AiStudioAdapter implements PlatformAdapter {
 
     const draft = this.store.saveDraft(projectId, {
       draftId: input.draftId,
+      toolId: input.toolId,
       title: input.title,
       targetModel: input.targetModel || defaultModel,
       promptText: input.promptText,
@@ -568,6 +637,12 @@ export class AiStudioAdapter implements PlatformAdapter {
       billingStateLabel: overview.billingStateLabel,
       pageMode: overview.pageMode,
       pageModeLabel: overview.pageModeLabel,
+      surfaceVerificationState:
+        overview.surfaceVerificationState ?? "billing_or_identity_unknown",
+      surfaceVerificationLabel:
+        overview.surfaceVerificationLabel ??
+        AI_STUDIO_SURFACE_STATE_LABELS.billing_or_identity_unknown,
+      sanitizedEntryUrl: overview.sanitizedEntryUrl ?? overview.purePlaygroundUrl,
       dataSourceLabel: overview.dataSourceLabel,
       sampledAt: overview.sampledAt,
       webVisibleLimit: overview.webVisibleLimit,

@@ -456,6 +456,8 @@ function redactSnapshotForModel(snapshot: HubSnapshot): HubSnapshot {
 
 const AISTUDIO_PAGE_MODE_ENUM = z.enum([
   "playground_normal",
+  // V18 (#38)
+  "specialized_tool",
   "api_key_page",
   "agents_mode",
   "login_challenge",
@@ -652,6 +654,8 @@ const HUB_APP_AISTUDIO_DRAFT_INPUT_SCHEMA = z
     projectId: z.string().min(1).max(64).optional(),
     sessionId: z.string().min(1).max(64).optional(),
     draftId: z.string().min(1).max(64).optional(),
+    // V18 (#38): Optional purpose entry toolId binding for AI Studio drafts
+    toolId: z.string().min(1).max(64).optional(),
     title: z.string().min(1).max(160).optional(),
     targetModel: z.string().min(1).max(120).optional(),
     promptText: z.string().min(1).max(20000).optional(),

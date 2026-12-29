@@ -117,6 +117,10 @@ export function createInitialViewState(): PanelViewState {
     aiStudioToolDrafts: {},
     aiStudioToolParams: {},
     aiStudioPreviewMessage: null,
+    // V18 (#38)
+    aiStudioToolAttachments: {},
+    aiStudioToolCopiedId: null,
+    aiStudioToolError: null,
     panelConnected: false,
     showProjectSwitcher: false,
     showPolicyForm: false,

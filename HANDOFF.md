@@ -1,5 +1,14 @@
 # Antigravity AI Hub 项目交接
 
+## 2026-12-29 15:57 +08:00 · V18（#38）核实 AI Studio 会话与计费，支持网页接手
+
+已完成 **V18（#38）** 并合入 `main`（报告见 [`docs/tickets/V18-issue-38.md`](./docs/tickets/V18-issue-38.md)）：
+
+- 扩展 `AiStudioPageMode`（新增 `"specialized_tool"` 与净化专用工具页 URL）及四态 `AiStudioSurfaceVerificationState`（`playground_free_verified` / `specialized_tool_verified` / `paid_risk_blocked` / `billing_or_identity_unknown`），严格 Fail-Closed 阻止付费风险、登录挑战、账号切换、未知计费与专用工具页自动提交（`paidApiFallbackCount === 0`）。
+- 在 `aistudio-state.sqlite` 幂等增加 `aistudio_drafts.tool_id`（零修改 `src/storage/migrations.ts`），支持按用途保存/跨重启找回草稿与附件预检清单；强化四层导入校验防注入字段并在重复导入时仍校验归属；新增重启 `submitting -> reconciling`（`SUBMISSION_UNKNOWN`）优先对账恢复。
+- 原生 AI Studio 侧栏新增四态核验条（保留 V04 搜索与 `aistudio-billing-badge`），用途工具页支持 `type="button"` 保存/重开草稿、复制提示词、附件预检清单与内联校验导入（错误高亮且保留输入）。
+- 验证：`npm run typecheck`、`npm run build`、`npm run validate:plugin`（0 错误 0 警告）及 11 suites / 23 tests 全部通过；桌面真机交互、5 用户试用与真实在线 `aistudio.google.com` 消费保持 `NOT_RUN`。
+
 ## 2026-12-29 · V13（#33）在 Flow 预估并逐张生成图片
 
 完成 0.2 **V13（#33）** 并合入 `main`（报告见 [`docs/tickets/V13-issue-33.md`](./docs/tickets/V13-issue-33.md)）：
