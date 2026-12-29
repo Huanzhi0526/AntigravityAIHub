@@ -224,6 +224,20 @@ export interface PanelViewState {
   flowEditImportPathDraft: string;
   flowEditCapability: FlowImageEditCapabilityView | null;
   flowEditFeedback: { ok: boolean; text: string } | null;
+  // V16 (#36) Flow Video & Scene Editor UI state
+  flowSceneSelectedVersionId: string | null;
+  flowSceneSelectedSceneId: string | null;
+  flowSceneTitleDraft: string;
+  flowSceneFeedback: { ok: boolean; text: string } | null;
+  flowSceneExportPreview: {
+    sceneId: string;
+    parityHash: string;
+    previewOrder: string[];
+    exportOrder: string[];
+    previewMatchesExport: boolean;
+    manifestRelativePath: string | null;
+    missingClipsCount: number;
+  } | null;
 }
 
 export interface AiStudioToolDef {

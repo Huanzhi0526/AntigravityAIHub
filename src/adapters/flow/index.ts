@@ -824,3 +824,5 @@ export * from "./image-editor.js";
 export * from "./video-inspector.js";
 export * from "./video-ledger.js";
 export * from "./video-driver.js";
+// V16 (#36)
+export * from "./video-scene-editor.js";

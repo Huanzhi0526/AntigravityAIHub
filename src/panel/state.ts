@@ -240,6 +240,12 @@ export function createInitialViewState(): PanelViewState {
     flowEditImportPathDraft: "",
     flowEditCapability: null,
     flowEditFeedback: null,
+    // V16 (#36)
+    flowSceneSelectedVersionId: null,
+    flowSceneSelectedSceneId: null,
+    flowSceneTitleDraft: "",
+    flowSceneFeedback: null,
+    flowSceneExportPreview: null,
   };
 }
 

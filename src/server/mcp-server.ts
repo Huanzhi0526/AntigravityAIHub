@@ -429,6 +429,11 @@ const HUB_ARTIFACTS_INPUT_SCHEMA = z
         "flow_edit_image",
         "flow_import_edited_image",
         "flow_list_image_versions",
+        // V16 (#36)
+        "flow_inspect_video_edit",
+        "flow_video_edit_op",
+        "flow_manage_scene",
+        "flow_export_scene",
       ])
       .optional(),
     projectId: z.string().min(1).max(64).optional(),
@@ -457,11 +462,20 @@ const HUB_ARTIFACTS_INPUT_SCHEMA = z
     expectedSha256: z.string().min(8).max(64).optional(),
     expectedSizeBytes: z.number().int().min(0).optional(),
     actor: z.enum(["agent", "panel"]).optional(),
-    // V14 (#34) Flow Image Edit, Upscale & Asset Extraction fields
+    // V14 (#34) & V16 (#36) unified edit operation & shared Flow fields
     sourceArtifactId: z.string().min(1).max(64).optional(),
     parentVersionId: z.string().min(1).max(64).optional(),
     editOperation: z
-      .enum(["reference_edit", "inpaint_local", "upscale", "extract_asset", "svg_edit"])
+      .enum([
+        "reference_edit",
+        "inpaint_local",
+        "upscale",
+        "extract_asset",
+        "svg_edit",
+        "extend_clip",
+        "edit_video",
+        "extract_frame",
+      ])
       .optional(),
     instruction: z.string().max(500).optional(),
     provider: z.string().min(1).max(64).optional(),
@@ -475,6 +489,65 @@ const HUB_ARTIFACTS_INPUT_SCHEMA = z
     filePath: z.string().min(1).max(512).optional(),
     base64Data: z.string().min(1).max(28_000_000).optional(),
     fileName: z.string().min(1).max(160).optional(),
+    // V16 (#36) Flow video editing & scene delivery fields
+    verifyDisk: z.boolean().optional(),
+    registerOriginal: z
+      .object({
+        versionId: z.string().min(1).max(64).optional(),
+        title: z.string().min(1).max(120),
+        relativePath: z.string().min(1).max(240).optional(),
+        videoBase64: z.string().min(1).max(8_000_000).optional(),
+        modelId: z.string().min(1).max(64).optional(),
+        durationSeconds: z.number().int().min(1).max(120).optional(),
+        resolution: z.string().min(1).max(24).optional(),
+        aspectRatio: z.string().min(1).max(24).optional(),
+        remoteId: z.string().min(1).max(120).optional(),
+        remoteArtifactRef: z.string().min(1).max(160).optional(),
+        origin: z.string().min(1).max(64).optional(),
+      })
+      .strict()
+      .optional(),
+    sourceVersionId: z.string().min(1).max(64).optional(),
+    boundaryKind: z
+      .enum(["local_processing", "web_handoff", "cloud_regeneration"])
+      .optional(),
+    title: z.string().min(1).max(120).optional(),
+    description: z.string().min(1).max(240).optional(),
+    prompt: z.string().min(1).max(400).optional(),
+    endpointUrl: z.string().min(1).max(512).optional(),
+    modelId: z.string().min(1).max(64).optional(),
+    durationSeconds: z.number().int().min(1).max(120).optional(),
+    resolution: z.string().min(1).max(24).optional(),
+    aspectRatio: z.string().min(1).max(24).optional(),
+    quotedCredits: z.number().min(0).max(100_000).nullable().optional(),
+    creditCap: z.number().min(0).max(100_000).nullable().optional(),
+    quoteSpecKey: z.string().min(1).max(160).nullable().optional(),
+    quoteExpiresAt: z.string().min(1).max(64).nullable().optional(),
+    framePosition: z.enum(["first", "keyframe", "last"]).optional(),
+    frameTimestampMs: z.number().int().min(0).max(600_000).optional(),
+    resultBase64: z.string().min(1).max(8_000_000).optional(),
+    importFilePath: z.string().min(1).max(240).optional(),
+    remoteId: z.string().min(1).max(120).optional(),
+    remoteArtifactRef: z.string().min(1).max(160).optional(),
+    actualCredits: z.number().min(0).max(100_000).optional(),
+    sceneAction: z
+      .enum([
+        "create_scene",
+        "rename_scene",
+        "add_clip",
+        "move_up",
+        "move_down",
+        "reorder",
+        "remove_clip",
+        "select_version",
+      ])
+      .optional(),
+    sceneId: z.string().min(1).max(64).optional(),
+    versionId: z.string().min(1).max(64).optional(),
+    versionIds: z.array(z.string().min(1).max(64)).max(50).optional(),
+    clipEntryId: z.string().min(1).max(64).optional(),
+    orderedClipEntryIds: z.array(z.string().min(1).max(64)).max(50).optional(),
+    writeManifest: z.boolean().optional(),
   })
   .strict();
 
@@ -1408,6 +1481,26 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
           ...(outcome.editResult ? { editResult: outcome.editResult } : {}),
           ...(outcome.importResult ? { importResult: outcome.importResult } : {}),
           ...(outcome.imageVersions ? { imageVersions: outcome.imageVersions } : {}),
+          // V16 (#36)
+          ...(outcome.flowVideoCapabilities
+            ? { flowVideoCapabilities: outcome.flowVideoCapabilities }
+            : {}),
+          ...(outcome.flowVideoVersions
+            ? { flowVideoVersions: outcome.flowVideoVersions }
+            : {}),
+          ...(outcome.flowVideoScenes
+            ? { flowVideoScenes: outcome.flowVideoScenes }
+            : {}),
+          ...(outcome.flowVideoScenesSummary
+            ? { flowVideoScenesSummary: outcome.flowVideoScenesSummary }
+            : {}),
+          ...(outcome.flowVideoEditResult
+            ? { flowVideoEditResult: outcome.flowVideoEditResult }
+            : {}),
+          ...(outcome.flowScene ? { flowScene: outcome.flowScene } : {}),
+          ...(outcome.flowSceneExportResult
+            ? { flowSceneExportResult: outcome.flowSceneExportResult }
+            : {}),
           ...(outcome.summary ? { summary: outcome.summary } : {}),
           ...(outcome.error ? { error: outcome.error } : {}),
           ...(modelSafeSnapshot ? { snapshot: modelSafeSnapshot } : {}),

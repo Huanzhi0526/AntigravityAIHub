@@ -2146,6 +2146,8 @@ export interface HubSnapshot {
   flowImageVersions?: FlowImageVersionView[];
   // V19 (#39) Multi-turn Gemini chat sessions summary
   aistudioChatSessions?: AiStudioChatSessionSummary[];
+  // V16 (#36)
+  flowVideoScenes?: FlowVideoScenesSnapshotSummary;
   warnings: string[];
   error?: HubErrorPayload;
 }
@@ -3164,6 +3166,7 @@ export interface AgentShareSnapshotSummary {
   bundles: AgentShareBundleView[];
 }
 
+<<<<<<< HEAD
 // V14 (#34): Flow Image Edit, Upscale & Asset Extraction lineage types
 export const FLOW_IMAGE_EDIT_OPERATIONS = [
   "reference_edit",
@@ -3440,4 +3443,205 @@ export interface AiStudioChatShareReplyResult {
   turnId: string;
   chatSessionId: string;
   share: AgentShareBundleView;
+}
+
+// ============================================================
+// V16 (#36) Flow Video Editing & Scene Delivery Types
+// ============================================================
+
+export type FlowVideoEditOperation =
+  | "extend_clip"
+  | "edit_video"
+  | "extract_frame"
+  | "arrange_scenes"
+  | "export_scene_deliverable";
+
+export type FlowVideoEditBoundaryKind =
+  | "local_processing"
+  | "web_handoff"
+  | "cloud_regeneration";
+
+export const FLOW_VIDEO_EDIT_BOUNDARY_LABELS: Record<FlowVideoEditBoundaryKind, string> = {
+  local_processing: "本机处理·0 积分",
+  web_handoff: "网页编辑器接手",
+  cloud_regeneration: "云端重新生成·需核价",
+};
+
+export const FLOW_VIDEO_EDIT_OPERATION_LABELS: Record<FlowVideoEditOperation, string> = {
+  extend_clip: "延长片段",
+  edit_video: "修改视频",
+  extract_frame: "提取帧",
+  arrange_scenes: "排列场景",
+  export_scene_deliverable: "预览并导出场景",
+};
+
+export type FlowVideoFramePosition = "first" | "keyframe" | "last";
+
+export type FlowVideoSceneStatus = "draft" | "missing_clips" | "exported";
+
+export const FLOW_VIDEO_SCENE_STATUS_LABELS: Record<FlowVideoSceneStatus, string> = {
+  draft: "编排中",
+  missing_clips: "存在缺失或损坏片段",
+  exported: "已导出交付清单",
+};
+
+export interface FlowVideoEditCapabilityView {
+  operation: FlowVideoEditOperation;
+  label: string;
+  defaultBoundary: FlowVideoEditBoundaryKind;
+  boundaryLabel: string;
+  supportedBoundaries: FlowVideoEditBoundaryKind[];
+  billable: boolean;
+  requiresQuote: boolean;
+  providerLocked: "flow" | "local";
+  thirdPartyAllowed: false;
+  cloudCreditsExpected: "quote_required" | "zero";
+  description: string;
+  availableInOfflineMode: boolean;
+  blockedReason: string | null;
+}
+
+export interface FlowVideoVersionView {
+  versionId: string;
+  projectId: string;
+  jobId: string | null;
+  stepId: string | null;
+  parentClipId: string | null;
+  rootClipId: string;
+  operation: "original" | FlowVideoEditOperation;
+  operationLabel: string;
+  boundaryKind: FlowVideoEditBoundaryKind;
+  boundaryLabel: string;
+  origin: string;
+  provider: "flow" | "local";
+  modelId: string;
+  durationSeconds: number | null;
+  resolution: string | null;
+  aspectRatio: string | null;
+  creditPool: string | null;
+  quotedCredits: number | null;
+  actualCredits: number | null;
+  cloudCreditsUsed: number;
+  quoteSpecKey: string | null;
+  quoteExpiresAt: string | null;
+  remoteId: string | null;
+  remoteArtifactRef: string | null;
+  handoffRef: string | null;
+  title: string;
+  relativePath: string;
+  mimeType: string;
+  sizeBytes: number;
+  sha256: string;
+  shortSha256: string;
+  openable: boolean;
+  isOriginal: boolean;
+  framePosition: FlowVideoFramePosition | null;
+  frameTimestampMs: number | null;
+  note: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface FlowSceneClipView {
+  clipEntryId: string;
+  sceneId: string;
+  clipOrder: number;
+  versionId: string;
+  sourceClipId: string;
+  parentClipId: string | null;
+  operation: "original" | FlowVideoEditOperation;
+  origin: string;
+  boundaryKind: FlowVideoEditBoundaryKind;
+  boundaryLabel: string;
+  title: string;
+  relativePath: string;
+  mimeType: string;
+  expectedSha256: string;
+  shortSha256: string;
+  durationSeconds: number | null;
+  remoteId: string | null;
+  remoteArtifactRef: string | null;
+  filePresent: boolean | null;
+  sha256Matched: boolean | null;
+  createdAt: string;
+}
+
+export interface FlowSceneMissingClipView {
+  clipOrder: number;
+  clipEntryId: string;
+  versionId: string;
+  sourceClipId: string;
+  title: string;
+  relativePath: string;
+  expectedSha256: string;
+  actualSha256: string | null;
+  remoteId: string | null;
+  remoteArtifactRef: string | null;
+  issue: "missing_on_disk" | "sha256_mismatch" | "corrupted_container" | "path_forbidden";
+  reason: string;
+  recommendedAction: "redownload_only";
+  regenerateCalls: 0;
+}
+
+export interface FlowVideoSceneView {
+  sceneId: string;
+  projectId: string;
+  title: string;
+  description: string | null;
+  clips: FlowSceneClipView[];
+  clipCount: number;
+  totalDurationSeconds: number;
+  parityHash: string;
+  status: FlowVideoSceneStatus;
+  statusLabel: string;
+  missingClips: FlowSceneMissingClipView[];
+  lastExportPath: string | null;
+  lastExportSha256: string | null;
+  lastExportedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface FlowSceneExportManifestClip {
+  clipOrder: number;
+  versionId: string;
+  sourceClipId: string;
+  parentClipId: string | null;
+  operation: "original" | FlowVideoEditOperation;
+  origin: string;
+  boundaryKind: FlowVideoEditBoundaryKind;
+  title: string;
+  relativePath: string;
+  mimeType: string;
+  sizeBytes: number;
+  sha256: string;
+  durationSeconds: number | null;
+  remoteId: string | null;
+  remoteArtifactRef: string | null;
+}
+
+export interface FlowSceneExportManifest {
+  manifestSchemaVersion: 1;
+  sceneId: string;
+  sceneTitle: string;
+  projectId: string;
+  exportedAt: string;
+  operation: "export_scene_deliverable";
+  boundaryKind: "local_processing";
+  cloudCreditsUsed: 0;
+  regenerateCalls: 0;
+  thirdPartyEndpointsUsed: 0;
+  parityHash: string;
+  previewMatchesExport: true;
+  totalClips: number;
+  totalDurationSeconds: number;
+  clips: FlowSceneExportManifestClip[];
+}
+
+export interface FlowVideoScenesSnapshotSummary {
+  capabilities: FlowVideoEditCapabilityView[];
+  versions: FlowVideoVersionView[];
+  scenes: FlowVideoSceneView[];
+  missingClipCount: number;
+  exportedSceneCount: number;
 }

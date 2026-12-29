@@ -1,5 +1,14 @@
 # Antigravity AI Hub 项目交接
 
+## 2026-12-29 · V16（#36）编辑 Flow 视频并组织场景交付（分支 `feat/v02-36`）
+
+已完成 **V16（#36）** 的本地实现、独立测试与严格校验（报告见 [`docs/tickets/V16-issue-36.md`](./docs/tickets/V16-issue-36.md)），核心 Schema 保持 **v5**（零修改 `src/storage/migrations.ts`）：
+
+- 新增 `src/adapters/flow/video-scene-editor.ts`（幂等自举 `flow_video_versions` / `flow_video_scenes` / `flow_scene_clips`），明确区分 5 类操作边界：`extend_clip`（`cloud_regeneration`，强制核价 + `--provider flow` 锁 + 禁第三方）、`edit_video`（`web_handoff` 定位原素材回导校验 / `cloud_regeneration` 核价）、`extract_frame` / `arrange_scenes` / `export_scene_deliverable`（均 `local_processing` · 0 积分）；原片永不覆盖，预览与导出清单按 `parityHash` 100% 一致，缺失/损坏片段精确定位远端补下载引用且 `regenerateCalls === 0`。
+- 向后兼容扩展 `hub_artifacts`（`flow_inspect_video_edit` / `flow_video_edit_op` / `flow_manage_scene` / `flow_export_scene`）与 `HubSnapshot.flowVideoScenes`。
+- 仅在 `src/panel/views/flow.ts` 的 `mode === "edit"` 新增 `renderFlowVideoSceneSection`（与 V14 图片编辑区并排共存，未改动图片/视频生成模式），并补齐稳定 `data-patch-key` 槽位。
+- 验证通过：`typecheck`、`build`、`validate:plugin`（0 errors / 0 warnings）与 V16 单元/stdio/UI 全部通过。桌面真机交互、5 用户试用与真实 Flow 在线消费保持 `NOT_RUN`。
+
 ## 2026-12-29 · V19（#39）Gemini 多轮会话与授权附件分析（分支 `feat/v02-39`）
 
 已完成 **V19（#39）** 本地实现与独立验收（报告见 [`docs/tickets/V19-issue-39.md`](./docs/tickets/V19-issue-39.md)，Schema 保持 v5，未修改 `src/storage/migrations.ts`）：
@@ -14,7 +23,7 @@
 
 - 新增 `src/adapters/flow/image-editor.ts`（幂等 `flow_image_versions` 表），支持 `reference_edit` / `inpaint_local` / `upscale` / `extract_asset` / `svg_edit` 能力与限额核验（诚实区分 `direct` / `web_handoff` / `blocked`）、严格锁定 `--provider flow`、授权目录参考图校验（`PATH_FORBIDDEN`）、原图 SHA-256 永不覆盖谱系链（`v1 -> v2 -> v3`）以及带任务归属校验和 SVG XSS 安全拦截的网页导入（显式标记 `web_handoff_import`）。
 - 扩展 `hub_artifacts`（`flow_inspect_image_edit` / `flow_edit_image` / `flow_import_edited_image` / `flow_list_image_versions`，保持 `.strict()` 与默认 `list` 向后兼容）与 `HubSnapshot.flowImageVersions` / Flow `PlatformStatusSummary.flowImageVersions`。
-- 在 `src/panel/views/flow.ts` 的 `mode === "edit"` 内新增 `renderFlowImageEditSection`（原图选择、实时通道状态、网页结果导入与原图/衍生版本对照及「基于此版本继续编辑」）；未改动图片/视频生成模式，视频场景编辑器留给 #36。
+- 在 `src/panel/views/flow.ts` 的 `mode === "edit"` 内新增 `renderFlowImageEditSection`（原图选择、实时通道状态、网页结果导入与原图/衍生版本对照及「基于此版本继续编辑」）；未改动图片/视频生成模式。
 - 验证结果：`typecheck` / `build` / `validate:plugin` 全绿（0 errors, 0 warnings），V14 单元/stdio/UI（5/5）与 V13 回归（4/4）全部通过。桌面真实交互、5 用户试用与真实 Flow 在线消费保持 `NOT_RUN`。
 
 ## 2026-12-29 · V11（#31）浏览指定运行时并核验文件传输（分支 `feat/v02-31`）
