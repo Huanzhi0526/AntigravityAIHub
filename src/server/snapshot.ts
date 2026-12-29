@@ -9,6 +9,8 @@ import {
   ColabStandaloneRuntimeDriver,
   ColabStandaloneRuntimeLedger,
   listColabHardwareOptions,
+  // V11 (#31)
+  ColabFileBrowserService,
   createColabAdapter,
   createFlowAdapter,
   assertNoSensitiveLeakage,
@@ -67,6 +69,9 @@ import {
   type ActiveProjectSummary,
   // V08 (#28)
   type AgentShareBundleView,
+  // V11 (#31)
+  type ColabFileTransferView,
+  type ColabRemoteDirListingResult,
   type AgentShareMessageInput,
   type AgentShareReceiveResult,
   type AgentShareStatus,
@@ -353,6 +358,8 @@ export interface HubServiceDependencies {
   colabStandaloneDriver?: ColabStandaloneRuntimeDriver;
   colabStandaloneLedger?: ColabStandaloneRuntimeLedger;
   colabTargetPlatform?: NodeJS.Platform;
+  // V11 (#31)
+  colabFileBrowser?: ColabFileBrowserService;
   supervisionConfig?: Partial<SupervisionConfig>;
   clock?: () => Date;
   trustedWorkspaceEnv?: string;
@@ -394,7 +401,12 @@ export type HubArtifactsAction =
   | "save_as"
   | "bind_task_workspace"
   | "get_task_binding"
-  | "revoke_task_binding";
+  | "revoke_task_binding"
+  // V11 (#31)
+  | "colab_list_files"
+  | "colab_upload_file"
+  | "colab_download_file"
+  | "colab_list_transfers";
 
 export interface HubArtifactsActionInput {
   action?: HubArtifactsAction;
@@ -417,6 +429,15 @@ export interface HubArtifactsActionInput {
   outputSubdir?: string;
   targetAccountAlias?: string;
   targetPlatform?: PlatformId | "multi";
+  // V11 (#31) Colab runtime file browser & verified transfer fields
+  runtimeId?: string;
+  remoteDir?: string;
+  remotePath?: string;
+  localFilePath?: string;
+  downloadTargetKind?: "toolbox_default" | "workspace_bound";
+  expectedSha256?: string;
+  expectedSizeBytes?: number;
+  actor?: "agent" | "panel";
 }
 
 export interface HubArtifactsActionOutcome {
@@ -428,6 +449,11 @@ export interface HubArtifactsActionOutcome {
   copyRecords?: ReturnType<typeof listArtifactCopyRecords>;
   binding?: TaskWorkspaceBindingView | null;
   bindings?: TaskWorkspaceBindingView[];
+  // V11 (#31)
+  colabListing?: ColabRemoteDirListingResult;
+  colabTransfer?: ColabFileTransferView;
+  colabTransfers?: ColabFileTransferView[];
+  driveArchiveAuthorized?: boolean;
   summary?: string;
   error?: HubErrorPayload;
   snapshot?: HubSnapshot;
@@ -529,6 +555,8 @@ export class HubService {
   private readonly colabStandaloneDriver?: ColabStandaloneRuntimeDriver;
   private readonly colabStandaloneLedger: ColabStandaloneRuntimeLedger;
   private readonly colabTargetPlatform: NodeJS.Platform;
+  // V11 (#31)
+  readonly colabFileBrowser: ColabFileBrowserService;
   private readonly ownedAiStudioStore: AiStudioStore | null;
   private readonly adapters: AdapterRegistry;
   private readonly policy: PolicyProvider;
@@ -555,6 +583,21 @@ export class HubService {
       deps.colabStandaloneDriver?.standaloneLedger ??
       new ColabStandaloneRuntimeLedger(deps.db);
     this.colabTargetPlatform = deps.colabTargetPlatform ?? process.platform;
+    // V11 (#31)
+    this.colabFileBrowser =
+      deps.colabFileBrowser ??
+      new ColabFileBrowserService({
+        db: deps.db,
+        policyEngine:
+          deps.policyEngine ??
+          new PolicyEngine({
+            db: deps.db,
+            quoteProvider: deps.quoteProvider,
+            clock: deps.clock,
+          }),
+        standaloneLedger: this.colabStandaloneLedger,
+        clock: this.clock,
+      });
     if (deps.aiStudio) {
       this.aiStudio = deps.aiStudio;
       this.ownedAiStudioStore = null;
@@ -1814,6 +1857,131 @@ export class HubService {
           action,
           binding: revoked,
           storageConfig: getToolboxStorageConfig(this.db),
+          summary,
+          snapshot,
+        };
+      }
+
+      // V11 (#31): Verified Colab runtime file browser & transfer actions
+      if (action === "colab_list_files") {
+        if (!input.runtimeId?.trim()) {
+          throw new HubError({
+            code: HUB_ERROR_CODES.RUNTIME_NOT_FOUND,
+            message: "请指定要浏览文件的 Colab 运行时标识（runtimeId）。",
+            retryable: false,
+            possibleCharge: false,
+            nextAction: "请先选择一个运行中的 Hub 自建实例。",
+          });
+        }
+        const colabListing = await this.colabFileBrowser.listRemoteFiles({
+          projectId: resolvedProjectId,
+          runtimeId: input.runtimeId,
+          remoteDir: input.remoteDir,
+          actor: input.actor ?? "agent",
+        });
+        const summary = `已浏览实例 ${colabListing.sessionName} 的远端目录 ${colabListing.remoteDir}（共 ${colabListing.entries.length} 项；Google Drive 归档未授权）。`;
+        const snapshot = await buildMaybeSnapshot(summary);
+        return {
+          isError: false,
+          action,
+          colabListing,
+          colabTransfers: this.colabFileBrowser.listTransfers(resolvedProjectId, {
+            runtimeId: colabListing.runtimeId,
+            limit: 20,
+          }),
+          driveArchiveAuthorized: false,
+          summary,
+          snapshot,
+        };
+      }
+
+      if (action === "colab_upload_file") {
+        if (!input.runtimeId?.trim() || !input.localFilePath?.trim() || !input.remotePath?.trim()) {
+          throw new HubError({
+            code: HUB_ERROR_CODES.INVALID_INPUT,
+            message: "上传文件需要同时提供 runtimeId、localFilePath（已授权来源）与 remotePath（/content/...）。",
+            retryable: false,
+            possibleCharge: false,
+            nextAction: "请补全参数后重试。",
+          });
+        }
+        const uploaded = await this.colabFileBrowser.uploadFileToRuntime({
+          projectId: resolvedProjectId,
+          runtimeId: input.runtimeId,
+          localFilePath: input.localFilePath,
+          remotePath: input.remotePath,
+          jobId: input.jobId,
+          actor: input.actor ?? "agent",
+        });
+        const summary = `已核验上传 ${uploaded.transfer.fileName} -> ${uploaded.transfer.remotePath}（SHA-256 ${uploaded.transfer.shortSha256}；Google Drive 归档未授权）。`;
+        const snapshot = await buildMaybeSnapshot(summary);
+        return {
+          isError: false,
+          action,
+          colabTransfer: uploaded.transfer,
+          colabTransfers: this.colabFileBrowser.listTransfers(resolvedProjectId, {
+            runtimeId: uploaded.transfer.runtimeId,
+            limit: 20,
+          }),
+          driveArchiveAuthorized: false,
+          summary,
+          snapshot,
+        };
+      }
+
+      if (action === "colab_download_file") {
+        if (!input.runtimeId?.trim() || !input.remotePath?.trim()) {
+          throw new HubError({
+            code: HUB_ERROR_CODES.INVALID_INPUT,
+            message: "下载文件需要提供 runtimeId 与 remotePath（/content/...）。",
+            retryable: false,
+            possibleCharge: false,
+            nextAction: "请先选中远端文件后再下载。",
+          });
+        }
+        const downloaded = await this.colabFileBrowser.downloadFileFromRuntime({
+          projectId: resolvedProjectId,
+          runtimeId: input.runtimeId,
+          remotePath: input.remotePath,
+          targetKind: input.downloadTargetKind ?? "toolbox_default",
+          targetDir: input.targetDir,
+          targetFileName: input.targetFileName,
+          jobId: input.jobId,
+          conflictStrategy: input.conflictStrategy ?? "rename",
+          expectedSha256: input.expectedSha256,
+          expectedSizeBytes: input.expectedSizeBytes,
+          actor: input.actor ?? "agent",
+        });
+        const t = downloaded.transfer;
+        const conflictNote = t.renamedOnConflict ? "（检测到同名文件，已自动重命名未覆盖）" : "";
+        const summary = `已核验下载 ${t.fileName}${conflictNote} 至 ${t.localLabel}（SHA-256 ${t.shortSha256}，重跑计算次数 = 0；Google Drive 归档未授权）。`;
+        const snapshot = await buildMaybeSnapshot(summary);
+        return {
+          isError: false,
+          action,
+          colabTransfer: t,
+          colabTransfers: this.colabFileBrowser.listTransfers(resolvedProjectId, {
+            runtimeId: t.runtimeId,
+            limit: 20,
+          }),
+          driveArchiveAuthorized: false,
+          summary,
+          snapshot,
+        };
+      }
+
+      if (action === "colab_list_transfers") {
+        const colabTransfers = this.colabFileBrowser.listTransfers(resolvedProjectId, {
+          runtimeId: input.runtimeId,
+          limit: input.limit ?? 20,
+        });
+        const summary = `当前上下文共有 ${colabTransfers.length} 条 Colab 文件传输记录（Google Drive 归档未授权）。`;
+        const snapshot = await buildMaybeSnapshot(summary);
+        return {
+          isError: false,
+          action,
+          colabTransfers,
+          driveArchiveAuthorized: false,
           summary,
           snapshot,
         };
@@ -3629,6 +3797,8 @@ export class HubService {
         windowsExecutionVerified: winVerified,
         targetPlatform: this.colabTargetPlatform,
       });
+      // V11 (#31): Verified Colab file transfer history (Drive archive explicitly NOT auto-enabled)
+      const colabFileTransfers = this.colabFileBrowser.listTransfers(projectId, { limit: 20 });
       const colabCalibration: ColabCalibrationEntrySummary = winVerified
         ? {
             windowsExecutionVerified: true,
@@ -3660,6 +3830,9 @@ export class HubService {
         // V10 (#30)
         colabStandaloneRuntimes,
         colabHardwareOptions,
+        // V11 (#31)
+        colabFileTransfers,
+        colabDriveArchiveAuthorized: false,
         ...(releasePendingAlerts.length > 0
           ? { colabReleasePendingAlerts: releasePendingAlerts }
           : {}),
@@ -4631,6 +4804,18 @@ export function formatArtifactsOperationAsText(outcome: HubArtifactsActionOutcom
   }
   if (outcome.binding) {
     lines.push(`任务工作区绑定：${outcome.binding.scopeSummary}`);
+  }
+  // V11 (#31)
+  if (outcome.colabListing) {
+    lines.push(
+      `远端目录 ${outcome.colabListing.remoteDir} 共 ${outcome.colabListing.entries.length} 项（Drive 归档：未授权）`,
+    );
+  }
+  if (outcome.colabTransfer) {
+    const t = outcome.colabTransfer;
+    lines.push(
+      `传输记录 ${t.transferId}（${t.direction === "upload" ? "上传" : "下载"} · ${t.statusLabel}）· ${t.fileName} · SHA-256 ${t.shortSha256} · 目标 ${t.localLabel} · Drive 归档：未授权`,
+    );
   }
   return lines.join("\n") || `已完成操作：${outcome.action}`;
 }

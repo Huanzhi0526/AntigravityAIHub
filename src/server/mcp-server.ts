@@ -401,6 +401,11 @@ const HUB_ARTIFACTS_INPUT_SCHEMA = z
         "bind_task_workspace",
         "get_task_binding",
         "revoke_task_binding",
+        // V11 (#31)
+        "colab_list_files",
+        "colab_upload_file",
+        "colab_download_file",
+        "colab_list_transfers",
       ])
       .optional(),
     projectId: z.string().min(1).max(64).optional(),
@@ -420,6 +425,15 @@ const HUB_ARTIFACTS_INPUT_SCHEMA = z
     outputSubdir: z.string().min(1).max(256).optional(),
     targetAccountAlias: z.string().min(1).max(64).optional(),
     targetPlatform: z.enum(["colab", "flow", "aistudio", "multi"]).optional(),
+    // V11 (#31)
+    runtimeId: z.string().min(1).max(64).optional(),
+    remoteDir: z.string().min(1).max(240).optional(),
+    remotePath: z.string().min(1).max(240).optional(),
+    localFilePath: z.string().min(1).max(512).optional(),
+    downloadTargetKind: z.enum(["toolbox_default", "workspace_bound"]).optional(),
+    expectedSha256: z.string().min(8).max(64).optional(),
+    expectedSizeBytes: z.number().int().min(0).optional(),
+    actor: z.enum(["agent", "panel"]).optional(),
   })
   .strict();
 
@@ -1273,6 +1287,13 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
           ...(outcome.copyRecords ? { copyRecords: outcome.copyRecords } : {}),
           ...(outcome.binding !== undefined ? { binding: outcome.binding } : {}),
           ...(outcome.bindings ? { bindings: outcome.bindings } : {}),
+          // V11 (#31)
+          ...(outcome.colabListing ? { colabListing: outcome.colabListing } : {}),
+          ...(outcome.colabTransfer ? { colabTransfer: outcome.colabTransfer } : {}),
+          ...(outcome.colabTransfers ? { colabTransfers: outcome.colabTransfers } : {}),
+          ...(outcome.driveArchiveAuthorized !== undefined
+            ? { driveArchiveAuthorized: outcome.driveArchiveAuthorized }
+            : {}),
           ...(outcome.summary ? { summary: outcome.summary } : {}),
           ...(outcome.error ? { error: outcome.error } : {}),
           ...(modelSafeSnapshot ? { snapshot: modelSafeSnapshot } : {}),

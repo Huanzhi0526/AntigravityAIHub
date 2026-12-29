@@ -210,6 +210,14 @@ export function createInitialViewState(): PanelViewState {
     colabLaunchFeedback: null,
     colabEarlyStopRuntimeId: null,
     colabEarlyStopAckChecked: false,
+    // V11 (#31)
+    colabFilesRuntimeId: "",
+    colabFilesRemoteDir: "/content",
+    colabFilesEntries: [],
+    colabFilesListedDir: null,
+    colabFilesUploadLocalPath: "",
+    colabFilesUploadRemotePath: "/content/",
+    colabFilesFeedback: null,
   };
 }
 

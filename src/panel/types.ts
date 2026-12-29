@@ -188,6 +188,14 @@ export interface PanelViewState {
   colabLaunchFeedback: { ok: boolean; text: string } | null;
   colabEarlyStopRuntimeId: string | null;
   colabEarlyStopAckChecked: boolean;
+  // V11 (#31) Colab runtime file browser & verified transfer UI state
+  colabFilesRuntimeId: string;
+  colabFilesRemoteDir: string;
+  colabFilesEntries: import("../shared/types.js").ColabRemoteFileEntry[];
+  colabFilesListedDir: string | null;
+  colabFilesUploadLocalPath: string;
+  colabFilesUploadRemotePath: string;
+  colabFilesFeedback: { ok: boolean; text: string } | null;
 }
 
 export interface AiStudioToolDef {

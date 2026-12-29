@@ -2126,6 +2126,237 @@ rootEl.addEventListener("click", (event) => {
     return;
   }
 
+  // V11 (#31): Verified Colab runtime file browser & transfer UI handlers
+  if (action === "colab-browse-dir") {
+    const dir = target.dataset.remoteDir || "/content";
+    state.colabFilesRemoteDir = dir;
+    const plat = state.snapshot?.platforms.find((p) => p.id === "colab");
+    const active = (plat?.colabStandaloneRuntimes ?? []).filter((r) => r.status === "active");
+    const rtId =
+      active.find((r) => r.runtimeId === state.colabFilesRuntimeId)?.runtimeId ??
+      active[0]?.runtimeId ??
+      "";
+    if (!rtId || !state.canCallServerTools) {
+      render(null);
+      return;
+    }
+    void (async () => {
+      state.busy = true;
+      state.colabFilesFeedback = null;
+      render(null);
+      try {
+        const res = await app.callServerTool({
+          name: "hub_artifacts",
+          arguments: { action: "colab_list_files", runtimeId: rtId, remoteDir: dir, actor: "panel" },
+        });
+        const sc = res.structuredContent as
+          | {
+              colabListing?: { remoteDir: string; entries: import("../shared/types.js").ColabRemoteFileEntry[] };
+              error?: { code?: string; message?: string };
+              snapshot?: HubSnapshot;
+            }
+          | undefined;
+        if (sc?.snapshot) ingestSnapshotFromStructuredContent(sc.snapshot, { syncTabFromServer: false });
+        if (res.isError || sc?.error) {
+          state.colabFilesFeedback = {
+            ok: false,
+            text: sc?.error ? `[${sc.error.code ?? "ERROR"}] ${sc.error.message ?? "浏览失败"}` : "浏览远端目录失败。",
+          };
+        } else if (sc?.colabListing) {
+          state.colabFilesRuntimeId = rtId;
+          state.colabFilesListedDir = sc.colabListing.remoteDir;
+          state.colabFilesEntries = sc.colabListing.entries;
+          state.colabFilesFeedback = {
+            ok: true,
+            text: `已读取 ${sc.colabListing.remoteDir}（共 ${sc.colabListing.entries.length} 项；Drive 归档：未授权）。`,
+          };
+        }
+      } catch (err) {
+        state.colabFilesFeedback = {
+          ok: false,
+          text: err instanceof Error ? err.message : "浏览远端目录调用失败。",
+        };
+      } finally {
+        state.busy = false;
+        render('[data-testid="btn-colab-list-files"]');
+      }
+    })();
+    return;
+  }
+
+  if (action === "colab-list-files") {
+    const plat = state.snapshot?.platforms.find((p) => p.id === "colab");
+    const active = (plat?.colabStandaloneRuntimes ?? []).filter((r) => r.status === "active");
+    const rtId =
+      target.dataset.runtimeId ||
+      active.find((r) => r.runtimeId === state.colabFilesRuntimeId)?.runtimeId ||
+      active[0]?.runtimeId ||
+      "";
+    if (!rtId || !state.canCallServerTools) return;
+    const remoteDir = state.colabFilesRemoteDir.trim() || "/content";
+    void (async () => {
+      state.busy = true;
+      state.colabFilesFeedback = null;
+      render(null);
+      try {
+        const res = await app.callServerTool({
+          name: "hub_artifacts",
+          arguments: { action: "colab_list_files", runtimeId: rtId, remoteDir, actor: "panel" },
+        });
+        const sc = res.structuredContent as
+          | {
+              colabListing?: { remoteDir: string; entries: import("../shared/types.js").ColabRemoteFileEntry[] };
+              error?: { code?: string; message?: string };
+              snapshot?: HubSnapshot;
+            }
+          | undefined;
+        if (sc?.snapshot) ingestSnapshotFromStructuredContent(sc.snapshot, { syncTabFromServer: false });
+        if (res.isError || sc?.error) {
+          state.colabFilesFeedback = {
+            ok: false,
+            text: sc?.error ? `[${sc.error.code ?? "ERROR"}] ${sc.error.message ?? "浏览失败"}` : "浏览远端目录失败。",
+          };
+        } else if (sc?.colabListing) {
+          state.colabFilesRuntimeId = rtId;
+          state.colabFilesListedDir = sc.colabListing.remoteDir;
+          state.colabFilesEntries = sc.colabListing.entries;
+          state.colabFilesFeedback = {
+            ok: true,
+            text: `已读取 ${sc.colabListing.remoteDir}（共 ${sc.colabListing.entries.length} 项；Drive 归档：未授权）。`,
+          };
+        }
+      } catch (err) {
+        state.colabFilesFeedback = {
+          ok: false,
+          text: err instanceof Error ? err.message : "浏览远端目录调用失败。",
+        };
+      } finally {
+        state.busy = false;
+        render('[data-testid="btn-colab-list-files"]');
+      }
+    })();
+    return;
+  }
+
+  if (action === "colab-download-file") {
+    const rtId = target.dataset.runtimeId || state.colabFilesRuntimeId;
+    const remotePath = target.dataset.remotePath || "";
+    const targetKind =
+      target.dataset.targetKind === "workspace_bound" ? "workspace_bound" : "toolbox_default";
+    if (!rtId || !remotePath || !state.canCallServerTools) return;
+    void (async () => {
+      state.busy = true;
+      state.colabFilesFeedback = null;
+      render(null);
+      try {
+        const res = await app.callServerTool({
+          name: "hub_artifacts",
+          arguments: {
+            action: "colab_download_file",
+            runtimeId: rtId,
+            remotePath,
+            downloadTargetKind: targetKind,
+            conflictStrategy: "rename",
+            actor: "panel",
+          },
+        });
+        const sc = res.structuredContent as
+          | {
+              summary?: string;
+              error?: { code?: string; message?: string };
+              snapshot?: HubSnapshot;
+            }
+          | undefined;
+        if (sc?.snapshot) ingestSnapshotFromStructuredContent(sc.snapshot, { syncTabFromServer: false });
+        if (res.isError || sc?.error) {
+          state.colabFilesFeedback = {
+            ok: false,
+            text: sc?.error ? `[${sc.error.code ?? "ERROR"}] ${sc.error.message ?? "下载失败"}` : "下载文件失败。",
+          };
+        } else {
+          state.colabFilesFeedback = {
+            ok: true,
+            text: sc?.summary ?? "已完成核验下载（未重跑计算；Drive 归档：未授权）。",
+          };
+        }
+      } catch (err) {
+        state.colabFilesFeedback = {
+          ok: false,
+          text: err instanceof Error ? err.message : "下载文件调用失败。",
+        };
+      } finally {
+        state.busy = false;
+        render('[data-testid="btn-colab-list-files"]');
+      }
+    })();
+    return;
+  }
+
+  if (action === "colab-upload-file") {
+    const plat = state.snapshot?.platforms.find((p) => p.id === "colab");
+    const active = (plat?.colabStandaloneRuntimes ?? []).filter((r) => r.status === "active");
+    const rtId =
+      target.dataset.runtimeId ||
+      active.find((r) => r.runtimeId === state.colabFilesRuntimeId)?.runtimeId ||
+      active[0]?.runtimeId ||
+      "";
+    const localFilePath = state.colabFilesUploadLocalPath.trim();
+    const remotePath = state.colabFilesUploadRemotePath.trim();
+    if (!rtId || !localFilePath || !remotePath) {
+      state.colabFilesFeedback = {
+        ok: false,
+        text: "请先选择运行中实例并填写已授权本地文件路径与远端目标路径（/content/...）。",
+      };
+      render('[data-testid="btn-colab-upload-file"]');
+      return;
+    }
+    void (async () => {
+      state.busy = true;
+      state.colabFilesFeedback = null;
+      render(null);
+      try {
+        const res = await app.callServerTool({
+          name: "hub_artifacts",
+          arguments: {
+            action: "colab_upload_file",
+            runtimeId: rtId,
+            localFilePath,
+            remotePath,
+            actor: "panel",
+          },
+        });
+        const sc = res.structuredContent as
+          | {
+              summary?: string;
+              error?: { code?: string; message?: string };
+              snapshot?: HubSnapshot;
+            }
+          | undefined;
+        if (sc?.snapshot) ingestSnapshotFromStructuredContent(sc.snapshot, { syncTabFromServer: false });
+        if (res.isError || sc?.error) {
+          state.colabFilesFeedback = {
+            ok: false,
+            text: sc?.error ? `[${sc.error.code ?? "ERROR"}] ${sc.error.message ?? "上传失败"}` : "上传文件失败。",
+          };
+        } else {
+          state.colabFilesFeedback = {
+            ok: true,
+            text: sc?.summary ?? "已核验上传到实例（Drive 归档：未授权）。",
+          };
+        }
+      } catch (err) {
+        state.colabFilesFeedback = {
+          ok: false,
+          text: err instanceof Error ? err.message : "上传文件调用失败。",
+        };
+      } finally {
+        state.busy = false;
+        render('[data-testid="btn-colab-upload-file"]');
+      }
+    })();
+    return;
+  }
+
   if (action === "open-colab-early-stop") {
     const runtimeId = target.dataset.runtimeId;
     if (runtimeId) {
@@ -2883,6 +3114,19 @@ rootEl.addEventListener("input", (event) => {
     state.artifactCopyTargetDraft = target.value;
     return;
   }
+  // V11 (#31): Runtime file browser text inputs (preserve focus in-place)
+  if (target.dataset.field === "colab-files-remote-dir") {
+    state.colabFilesRemoteDir = target.value;
+    return;
+  }
+  if (target.dataset.field === "colab-files-upload-local") {
+    state.colabFilesUploadLocalPath = target.value;
+    return;
+  }
+  if (target.dataset.field === "colab-files-upload-remote") {
+    state.colabFilesUploadRemotePath = target.value;
+    return;
+  }
   // V08 (#28)
   if (target.dataset.agentSharePurpose !== undefined) {
     state.agentSharePurposeDraft = target.value;
@@ -3074,6 +3318,15 @@ rootEl.addEventListener("change", (event) => {
         state.colabLaunchPreviewText = null;
         render("#colab-launch-hardware");
       }
+      return;
+    }
+    // V11 (#31): Runtime files selector
+    if (target.dataset.field === "colab-files-runtime") {
+      state.colabFilesRuntimeId = target.value;
+      state.colabFilesEntries = [];
+      state.colabFilesListedDir = null;
+      state.colabFilesFeedback = null;
+      render("#colab-files-runtime");
       return;
     }
     return;
