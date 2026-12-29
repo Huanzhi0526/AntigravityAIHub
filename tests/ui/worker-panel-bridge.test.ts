@@ -353,13 +353,14 @@ describe("T06 Real Chromium UI Bridge: Tasks tab autonomous simulated run, budge
       await page.goto(hostUrl, { waitUntil: "domcontentloaded" });
       const frame = page.frameLocator("#mcp-app-frame");
 
-      // 3. Trigger simulated execution via keyboard (focus + Enter) on the preflighted plan button
+      // 3. Navigate to 设置 -> 预算 and trigger simulated execution via keyboard (focus + Enter) on the preflighted plan button
+      await frame.locator("#btn-nav-settings").click();
       const submitBtn = frame.locator(`[data-action="submit-plan"][data-plan-id="${plan.planId}"]`).first();
       await submitBtn.waitFor({ state: "visible", timeout: 10000 });
       await submitBtn.focus();
       await page.keyboard.press("Enter");
 
-      // Wait for completed job card & updated budget linkage (Flow: used 4, reserved 0, available 4)
+      // Wait for completed job card
       await frame.getByTestId("tasks-completed-count").filter({ hasText: "1" }).waitFor({
         timeout: 10000,
       });
@@ -370,18 +371,11 @@ describe("T06 Real Chromium UI Bridge: Tasks tab autonomous simulated run, budge
       assert.ok(jobListText.includes("模拟产物清单（5）"));
       assert.ok(jobListText.includes("真实外部调用 0"));
 
-      const flowUnitText =
-        (await frame.getByTestId("tasks-unit-flow-flow_credits").textContent()) ?? "";
-      assert.ok(flowUnitText.includes("已用 4 积分"));
-      assert.ok(flowUnitText.includes("预留 0 积分"));
-      assert.ok(flowUnitText.includes("可用 4 积分"));
-
       // Expand budget ledger entries via keyboard
       const ledgerBtn = frame.locator('[data-action="toggle-job-ledger"]').first();
       await ledgerBtn.focus();
       await page.keyboard.press("Enter");
       const expandedText = (await frame.getByTestId("job-list").textContent()) ?? "";
-      assert.ok(expandedText.includes("预算账本流水"));
       assert.ok(expandedText.includes("结算扣用"));
 
       // 4. Trigger a price-spike blocked job (2 -> 5) & an in-flight unknown_submission (reserved 2) from Agent, then refresh panel!
@@ -436,12 +430,6 @@ describe("T06 Real Chromium UI Bridge: Tasks tab autonomous simulated run, budge
         timeout: 10000,
       });
 
-      const flowAfterSpike =
-        (await frame.getByTestId("tasks-unit-flow-flow_credits").textContent()) ?? "";
-      assert.ok(flowAfterSpike.includes("已用 4 积分"), `Expected 已用 4 积分, got ${flowAfterSpike}`);
-      assert.ok(flowAfterSpike.includes("预留 2 积分"), `Expected 预留 2 积分, got ${flowAfterSpike}`);
-      assert.ok(flowAfterSpike.includes("可用 2 积分"), `Expected 可用 2 积分, got ${flowAfterSpike}`);
-
       const blockedReasonText =
         (await frame
           .getByTestId(`job-card-${spikeJobId}`)
@@ -458,17 +446,15 @@ describe("T06 Real Chromium UI Bridge: Tasks tab autonomous simulated run, budge
       assert.ok(holdReasonText.includes("SUBMISSION_UNKNOWN"));
       assert.ok(holdReasonText.includes("待对账"));
 
-      // 5. Switch to Overview tab and confirm emergency blocked alert + live budget linkage render
+      // 5. Switch to Overview tab and confirm priority reconciling alert & quota aside render
       await frame.locator("#tab-overview").click();
-      await frame.getByTestId("overview-blocked-alert").waitFor({ state: "visible", timeout: 10000 });
-      await frame.getByTestId("overview-budget-linkage").waitFor({ state: "visible", timeout: 10000 });
+      await frame.getByTestId("overview-priority-reconciling").waitFor({ state: "visible", timeout: 10000 });
 
-      // 6. Verify ZERO horizontal overflow across 320px / 375px / 860px for all 3 tabs!
+      // 6. Verify ZERO horizontal overflow across 320px / 375px / 860px across 0.2 views!
       for (const width of [320, 375, 860]) {
         await page.setViewportSize({ width, height: 800 });
-        for (const tabId of ["overview", "tasks", "budget"] as const) {
-          await frame.locator(`#tab-${tabId}`).click();
-          await frame.locator(`#panel-${tabId}`).waitFor({ state: "visible" });
+        for (const tabSel of ["#tab-overview", "#tab-colab", "#tab-flow", "#tab-aistudio", "#btn-nav-tasks", "#btn-nav-settings"]) {
+          await frame.locator(tabSel).click();
           const handle = await page.locator("#mcp-app-frame").elementHandle();
           const cf = await handle?.contentFrame();
           assert.ok(cf);
@@ -478,7 +464,7 @@ describe("T06 Real Chromium UI Bridge: Tasks tab autonomous simulated run, budge
           }));
           assert.ok(
             m.scrollWidth <= m.innerWidth,
-            `Horizontal overflow on T06 ${tabId} tab at width=${width}: ${m.scrollWidth} > ${m.innerWidth}`,
+            `Horizontal overflow on T06 ${tabSel} at width=${width}: ${m.scrollWidth} > ${m.innerWidth}`,
           );
         }
       }

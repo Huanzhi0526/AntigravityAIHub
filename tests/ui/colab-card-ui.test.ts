@@ -312,14 +312,17 @@ describe("Real Chromium UI verification for T02 Colab card states and responsive
       await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: "domcontentloaded" });
       const frame = page.frameLocator("#mcp-app-frame");
 
-      // 1. Connected Colab card assertions
+      // 1. Navigate to Colab tab and verify connected Colab view assertions
+      await frame.locator("#tab-colab").click();
       const colabCard = frame.getByTestId("platform-card-colab");
       await colabCard.waitFor({ state: "visible", timeout: 10000 });
+      await colabCard.locator("details summary").last().click();
       const connectedText = (await colabCard.textContent()) ?? "";
       assert.ok(connectedText.includes("已连接"));
       assert.ok(connectedText.includes("仅只读"));
-      assert.ok(connectedText.includes("88.50 CU"));
-      assert.ok(connectedText.includes("2.35 CU/h"));
+      assert.ok(connectedText.includes("88.50"));
+      assert.ok(connectedText.includes("CU"));
+      assert.ok(connectedText.includes("2.35"));
       assert.ok(connectedText.includes("非纯赠额"));
       assert.ok(connectedText.includes("2026-12-28T11:30:00.000Z"));
       assert.ok(connectedText.includes("Windows 只读查询成功不代表算力创建/执行/释放能力已验证"));
@@ -351,14 +354,17 @@ describe("Real Chromium UI verification for T02 Colab card states and responsive
       await frame.getByTestId("stale-badge-colab").waitFor({ state: "visible", timeout: 10000 });
       const staleText = (await colabCard.textContent()) ?? "";
       assert.ok(staleText.includes("陈旧数据"));
-      assert.ok(staleText.includes("88.50 CU"), "Stale view must preserve previous CU reading");
+      assert.ok(staleText.includes("88.50"), "Stale view must preserve previous CU reading");
       assert.ok(staleText.includes("2026-12-28T11:30:00.000Z"), "Stale view must preserve original sampledAt");
 
-      // Other two cards remain healthy and visible
+      // Other two platform tabs remain healthy and reachable
+      await frame.locator("#tab-flow").click();
       await frame.getByTestId("platform-card-flow").waitFor({ state: "visible" });
+      await frame.locator("#tab-aistudio").click();
       await frame.getByTestId("platform-card-aistudio").waitFor({ state: "visible" });
 
-      // 3. Refresh during AUTH_REQUIRED -> error banner on Colab card only
+      // 3. Refresh during AUTH_REQUIRED -> error banner on Colab tab only
+      await frame.locator("#tab-colab").click();
       mode = "auth_required";
       await frame.locator("#btn-refresh").click();
       await frame.getByTestId("platform-error-colab").waitFor({ state: "visible", timeout: 10000 });

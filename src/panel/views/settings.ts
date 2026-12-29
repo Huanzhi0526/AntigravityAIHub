@@ -1,0 +1,435 @@
+import { renderIcon } from "../icons.js";
+import type { PanelViewState, SettingsSectionId } from "../types.js";
+import { escapeHtml, formatShortTimeWithSeconds } from "../utils.js";
+import type { HubSnapshot, PlanPreviewResult, PolicyUnitBudgetView } from "../../shared/types.js";
+
+function renderUnitBudgetRow(unit: PolicyUnitBudgetView): string {
+  return `
+    <div class="flat-item flat-item-subtle">
+      <div class="row-nowrap">
+        <strong>${escapeHtml(unit.platformLabel.replace("Google ", ""))} · ${escapeHtml(unit.unitLabel)}</strong>
+        <span class="tag ${unit.configured ? "tag-ok" : ""}">${unit.configured ? "已配置" : "未设定"}</span>
+      </div>
+      <div class="sub-text">可再分配：<strong>${escapeHtml(unit.allocatableDisplay)}</strong> · 已用 ${escapeHtml(unit.accountUsedDisplay)} · 在途 ${escapeHtml(unit.accountReservedDisplay)}</div>
+      <div class="sub-text">上限：账号 ${escapeHtml(unit.accountCycleLimitDisplay)} / 项目 ${escapeHtml(unit.projectLimitDisplay)} / 单任务 ${escapeHtml(unit.taskLimitDisplay)}</div>
+    </div>
+  `;
+}
+
+function renderPolicyForm(state: PanelViewState): string {
+  const f = state.policyForm;
+  return `
+    <form id="policy-proposal-form" class="card-section" data-patch-key="policy-form" data-testid="policy-proposal-form">
+      <h3>编辑上限与授权</h3>
+      <p class="sub-text">收紧与撤销立即生效；提额、换号或扩权将生成待本人确认的提案。</p>
+      <div class="form-grid">
+        <label class="field-stack">
+          <span class="field-label">账号别名</span>
+          <input class="field-input" type="text" data-policy-field="accountAlias" value="${escapeHtml(f.accountAlias)}" placeholder="脱敏别名" />
+        </label>
+        <label class="field-stack">
+          <span class="field-label">输出子目录</span>
+          <input class="field-input" type="text" data-policy-field="outputDirScope" value="${escapeHtml(f.outputDirScope)}" />
+        </label>
+      </div>
+      <div class="checkbox-row">
+        <label class="check-label"><input type="checkbox" data-policy-field="allowColab" ${f.allowColab ? "checked" : ""} /><span>Colab</span></label>
+        <label class="check-label"><input type="checkbox" data-policy-field="allowFlow" ${f.allowFlow ? "checked" : ""} /><span>Flow</span></label>
+        <label class="check-label"><input type="checkbox" data-policy-field="allowAiStudio" ${f.allowAiStudio ? "checked" : ""} /><span>AI Studio</span></label>
+      </div>
+      <div class="form-grid">
+        <label class="field-stack">
+          <span class="field-label">Colab 账号 CU</span>
+          <input class="field-input" type="text" inputmode="decimal" data-policy-field="colabCuAccount" value="${escapeHtml(f.colabCuAccount)}" placeholder="不设限" />
+        </label>
+        <label class="field-stack">
+          <span class="field-label">Colab 单任务 CU</span>
+          <input class="field-input" type="text" inputmode="decimal" data-policy-field="colabCuTask" value="${escapeHtml(f.colabCuTask)}" placeholder="不设限" />
+        </label>
+        <label class="field-stack">
+          <span class="field-label">Flow 账号积分</span>
+          <input class="field-input" type="text" inputmode="numeric" data-policy-field="flowCreditsAccount" value="${escapeHtml(f.flowCreditsAccount)}" placeholder="不设限" />
+        </label>
+        <label class="field-stack">
+          <span class="field-label">Flow 单任务积分</span>
+          <input class="field-input" type="text" inputmode="numeric" data-policy-field="flowCreditsTask" value="${escapeHtml(f.flowCreditsTask)}" placeholder="不设限" />
+        </label>
+      </div>
+      <label class="field-stack">
+        <span class="field-label">变更说明</span>
+        <input class="field-input" type="text" data-policy-field="reason" value="${escapeHtml(f.reason)}" placeholder="可选" />
+      </label>
+      <div class="action-row">
+        <button type="submit" id="btn-submit-proposal" class="btn-solid" ${state.busy ? "disabled" : ""}>提交提案</button>
+        <button type="button" class="btn-outline" data-action="submit-tighten" ${state.busy ? "disabled" : ""}>立即收紧</button>
+      </div>
+    </form>
+  `;
+}
+
+function renderPlanCard(state: PanelViewState, plan: PlanPreviewResult): string {
+  return `
+    <div class="flat-item flat-item-subtle" data-testid="plan-card-${escapeHtml(plan.planId)}">
+      <div class="row-nowrap">
+        <strong>${escapeHtml(plan.goal)}</strong>
+        <span class="tag ${plan.canDispatch ? "tag-ok" : "tag-warn"}">${plan.canDispatch ? "可派发" : "已拦截"}</span>
+      </div>
+      <div class="sub-text">计划 ${escapeHtml(plan.planId)} · 步骤 ${plan.steps.length} · 零消费预检</div>
+      ${
+        state.canCallServerTools && plan.canDispatch
+          ? `<div class="action-row"><button type="button" class="btn-solid" data-action="submit-plan" data-plan-id="${escapeHtml(plan.planId)}" data-policy-version="${plan.policyVersion}" ${state.busy ? "disabled" : ""}>提交执行</button></div>`
+          : ""
+      }
+    </div>
+  `;
+}
+
+function renderBudgetSection(state: PanelViewState, snapshot: HubSnapshot): string {
+  const proposalsHtml =
+    snapshot.policy.pendingProposals.length > 0
+      ? `<div class="section-group" data-testid="pending-proposals">${snapshot.policy.pendingProposals
+          .map(
+            (prop) => `
+            <div class="priority-card priority-card-warn" data-testid="proposal-${escapeHtml(prop.proposalId)}">
+              <div class="priority-title">待本人确认提案（${escapeHtml(prop.proposalId)}）</div>
+              <p class="sub-text">${escapeHtml(prop.reason)}</p>
+              <ul class="flat-list" data-testid="proposal-diffs">
+                ${prop.diffs
+                  .map(
+                    (d) =>
+                      `<li class="sub-text">[${d.riskLevel === "widening" ? "放宽/提额" : "收紧"}] ${escapeHtml(d.label)}：${escapeHtml(d.before)} → ${escapeHtml(d.after)}</li>`,
+                  )
+                  .join("")}
+              </ul>
+              ${
+                state.canCallServerTools
+                  ? `<div class="action-row">
+                      <button type="button" class="btn-solid" data-action="confirm-proposal" data-proposal-id="${escapeHtml(prop.proposalId)}" data-base-version="${prop.basePolicyVersion}" data-challenge-token="${escapeHtml(prop.challengeToken)}" ${!prop.challengeToken || state.busy ? "disabled" : ""}>本人核对并确认生效</button>
+                      <button type="button" class="btn-outline" data-action="reject-proposal" data-proposal-id="${escapeHtml(prop.proposalId)}" data-base-version="${prop.basePolicyVersion}" ${state.busy ? "disabled" : ""}>拒绝</button>
+                    </div>`
+                  : ""
+              }
+            </div>
+          `,
+          )
+          .join("")}</div>`
+      : "";
+
+  const budgets = snapshot.policy.budgets;
+  const budgetsHtml =
+    budgets.length > 0
+      ? `<div class="section-group">${budgets.map(renderUnitBudgetRow).join("")}</div>`
+      : `<p class="sub-text">暂未设定分平台上限。额外付费已关闭，禁止回退付费 API。</p>`;
+
+  const plansHtml =
+    snapshot.policy.recentPlans.length > 0
+      ? `<section class="section-group section-split" data-testid="plan-preview-section"><h3>最近预检计划</h3>${snapshot.policy.recentPlans
+          .slice(0, 5)
+          .map((p) => renderPlanCard(state, p))
+          .join("")}</section>`
+      : "";
+
+  const dirsHtml =
+    snapshot.policy.allowedInputDirs.length > 0
+      ? `<ul class="flat-list" data-testid="allowed-dirs-list">${snapshot.policy.allowedInputDirs
+          .map((d) => `<li class="sub-text">${escapeHtml(d.label)}</li>`)
+          .join("")}</ul>`
+      : "";
+
+  const scriptsHtml =
+    snapshot.policy.approvedScripts.length > 0
+      ? `<ul class="flat-list" data-testid="approved-scripts-list">${snapshot.policy.approvedScripts
+          .map((s) => `<li class="sub-text">${escapeHtml(s.label)} · ${s.status === "verified" ? "SHA-256 一致" : escapeHtml(s.statusNote)}</li>`)
+          .join("")}</ul>`
+      : "";
+
+  const historyHtml =
+    snapshot.policy.changeHistory.length > 0
+      ? `<ul class="flat-list" data-testid="policy-history-list">${snapshot.policy.changeHistory
+          .slice(0, 10)
+          .map((h) => `<li class="sub-text">v${h.policyVersion} · ${escapeHtml(h.changeKind === "proposal_approved" ? "本人核准生效" : h.changeKind === "proposal_rejected" ? "本人拒绝提案" : h.changeKind === "tightened" ? "立即收紧" : "撤销授权")} — ${escapeHtml(h.summary)}</li>`)
+          .join("")}</ul>`
+      : "";
+
+  const autonomyVerdict = snapshot.autonomyVerdict ?? snapshot.lifecycle?.autonomyVerdict;
+  const verdictHtml = autonomyVerdict
+    ? `<div class="notice" data-testid="budget-real-autonomy-verdict">${escapeHtml(autonomyVerdict.dualLayerSummaryBanner)}${
+        autonomyVerdict.realAutonomyBlockers.length > 0
+          ? `<div class="sub-text">${escapeHtml(autonomyVerdict.realAutonomyBlockers.join("；"))}</div>`
+          : ""
+      }</div>`
+    : "";
+
+  return `
+    <section class="section-group" data-patch-key="settings-budget" data-testid="panel-budget">
+      <div class="card-section" data-testid="policy-summary-card">
+        <div class="key-val-row"><span class="key">策略版本</span><span class="val">策略 v${snapshot.policy.policyVersion}${snapshot.policy.revoked ? " · 已撤销授权" : ""}</span></div>
+        <div class="key-val-row"><span class="key">默认保存位置</span><span class="val">${escapeHtml(snapshot.policy.outputDirScope || "AIHub/outputs")}</span></div>
+        <div class="key-val-row"><span class="key">付费边界</span><span class="val">额外付费已关闭 · 禁止回退付费 API</span></div>
+        <div class="key-val-row"><span class="key">绑定账号</span><span class="val" data-testid="policy-account-alias">${escapeHtml(snapshot.policy.accountAlias ?? "未绑定")}</span></div>
+      </div>
+      ${proposalsHtml}
+      <div class="action-row">
+        ${
+          state.canCallServerTools && snapshot.activeProject
+            ? `<button type="button" id="btn-toggle-policy-form" class="btn-outline" data-action="toggle-policy-form" ${state.busy ? "disabled" : ""}>${state.showPolicyForm ? "收起编辑" : "调整上限"}</button>
+               <button type="button" id="btn-revoke-policy" class="btn-danger" data-action="revoke-policy" ${state.busy ? "disabled" : ""}>撤销授权</button>`
+            : `<span class="sub-text">需先在「项目」中绑定记录后可编辑上限。</span>`
+        }
+      </div>
+      ${state.showPolicyForm ? renderPolicyForm(state) : ""}
+      <div class="section-group section-split">
+        <h3>分平台预算</h3>
+        ${budgetsHtml}
+      </div>
+      ${dirsHtml ? `<div class="section-group section-split"><h3>允许外发目录</h3>${dirsHtml}</div>` : ""}
+      ${scriptsHtml ? `<div class="section-group section-split"><h3>已核准脚本</h3>${scriptsHtml}</div>` : ""}
+      ${plansHtml}
+      ${historyHtml ? `<div class="section-group section-split"><h3>变更历史</h3>${historyHtml}</div>` : ""}
+      ${verdictHtml}
+    </section>
+  `;
+}
+
+function renderDiagnosticsSection(state: PanelViewState, snapshot: HubSnapshot): string {
+  const bridge = snapshot.panelBridge;
+  const bridgeRows = bridge
+    ? `
+      <div class="key-val-row"><span class="key">握手声明 UI 扩展</span><span class="val">${bridge.handshakeUiCapable ? "是" : "否"}</span></div>
+      <div class="key-val-row"><span class="key">握手声明右侧栏</span><span class="val">${bridge.handshakeAuxPaneCapable ? "是" : "否"}</span></div>
+      <div class="key-val-row"><span class="key">面板实时连接</span><span class="val">${bridge.liveConnected ? "已连接" : "未回包"}</span></div>
+      <div class="key-val-row"><span class="key">实际工作模式</span><span class="val mono-text">${escapeHtml(bridge.effectiveMode)}</span></div>
+    `
+    : `<div class="key-val-row"><span class="key">宿主模式</span><span class="val mono-text">${escapeHtml(snapshot.host.uiRenderMode)}</span></div>`;
+
+  const depRows = snapshot.platforms
+    .map((p) => {
+      const dep = p.dependency;
+      const depText = dep
+        ? dep.installed
+          ? `已安装${dep.version ? ` v${dep.version}` : ""}`
+          : "未安装"
+        : p.connectionStatusLabel;
+      return `<div class="key-val-row"><span class="key">${escapeHtml(p.displayName)}</span><span class="val">${escapeHtml(depText)}</span></div>`;
+    })
+    .join("");
+
+  const exportBlock = state.diagnosticsExport
+    ? `
+      <div class="notice notice-ok" data-testid="diagnostics-export-result">
+        <strong>已导出脱敏诊断</strong>
+        <div class="sub-text">${escapeHtml(state.diagnosticsExport.summary)}</div>
+        <div class="sub-text">0 凭据 / 0 提示词原文 / 0 跨项目</div>
+        ${
+          state.diagnosticsExport.exportedFile
+            ? `<div class="sub-text mono-text">${escapeHtml(state.diagnosticsExport.exportedFile.relativePath)}</div>`
+            : ""
+        }
+      </div>
+    `
+    : "";
+
+  const errBlock = state.diagnosticsError
+    ? `<div class="notice notice-danger" role="alert">${escapeHtml(state.diagnosticsError)}</div>`
+    : "";
+
+  return `
+    <section class="section-group" data-patch-key="settings-diagnostics" data-testid="settings-diagnostics-section">
+      <div class="card-section">
+        <h3>宿主与桥接状态</h3>
+        ${bridgeRows}
+        <div class="key-val-row"><span class="key">服务版本</span><span class="val">v${escapeHtml(snapshot.hubVersion)} · 状态 v${snapshot.stateVersion}</span></div>
+      </div>
+      <div class="card-section">
+        <h3>依赖检查</h3>
+        ${depRows}
+      </div>
+      ${errBlock}
+      ${exportBlock}
+      ${
+        state.canCallServerTools && snapshot.activeProject
+          ? `<div class="action-row"><button type="button" id="btn-export-diagnostics" data-testid="btn-export-diagnostics" class="btn-outline" data-action="export-diagnostics" ${state.busy ? "disabled" : ""}>导出脱敏诊断</button></div>`
+          : `<p class="sub-text">在「项目」中选定记录后可导出该项目脱敏诊断。</p>`
+      }
+    </section>
+  `;
+}
+
+function renderMaintenanceSection(state: PanelViewState, snapshot: HubSnapshot): string {
+  const preview = state.cleanupPreview;
+  const previewHtml = preview
+    ? `
+      <div class="notice notice-warn" data-testid="cleanup-preview-panel">
+        <strong>清理预览</strong>
+        <div class="sub-text">${escapeHtml(preview.summary)}</div>
+        <div class="sub-text">可清理任务：<span data-testid="preview-cleanable-jobs">${preview.cleanable.cleanableJobCount}</span> · 可清理草稿：<span data-testid="preview-cleanable-drafts">${preview.cleanable.cleanableClosedDraftCount}</span> · 受保护待对账：<span data-testid="preview-protected-reconciling">${preview.protectedItems.reconcilingJobs.length} / ${preview.protectedItems.unsettledReservationJobs.length}</span></div>
+        <div class="sub-text" data-testid="cleanup-preview-preserved-files">磁盘用户素材零删除（保留 ${preview.preservedUserArtifacts.length} 份）</div>
+        <div class="action-row">
+          ${
+            preview.hasCleanableItems
+              ? `<button type="button" id="btn-confirm-cleanup" data-testid="btn-confirm-cleanup" class="btn-danger" data-action="execute-cleanup" data-preview-token="${escapeHtml(preview.previewToken)}" ${state.busy ? "disabled" : ""}>确认清理</button>`
+              : ""
+          }
+          <button type="button" class="btn-outline" data-action="cancel-cleanup-preview">取消</button>
+        </div>
+      </div>
+    `
+    : "";
+
+  const cleanupResult = state.lastCleanupResult
+    ? `<div class="notice notice-ok">${escapeHtml(state.lastCleanupResult.summary)}</div>`
+    : "";
+
+  const lc = state.lifecyclePreflight?.lifecycle ?? snapshot.lifecycle;
+  const lifecycleHtml = lc
+    ? `
+      <div class="card-section" data-testid="lifecycle-preflight-card">
+        <h3>升级与卸载预检</h3>
+        <div class="key-val-row"><span class="key">插件版本</span><span class="val" data-testid="lifecycle-package-version">v${escapeHtml(lc.packageInfo.version)} · Schema v${lc.packageInfo.databaseSchemaVersion}</span></div>
+        <div class="key-val-row"><span class="key">卸载状态</span><span class="val" data-testid="lifecycle-uninstall-status">${escapeHtml(lc.uninstallReadiness.statusLabel)}</span></div>
+        ${
+          lc.uninstallReadiness.blockingCode === "RELEASE_PENDING"
+            ? `<div class="notice notice-danger" data-testid="lifecycle-uninstall-blocked-banner">存在未释放实例（RELEASE_PENDING），卸载前请先核实释放。</div>`
+            : ""
+        }
+        <div class="sub-text">${escapeHtml(lc.upgradeReadiness.recommendation)}</div>
+        <details class="flat-details" open>
+          <summary><span>查看维护边界明细</span></summary>
+          <ul class="flat-list">
+            ${lc.capabilityMatrix
+              .map(
+                (entry) => `
+                <li class="flat-item flat-item-subtle" data-testid="capability-matrix-${escapeHtml(entry.target)}">
+                  <strong>${escapeHtml(entry.displayName)}</strong>
+                  <div class="sub-text">${escapeHtml(entry.currentStageLabel)}</div>
+                  <div class="sub-text">${escapeHtml(entry.externalToolBoundary)}</div>
+                </li>
+              `,
+              )
+              .join("")}
+          </ul>
+        </details>
+      </div>
+    `
+    : "";
+
+  return `
+    <section class="section-group" data-patch-key="settings-maintenance" data-testid="settings-maintenance-section">
+      ${previewHtml}
+      ${cleanupResult}
+      <div class="action-row">
+        ${
+          state.canCallServerTools && snapshot.activeProject
+            ? `<button type="button" id="btn-budget-preview-cleanup" data-testid="btn-preview-cleanup" class="btn-outline" data-action="preview-cleanup" ${state.busy ? "disabled" : ""}>预览安全清理</button>`
+            : ""
+        }
+        ${
+          state.canCallServerTools
+            ? `<button type="button" id="btn-lifecycle-preflight" data-testid="btn-lifecycle-preflight" class="btn-outline" data-action="lifecycle-preflight" ${state.busy ? "disabled" : ""}>刷新维护预检</button>`
+            : ""
+        }
+      </div>
+      ${lifecycleHtml}
+    </section>
+  `;
+}
+
+function renderProjectSection(state: PanelViewState, snapshot: HubSnapshot): string {
+  const active = snapshot.activeProject;
+  const listHtml =
+    snapshot.availableProjects.length > 0
+      ? `
+        <div class="slot-list">
+          ${snapshot.availableProjects
+            .map(
+              (p) => `
+              <button
+                type="button"
+                class="slot-btn"
+                data-action="select-project"
+                data-project-id="${escapeHtml(p.projectId)}"
+                ${state.busy ? "disabled" : ""}
+              >
+                ${renderIcon("folder")}
+                <span class="slot-copy">
+                  <strong class="slot-title">${escapeHtml(p.alias)}${active?.projectId === p.projectId ? "（当前）" : ""}</strong>
+                  <span class="slot-desc">${escapeHtml(formatShortTimeWithSeconds(p.updatedAt))}</span>
+                </span>
+                ${renderIcon("next", "slot-chevron")}
+              </button>
+            `,
+            )
+            .join("")}
+        </div>
+      `
+      : `<p class="sub-text">暂无已登记历史记录。</p>`;
+
+  return `
+    <section class="section-group" data-patch-key="settings-project" data-testid="project-selector">
+      <div class="card-section">
+        <h3>当前上下文</h3>
+        <div class="key-val-row"><span class="key">归属</span><span class="val" data-testid="active-project-name">${escapeHtml(active ? active.alias : "全局工具箱")}</span></div>
+        ${active ? `<div class="key-val-row"><span class="key">输出位置</span><span class="val">${escapeHtml(active.outputDirLabel)}</span></div>` : ""}
+      </div>
+      <div class="section-group">
+        <h3>切换已有记录</h3>
+        ${listHtml}
+      </div>
+      <form id="register-project-form" class="card-section">
+        <label class="field-label" for="project-alias-input">新建或按别名关联（可选）</label>
+        <div class="action-row">
+          <input id="project-alias-input" class="field-input" type="text" maxlength="64" value="${escapeHtml(state.aliasDraft)}" placeholder="例如：角色素材实验" style="flex:1 1 160px" />
+          <button type="submit" class="btn-solid" ${state.busy ? "disabled" : ""}>关联</button>
+        </div>
+      </form>
+    </section>
+  `;
+}
+
+export function renderSettingsView(state: PanelViewState, snapshot: HubSnapshot): string {
+  const sections: ReadonlyArray<{ id: SettingsSectionId; label: string }> = [
+    { id: "budget", label: "预算" },
+    { id: "diagnostics", label: "诊断" },
+    { id: "maintenance", label: "维护" },
+    { id: "project", label: "项目" },
+  ];
+
+  const segmented = `
+    <div class="segment" role="group" aria-label="设置分类" data-patch-key="settings-segment">
+      ${sections
+        .map(
+          (s) =>
+            `<button type="button" class="segment-btn ${state.settingsSection === s.id ? "on" : ""}" aria-pressed="${state.settingsSection === s.id ? "true" : "false"}" data-action="settings-set-section" data-section="${s.id}">${s.label}</button>`,
+        )
+        .join("")}
+    </div>
+  `;
+
+  let bodyHtml = "";
+  switch (state.settingsSection) {
+    case "diagnostics":
+      bodyHtml = renderDiagnosticsSection(state, snapshot);
+      break;
+    case "maintenance":
+      bodyHtml = renderMaintenanceSection(state, snapshot);
+      break;
+    case "project":
+      bodyHtml = renderProjectSection(state, snapshot);
+      break;
+    case "budget":
+    default:
+      bodyHtml = renderBudgetSection(state, snapshot);
+      break;
+  }
+
+  return `
+    <div id="panel-settings" role="tabpanel" aria-label="设置" class="view-grid view-inner-constrained" data-patch-key="panel-settings" data-testid="panel-settings">
+      <button type="button" class="btn-back" data-action="return-main-tab" id="btn-settings-back">
+        ${renderIcon("back")}<span>返回</span>
+      </button>
+      <h2>设置</h2>
+      ${segmented}
+      ${bodyHtml}
+    </div>
+  `;
+}

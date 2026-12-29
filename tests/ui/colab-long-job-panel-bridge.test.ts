@@ -463,6 +463,7 @@ describe("T10 Real Chromium SEP-1865 UI Bridge: Live Long-Job Supervision, Pause
 
       await page.goto(hostUrl, { waitUntil: "domcontentloaded" });
       const frame = page.frameLocator("#mcp-app-frame");
+      await frame.locator("#tab-colab").click();
       await frame.locator('[data-testid="platform-card-colab"]').waitFor({ timeout: 10_000 });
 
       // --- Phase 1: Start async running Colab long job and verify live supervision UI ---
@@ -528,25 +529,26 @@ describe("T10 Real Chromium SEP-1865 UI Bridge: Live Long-Job Supervision, Pause
       const overviewBox = frame.locator('[data-testid="colab-card-long-job"]');
       assert.equal(await overviewBox.getAttribute("data-supervision-state"), "running");
       const overviewBoxText = await overviewBox.innerText();
-      assert.ok(overviewBoxText.includes("train_ui.py"));
       assert.ok(overviewBoxText.includes("硬停止时限 (stopDeadline)"));
       assert.ok(overviewBoxText.includes("最新日志摘要"));
       assert.ok(overviewBoxText.includes("最近已保存检查点"));
       assert.ok(overviewBoxText.includes("SHA-256"));
       assert.ok(overviewBoxText.includes("摘要一致"));
 
-      // Trigger pause_project via keyboard Enter on #btn-pause-project!
+      // Trigger pause_project inside 任务中心 via keyboard Enter on #btn-pause-project!
+      await frame.locator("#btn-nav-tasks").click();
       await frame.locator("#btn-pause-project:not([disabled])").waitFor({ timeout: 8_000 });
       await frame.locator("#btn-pause-project").press("Enter");
       await frame.locator('[data-testid="overview-pause-notice"]').waitFor({ timeout: 10_000 });
 
-      // Wait one heartbeat tick for monitor to record pause-preserves-supervision note, then refresh!
+      // Wait one heartbeat tick for monitor to record pause-preserves-supervision note, then refresh on Colab tab!
       await waitForJobCondition(
         client,
         projectId,
         liveJobId,
         (j) => Boolean(j.steps[0]?.colabLongJob?.pausePreservesSupervisionNote),
       );
+      await frame.locator("#tab-colab").click();
       await frame.locator("#btn-refresh:not([disabled])").waitFor({ timeout: 8_000 });
       await frame.locator("#btn-refresh").press("Enter");
       await frame.locator('[data-testid="colab-card-long-job-fault-notes"]').waitFor({ timeout: 8_000 });
@@ -564,10 +566,10 @@ describe("T10 Real Chromium SEP-1865 UI Bridge: Live Long-Job Supervision, Pause
         "Running Colab long job MUST stay supervised while project is paused!",
       );
 
-      // --- Phase 2: Switch to Tasks tab via keyboard ArrowRight & verify early_stop_runtime risk confirm ---
-      await frame.locator("#tab-overview").focus();
-      await page.keyboard.press("ArrowRight");
+      // --- Phase 2: Switch to 任务中心 & expand step details to verify early_stop_runtime risk confirm ---
+      await frame.locator("#btn-nav-tasks").click();
       await frame.locator("#panel-tasks").waitFor({ timeout: 8_000 });
+      await frame.locator('#panel-tasks details summary').first().click();
 
       const stepLongBox = frame.locator('[data-testid="colab-long-job-s_ui_long_early"]');
       await stepLongBox.waitFor({ timeout: 8_000 });
@@ -604,6 +606,7 @@ describe("T10 Real Chromium SEP-1865 UI Bridge: Live Long-Job Supervision, Pause
       assert.equal(await confirmEarlyBtn.isDisabled(), false);
 
       // Submit confirmed early stop via keyboard Enter!
+      await confirmEarlyBtn.focus();
       await confirmEarlyBtn.press("Enter");
 
       // Wait until job completes early stop & verified release!
@@ -712,8 +715,8 @@ describe("T10 Real Chromium SEP-1865 UI Bridge: Live Long-Job Supervision, Pause
       });
       assert.equal(smokeSubmitRes.isError, false, "Notebook smoke submit MUST succeed");
 
-      await frame.locator("#tab-overview").click();
-      await frame.locator("#panel-overview").waitFor({ timeout: 6_000 });
+      await frame.locator("#tab-colab").click();
+      await frame.locator("#panel-colab").waitFor({ timeout: 6_000 });
       await frame.locator("#btn-refresh:not([disabled])").waitFor({ timeout: 8_000 });
       await frame.locator("#btn-refresh").press("Enter");
 
@@ -726,19 +729,27 @@ describe("T10 Real Chromium SEP-1865 UI Bridge: Live Long-Job Supervision, Pause
       assert.ok(smokeCardText.includes("训练试跑通过"));
       assert.ok(smokeCardText.includes("绝不据此推断完整训练收敛效果或最终成品质量"));
 
-      // --- Phase 4: Zero horizontal overflow across 320px, 375px, 860px across ALL 3 tabs! ---
+      // --- Phase 4: Zero horizontal overflow across 320px, 375px, 860px across ALL 0.2 views! ---
+      const navTargets = [
+        { trigger: "#tab-overview", panel: "#panel-overview", label: "overview" },
+        { trigger: "#tab-colab", panel: "#panel-colab", label: "colab" },
+        { trigger: "#tab-flow", panel: "#panel-flow", label: "flow" },
+        { trigger: "#tab-aistudio", panel: "#panel-aistudio", label: "aistudio" },
+        { trigger: "#btn-nav-tasks", panel: "#panel-tasks", label: "tasks" },
+        { trigger: "#btn-nav-settings", panel: "#panel-settings", label: "settings" },
+      ] as const;
       for (const width of [320, 375, 860]) {
         await page.setViewportSize({ width, height: 820 });
-        for (const tabId of ["overview", "tasks", "budget"] as const) {
-          await frame.locator(`#tab-${tabId}`).click();
-          await frame.locator(`#panel-${tabId}`).waitFor({ timeout: 6_000 });
+        for (const target of navTargets) {
+          await frame.locator(target.trigger).click();
+          await frame.locator(target.panel).waitFor({ timeout: 6_000 });
           const overflow = await frame.locator("html").evaluate((el) => ({
             scrollWidth: el.scrollWidth,
             clientWidth: el.clientWidth,
           }));
           assert.ok(
             overflow.scrollWidth <= overflow.clientWidth,
-            `Horizontal overflow at ${width}px on tab ${tabId}: scrollWidth=${overflow.scrollWidth} > clientWidth=${overflow.clientWidth}`,
+            `Horizontal overflow at ${width}px on view ${target.label}: scrollWidth=${overflow.scrollWidth} > clientWidth=${overflow.clientWidth}`,
           );
         }
       }

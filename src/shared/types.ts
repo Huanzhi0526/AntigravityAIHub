@@ -364,7 +364,31 @@ export interface PlatformStatusSummary {
 
 export type ProjectResolution = "resolved" | "selection_required";
 
-export type HubTabId = "overview" | "tasks" | "budget";
+export type HubTabId =
+  | "overview"
+  | "colab"
+  | "flow"
+  | "aistudio"
+  | "tasks"
+  | "settings";
+
+export const HUB_MAIN_TAB_IDS = ["overview", "colab", "flow", "aistudio"] as const;
+
+export type HubMainTabId = (typeof HUB_MAIN_TAB_IDS)[number];
+
+export type PanelBridgeMode =
+  | "interactive_panel"
+  | "aux_pane_capable"
+  | "mcp_ui_only"
+  | "text_only";
+
+export interface PanelBridgeStatus {
+  handshakeUiCapable: boolean;
+  handshakeAuxPaneCapable: boolean;
+  liveConnected: boolean;
+  lastAppToolCallAt: string | null;
+  effectiveMode: PanelBridgeMode;
+}
 
 export interface SelectableProject {
   projectId: string;
@@ -1398,6 +1422,8 @@ export interface HubSessionSummary {
   openCount: number;
   reusedExistingSession: boolean;
   activeTab: HubTabId;
+  targetJobId?: string | null;
+  targetToolId?: string | null;
 }
 
 export type AiStudioBillingState =
@@ -1683,6 +1709,7 @@ export interface HubSnapshot {
   tasks: TaskOverviewSummary;
   policy: PolicyOverviewSummary;
   host: HostDiagnostics;
+  panelBridge?: PanelBridgeStatus;
   lifecycle?: LifecycleSnapshotSummary;
   autonomyVerdict?: AutonomyVerificationVerdict;
   warnings: string[];

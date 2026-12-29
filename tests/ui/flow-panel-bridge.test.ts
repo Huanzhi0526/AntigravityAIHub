@@ -266,8 +266,10 @@ describe("Real Chromium UI rendering for T03 Flow credit pools, risk disclaimer,
       await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: "domcontentloaded" });
       const frame = page.frameLocator("#mcp-app-frame");
 
+      await frame.locator("#tab-flow").click();
       const flowCard = frame.getByTestId("platform-card-flow");
       await flowCard.waitFor({ state: "visible", timeout: 10000 });
+      await flowCard.locator("details summary").click();
 
       assert.equal(await frame.getByTestId("metric-flow-daily_flow_credits").textContent(), "35 / 50 积分");
       assert.equal(await frame.getByTestId("metric-flow-monthly_flow_credits").textContent(), "680 / 1000 积分");
@@ -290,9 +292,11 @@ describe("Real Chromium UI rendering for T03 Flow credit pools, risk disclaimer,
       assert.ok(staleDailyText.includes("陈旧"));
       assert.ok((await frame.getByTestId("error-flow").textContent())?.includes("RATE_LIMITED"));
 
-      // Verify Colab and AI Studio cards remain intact
+      // Verify Colab and AI Studio tabs remain intact
+      await frame.locator("#tab-colab").click();
       assert.ok(((await frame.getByTestId("platform-card-colab").textContent()) ?? "").includes("未连接"));
-      assert.ok(((await frame.getByTestId("platform-card-aistudio").textContent()) ?? "").includes("未连接"));
+      await frame.locator("#tab-aistudio").click();
+      await frame.getByTestId("platform-card-aistudio").waitFor({ state: "visible" });
 
       // Verify zero horizontal overflow across 320px, 375px, 860px
       for (const width of [320, 375, 860]) {

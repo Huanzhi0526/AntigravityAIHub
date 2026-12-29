@@ -15,17 +15,23 @@ import type {
   PlanAction,
   PlatformId,
 } from "../shared/types.js";
+import { patchDom } from "./dom-patch.js";
 import {
-  TAB_LABELS,
+  AISTUDIO_TOOLS,
   createInitialPolicyFormDraft,
   createInitialViewState,
   getNextTabByKey,
   isHubSnapshot,
+  isMainTab,
+  normalizePanelTab,
   renderHubMarkup,
   resetAiStudioDraftEditor,
   resetDiagnosticsUiState,
+  type FlowModeId,
   type PanelViewState,
   type PolicyFormDraft,
+  type SettingsSectionId,
+  type TaskFilterId,
 } from "./state.js";
 
 const ACTIVE_POLL_INTERVAL_MS = 4000;
@@ -38,10 +44,16 @@ if (!rootElNode) {
 const rootEl: HTMLElement = rootElNode;
 
 const state: PanelViewState = createInitialViewState();
-const app = new App({ name: "ai-hub-panel", version: "0.1.0" }, {});
+const app = new App({ name: "ai-hub-panel", version: "0.2.0" }, {});
 
 let pollTimer: number | null = null;
+let pollInFlight = false;
 let hasReceivedInitialSnapshot = false;
+let pollRequestSeq = 0;
+let highestAppliedPollSeq = 0;
+let highestAppliedStateVersion = -1;
+let isImeComposing = false;
+let pendingRenderAfterComposition = false;
 
 function applyHostContext(ctx: McpUiHostContext | undefined): void {
   if (!ctx) {
@@ -54,79 +66,44 @@ function applyHostContext(ctx: McpUiHostContext | undefined): void {
   if (ctx.styles?.variables) {
     applyHostStyleVariables(ctx.styles.variables);
   }
+  const insets = ctx.safeAreaInsets;
+  if (insets) {
+    const rootStyle = document.documentElement.style;
+    rootStyle.setProperty("--safe-top", `${Math.max(0, Number(insets.top) || 0)}px`);
+    rootStyle.setProperty("--safe-right", `${Math.max(0, Number(insets.right) || 0)}px`);
+    rootStyle.setProperty("--safe-bottom", `${Math.max(0, Number(insets.bottom) || 0)}px`);
+    rootStyle.setProperty("--safe-left", `${Math.max(0, Number(insets.left) || 0)}px`);
+  }
 }
 
-function captureFocusSelector(): string | null {
-  const active = document.activeElement as HTMLElement | null;
-  if (!active || !rootEl.contains(active)) {
-    return null;
-  }
-  if (active.id) {
-    return `#${CSS.escape(active.id)}`;
-  }
-  const policyField = active.dataset.policyField;
-  if (policyField) {
-    return `[data-policy-field="${CSS.escape(policyField)}"]`;
-  }
-  const action = active.dataset.action;
-  const projectId = active.dataset.projectId;
-  if (action === "select-project" && projectId) {
-    return `[data-action="select-project"][data-project-id="${CSS.escape(projectId)}"]`;
-  }
-  const proposalId = active.dataset.proposalId;
-  if (action && proposalId) {
-    return `[data-action="${CSS.escape(action)}"][data-proposal-id="${CSS.escape(proposalId)}"]`;
-  }
-  const draftId = active.dataset.draftId;
-  if (action === "aistudio-reopen-draft" && draftId) {
-    return `[data-action="aistudio-reopen-draft"][data-draft-id="${CSS.escape(draftId)}"]`;
-  }
-  const handoffImportRef = active.dataset.handoffImportRef;
-  if (handoffImportRef) {
-    return `[data-handoff-import-ref="${CSS.escape(handoffImportRef)}"]`;
-  }
-  const handoffRef = active.dataset.handoffRef;
-  if (action && handoffRef) {
-    return `[data-action="${CSS.escape(action)}"][data-handoff-ref="${CSS.escape(handoffRef)}"]`;
-  }
-  const jobId = active.dataset.jobId;
-  const runtimeId = active.dataset.runtimeId;
-  if (action && runtimeId) {
-    return `[data-action="${CSS.escape(action)}"][data-runtime-id="${CSS.escape(runtimeId)}"]`;
-  }
-  const stepId = active.dataset.stepId;
-  const artifactId = active.dataset.artifactId;
-  if (action && jobId && artifactId) {
-    return `[data-action="${CSS.escape(action)}"][data-job-id="${CSS.escape(
-      jobId,
-    )}"][data-artifact-id="${CSS.escape(artifactId)}"]`;
-  }
-  if (action && jobId && stepId) {
-    return `[data-action="${CSS.escape(action)}"][data-job-id="${CSS.escape(
-      jobId,
-    )}"][data-step-id="${CSS.escape(stepId)}"]`;
-  }
-  if (action && jobId) {
-    return `[data-action="${CSS.escape(action)}"][data-job-id="${CSS.escape(jobId)}"]`;
-  }
-  const planId = active.dataset.planId;
-  if (action && planId) {
-    return `[data-action="${CSS.escape(action)}"][data-plan-id="${CSS.escape(planId)}"]`;
-  }
-  if (action) {
-    return `[data-action="${CSS.escape(action)}"]`;
-  }
-  return null;
+interface RenderOptions {
+  focusSelector?: string | null;
+  background?: boolean;
+  resetScroll?: boolean;
 }
 
-function render(preserveFocusSelector?: string | null): void {
-  const focusSelector =
-    preserveFocusSelector !== undefined ? preserveFocusSelector : captureFocusSelector();
-  rootEl.innerHTML = renderHubMarkup(state);
-  if (focusSelector) {
-    const target = rootEl.querySelector<HTMLElement>(focusSelector);
-    if (target && !target.hasAttribute("disabled")) {
-      target.focus({ preventScroll: true });
+function render(options: RenderOptions | string | null = {}): void {
+  const opts: RenderOptions =
+    typeof options === "string" || options === null ? { focusSelector: options } : options;
+
+  if (opts.background && isImeComposing) {
+    pendingRenderAfterComposition = true;
+    return;
+  }
+
+  const html = renderHubMarkup(state);
+  patchDom(rootEl, html, {
+    preserveScroll: !opts.resetScroll,
+    preserveFocus: true,
+    focusSelector: opts.focusSelector,
+    isComposing: opts.background ? isImeComposing : false,
+    protectFocusedSubtree: Boolean(opts.background),
+  });
+
+  if (opts.resetScroll) {
+    const viewEl = rootEl.querySelector<HTMLElement>(".view");
+    if (viewEl) {
+      viewEl.scrollTop = 0;
     }
   }
 }
@@ -198,7 +175,7 @@ function parseOptionalNonNegNumber(raw: string): number | undefined {
   }
   const num = Number(trimmed);
   if (!Number.isFinite(num) || num < 0) {
-    throw new Error(`非法数值输入：「${trimmed}」，请输入非负数字。`);
+    throw new Error(`请输入非负数字：「${trimmed}」。`);
   }
   return num;
 }
@@ -288,11 +265,7 @@ function buildPolicyChangesFromForm(draft: PolicyFormDraft): Record<string, unkn
     const modelTier: Record<string, number> = {};
     if (aiAcc !== undefined) modelTier.accountCycleLimit = Math.floor(aiAcc);
     if (aiTask !== undefined) modelTier.taskLimit = Math.floor(aiTask);
-    changes.aistudio = {
-      modelLimits: {
-        [modelId]: modelTier,
-      },
-    };
+    changes.aistudio = { modelLimits: { [modelId]: modelTier } };
   }
 
   return changes;
@@ -315,10 +288,33 @@ function applyDraftDetailToEditor(draft: AiStudioDraftDetail): void {
   state.aiStudioError = null;
 }
 
+function applyTargetFromSession(snapshot: HubSnapshot): void {
+  if (snapshot.session.targetJobId) {
+    state.expandedLogsJobId = snapshot.session.targetJobId;
+  }
+  const targetTool = snapshot.session.targetToolId;
+  if (targetTool) {
+    const lower = targetTool.toLowerCase();
+    if (lower === "flow:video") {
+      state.flowMode = "video";
+    } else if (lower === "flow:image") {
+      state.flowMode = "image";
+    } else if (lower.startsWith("aistudio:")) {
+      const toolKey = lower.slice("aistudio:".length);
+      if (AISTUDIO_TOOLS.some((t) => t.id === toolKey)) {
+        state.selectedAiStudioToolId = toolKey;
+      }
+    }
+  }
+}
+
 function ingestSnapshotFromStructuredContent(
   structuredContent: unknown,
-  liveMessage?: string,
-  syncTabFromServer = false,
+  options: {
+    liveMessage?: string;
+    syncTabFromServer?: boolean;
+    fromPollSeq?: number;
+  } = {},
 ): boolean {
   let candidate = structuredContent;
   if (
@@ -333,6 +329,25 @@ function ingestSnapshotFromStructuredContent(
   if (!isHubSnapshot(candidate)) {
     return false;
   }
+
+  // Drop stale / out-of-order poll responses strictly by sequence counter & stateVersion
+  if (options.fromPollSeq !== undefined) {
+    if (options.fromPollSeq < highestAppliedPollSeq) {
+      return false;
+    }
+    if (candidate.stateVersion < highestAppliedStateVersion) {
+      return false;
+    }
+    highestAppliedPollSeq = options.fromPollSeq;
+  } else if (
+    hasReceivedInitialSnapshot &&
+    candidate.stateVersion < highestAppliedStateVersion &&
+    (candidate.activeProject?.projectId ?? null) === state.loadedProjectId
+  ) {
+    return false;
+  }
+
+  highestAppliedStateVersion = Math.max(highestAppliedStateVersion, candidate.stateVersion);
 
   const nextProjectId = candidate.activeProject?.projectId ?? null;
   const projectChanged = nextProjectId !== state.loadedProjectId;
@@ -353,17 +368,21 @@ function ingestSnapshotFromStructuredContent(
   hasReceivedInitialSnapshot = true;
   state.snapshot = candidate;
   state.connectionError = null;
-  if (syncTabFromServer) {
-    state.activeTab = candidate.session.activeTab;
+  if (options.syncTabFromServer) {
+    const normalized = normalizePanelTab(candidate.session.activeTab);
+    state.activeTab = normalized;
+    if (isMainTab(normalized)) {
+      state.lastMainTab = normalized;
+    }
+    applyTargetFromSession(candidate);
   }
   if (candidate.projectResolution === "resolved") {
     state.showProjectSwitcher = false;
   }
-  if (liveMessage !== undefined) {
-    state.liveMessage = liveMessage;
+  if (options.liveMessage !== undefined) {
+    state.liveMessage = options.liveMessage;
   }
 
-  // If the server remembers an open active draft for this project (e.g. after panel reopen), hydrate it.
   const serverActiveDraftId = candidate.aistudio?.activeDraftId ?? null;
   if (
     nextProjectId &&
@@ -385,25 +404,20 @@ async function callDiagnosticsTool(
   args: Record<string, unknown>,
   options: { liveMessage?: string; focusAfter?: string | null } = {},
 ): Promise<void> {
-  if (!state.canCallServerTools) {
-    return;
-  }
+  if (!state.canCallServerTools) return;
   state.busy = true;
   state.diagnosticsError = null;
   render(options.focusAfter);
 
   let nextFocus = options.focusAfter;
   try {
-    const result = await app.callServerTool({
-      name: "hub_diagnostics",
-      arguments: args,
-    });
+    const result = await app.callServerTool({ name: "hub_diagnostics", arguments: args });
     const structured = result.structuredContent as
       | {
           action?: string;
           result?: unknown;
           summary?: string;
-          error?: { code?: string; message?: string; nextAction?: string };
+          error?: { message?: string; nextAction?: string };
           snapshot?: unknown;
         }
       | undefined;
@@ -413,38 +427,34 @@ async function callDiagnosticsTool(
     }
 
     if (result.isError || structured?.error) {
-      const errMsg = structured?.error?.message ?? "诊断或历史清理操作未通过。";
+      const errMsg = structured?.error?.message ?? "操作未通过。";
       const nextAct = structured?.error?.nextAction ? `（${structured.error.nextAction}）` : "";
       state.diagnosticsError = `${errMsg}${nextAct}`;
       state.liveMessage = state.diagnosticsError;
     } else if (structured?.action === "export_diagnostics" && structured.result) {
       state.diagnosticsExport = structured.result as DiagnosticsExportResult;
-      state.diagnosticsError = null;
-      state.liveMessage = structured.summary ?? options.liveMessage ?? "已导出当前项目脱敏诊断。";
+      state.liveMessage = structured.summary ?? options.liveMessage ?? "已导出脱敏诊断。";
     } else if (structured?.action === "preview_cleanup" && structured.result) {
       const preview = structured.result as CleanupPreviewResult;
       state.cleanupPreview = preview;
       state.lastCleanupResult = null;
-      state.diagnosticsError = null;
-      state.liveMessage = structured.summary ?? options.liveMessage ?? "已生成安全清理预览。";
+      state.liveMessage = structured.summary ?? options.liveMessage ?? "已生成清理预览。";
       if (preview.hasCleanableItems) {
         nextFocus = "#btn-confirm-cleanup";
       }
     } else if (structured?.action === "execute_cleanup" && structured.result) {
       state.lastCleanupResult = structured.result as CleanupExecuteResult;
       state.cleanupPreview = null;
-      state.diagnosticsError = null;
-      state.liveMessage = structured.summary ?? options.liveMessage ?? "已完成安全历史清理。";
-      nextFocus = state.activeTab === "tasks" ? "#btn-preview-cleanup" : "#btn-budget-preview-cleanup";
+      state.liveMessage = structured.summary ?? options.liveMessage ?? "已完成安全清理。";
+      nextFocus = "#btn-budget-preview-cleanup";
     } else if (structured?.action === "lifecycle_preflight" && structured.result) {
       state.lifecyclePreflight = structured.result as LifecyclePreflightResult;
-      state.diagnosticsError = null;
-      state.liveMessage = structured.summary ?? options.liveMessage ?? "已刷新插件包版本与升级/卸载前安全预检。";
+      state.liveMessage = structured.summary ?? options.liveMessage ?? "已刷新维护预检。";
       nextFocus = "#btn-lifecycle-preflight";
     }
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
-    state.diagnosticsError = `调用诊断/清理工具失败：${msg}`;
+    state.diagnosticsError = `调用诊断工具失败：${msg}`;
     state.liveMessage = state.diagnosticsError;
   } finally {
     state.busy = false;
@@ -456,19 +466,14 @@ async function callAiStudioDraftTool(
   args: Record<string, unknown>,
   options: { liveMessage?: string; silent?: boolean; focusAfter?: string | null } = {},
 ): Promise<void> {
-  if (!state.canCallServerTools) {
-    return;
-  }
+  if (!state.canCallServerTools) return;
   if (!options.silent) {
     state.busy = true;
     state.aiStudioError = null;
     render(options.focusAfter);
   }
   try {
-    const result = await app.callServerTool({
-      name: "hub_app_aistudio_draft",
-      arguments: args,
-    });
+    const result = await app.callServerTool({ name: "hub_app_aistudio_draft", arguments: args });
     const structured = result.structuredContent as
       | {
           ok?: boolean;
@@ -476,16 +481,14 @@ async function callAiStudioDraftTool(
           summary?: string;
           draft?: AiStudioDraftDetail;
           snapshot?: unknown;
-          error?: { code?: string; message?: string; nextAction?: string };
+          error?: { message?: string };
         }
       | undefined;
 
     if (structured?.snapshot) {
-      ingestSnapshotFromStructuredContent(
-        structured.snapshot,
-        options.silent ? undefined : options.liveMessage ?? structured.summary,
-        false,
-      );
+      ingestSnapshotFromStructuredContent(structured.snapshot, {
+        liveMessage: options.silent ? undefined : options.liveMessage ?? structured.summary,
+      });
     }
 
     if (structured?.ok === false) {
@@ -496,26 +499,23 @@ async function callAiStudioDraftTool(
       applyDraftDetailToEditor(structured.draft);
       if (!options.silent) {
         state.liveMessage =
-          options.liveMessage ??
-          `已保存本地草稿「${structured.draft.title}」（外发上传 0，网页运行 0）。`;
+          options.liveMessage ?? `已保存本地草稿「${structured.draft.title}」。`;
       }
     } else if (structured?.action === "get_draft" && structured.draft) {
       applyDraftDetailToEditor(structured.draft);
       if (!options.silent) {
-        state.liveMessage =
-          options.liveMessage ?? `已找回草稿「${structured.draft.title}」。`;
+        state.liveMessage = options.liveMessage ?? `已找回草稿「${structured.draft.title}」。`;
       }
     } else if (structured?.action === "close_draft") {
       resetAiStudioDraftEditor(state, state.snapshot?.aistudio?.selectedModel ?? "gemini-2.5-pro");
       state.aiStudioWorkbenchOpen = true;
       if (!options.silent) {
-        state.liveMessage =
-          options.liveMessage ?? "已关闭草稿视图，草稿仍保存在当前项目中可随时找回。";
+        state.liveMessage = options.liveMessage ?? "已关闭草稿编辑区。";
       }
     }
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
-    state.aiStudioError = `AI Studio 草稿操作失败：${msg}`;
+    state.aiStudioError = `草稿操作失败：${msg}`;
     if (!options.silent) {
       state.liveMessage = state.aiStudioError;
     }
@@ -524,7 +524,7 @@ async function callAiStudioDraftTool(
       state.busy = false;
       render(options.focusAfter);
     } else if (state.snapshot) {
-      render();
+      render({ background: true });
     }
   }
 }
@@ -553,7 +553,7 @@ async function copyPromptToClipboardSafe(handoffRef: string): Promise<boolean> {
       return true;
     }
   } catch {
-    // Fallback to readonly textarea selection below
+    // Fallback below
   }
   const textarea = document.getElementById(
     `handoff-prompt-text-${handoffRef}`,
@@ -575,50 +575,40 @@ async function callPublicHandoffTool(
   args: Record<string, unknown>,
   options: { handoffRef: string; focusAfter?: string | null },
 ): Promise<void> {
-  if (!state.canCallServerTools) {
-    return;
-  }
+  if (!state.canCallServerTools) return;
   state.busy = true;
   delete state.handoffImportErrors[options.handoffRef];
   render(options.focusAfter);
   try {
-    const result = await app.callServerTool({
-      name: "hub_handoff",
-      arguments: args,
-    });
+    const result = await app.callServerTool({ name: "hub_handoff", arguments: args });
     const structured = result.structuredContent as
       | {
           ok?: boolean;
           action?: string;
           summary?: string;
-          idempotent?: boolean;
           snapshot?: unknown;
-          error?: { code?: string; message?: string; nextAction?: string };
+          error?: { message?: string };
         }
       | undefined;
 
     if (structured?.snapshot) {
-      ingestSnapshotFromStructuredContent(
-        structured.snapshot,
-        structured.summary,
-        false,
-      );
+      ingestSnapshotFromStructuredContent(structured.snapshot, {
+        liveMessage: structured.summary,
+      });
     }
 
     if (result.isError || structured?.ok === false) {
-      const errMsg =
-        structured?.error?.message ?? structured?.summary ?? "网页结果校验未通过，请修正后重新导入。";
+      const errMsg = structured?.error?.message ?? structured?.summary ?? "网页结果校验未通过。";
       state.handoffImportErrors[options.handoffRef] = errMsg;
       state.liveMessage = errMsg;
     } else if (structured?.action === "import_result") {
       delete state.handoffImportDrafts[options.handoffRef];
       delete state.handoffImportErrors[options.handoffRef];
-      state.liveMessage =
-        structured.summary ?? "人工网页接手结果已通过校验并导入，已推进下游步骤。";
+      state.liveMessage = structured.summary ?? "已校验并导入网页结果。";
     } else if (structured?.action === "cancel_handoff") {
       delete state.handoffImportDrafts[options.handoffRef];
       delete state.handoffImportErrors[options.handoffRef];
-      state.liveMessage = structured.summary ?? "已取消待接手任务并释放未提交预留。";
+      state.liveMessage = structured.summary ?? "已取消待接手步骤。";
     }
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
@@ -633,11 +623,22 @@ async function callPublicHandoffTool(
 async function callServerToolSafe(
   name: string,
   args: Record<string, unknown>,
-  options: { liveMessage?: string; silent?: boolean; syncTab?: boolean; focusAfter?: string | null } = {},
+  options: {
+    liveMessage?: string;
+    silent?: boolean;
+    syncTab?: boolean;
+    focusAfter?: string | null;
+    isPoll?: boolean;
+  } = {},
 ): Promise<void> {
-  if (!state.canCallServerTools) {
-    return;
+  if (!state.canCallServerTools) return;
+
+  const isPoll = options.isPoll || name === "hub_app_poll";
+  const seq = isPoll ? ++pollRequestSeq : undefined;
+  if (isPoll) {
+    pollInFlight = true;
   }
+
   if (!options.silent) {
     state.busy = true;
     render(options.focusAfter);
@@ -652,10 +653,11 @@ async function callServerToolSafe(
       typeof structured === "object" &&
       (structured as { changed?: boolean }).changed === false
     ) {
+      if (seq !== undefined && seq > highestAppliedPollSeq) {
+        highestAppliedPollSeq = seq;
+      }
       if (!options.silent) {
-        state.busy = false;
         state.liveMessage = options.liveMessage ?? "状态已是最新。";
-        render(options.focusAfter);
       }
       return;
     }
@@ -671,36 +673,40 @@ async function callServerToolSafe(
         ? (structured.result as { message: string }).message
         : undefined;
 
-    const updated = ingestSnapshotFromStructuredContent(
-      structured,
-      options.silent ? undefined : (resultMessage ?? options.liveMessage),
-      options.syncTab ?? false,
-    );
+    const updated = ingestSnapshotFromStructuredContent(structured, {
+      liveMessage: options.silent ? undefined : resultMessage ?? options.liveMessage,
+      syncTabFromServer: options.syncTab ?? false,
+      fromPollSeq: seq,
+    });
 
-    if (!updated && !options.silent) {
+    if (!updated && !options.silent && seq === undefined) {
       state.connectionError = "服务端返回了无法识别的状态结构，请点击刷新重试。";
     }
 
-    // If a model-visible tool returned pending proposals with redacted challengeToken,
-    // immediately hydrate real challengeToken via app-only hub_app_poll.
-    if (name !== "hub_app_poll" && needsChallengeTokenHydration(state.snapshot)) {
+    if (updated && name !== "hub_app_poll" && needsChallengeTokenHydration(state.snapshot)) {
+      const hydrationSeq = ++pollRequestSeq;
       const pollRes = await app.callServerTool({
         name: "hub_app_poll",
         arguments: { refresh: true },
       });
-      ingestSnapshotFromStructuredContent(pollRes.structuredContent, undefined, false);
+      ingestSnapshotFromStructuredContent(pollRes.structuredContent, {
+        fromPollSeq: hydrationSeq,
+      });
     }
   } catch (error) {
     if (!options.silent) {
       const msg = error instanceof Error ? error.message : String(error);
-      state.connectionError = `与 AI Hub 本地服务通信失败：${msg}`;
+      state.connectionError = `与 AI Hub 服务通信失败：${msg}`;
     }
   } finally {
+    if (isPoll) {
+      pollInFlight = false;
+    }
     if (!options.silent) {
       state.busy = false;
       render(options.focusAfter);
     } else if (state.snapshot) {
-      render();
+      render({ background: true });
     }
   }
 }
@@ -711,31 +717,38 @@ function scheduleNextPoll(): void {
   }
   const delay = document.hidden ? IDLE_POLL_INTERVAL_MS : ACTIVE_POLL_INTERVAL_MS;
   pollTimer = window.setTimeout(async () => {
-    if (!state.busy && state.canCallServerTools) {
+    if (!state.busy && !pollInFlight && state.canCallServerTools) {
       const sinceVersion = state.snapshot?.stateVersion;
       await callServerToolSafe(
         "hub_app_poll",
         sinceVersion !== undefined ? { sinceVersion } : { refresh: true },
-        { silent: true, syncTab: !hasReceivedInitialSnapshot },
+        { silent: true, syncTab: !hasReceivedInitialSnapshot, isPoll: true },
       );
     }
     scheduleNextPoll();
   }, delay);
 }
 
-async function selectTab(nextTab: HubTabId, focusTabButton: boolean): Promise<void> {
-  if (state.activeTab === nextTab) {
+async function selectTab(nextTab: HubTabId, focusTarget: string | null): Promise<void> {
+  const normalized = normalizePanelTab(nextTab);
+  if (state.activeTab === normalized && focusTarget === null) {
     return;
   }
-  state.activeTab = nextTab;
-  state.liveMessage = `已切换至「${TAB_LABELS[nextTab]}」视图。`;
-  render(focusTabButton ? `#tab-${nextTab}` : null);
+  state.activeTab = normalized;
+  if (isMainTab(normalized)) {
+    state.lastMainTab = normalized;
+  }
+  // Keep routine tab switches quiet in aria-live to avoid noisy screen-reader announcements
+  render({
+    focusSelector: focusTarget,
+    resetScroll: true,
+  });
 
   if (state.canCallServerTools) {
     try {
       await app.callServerTool({
         name: "hub_app_set_tab",
-        arguments: { tab: nextTab },
+        arguments: { tab: normalized },
       });
     } catch {
       // Tab persistence is best-effort; UI remains responsive.
@@ -748,16 +761,12 @@ async function submitPolicyAction(action: "propose" | "tighten"): Promise<void> 
     const changes = buildPolicyChangesFromForm(state.policyForm);
     const reason =
       state.policyForm.reason.trim() ||
-      (action === "tighten" ? "用户在右侧栏收紧预算或授权上限" : "用户在右侧栏提交授权与预算提案");
+      (action === "tighten" ? "用户在设置中收紧上限" : "用户在设置中提交授权与预算提案");
     await callServerToolSafe(
       "hub_policy",
+      { action, reason, changes },
       {
-        action,
-        reason,
-        changes,
-      },
-      {
-        liveMessage: action === "tighten" ? "已提交收紧请求。" : "已提交策略变更提案。",
+        liveMessage: action === "tighten" ? "已收紧上限。" : "已提交策略变更提案。",
         focusAfter: "#btn-toggle-policy-form",
       },
     );
@@ -771,31 +780,30 @@ async function submitPolicyAction(action: "propose" | "tighten"): Promise<void> 
   }
 }
 
-// Register event handlers BEFORE app.connect() so no initial notification is missed.
+// Register host listeners BEFORE app.connect() so no initial notification is missed.
 app.ontoolinput = () => {
   if (!state.snapshot) {
-    state.liveMessage = "正在加载 AI Hub 项目与平台状态…";
+    state.liveMessage = "正在加载 AI Hub…";
     render(null);
   }
 };
 
 app.ontoolresult = (result) => {
-  const updated = ingestSnapshotFromStructuredContent(
-    result.structuredContent,
-    "已同步最新 AI Hub 状态。",
-    true,
-  );
+  const isInitial = !hasReceivedInitialSnapshot;
+  const updated = ingestSnapshotFromStructuredContent(result.structuredContent, {
+    syncTabFromServer: isInitial,
+  });
   if (updated) {
-    render();
+    render({ resetScroll: isInitial, background: !isInitial });
     if (needsChallengeTokenHydration(state.snapshot) && state.canCallServerTools) {
-      void callServerToolSafe("hub_app_poll", { refresh: true }, { silent: true });
+      void callServerToolSafe("hub_app_poll", { refresh: true }, { silent: true, isPoll: true });
     }
   }
 };
 
 app.ontoolcancelled = () => {
   state.busy = false;
-  state.liveMessage = "当前操作已取消，可点击「刷新状态」重新核对。";
+  state.liveMessage = "当前操作已取消，可刷新核对状态。";
   render();
 };
 
@@ -803,26 +811,142 @@ app.onhostcontextchanged = (ctx) => {
   applyHostContext(ctx);
 };
 
-// Delegated click / keyboard / input / change / submit handlers
+// Track Chinese / CJK IME composition so background polling never interrupts typing!
+rootEl.addEventListener("compositionstart", () => {
+  isImeComposing = true;
+});
+
+rootEl.addEventListener("compositionend", () => {
+  isImeComposing = false;
+  if (pendingRenderAfterComposition) {
+    pendingRenderAfterComposition = false;
+    window.requestAnimationFrame(() => {
+      if (!isImeComposing) {
+        render({ background: true });
+      }
+    });
+  }
+});
+
+// Delegated clicks
 rootEl.addEventListener("click", (event) => {
   const target = (event.target as HTMLElement | null)?.closest<HTMLElement>("[data-action]");
-  if (!target) {
-    return;
-  }
+  if (!target) return;
   const action = target.dataset.action;
 
   if (action === "switch-tab") {
-    const tab = target.dataset.tab as HubTabId | undefined;
-    if (tab === "overview" || tab === "tasks" || tab === "budget") {
-      void selectTab(tab, true);
+    const rawTab = target.dataset.tab;
+    if (rawTab) {
+      const normalized = normalizePanelTab(rawTab);
+      const focusSel = isMainTab(normalized) ? `#tab-${normalized}` : null;
+      void selectTab(normalized, focusSel);
     }
     return;
   }
 
-  if (action === "toggle-switcher") {
-    state.showProjectSwitcher = !state.showProjectSwitcher;
-    state.liveMessage = state.showProjectSwitcher ? "已展开项目选择列表。" : "已收起项目选择列表。";
-    render("#btn-switch-project");
+  if (action === "open-utility-view") {
+    const tab = normalizePanelTab(target.dataset.tab);
+    const focusSel = tab === "tasks" ? "#btn-tasks-back" : "#btn-settings-back";
+    void selectTab(tab, focusSel);
+    return;
+  }
+
+  if (action === "return-main-tab") {
+    const prev = state.lastMainTab;
+    void selectTab(prev, `#tab-${prev}`);
+    return;
+  }
+
+  if (action === "open-settings-section") {
+    const section = (target.dataset.section as SettingsSectionId | undefined) ?? "budget";
+    state.settingsSection = section;
+    void selectTab("settings", "#btn-settings-back");
+    return;
+  }
+
+  if (action === "settings-set-section") {
+    const section = (target.dataset.section as SettingsSectionId | undefined) ?? "budget";
+    state.settingsSection = section;
+    render(`[data-action="settings-set-section"][data-section="${CSS.escape(section)}"]`);
+    return;
+  }
+
+  if (action === "task-set-filter") {
+    const filter = (target.dataset.taskFilter as TaskFilterId | undefined) ?? "all";
+    state.taskFilter = filter;
+    render(`[data-action="task-set-filter"][data-task-filter="${CSS.escape(filter)}"]`);
+    return;
+  }
+
+  if (action === "flow-set-mode") {
+    const mode = (target.dataset.flowMode as FlowModeId | undefined) ?? "image";
+    state.flowMode = mode;
+    state.flowPreviewMessage = null;
+    render(`[data-action="flow-set-mode"][data-flow-mode="${CSS.escape(mode)}"]`);
+    return;
+  }
+
+  if (action === "flow-preview-estimate") {
+    const prompt = state.flowPromptDraft.trim();
+    if (!prompt) {
+      state.flowPreviewMessage = "请先输入画面或视频描述，再预估用量。";
+      render("#flow-prompt-input");
+      return;
+    }
+    const detail =
+      state.flowMode === "video"
+        ? `${state.flowVideoModel} · ${state.flowVideoDuration} · ${state.flowVideoMode}`
+        : `${state.flowImageModel} · ${state.flowAspectRatio} · ${state.flowImageCount}`;
+    state.flowPreviewMessage = `已保留输入（${detail}）。当前为本地预估草稿，不会上传或扣用积分；请在设置中核对连接与预算上限后再发起执行。`;
+    render("#btn-flow-preview");
+    return;
+  }
+
+  if (action === "open-aistudio-tool") {
+    const toolId = target.dataset.toolId;
+    if (toolId) {
+      state.selectedAiStudioToolId = toolId;
+      state.aiStudioPreviewMessage = null;
+      if (state.activeTab !== "aistudio") {
+        void selectTab("aistudio", "#btn-aistudio-back-catalog");
+      } else {
+        render("#btn-aistudio-back-catalog");
+      }
+    }
+    return;
+  }
+
+  if (action === "aistudio-back-catalog") {
+    state.selectedAiStudioToolId = null;
+    state.aiStudioPreviewMessage = null;
+    render("#aistudio-tool-search");
+    return;
+  }
+
+  if (action === "aistudio-save-tool-draft") {
+    const toolId = target.dataset.toolId;
+    const tool = AISTUDIO_TOOLS.find((t) => t.id === toolId);
+    if (!tool) return;
+    const promptText = (state.aiStudioToolDrafts[tool.id] ?? "").trim();
+    if (!promptText) {
+      state.aiStudioPreviewMessage = "请输入内容后再保存草稿。";
+      render("#aistudio-tool-prompt");
+      return;
+    }
+    if (!state.snapshot?.activeProject) {
+      state.aiStudioPreviewMessage = "已暂存在当前会话；如需长期归档至历史记录，请在设置→项目中关联别名。";
+      render("#aistudio-tool-prompt");
+      return;
+    }
+    void callAiStudioDraftTool(
+      {
+        action: "save_draft",
+        title: tool.title,
+        targetModel: tool.defaultModel,
+        promptText,
+      },
+      { focusAfter: "#btn-aistudio-back-catalog" },
+    );
     return;
   }
 
@@ -830,7 +954,7 @@ rootEl.addEventListener("click", (event) => {
     void callServerToolSafe(
       "hub_app_poll",
       { refresh: true },
-      { liveMessage: "已手动刷新当前状态快照。", focusAfter: "#btn-refresh" },
+      { liveMessage: "已刷新状态。", focusAfter: "#btn-refresh", isPoll: true },
     );
     return;
   }
@@ -843,7 +967,7 @@ rootEl.addEventListener("click", (event) => {
       void callServerToolSafe(
         "hub_app_select_project",
         { projectId },
-        { liveMessage: "已切换当前项目并隔离展示本项目状态。", focusAfter: "#btn-switch-project" },
+        { liveMessage: "已切换当前记录。", focusAfter: "#btn-settings-back" },
       );
     }
     return;
@@ -853,10 +977,6 @@ rootEl.addEventListener("click", (event) => {
     const jobId = target.dataset.jobId;
     if (jobId) {
       state.expandedJobId = state.expandedJobId === jobId ? null : jobId;
-      state.liveMessage =
-        state.expandedJobId === jobId
-          ? `已展开任务 ${jobId} 的预算账本流水。`
-          : `已收起任务 ${jobId} 的预算账本流水。`;
       render(`[data-action="toggle-job-ledger"][data-job-id="${CSS.escape(jobId)}"]`);
     }
     return;
@@ -866,124 +986,50 @@ rootEl.addEventListener("click", (event) => {
     const jobId = target.dataset.jobId;
     if (jobId) {
       state.expandedLogsJobId = state.expandedLogsJobId === jobId ? null : jobId;
-      state.liveMessage =
-        state.expandedLogsJobId === jobId
-          ? `已展开任务 ${jobId} 的步骤与监管日志。`
-          : `已收起任务 ${jobId} 的步骤与监管日志。`;
       render(`[data-action="toggle-job-logs"][data-job-id="${CSS.escape(jobId)}"]`);
     }
     return;
   }
 
-  if (action === "pause-project") {
+  if (action === "pause-project" || action === "resume-project") {
     const verRaw = target.dataset.controlVersion;
     const expectedVersion = verRaw ? Number.parseInt(verRaw, 10) : 1;
     const projectId = state.snapshot?.activeProject?.projectId ?? "proj";
     void callServerToolSafe(
       "hub_control",
       {
-        action: "pause_project",
+        action: action === "pause-project" ? "pause_project" : "resume_project",
         source: "panel",
         expectedVersion,
-        commandId: `panel-pause-project-${projectId}-v${expectedVersion}`,
-        reason: "用户在右侧栏总览页暂停本项目新派发",
+        commandId: `panel-${action}-${projectId}-v${expectedVersion}`,
+        reason: action === "pause-project" ? "用户在侧栏暂停新派发" : "用户在侧栏恢复派发",
       },
       {
-        liveMessage: "已暂停本项目新派发（已在途步骤将继续受监管回收与结算）。",
-        focusAfter: "#btn-resume-project",
+        liveMessage: action === "pause-project" ? "已暂停新派发。" : "已恢复派发。",
+        focusAfter: action === "pause-project" ? "#btn-resume-project" : "#btn-pause-project",
       },
     );
     return;
   }
 
-  if (action === "resume-project") {
-    const verRaw = target.dataset.controlVersion;
-    const expectedVersion = verRaw ? Number.parseInt(verRaw, 10) : 1;
-    const projectId = state.snapshot?.activeProject?.projectId ?? "proj";
-    void callServerToolSafe(
-      "hub_control",
-      {
-        action: "resume_project",
-        source: "panel",
-        expectedVersion,
-        commandId: `panel-resume-project-${projectId}-v${expectedVersion}`,
-        reason: "用户在右侧栏总览页恢复本项目派发",
-      },
-      {
-        liveMessage: "已恢复本项目派发并触发恢复前完整核验。",
-        focusAfter: "#btn-pause-project",
-      },
-    );
-    return;
-  }
-
-  if (action === "pause-job") {
+  if (action === "pause-job" || action === "resume-job" || action === "cancel-job") {
     const jobId = target.dataset.jobId;
     const verRaw = target.dataset.controlVersion;
     if (jobId && verRaw) {
       const expectedVersion = Number.parseInt(verRaw, 10);
+      const controlAction =
+        action === "pause-job" ? "pause_job" : action === "resume-job" ? "resume_job" : "cancel_job";
       void callServerToolSafe(
         "hub_control",
         {
-          action: "pause_job",
+          action: controlAction,
           source: "panel",
           jobId,
           expectedVersion,
-          commandId: `panel-pause-job-${jobId}-v${expectedVersion}`,
-          reason: "用户在右侧栏任务页暂停后续步骤派发",
+          commandId: `panel-${action}-${jobId}-v${expectedVersion}`,
+          reason: `用户在任务中心执行 ${controlAction}`,
         },
-        {
-          liveMessage: `已暂停任务 ${jobId} 的后续步骤派发（已在途步骤将继续监管与结算）。`,
-          focusAfter: `[data-testid="btn-resume-job-${CSS.escape(jobId)}"]`,
-        },
-      );
-    }
-    return;
-  }
-
-  if (action === "resume-job") {
-    const jobId = target.dataset.jobId;
-    const verRaw = target.dataset.controlVersion;
-    if (jobId && verRaw) {
-      const expectedVersion = Number.parseInt(verRaw, 10);
-      void callServerToolSafe(
-        "hub_control",
-        {
-          action: "resume_job",
-          source: "panel",
-          jobId,
-          expectedVersion,
-          commandId: `panel-resume-job-${jobId}-v${expectedVersion}`,
-          reason: "用户在右侧栏任务页恢复任务并触发恢复前完整核验",
-        },
-        {
-          liveMessage: `已触发任务 ${jobId} 恢复前完整核验。`,
-          focusAfter: "#tab-tasks",
-        },
-      );
-    }
-    return;
-  }
-
-  if (action === "cancel-job") {
-    const jobId = target.dataset.jobId;
-    const verRaw = target.dataset.controlVersion;
-    if (jobId && verRaw) {
-      const expectedVersion = Number.parseInt(verRaw, 10);
-      void callServerToolSafe(
-        "hub_control",
-        {
-          action: "cancel_job",
-          source: "panel",
-          jobId,
-          expectedVersion,
-          commandId: `panel-cancel-job-${jobId}-v${expectedVersion}`,
-          reason: "用户在右侧栏任务页取消任务",
-        },
-        {
-          liveMessage: `已向任务 ${jobId} 发起取消指令。`,
-          focusAfter: "#tab-tasks",
-        },
+        { liveMessage: `已执行 ${controlAction}。` },
       );
     }
     return;
@@ -994,7 +1040,6 @@ rootEl.addEventListener("click", (event) => {
     if (runtimeId) {
       state.earlyStopTargetRuntimeId = runtimeId;
       state.earlyStopAckChecked = false;
-      state.liveMessage = `请核对目标自建实例 ${runtimeId} 与未保存文件风险后再确认提前停止。`;
       render(`#ack-early-stop-${CSS.escape(runtimeId)}`);
     }
     return;
@@ -1003,8 +1048,7 @@ rootEl.addEventListener("click", (event) => {
   if (action === "cancel-early-stop") {
     state.earlyStopTargetRuntimeId = null;
     state.earlyStopAckChecked = false;
-    state.liveMessage = "已取消提前停止自建实例。";
-    render("#tab-tasks");
+    render("#btn-tasks-back");
     return;
   }
 
@@ -1027,12 +1071,9 @@ rootEl.addEventListener("click", (event) => {
           confirmedTargetRuntimeId: runtimeId,
           confirmUnsavedDataLoss: true,
           commandId: `panel-early-stop-${runtimeId}-v${expectedVersion}`,
-          reason: "用户在右侧栏核对目标与未保存文件风险后确认手动提前停止自建实例",
+          reason: "用户在任务中心确认提前停止自建实例",
         },
-        {
-          liveMessage: `已确认并执行手动提前停止自建实例 ${runtimeId}。`,
-          focusAfter: "#tab-tasks",
-        },
+        { liveMessage: `已提交提前停止实例 ${runtimeId}。` },
       );
     }
     return;
@@ -1049,12 +1090,9 @@ rootEl.addEventListener("click", (event) => {
           source: "panel",
           jobId,
           ...(stepId ? { stepId } : {}),
-          reason: "用户在右侧栏触发原远端任务核对与恢复",
+          reason: "用户在侧栏核对原任务",
         },
-        {
-          liveMessage: `已核对任务 ${jobId} 的原远端状态。`,
-          focusAfter: state.activeTab === "overview" ? "#tab-overview" : "#tab-tasks",
-        },
+        { liveMessage: "已核对原任务状态。" },
       );
     }
     return;
@@ -1071,12 +1109,9 @@ rootEl.addEventListener("click", (event) => {
           source: "panel",
           jobId,
           stepId,
-          reason: "用户在右侧栏安全重试远端证实未受理的步骤",
+          reason: "用户在侧栏重试未提交步骤",
         },
-        {
-          liveMessage: `已触发步骤 ${stepId} 的安全重试。`,
-          focusAfter: "#tab-tasks",
-        },
+        { liveMessage: "已触发安全重试。" },
       );
     }
     return;
@@ -1095,12 +1130,9 @@ rootEl.addEventListener("click", (event) => {
           jobId,
           ...(stepId ? { stepId } : {}),
           ...(artifactId ? { artifactId } : {}),
-          reason: "用户在右侧栏按原远端引用补下载产物（零重新生成）",
+          reason: "用户在侧栏补下载原产物",
         },
-        {
-          liveMessage: `已触发任务 ${jobId} 的原产物安全补下载。`,
-          focusAfter: state.activeTab === "overview" ? "#tab-overview" : "#tab-tasks",
-        },
+        { liveMessage: "已触发原产物补下载。" },
       );
     }
     return;
@@ -1112,19 +1144,15 @@ rootEl.addEventListener("click", (event) => {
     if (planId) {
       const policyVersion =
         policyVersionRaw !== undefined ? Number.parseInt(policyVersionRaw, 10) : undefined;
-      const requestKey = `panel-run-${planId}-v${policyVersion ?? 0}`;
       state.activeTab = "tasks";
       void callServerToolSafe(
         "hub_submit",
         {
           planId,
           ...(policyVersion !== undefined && Number.isFinite(policyVersion) ? { policyVersion } : {}),
-          requestKey,
+          requestKey: `panel-run-${planId}-v${policyVersion ?? 0}`,
         },
-        {
-          liveMessage: `已提交模拟任务（计划 ${planId}）。`,
-          focusAfter: "#tab-tasks",
-        },
+        { liveMessage: "已提交计划。", focusAfter: "#btn-tasks-back" },
       );
     }
     return;
@@ -1135,7 +1163,6 @@ rootEl.addEventListener("click", (event) => {
     if (state.showPolicyForm && state.snapshot) {
       hydratePolicyFormFromSnapshot(state.snapshot);
     }
-    state.liveMessage = state.showPolicyForm ? "已展开授权与预算调整表单。" : "已收起授权与预算调整表单。";
     render("#btn-toggle-policy-form");
     return;
   }
@@ -1143,14 +1170,8 @@ rootEl.addEventListener("click", (event) => {
   if (action === "revoke-policy") {
     void callServerToolSafe(
       "hub_policy",
-      {
-        action: "revoke",
-        reason: "用户在右侧栏一键撤销本项目全部授权",
-      },
-      {
-        liveMessage: "已撤销本项目授权，策略版本已更新。",
-        focusAfter: "#btn-revoke-policy",
-      },
+      { action: "revoke", reason: "用户在设置中撤销授权" },
+      { liveMessage: "已撤销授权。", focusAfter: "#btn-revoke-policy" },
     );
     return;
   }
@@ -1168,10 +1189,7 @@ rootEl.addEventListener("click", (event) => {
           challengeToken,
           decision: "approve",
         },
-        {
-          liveMessage: `本人已核对并确认生效提案 ${proposalId}。`,
-          focusAfter: "#tab-budget",
-        },
+        { liveMessage: "已确认生效策略提案。" },
       );
     }
     return;
@@ -1188,10 +1206,7 @@ rootEl.addEventListener("click", (event) => {
           basePolicyVersion: Number.parseInt(baseVersionRaw, 10),
           decision: "reject",
         },
-        {
-          liveMessage: `已拒绝并作废提案 ${proposalId}。`,
-          focusAfter: "#tab-budget",
-        },
+        { liveMessage: "已拒绝策略提案。" },
       );
     }
     return;
@@ -1202,61 +1217,11 @@ rootEl.addEventListener("click", (event) => {
     return;
   }
 
-  if (action === "remove-allowed-dir") {
-    const dirId = target.dataset.dirId;
-    if (dirId) {
-      void callServerToolSafe(
-        "hub_policy",
-        {
-          action: "tighten",
-          reason: "用户在右侧栏移除允许外发目录",
-          changes: { removeAllowedInputDirIds: [dirId] },
-        },
-        {
-          liveMessage: "已立即移除指定允许外发目录。",
-          focusAfter: "#tab-budget",
-        },
-      );
-    }
-    return;
-  }
-
-  if (action === "remove-approved-script") {
-    const scriptId = target.dataset.scriptId;
-    if (scriptId) {
-      void callServerToolSafe(
-        "hub_policy",
-        {
-          action: "tighten",
-          reason: "用户在右侧栏移除已核准脚本模板",
-          changes: { removeApprovedScriptIds: [scriptId] },
-        },
-        {
-          liveMessage: "已立即移除指定脚本模板授权。",
-          focusAfter: "#tab-budget",
-        },
-      );
-    }
-    return;
-  }
-
   if (action === "aistudio-new-draft") {
     resetAiStudioDraftEditor(state, state.snapshot?.aistudio?.selectedModel ?? "gemini-2.5-pro");
     state.aiStudioWorkbenchOpen = true;
     state.aiStudioEditorOpen = true;
-    state.liveMessage = "已打开当前项目的 AI Studio 本地草稿编辑区（零上传、零运行）。";
     render("#aistudio-draft-title");
-    return;
-  }
-
-  if (action === "aistudio-toggle-workbench") {
-    const willOpen = !(state.aiStudioWorkbenchOpen || state.aiStudioEditorOpen);
-    state.aiStudioWorkbenchOpen = willOpen;
-    if (!willOpen) {
-      state.aiStudioEditorOpen = false;
-    }
-    state.liveMessage = willOpen ? "已展开本项目本地草稿区。" : "已收起本地草稿区。";
-    render("#btn-aistudio-toggle-drafts");
     return;
   }
 
@@ -1264,10 +1229,7 @@ rootEl.addEventListener("click", (event) => {
     const draftId = state.editingDraftId ?? undefined;
     void callAiStudioDraftTool(
       draftId ? { action: "close_draft", draftId } : { action: "close_draft" },
-      {
-        liveMessage: "已关闭草稿视图，草稿仍保存在本项目中可随时找回。",
-        focusAfter: "#btn-aistudio-toggle-drafts",
-      },
+      { focusAfter: "#btn-aistudio-toggle-drafts" },
     );
     return;
   }
@@ -1285,27 +1247,17 @@ rootEl.addEventListener("click", (event) => {
 
   if (action === "goto-handoff-task") {
     const handoffRef = target.dataset.handoffRef;
-    void selectTab("tasks", false).then(() => {
-      if (handoffRef) {
-        const focusTarget = `#handoff-import-input-${CSS.escape(handoffRef)}`;
-        render(focusTarget);
-      }
-    });
+    void selectTab("tasks", handoffRef ? `#handoff-import-input-${CSS.escape(handoffRef)}` : "#btn-tasks-back");
     return;
   }
 
   if (action === "copy-handoff-prompt") {
     const handoffRef = target.dataset.handoffRef;
     if (handoffRef) {
-      const focusSelector = `[data-action="copy-handoff-prompt"][data-handoff-ref="${CSS.escape(
-        handoffRef,
-      )}"]`;
       void copyPromptToClipboardSafe(handoffRef).then((copied) => {
         state.copiedHandoffRef = handoffRef;
-        state.liveMessage = copied
-          ? `已复制待接手提示词（凭据 ${handoffRef}），请打开普通 Playground 粘贴运行。`
-          : `已选中待接手提示词（凭据 ${handoffRef}），请按 Ctrl+C 复制后打开普通 Playground。`;
-        render(focusSelector);
+        state.liveMessage = copied ? "已复制提示词。" : "请按 Ctrl+C 复制选中提示词。";
+        render(`[data-action="copy-handoff-prompt"][data-handoff-ref="${CSS.escape(handoffRef)}"]`);
       });
     }
     return;
@@ -1327,10 +1279,7 @@ rootEl.addEventListener("click", (event) => {
           stepId,
           rawResultText,
         },
-        {
-          handoffRef,
-          focusAfter: `[data-testid="btn-import-handoff-${CSS.escape(stepId)}"]`,
-        },
+        { handoffRef, focusAfter: `[data-testid="btn-import-handoff-${CSS.escape(stepId)}"]` },
       );
     }
     return;
@@ -1349,12 +1298,9 @@ rootEl.addEventListener("click", (event) => {
           handoffRef,
           jobId,
           stepId,
-          reason: "用户在右侧栏取消待接手任务并释放未提交预留",
+          reason: "用户在任务中心取消待接手步骤",
         },
-        {
-          handoffRef,
-          focusAfter: "#tab-tasks",
-        },
+        { handoffRef, focusAfter: "#btn-tasks-back" },
       );
     }
     return;
@@ -1363,10 +1309,7 @@ rootEl.addEventListener("click", (event) => {
   if (action === "export-diagnostics") {
     void callDiagnosticsTool(
       { action: "export_diagnostics", writeFile: true },
-      {
-        liveMessage: "正在导出当前项目脱敏排错诊断…",
-        focusAfter: state.activeTab === "budget" ? "#btn-export-diagnostics" : "#btn-tasks-export-diagnostics",
-      },
+      { focusAfter: "#btn-export-diagnostics" },
     );
     return;
   }
@@ -1374,10 +1317,7 @@ rootEl.addEventListener("click", (event) => {
   if (action === "preview-cleanup") {
     void callDiagnosticsTool(
       { action: "preview_cleanup" },
-      {
-        liveMessage: "正在预览可清理历史范围与受保护清单…",
-        focusAfter: state.activeTab === "tasks" ? "#btn-preview-cleanup" : "#btn-budget-preview-cleanup",
-      },
+      { focusAfter: "#btn-budget-preview-cleanup" },
     );
     return;
   }
@@ -1390,12 +1330,9 @@ rootEl.addEventListener("click", (event) => {
           action: "execute_cleanup",
           previewToken,
           confirmCleanup: true,
-          reason: "用户在右侧栏预览范围后确认安全清理已完成历史",
+          reason: "用户在设置维护页确认清理已完成历史",
         },
-        {
-          liveMessage: "正在执行安全历史清理（保护活动任务、待对账预留与磁盘素材）…",
-          focusAfter: state.activeTab === "tasks" ? "#btn-preview-cleanup" : "#btn-budget-preview-cleanup",
-        },
+        { focusAfter: "#btn-budget-preview-cleanup" },
       );
     }
     return;
@@ -1404,18 +1341,14 @@ rootEl.addEventListener("click", (event) => {
   if (action === "cancel-cleanup-preview") {
     state.cleanupPreview = null;
     state.diagnosticsError = null;
-    state.liveMessage = "已取消历史清理预览，未删除任何记录。";
-    render(state.activeTab === "tasks" ? "#btn-preview-cleanup" : "#btn-budget-preview-cleanup");
+    render("#btn-budget-preview-cleanup");
     return;
   }
 
   if (action === "lifecycle-preflight") {
     void callDiagnosticsTool(
       { action: "lifecycle_preflight" },
-      {
-        liveMessage: "正在刷新版本能力矩阵与升级/卸载前安全检查…",
-        focusAfter: "#btn-lifecycle-preflight",
-      },
+      { focusAfter: "#btn-lifecycle-preflight" },
     );
     return;
   }
@@ -1428,21 +1361,65 @@ rootEl.addEventListener("click", (event) => {
   }
 });
 
+// Keyboard navigation: arrows/Home/End on 4 main tabs + Escape to return from secondary views
 rootEl.addEventListener("keydown", (event) => {
-  const target = event.target as HTMLElement | null;
-  if (!target || target.getAttribute("role") !== "tab") {
+  if (isImeComposing) {
     return;
   }
-  const nextTab = getNextTabByKey(state.activeTab, event.key);
-  if (nextTab) {
-    event.preventDefault();
-    void selectTab(nextTab, true);
+  const target = event.target as HTMLElement | null;
+  if (!target) return;
+
+  if (event.key === "Escape") {
+    if (state.earlyStopTargetRuntimeId) {
+      event.preventDefault();
+      state.earlyStopTargetRuntimeId = null;
+      state.earlyStopAckChecked = false;
+      render("#btn-tasks-back");
+      return;
+    }
+    if (state.activeTab === "aistudio" && state.selectedAiStudioToolId) {
+      event.preventDefault();
+      state.selectedAiStudioToolId = null;
+      state.aiStudioPreviewMessage = null;
+      render("#aistudio-tool-search");
+      return;
+    }
+    if (!isMainTab(state.activeTab)) {
+      event.preventDefault();
+      const prev = state.lastMainTab;
+      void selectTab(prev, `#tab-${prev}`);
+      return;
+    }
+  }
+
+  if (target.getAttribute("role") === "tab") {
+    const focusedTab = normalizePanelTab(target.dataset.tab ?? state.activeTab);
+    const nextTab = getNextTabByKey(focusedTab, event.key);
+    if (nextTab) {
+      event.preventDefault();
+      void selectTab(nextTab, `#tab-${nextTab}`);
+    }
   }
 });
 
 rootEl.addEventListener("input", (event) => {
   const target = event.target as HTMLInputElement | HTMLTextAreaElement | null;
-  if (!target) {
+  if (!target) return;
+
+  if (target.id === "aistudio-tool-search") {
+    state.aiStudioSearchQuery = target.value;
+    if (!isImeComposing) {
+      render({ background: false });
+    }
+    return;
+  }
+  if (target.dataset.flowPrompt === "true") {
+    state.flowPromptDraft = target.value;
+    return;
+  }
+  const toolDraftId = target.dataset.aistudioToolDraft;
+  if (toolDraftId) {
+    state.aiStudioToolDrafts[toolDraftId] = target.value;
     return;
   }
   if (target.id === "project-alias-input") {
@@ -1477,10 +1454,30 @@ rootEl.addEventListener("input", (event) => {
 });
 
 rootEl.addEventListener("change", (event) => {
-  const target = event.target as HTMLInputElement | null;
-  if (!target || target.type !== "checkbox") {
+  const target = event.target as HTMLInputElement | HTMLSelectElement | null;
+  if (!target) return;
+
+  if (target instanceof HTMLSelectElement) {
+    const flowParam = target.dataset.flowParam;
+    if (flowParam === "imageModel") state.flowImageModel = target.value;
+    else if (flowParam === "aspectRatio") state.flowAspectRatio = target.value;
+    else if (flowParam === "imageCount") state.flowImageCount = target.value;
+    else if (flowParam === "videoModel") state.flowVideoModel = target.value;
+    else if (flowParam === "videoDuration") state.flowVideoDuration = target.value;
+    else if (flowParam === "videoMode") state.flowVideoMode = target.value;
+
+    const aiToolId = target.dataset.aistudioToolId;
+    const aiParamKey = target.dataset.aistudioParamKey;
+    if (aiToolId && aiParamKey) {
+      state.aiStudioToolParams[aiToolId] = {
+        ...(state.aiStudioToolParams[aiToolId] ?? {}),
+        [aiParamKey]: target.value,
+      };
+    }
     return;
   }
+
+  if (target.type !== "checkbox") return;
   if (target.dataset.action === "toggle-early-stop-ack") {
     state.earlyStopAckChecked = target.checked;
     const runtimeId = target.dataset.runtimeId;
@@ -1495,14 +1492,13 @@ rootEl.addEventListener("change", (event) => {
 
 rootEl.addEventListener("submit", (event) => {
   const form = event.target as HTMLFormElement | null;
-  if (!form) {
-    return;
-  }
+  if (!form) return;
+
   if (form.id === "register-project-form") {
     event.preventDefault();
     const alias = state.aliasDraft.trim();
     if (!alias) {
-      state.liveMessage = "请输入 1 至 64 个字符的项目别名。";
+      state.liveMessage = "请输入 1 至 64 个字符的别名。";
       render("#project-alias-input");
       return;
     }
@@ -1510,10 +1506,11 @@ rootEl.addEventListener("submit", (event) => {
     void callServerToolSafe(
       "hub_app_select_project",
       { projectAlias: alias },
-      { liveMessage: `已确认并进入项目「${alias}」。`, focusAfter: "#btn-switch-project" },
+      { liveMessage: `已关联「${alias}」。`, focusAfter: "#btn-settings-back" },
     );
     return;
   }
+
   if (form.id === "policy-proposal-form") {
     event.preventDefault();
     void submitPolicyAction("propose");
@@ -1527,22 +1524,18 @@ rootEl.addEventListener("submit", (event) => {
     const targetModel = state.draftModelInput.trim() || "gemini-2.5-pro";
     if (!title) {
       state.aiStudioError = "请输入草稿标题。";
-      state.liveMessage = state.aiStudioError;
       render("#aistudio-draft-title");
       return;
     }
     if (!promptText) {
       state.aiStudioError = "请输入提示词正文。";
-      state.liveMessage = state.aiStudioError;
       render("#aistudio-draft-prompt");
       return;
     }
-
     const attachmentLines = state.draftAttachmentsInput
       .split(/\r?\n/)
       .map((line) => line.trim())
       .filter((line) => line.length > 0);
-
     const payload: Record<string, unknown> = {
       action: "save_draft",
       title,
@@ -1555,18 +1548,17 @@ rootEl.addEventListener("submit", (event) => {
     if (attachmentLines.length > 0) {
       payload.attachmentPaths = attachmentLines;
     }
-
     void callAiStudioDraftTool(payload, { focusAfter: "#btn-aistudio-save-draft" });
   }
 });
 
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden && state.canCallServerTools && !state.busy) {
+  if (!document.hidden && state.canCallServerTools && !state.busy && !pollInFlight) {
     const sinceVersion = state.snapshot?.stateVersion;
     void callServerToolSafe(
       "hub_app_poll",
       sinceVersion !== undefined ? { sinceVersion } : { refresh: true },
-      { silent: true },
+      { silent: true, isPoll: true },
     );
   }
 });
@@ -1574,26 +1566,36 @@ document.addEventListener("visibilitychange", () => {
 async function bootstrap(): Promise<void> {
   try {
     await app.connect();
+    state.panelConnected = true;
     applyHostContext(app.getHostContext());
     const hostCaps = app.getHostCapabilities();
     state.canCallServerTools = Boolean(hostCaps?.serverTools ?? true);
     state.canOpenLinks = Boolean(hostCaps?.openLinks);
 
-    // If host reopened the panel without pushing ontoolresult immediately, hydrate from server.
+    // Notify server immediately so panelBridge.liveConnected becomes true even when
+    // initial data arrived via ontoolresult, and hydrate if no initial result was pushed.
     window.setTimeout(() => {
-      if (!hasReceivedInitialSnapshot && state.canCallServerTools) {
-        void callServerToolSafe(
-          "hub_app_poll",
-          { refresh: true },
-          { liveMessage: "已从本地服务恢复当前状态。", syncTab: true, focusAfter: null },
-        );
+      if (state.canCallServerTools && !pollInFlight) {
+        if (!hasReceivedInitialSnapshot) {
+          void callServerToolSafe(
+            "hub_app_poll",
+            { refresh: true },
+            { syncTab: true, focusAfter: null, isPoll: true },
+          );
+        } else if (!state.snapshot?.panelBridge?.liveConnected) {
+          void callServerToolSafe(
+            "hub_app_poll",
+            { refresh: true },
+            { silent: true, isPoll: true },
+          );
+        }
       }
-    }, 100);
+    }, 80);
 
     scheduleNextPoll();
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
-    state.connectionError = `MCP Apps 宿主握手失败：${msg}`;
+    state.connectionError = `宿主连接失败：${msg}`;
     render(null);
   }
 }

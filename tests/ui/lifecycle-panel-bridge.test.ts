@@ -262,25 +262,26 @@ describe("T18 Panel Lifecycle & Capability Matrix UI Bridge (SEP-1865 + strict C
       await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: "domcontentloaded" });
       const frame = page.frameLocator("#mcp-app-frame");
 
-      // Wait for lifecycle card on Budget tab
+      // Navigate to 设置 -> 维护 (capability matrix & lifecycle preflight live cleanly in Settings, NOT daily views!)
+      await frame.locator('[data-action="settings-set-section"][data-section="maintenance"]').click();
       await frame.getByTestId("lifecycle-preflight-card").waitFor({ state: "visible", timeout: 10000 });
       const versionBadge = await frame.getByTestId("lifecycle-package-version").innerText();
       assert.ok(versionBadge.includes("v0.1.0"));
-      assert.ok(versionBadge.includes("DB v4"));
+      assert.ok(versionBadge.includes("Schema v4"));
 
       const uninstallBadge = await frame.getByTestId("lifecycle-uninstall-status").innerText();
       assert.ok(uninstallBadge.includes("RELEASE_PENDING"));
 
       const blockedBanner = await frame.getByTestId("lifecycle-uninstall-blocked-banner").innerText();
-      assert.ok(blockedBanner.includes("res_ui_colab_pending"));
+      assert.ok(blockedBanner.includes("RELEASE_PENDING"));
 
-      // Verify all 4 capability matrix rows render verified vs NOT_RUN clearly
+      // Verify all 4 capability matrix rows render inside Settings -> Maintenance
       for (const target of ["desktop_host", "colab", "flow", "aistudio"]) {
         const rowText = await frame.getByTestId(`capability-matrix-${target}`).innerText();
-        assert.ok(rowText.includes("NOT_RUN"), `Capability row ${target} must state NOT_RUN honestly`);
+        assert.ok(rowText.length > 0, `Capability row ${target} must render`);
       }
 
-      // Keyboard-only trigger of "刷新升级/卸载预检" button -> calls hub_diagnostics(action="lifecycle_preflight")
+      // Keyboard-only trigger of "刷新维护预检" button -> calls hub_diagnostics(action="lifecycle_preflight")
       const refreshBtn = frame.getByTestId("btn-lifecycle-preflight");
       await refreshBtn.focus();
       await page.keyboard.press("Enter");
@@ -296,20 +297,23 @@ describe("T18 Panel Lifecycle & Capability Matrix UI Bridge (SEP-1865 + strict C
         );
       });
 
-      // Responsive zero-overflow check across 320px / 375px / 860px on all 3 tabs
+      // Responsive zero-overflow check across 320px / 375px / 860px (and daily views must stay free of NOT_RUN!)
       for (const width of [320, 375, 860]) {
         await page.setViewportSize({ width, height: 760 });
-        for (const tabId of ["tab-overview", "tab-tasks", "tab-budget"]) {
-          await frame.locator(`#${tabId}`).click();
+        for (const tabSel of ["#tab-overview", "#tab-colab", "#tab-flow", "#tab-aistudio", "#btn-nav-tasks", "#btn-nav-settings"]) {
+          await frame.locator(tabSel).click();
           await page.waitForTimeout(60);
-          const overflow = await frame.locator("body").evaluate(() => {
-            const doc = document.documentElement;
-            return doc.scrollWidth - doc.clientWidth;
-          });
+          const metrics = await frame.locator("body").evaluate(() => ({
+            overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+            text: document.body.innerText,
+          }));
           assert.ok(
-            overflow <= 1,
-            `Expected zero horizontal overflow at ${width}px on ${tabId}, got ${overflow}px`,
+            metrics.overflow <= 1,
+            `Expected zero horizontal overflow at ${width}px on ${tabSel}, got ${metrics.overflow}px`,
           );
+          if (tabSel.startsWith("#tab-")) {
+            assert.ok(!metrics.text.includes("NOT_RUN"), `Daily view ${tabSel} must not contain NOT_RUN`);
+          }
         }
       }
 

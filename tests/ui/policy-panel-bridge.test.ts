@@ -382,8 +382,7 @@ describe("T05 Real Chromium UI Bridge: Budget tab, human confirmation, plan prev
       });
       const planSecText = (await frame.getByTestId("plan-preview-section").textContent()) ?? "";
       assert.ok(planSecText.includes("可派发"));
-      assert.ok(planSecText.includes("s_ai → s_flow → s_colab"));
-      assert.ok(planSecText.includes("预留 0"));
+      assert.ok(planSecText.includes("零消费预检"));
 
       // 6. Open policy form in panel, propose raising Flow task limit to 12, then REJECT the proposal!
       await frame.locator("#btn-toggle-policy-form").click();

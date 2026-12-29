@@ -44,13 +44,31 @@ export interface TouchSessionOpenResult {
   stateVersion: number;
 }
 
-const VALID_TABS = new Set<HubTabId>(["overview", "tasks", "budget"]);
+const VALID_TABS = new Set<HubTabId>([
+  "overview",
+  "colab",
+  "flow",
+  "aistudio",
+  "tasks",
+  "settings",
+]);
 
-function normalizeTab(tab?: string): HubTabId {
-  if (tab && VALID_TABS.has(tab as HubTabId)) {
-    return tab as HubTabId;
+export function normalizeHubTab(tab?: string | null): HubTabId {
+  if (!tab) {
+    return "overview";
+  }
+  const normalized = tab.trim().toLowerCase();
+  if (normalized === "budget") {
+    return "settings";
+  }
+  if (VALID_TABS.has(normalized as HubTabId)) {
+    return normalized as HubTabId;
   }
   return "overview";
+}
+
+function normalizeTab(tab?: string): HubTabId {
+  return normalizeHubTab(tab);
 }
 
 function tryResolveExistingDirectoryRealPath(rawPath: string): string | null {
@@ -429,7 +447,7 @@ export class HubDatabase {
         params.activeProjectId !== undefined
           ? params.activeProjectId
           : existing?.activeProjectId ?? null;
-      const nextTab = params.tab ?? existing?.activeTab ?? "overview";
+      const nextTab = params.tab ? normalizeHubTab(params.tab) : (existing?.activeTab ?? "overview");
       const nextOpenCount = existing
         ? existing.openCount + (params.incrementOpenCount ? 1 : 0)
         : params.incrementOpenCount

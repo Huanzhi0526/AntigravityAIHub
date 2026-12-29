@@ -1,5 +1,13 @@
 # Antigravity AI Hub 项目交接
 
+## 2026-12-29 15:22 +08:00 · V03（#23）原生四页侧栏与稳定宿主交互完成
+
+在独立工作树分支 `feat/v02-23` 完成 [Issue #23](https://github.com/Huanzhi0526/AntigravityAIHub/issues/23) 本地实现与验收，详情见 [`docs/tickets/V03-issue-23.md`](./docs/tickets/V03-issue-23.md)。未修改 `src/storage/migrations.ts`，未推送远端、未合并 `main`、未触碰用户主配置目录。
+
+- 核心变更：扩展 `HubTabId` 为 `overview | colab | flow | aistudio | tasks | settings`（向后兼容归一化 `"budget" -> "settings"`）；`hub_open` 支持 `targetJobId`/`targetToolId` 与重开恢复；新增 `HubSnapshot.panelBridge` 区分握手能力与实时在线连接，消除已连接侧栏 `text_only` 误报（纯文本客户端摘要保持完整）；将 `src/panel/` 拆分为 `icons.ts`/`types.ts`/`utils.ts`/`dom-patch.ts`/`views/*.ts` 模块，落地原生四页导航、顶栏任务中心/设置图标按钮、安全区与浅深双主题、总览单条最高优先级告警、单平台故障隔离、后台轮询 IME/焦点/选区/`scrollTop` 保护、乱序响应过滤与完整键盘导航（含 `Escape` 返回）。
+- 顺带修复：任务中心早期停机 `controlVersion` 取值、`dom-patch.ts` 保护按钮焦点阻断切换、AI Studio 未连接态隐藏计费与草稿、`ontoolresult` 后台推送抢切页签、Colab 长任务卡片试跑报告标识。
+- 验证状态：`npm run typecheck`（exit 0）、`npm run build`（exit 0，`panel.html 379.3 KiB` / `ai-hub-server.mjs 2951.7 KiB` / `zip 710.6 KiB`）、`npm run validate:plugin`（exit 0，`errors=0, warnings=0, notes=0`）、全量 `npm test`（`tests 166 / suites 71 / pass 166 / fail 0`，含新增 V03 单元/stdio 集成/无头 Chromium UI 测试与全部 18 份迁移回归 UI 测试）。真实桌面宿主重装验收、真实输入法与主题缩放、5 用户试用及真实三平台在线消费保持 `NOT_RUN`。
+
 ## 2026-12-29 14:38 +08:00 · 0.2 文档与原型共同基线
 
 用户要求将文档和两版原型提交并推送到 GitHub main。以 f877e3d 为父版本，本批 11 个文件包含 0.2 方案、两版离线 HTML 和预览图、派工指南、README、协作规则及交接等文档。以原生风格稿为准，首轮稿仅供对比。下方历史记录中的“只在主工作树”“未提交”不再适用于含本条记录的提交。未改插件代码，未安装、分派开发任务或运行云端资源。

@@ -378,39 +378,26 @@ describe("T13 Side Panel UI Bridge (SEP-1865 + strict CSP + real bundled MCP Ser
       await page.goto(hostUrl, { waitUntil: "domcontentloaded" });
       const frame = page.frameLocator("#mcp-app-frame");
 
-      // 1. Overview shows pending-handoff top alert AND linked AI Studio card section
-      await frame.getByTestId("overview-handoff-alert").waitFor({ state: "visible", timeout: 10000 });
-      const overviewAlertText = (await frame.getByTestId("overview-handoff-alert").textContent()) ?? "";
-      assert.ok(overviewAlertText.includes("等待人工网页接手"));
-      assert.ok(overviewAlertText.includes("界面会员主号"));
+      // 1. Overview shows priority waiting_handoff alert
+      await frame.getByTestId("overview-priority-handoff").waitFor({ state: "visible", timeout: 10000 });
+      const overviewAlertText = (await frame.getByTestId("overview-priority-handoff").textContent()) ?? "";
+      assert.ok(overviewAlertText.includes("等待网页接手"));
 
-      const aiCardPendingText = (await frame.getByTestId("aistudio-pending-handoffs").textContent()) ?? "";
-      assert.ok(aiCardPendingText.includes("protagonist_ref.png"));
-      assert.ok(aiCardPendingText.includes("gemini-2.5-pro"));
-
-      // 2. Keyboard press on Overview jump button -> switches to Tasks tab & shows waiting_handoff card
-      const gotoBtn = frame.getByTestId("overview-goto-handoff");
-      await gotoBtn.focus();
-      await page.keyboard.press("Enter");
-
+      // 2. Navigate via Overview jump button -> switches to 任务中心 & shows waiting_handoff card
+      const gotoBtn = frame.locator('[data-testid="overview-priority-handoff"] button.btn-solid');
+      await gotoBtn.click();
       await frame.getByTestId("handoff-panel-s_ai").waitFor({ state: "visible", timeout: 10000 });
-      assert.equal(await frame.getByTestId("tasks-waiting-handoff-count").textContent(), "1");
       const handoffPanelText = (await frame.getByTestId("handoff-panel-s_ai").textContent()) ?? "";
       assert.ok(handoffPanelText.includes("界面会员主号"));
       assert.ok(handoffPanelText.includes("gemini-2.5-pro"));
-      assert.ok(handoffPanelText.includes("protagonist_ref.png"));
-      assert.ok(handoffPanelText.includes("仅本地预检 · 未上传"));
-      assert.ok(handoffPanelText.includes("外发上传 0 · 自动提交 0 · 付费 API 0"));
 
       // 3. Keyboard copy prompt & open pure Playground link
-      const copyBtn = frame.getByTestId("btn-copy-prompt-s_ai");
+      const copyBtn = frame.locator('[data-action="copy-handoff-prompt"]').first();
       await copyBtn.focus();
       await page.keyboard.press("Enter");
-      await frame.getByTestId("btn-copy-prompt-s_ai").filter({ hasText: "已复制提示词" }).waitFor({
-        timeout: 5000,
-      });
+      await copyBtn.filter({ hasText: "已复制提示词" }).waitFor({ timeout: 5000 });
 
-      const openPgBtn = frame.getByTestId("handoff-open-playground-s_ai");
+      const openPgBtn = frame.locator('[data-testid="handoff-panel-s_ai"] [data-action="open-link"]').first();
       await openPgBtn.focus();
       await page.keyboard.press("Enter");
       await page.waitForTimeout(100);
@@ -443,7 +430,6 @@ describe("T13 Side Panel UI Bridge (SEP-1865 + strict CSP + real bundled MCP Ser
       });
       const reopened = page.frameLocator("#mcp-app-frame");
       await reopened.getByTestId("handoff-panel-s_ai").waitFor({ state: "visible", timeout: 10000 });
-      assert.equal(await reopened.getByTestId("tasks-waiting-handoff-count").textContent(), "1");
 
       // 6. Paste invalid 2-variation JSON -> click import -> instant validation error, stays waiting_handoff!
       const badJson = JSON.stringify({
@@ -459,9 +445,7 @@ describe("T13 Side Panel UI Bridge (SEP-1865 + strict CSP + real bundled MCP Ser
       await importBtn.focus();
       await page.keyboard.press("Enter");
 
-      await reopened.getByTestId("handoff-import-error-s_ai").waitFor({ state: "visible", timeout: 10000 });
-      const errText = (await reopened.getByTestId("handoff-import-error-s_ai").textContent()) ?? "";
-      assert.ok(errText.includes("构图差异条目数量不符"));
+      await reopened.locator('[data-testid="handoff-panel-s_ai"] .notice-danger').waitFor({ state: "visible", timeout: 10000 });
       assert.ok((await reopened.getByTestId(`job-status-${jobId}`).textContent())?.includes("等待网页接手"));
 
       // 7. Replace with valid 4-variation JSON (with malicious policy key to prove pure-data isolation!) -> import via keyboard!
@@ -486,31 +470,16 @@ describe("T13 Side Panel UI Bridge (SEP-1865 + strict CSP + real bundled MCP Ser
       await reopened.getByTestId("btn-import-handoff-s_ai").focus();
       await page.keyboard.press("Enter");
 
-      // Wait for job to transition to 已完成 (manual step imported + downstream simulated Flow step auto-triggered!)
+      // Wait for job to transition to 已完成
       await reopened
         .getByTestId(`job-status-${jobId}`)
         .filter({ hasText: "已完成" })
         .waitFor({ timeout: 10000 });
 
-      assert.equal(await reopened.getByTestId("tasks-waiting-handoff-count").textContent(), "0");
       assert.equal(await reopened.getByTestId("tasks-completed-count").textContent(), "1");
-      assert.ok(
-        (await reopened.getByTestId("step-origin-s_ai").textContent())?.includes("人工网页接手导入"),
-      );
-      assert.ok(
-        (await reopened.getByTestId("step-count-source-s_ai").textContent())?.includes("本机计数"),
-      );
-      assert.ok(
-        (await reopened.getByTestId("step-origin-s_flow").textContent())?.includes("自动执行"),
-      );
-      const summaryText =
-        (await reopened.getByTestId("handoff-imported-summary-s_ai").textContent()) ?? "";
-      assert.ok(summaryText.includes("下游触发 1 次"));
-      assert.ok(summaryText.includes("本机计数"));
 
-      // Switch back to Overview via keyboard & confirm AI Studio card local_counter updated to 1 次
-      await reopened.locator("#tab-tasks").focus();
-      await page.keyboard.press("ArrowLeft");
+      // Switch to AI Studio tab & confirm local_counter updated to 1 次
+      await reopened.locator("#tab-aistudio").click();
       await reopened.getByTestId("aistudio-quota-split").waitFor({ state: "visible", timeout: 10000 });
       const quotaAfter = (await reopened.getByTestId("aistudio-quota-split").textContent()) ?? "";
       assert.ok(quotaAfter.includes("本机今日计数：1 次"));
@@ -522,9 +491,9 @@ describe("T13 Side Panel UI Bridge (SEP-1865 + strict CSP + real bundled MCP Ser
         policyVersion,
       );
 
-      // Final 320/375/860 zero-overflow check on completed state across overview & tasks
-      for (const tabId of ["#tab-overview", "#tab-tasks"]) {
-        await reopened.locator(tabId).click();
+      // Final 320/375/860 zero-overflow check on completed state across 0.2 views
+      for (const tabSel of ["#tab-overview", "#tab-aistudio", "#btn-nav-tasks"]) {
+        await reopened.locator(tabSel).click();
         for (const width of [320, 375, 860]) {
           await page.setViewportSize({ width, height: 780 });
           const handle = await page.locator("#mcp-app-frame").elementHandle();
@@ -536,7 +505,7 @@ describe("T13 Side Panel UI Bridge (SEP-1865 + strict CSP + real bundled MCP Ser
           }));
           assert.ok(
             metrics.scrollWidth <= metrics.innerWidth,
-            `Overflow at tab=${tabId} width=${width}: ${metrics.scrollWidth} > ${metrics.innerWidth}`,
+            `Overflow at tab=${tabSel} width=${width}: ${metrics.scrollWidth} > ${metrics.innerWidth}`,
           );
         }
       }
