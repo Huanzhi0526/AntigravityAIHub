@@ -1654,3 +1654,59 @@ details.flat-details[open] > summary {
   padding-top: 8px;
   border-top: 1px solid var(--line);
 }
+
+/* V24 (#44): AI Studio music (Lyria), video, live & experiments matrix cards */
+.exp-view {
+  min-width: 0;
+}
+
+.exp-entry-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.exp-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--paper);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.exp-card-head {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.exp-card-title {
+  font-size: 13px;
+  color: var(--text);
+}
+
+.exp-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.exp-meta-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-muted, var(--text));
+  overflow-wrap: anywhere;
+}
+
+.exp-analysis-box {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px dashed var(--line);
+}

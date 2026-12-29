@@ -3776,6 +3776,127 @@ rootEl.addEventListener("click", (event) => {
     return;
   }
 
+  // V24 (#44): AI Studio music (Lyria), video, live & experiments actions
+  if (action === "aistudio-exp-select-entry") {
+    const entryId = target.dataset.entryId;
+    if (entryId) {
+      state.aiStudioExpEntryId = entryId;
+      state.aiStudioExpFeedback = null;
+      state.aiStudioExpError = null;
+      render("#aistudio-exp-prompt");
+    }
+    return;
+  }
+
+  if (action === "aistudio-exp-prepare") {
+    const entryId = target.dataset.entryId || state.aiStudioExpEntryId;
+    void (async () => {
+      if (!state.canCallServerTools) return;
+      state.busy = true;
+      state.aiStudioExpFeedback = null;
+      state.aiStudioExpError = null;
+      render("#aistudio-exp-prompt");
+      try {
+        const result = await app.callServerTool({
+          name: "hub_handoff",
+          arguments: {
+            platform: "aistudio",
+            action: "experiment_prepare",
+            source: "panel",
+            projectId: state.snapshot?.activeProject?.projectId,
+            sessionId: state.snapshot?.session.sessionId,
+            experimentEntryId: entryId,
+            promptText: state.aiStudioExpPrompt,
+            ...(state.aiStudioExpJobId.trim() ? { jobId: state.aiStudioExpJobId.trim() } : {}),
+          },
+        });
+        const structured = result.structuredContent as
+          | { ok?: boolean; summary?: string; snapshot?: unknown; error?: { message?: string } }
+          | undefined;
+        if (structured?.snapshot) {
+          ingestSnapshotFromStructuredContent(structured.snapshot, {
+            liveMessage: structured.summary,
+          });
+        }
+        if (result.isError || structured?.ok === false) {
+          state.aiStudioExpError = structured?.error?.message ?? structured?.summary ?? "保存草稿失败。";
+        } else {
+          state.aiStudioExpFeedback = structured?.summary ?? "已保存草稿与任务引用。";
+        }
+      } catch (err) {
+        state.aiStudioExpError = err instanceof Error ? err.message : "调用实验草稿接口失败。";
+      } finally {
+        state.busy = false;
+        render("#aistudio-exp-prompt");
+      }
+    })();
+    return;
+  }
+
+  if (action === "aistudio-exp-import") {
+    const entryId = target.dataset.entryId || state.aiStudioExpEntryId;
+    const raw = state.aiStudioExpImportInput.trim();
+    const kind = state.aiStudioExpImportKind;
+    void (async () => {
+      if (!state.canCallServerTools) return;
+      state.busy = true;
+      state.aiStudioExpFeedback = null;
+      state.aiStudioExpError = null;
+      render("#aistudio-exp-import-input");
+      try {
+        const args: Record<string, unknown> = {
+          platform: "aistudio",
+          action: "experiment_import_result",
+          source: "panel",
+          projectId: state.snapshot?.activeProject?.projectId,
+          sessionId: state.snapshot?.session.sessionId,
+          experimentEntryId: entryId,
+          experimentMediaKind: kind,
+          ...(state.aiStudioExpJobId.trim() ? { jobId: state.aiStudioExpJobId.trim() } : {}),
+          ...(state.aiStudioExpPrompt.trim() ? { promptText: state.aiStudioExpPrompt.trim() } : {}),
+        };
+        if (kind === "video_analysis") {
+          try {
+            args.experimentAnalysis = JSON.parse(raw) as Record<string, unknown>;
+          } catch {
+            state.aiStudioExpError = "结构化视频分析 JSON 格式无效，请检查后重试（已保留输入）。";
+            state.busy = false;
+            render("#aistudio-exp-import-input");
+            return;
+          }
+        } else if (kind === "web_handoff_draft") {
+          args.experimentResultText = raw;
+        } else {
+          args.experimentMediaPath = raw;
+        }
+        const result = await app.callServerTool({
+          name: "hub_handoff",
+          arguments: args,
+        });
+        const structured = result.structuredContent as
+          | { ok?: boolean; summary?: string; snapshot?: unknown; error?: { message?: string } }
+          | undefined;
+        if (structured?.snapshot) {
+          ingestSnapshotFromStructuredContent(structured.snapshot, {
+            liveMessage: structured.summary,
+          });
+        }
+        if (result.isError || structured?.ok === false) {
+          state.aiStudioExpError = structured?.error?.message ?? structured?.summary ?? "导入校验失败（已保留输入）。";
+        } else {
+          state.aiStudioExpFeedback = structured?.summary ?? "已完成校验并导入。";
+          state.aiStudioExpImportInput = "";
+        }
+      } catch (err) {
+        state.aiStudioExpError = err instanceof Error ? err.message : "调用结果导入接口失败。";
+      } finally {
+        state.busy = false;
+        render("#aistudio-exp-import-input");
+      }
+    })();
+    return;
+  }
+
   if (action === "cancel-handoff") {
     const handoffRef = target.dataset.handoffRef;
     const jobId = target.dataset.jobId;
@@ -4245,6 +4366,19 @@ rootEl.addEventListener("input", (event) => {
     state.aiStudioChatPromptInput = target.value;
     return;
   }
+  // V24 (#44): Experiment view text inputs
+  if (target.id === "aistudio-exp-job-id") {
+    state.aiStudioExpJobId = target.value;
+    return;
+  }
+  if (target.id === "aistudio-exp-prompt") {
+    state.aiStudioExpPrompt = target.value;
+    return;
+  }
+  if (target.id === "aistudio-exp-import-input") {
+    state.aiStudioExpImportInput = target.value;
+    return;
+  }
   const chatImportTurnId = target.dataset.chatImportTurnId;
   if (chatImportTurnId) {
     state.aiStudioChatImportDrafts[chatImportTurnId] = target.value;
@@ -4455,6 +4589,17 @@ rootEl.addEventListener("change", (event) => {
         state.aiStudioChatDisclosure = null;
         render("#aistudio-chat-mode");
       }
+      return;
+    }
+    // V24 (#44): Experiment entry & import kind selects
+    if (target.id === "aistudio-exp-entry-select") {
+      state.aiStudioExpEntryId = target.value;
+      render("#aistudio-exp-entry-select");
+      return;
+    }
+    if (target.id === "aistudio-exp-import-kind") {
+      state.aiStudioExpImportKind = target.value;
+      render("#aistudio-exp-import-kind");
       return;
     }
     // V10 (#30): Standalone Colab runtime hardware selector

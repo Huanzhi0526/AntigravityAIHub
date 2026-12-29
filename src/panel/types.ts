@@ -143,6 +143,14 @@ export interface PanelViewState {
   aiStudioAudioImportReceipt: string;
   aiStudioAudioFeedback: string | null;
   aiStudioAudioError: string | null;
+  // V24 (#44): Music (Lyria), Video, Live & Experiments view state
+  aiStudioExpEntryId: string;
+  aiStudioExpJobId: string;
+  aiStudioExpPrompt: string;
+  aiStudioExpImportKind: string;
+  aiStudioExpImportInput: string;
+  aiStudioExpFeedback: string | null;
+  aiStudioExpError: string | null;
   panelConnected: boolean;
   showProjectSwitcher: boolean;
   showPolicyForm: boolean;

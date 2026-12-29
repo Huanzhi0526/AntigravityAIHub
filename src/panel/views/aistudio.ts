@@ -1,4 +1,5 @@
 import { evaluateCapabilityCatalog, searchCapabilities } from "../../capabilities/index.js";
+import { renderAiStudioExperimentsView } from "./aistudio-experiments.js";
 import { renderIcon, type IconName } from "../icons.js";
 // V22 (#42): Dedicated audio transcription & timestamped summary view
 import { renderAiStudioAudioView } from "./aistudio-audio.js";
@@ -415,6 +416,10 @@ function renderAiStudioToolEditor(state: PanelViewState, snapshot: HubSnapshot, 
   // V22 (#42): Delegate ONLY the `audio` tool view to dedicated module
   if (toolId === "audio") {
     return renderAiStudioAudioView(state, snapshot);
+  }
+  // V24 (#44): Dedicated panel view for music (Lyria), video & experiments
+  if (toolId === "music" || toolId === "video" || toolId === "experiments") {
+    return renderAiStudioExperimentsView(state, snapshot, toolId);
   }
   const tool = getToolDefForId(toolId);
   const aiEntries = getAiStudioCapabilityEntries(snapshot);
