@@ -491,6 +491,7 @@ describe("V02 execution channel truthfulness (headless Chromium panel)", () => {
       const jobModeBadge = await frame.locator('[data-testid="job-mode-job_v02_mixed"]').innerText();
       assert.equal(jobModeBadge.trim(), "混合渠道");
 
+      await frame.locator('[data-testid="job-card-job_v02_mixed"] details summary').click();
       const jobRealStepBadge = await frame.locator('[data-testid="step-channel-s_real"]').innerText();
       assert.match(jobRealStepBadge, /真实执行/);
       assert.match(jobRealStepBadge, /可能扣用/);

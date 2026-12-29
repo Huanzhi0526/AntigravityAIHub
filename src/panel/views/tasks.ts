@@ -468,7 +468,7 @@ function renderJobCard(state: PanelViewState, job: JobDetailView): string {
       ${runtimesHtml}
       ${deliveryHtml}
       ${actionButtons.length > 0 ? `<div class="action-row">${actionButtons.join("")}</div>` : ""}
-      <details class="flat-details" ${job.executionTruth ? "open" : ""} data-patch-key="steps-${escapeHtml(job.jobId)}">
+      <details class="flat-details" data-patch-key="steps-${escapeHtml(job.jobId)}">
         <summary><span>步骤明细（${job.steps.length}）</span></summary>
         <ul class="flat-list">${stepsHtml}</ul>
       </details>
