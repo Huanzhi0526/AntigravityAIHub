@@ -1,13 +1,13 @@
 {
   "name": "ai-hub",
   "displayName": "Antigravity AI Hub",
-  "version": "0.1.0",
-  "description": "通过统一本地 MCP 服务与会话右侧栏核对当前项目、管理 Colab/Flow/AI Studio 分单位四级预算与本人核准授权，支持零消费预检、三平台受控串联与双层诚实终验裁决（Colab 短/长任务与检查点释放核验、Flow 按张生图与按报价生视频、AI Studio 人工网页接手与可核实一次性许可自动分析）、暂停/恢复/取消/对账控制、脱敏诊断、安全历史清理与隔离升级回退卸载预检。不自动切换付费 API。",
+  "version": "0.2.0",
+  "description": "面向 Windows 桌面版 Antigravity 的全局工具箱插件：无需先建项目即可在原生四页右侧栏手动操作或委托 Agent 在统一预算与授权边界内协作使用 Google Colab（算力、独立开停、脚本/Notebook、文件传输与复用）、Flow（按张生图/改图、四维核价生视频/场景编排与失联补下载）和 AI Studio（按用途搜索 9 类工具：多轮对话、Nano Banana 生图改图、配音、转写、推理/工具与实验矩阵），支持按需关联工作区、选择性交接、0.1→0.2 无损升级与脱敏维护。严禁静默切换付费 API。",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
-    "打开 AI Hub 右侧栏并核对当前项目与三平台状态",
-    "对角色分析、按张生图和短任务脚本执行一次零消费任务预检",
-    "导出当前项目的脱敏排错诊断并预览可安全清理的历史范围"
+    "打开 AI Hub 全局工具箱，按用途查看 Colab、Flow 与 AI Studio 当前可用能力",
+    "先做零消费预算与渠道预估：用 Flow 生成参考图，并在需要时按任务关联工作区",
+    "在设置中查看升级/卸载安全预检并导出脱敏排错诊断"
   ],
   "repository": "https://github.com/Huanzhi0526/AntigravityAIHub"
 }

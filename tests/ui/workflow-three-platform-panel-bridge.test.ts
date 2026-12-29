@@ -670,7 +670,7 @@ describe("T15 Real Chromium UI Bridge: Three-platform tracking, panel handoff im
       await browser.close();
       httpServer.close();
       await transport.close();
-      fs.rmSync(tmpRoot, { recursive: true, force: true });
+      fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 });

@@ -234,7 +234,7 @@ export function renderAiStudioAudioView(
   return `
     <div class="tool-detail" data-patch-key="aistudio-audio-view" data-testid="aistudio-audio-view">
       <div class="detail-head">
-        <button type="button" class="icon-btn" data-action="close-aistudio-tool" aria-label="返回 AI Studio 工具列表">${renderIcon("back")}</button>
+        <button type="button" class="icon-btn" data-action="aistudio-back-catalog" id="btn-aistudio-back-catalog" aria-label="返回 AI Studio 工具列表">${renderIcon("back")}</button>
         <div class="detail-title-group">
           <h2>录音转写与摘要</h2>
           <div class="sub-text">提交前核验授权目录、音频格式与时长；时间点不编造，不确定即标「未知」</div>

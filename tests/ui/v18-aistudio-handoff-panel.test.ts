@@ -361,7 +361,7 @@ describe("V18 (#38) AI Studio Panel — 4-state surface strip, purpose draft & i
     } finally {
       server?.close();
       await client.close();
-      fs.rmSync(tmpRoot, { recursive: true, force: true });
+      fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 });

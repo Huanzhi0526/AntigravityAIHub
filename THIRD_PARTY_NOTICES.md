@@ -7,7 +7,7 @@
 2026-12-29 复核。下表 `@modelcontextprotocol/ext-apps@2.2.0` 的 MIT 来自包元数据。安装包内 `node_modules/@modelcontextprotocol/ext-apps/LICENSE` 与[上游声明](https://github.com/modelcontextprotocol/ext-apps/blob/main/LICENSE)另载 MIT 向 Apache-2.0 过渡及不同贡献的说明。发布前应按锁定版本核对并保留适用的完整许可与声明。0.2 离线体验稿未引入新依赖。
 
 - **Node.js `node:sqlite`**（Node.js v24+ 内置模块）：用于本地 SQLite 账本与状态持久化，以及升级前基于 `backup()` 的事务一致性账本备份，避免 Windows 平台引入原生 C++ 编译链依赖。
-- **Node.js `node:http` / `node:crypto` / `node:fs` / `node:child_process`**（Node.js v24+ 内置模块）：用于原子文件落盘（`.part` + SHA-256 + rename）、确定性打包清单校验、受控隔离 CLI 子进程调用以及严格锁定 `127.0.0.1` 的多进程离线测试桥接（生产默认 `bridge: null`）。全部 18/18 工单收官实现零额外第三方运行时 npm 依赖。
+- **Node.js `node:http` / `node:crypto` / `node:fs` / `node:child_process`**（Node.js v24+ 内置模块）：用于原子文件落盘（`.part` + SHA-256 + rename）、确定性打包清单校验、受控隔离 CLI 子进程调用以及严格锁定 `127.0.0.1` 的多进程离线测试桥接（生产默认 `bridge: null`）。0.1（18/18 工单）与 0.2（27/27 工单 `V01–V27`）全量实现均保持零额外第三方运行时 npm 依赖。
 
 ## 打包至插件运行时的直接与传递依赖
 
@@ -53,5 +53,5 @@
 
 | 工具名 | 评估/固定版本 | SPDX 许可证 | 复用范围与边界 |
 |---|---:|---|---|
-| `google-colab-cli`（[上游仓库](https://github.com/googlecolab/google-colab-cli)） | `0.8.1` | Apache-2.0 | T02 只读查询 `version`/`usage`/`sessions`/`status`/`whoami`；T09/T10 在本人确认开启 `windowsExecutionVerified` 后允许受监督短任务五步闭环与长任务检查点监管（含 `.py`/`.ipynb` 模板门禁、阈值前主动保存检查点与全路径强制释放核验），绝不触碰非自建实例；硬禁登录与未核准命令 |
-| `gflow-cli`（[上游仓库](https://github.com/ffroliva/gflow-cli)） | `0.124.0` | MIT | T03 只读查询 `--version`/`auth status --json`/`credits user --json`；T11/T12 受控按张生图与按四维报价生视频白名单（`--provider flow`、`--count 1`、`--max-credits` / `GFLOW_CLI_MAX_CREDITS` 与 `media status`/`media download` 补取原文件）；硬禁整批重跑（`cli_run.py`）、图片报价复用给视频、自动续期与替代付费渠道 |
+| `google-colab-cli`（[上游仓库](https://github.com/googlecolab/google-colab-cli)） | `0.8.1` | Apache-2.0 | T02/V09 只读查询 `version`/`usage`/`sessions`/`status`/`whoami`（含最多 48 点真实采样缓存）；T09/T10/V10–V12 在本人确认开启 `windowsExecutionVerified` 后允许受控无脚本独立开停、文件校验传输（Drive 独立授权）、手动实例复用（`reuseRuntimeId`）、短/长任务检查点监管与全路径强制释放核验，绝不触碰非自建实例；硬禁登录与未核准命令 |
+| `gflow-cli`（[上游仓库](https://github.com/ffroliva/gflow-cli)） | `0.124.0` | MIT | T03 只读查询 `--version`/`auth status --json`/`credits user --json`；T11/T12/V13–V17 受控按张生图与原图谱系改图路由、四维独立报价生视频（`specKey`）、本机/网页/云端场景分层与失联补下载白名单（`--provider flow`、`--count 1`、`--max-credits` / `GFLOW_CLI_MAX_CREDITS` 与 `media status`/`media download` 补取原文件）；硬禁未核实编辑/整批重跑命令、图片报价复用给视频、自动续期与替代付费渠道 |

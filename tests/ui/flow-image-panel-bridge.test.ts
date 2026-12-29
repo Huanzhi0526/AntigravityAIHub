@@ -596,7 +596,7 @@ describe("T11 Real Chromium UI Bridge: Flow per-image status, dimensions, short 
       if (httpServer) httpServer.close();
       await client.close();
       await transport.close();
-      fs.rmSync(tmpRoot, { recursive: true, force: true });
+      fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 });

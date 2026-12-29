@@ -286,6 +286,14 @@ describe("V09 (#29) Colab panel UI honesty, real sparkline, and fault isolation"
 
       // Official verify link click works on runtime item
       await frame.getByTestId("btn-runtime-verify-m-s-unk-9").click();
+      await page.waitForFunction(
+        () =>
+          ((window as unknown as { __openedLinks?: string[] }).__openedLinks ?? []).includes(
+            "https://colab.research.google.com/",
+          ),
+        undefined,
+        { timeout: 5000 },
+      );
       const opened = await page.evaluate(() => (window as unknown as { __openedLinks: string[] }).__openedLinks);
       assert.ok(opened.includes("https://colab.research.google.com/"));
 

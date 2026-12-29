@@ -329,7 +329,7 @@ describe("V12 (#32) Colab manual runtime reuse & 3-verb control panel UI", () =>
       service.close();
       aiStudioStore.close();
       db.close();
-      fs.rmSync(tmpRoot, { recursive: true, force: true });
+      fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 });

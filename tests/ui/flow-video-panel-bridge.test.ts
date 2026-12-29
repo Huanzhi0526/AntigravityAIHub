@@ -635,7 +635,7 @@ describe("T12 Real Chromium UI Bridge: Flow video 4D spec, quote, remoteId, wait
       if (httpServer) httpServer.close();
       await client.close();
       await transport.close();
-      fs.rmSync(tmpRoot, { recursive: true, force: true });
+      fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 });

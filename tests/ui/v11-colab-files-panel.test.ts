@@ -384,7 +384,7 @@ describe("V11 (#31) Colab runtime file browser panel UI (headless Chromium)", ()
       aiStudioStore.close();
       db.close();
       try {
-        fs.rmSync(tmpDir, { recursive: true, force: true });
+        fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
       } catch {
         // Ignore transient Windows handle release delay in temp cleanup
       }

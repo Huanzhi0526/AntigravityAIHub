@@ -742,7 +742,7 @@ describe("T17 Real Chromium SEP-1865 UI Bridge: Dual-Layer Autonomy Badges, Deli
       await transport.close().catch(() => undefined);
       await new Promise<void>((resolve) => hostServer.close(() => resolve()));
       try {
-        fs.rmSync(tmpRoot, { recursive: true, force: true });
+        fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
       } catch {
         // ignore transient lock
       }

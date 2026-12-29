@@ -549,8 +549,8 @@ describe("V03 (#23) native 4-tab sidebar UI, geometry, IME/focus/scroll stabilit
       await new Promise<void>((resolve) => httpServer.close(() => resolve()));
       await client.close();
       await transport.close();
-      fs.rmSync(dataDir, { recursive: true, force: true });
-      fs.rmSync(cwd, { recursive: true, force: true });
+      fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      fs.rmSync(cwd, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 });

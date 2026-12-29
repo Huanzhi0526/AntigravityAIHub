@@ -288,8 +288,8 @@ describe("V01 (#21) Headless Chromium Global Toolbox panel bridge", () => {
       if (server) server.close();
       await client.close();
       await transport.close();
-      fs.rmSync(dataDir, { recursive: true, force: true });
-      fs.rmSync(emptyPath, { recursive: true, force: true });
+      fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      fs.rmSync(emptyPath, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 });

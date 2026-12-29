@@ -323,8 +323,8 @@ describe("V04 (#24) sidebar cross-platform purpose search, honest action gating 
       await new Promise<void>((resolve) => httpServer.close(() => resolve()));
       await client.close();
       await transport.close();
-      fs.rmSync(dataDir, { recursive: true, force: true });
-      fs.rmSync(cwd, { recursive: true, force: true });
+      fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      fs.rmSync(cwd, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 });

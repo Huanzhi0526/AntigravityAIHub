@@ -436,7 +436,7 @@ describe("V07 (#27) Global Task Center UI: empty vs 0-match vs error, 4-axis fil
       await browser.close();
       await new Promise<void>((resolve) => server.close(() => resolve()));
       await transport.close();
-      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 });

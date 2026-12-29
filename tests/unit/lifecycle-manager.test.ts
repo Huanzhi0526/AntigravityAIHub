@@ -36,7 +36,7 @@ import { SimulatedStepDriver, WorkerEngine } from "../../src/worker/index.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..", "..");
-const distZipPath = path.join(repoRoot, "dist", "ai-hub-0.1.0.zip");
+const distZipPath = path.join(repoRoot, "dist", "ai-hub-0.2.0.zip");
 
 function createTempSandbox(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), `ai-hub-t18-unit-${prefix}-`));
@@ -172,9 +172,9 @@ describe("T18 Lifecycle Manager — isolation guards, safe upgrade/rollback, and
     fs.mkdirSync(workspaceB, { recursive: true });
 
     try {
-      // 1. Install compatible 0.1.0 package into isolated plugins dir
+      // 1. Install compatible 0.2.0 package into isolated plugins dir
       const installed = installPluginIsolated({ zipPath: distZipPath, pluginsDir });
-      assert.equal(installed.pluginVersion, "0.1.0");
+      assert.equal(installed.pluginVersion, "0.2.0");
       assert.ok(fs.existsSync(installed.serverEntryPath));
       assert.ok(fs.existsSync(installed.panelHtmlPath));
 
@@ -326,8 +326,8 @@ describe("T18 Lifecycle Manager — isolation guards, safe upgrade/rollback, and
       // 5. Run upgrade with a deliberately failing v6 migration (first statement creates table, second fails)
       const targetZipPath = buildSyntheticTargetZip(
         distZipPath,
-        path.join(sandbox, "ai-hub-0.2.0.zip"),
-        "0.2.0",
+        path.join(sandbox, "ai-hub-0.3.0.zip"),
+        "0.3.0",
       );
       const failingV6Migration: Migration = {
         version: 6,
@@ -343,7 +343,7 @@ describe("T18 Lifecycle Manager — isolation guards, safe upgrade/rollback, and
         dataDir,
         backupDir: prep.backupDir,
         targetZipPath,
-        targetVersionLabel: "0.2.0",
+        targetVersionLabel: "0.3.0",
         extraMigrations: [failingV6Migration],
       });
 
@@ -404,7 +404,7 @@ describe("T18 Lifecycle Manager — isolation guards, safe upgrade/rollback, and
         forceBackupBaseMergeForTesting: true,
       });
       assert.equal(rb.ok, true);
-      assert.equal(rb.restoredVersion, "0.1.0");
+      assert.equal(rb.restoredVersion, "0.2.0");
       assert.equal(rb.blindOverwriteAvoided, true);
       assert.equal(rb.restoreStrategy, "backup_base_with_merged_pending_attempts");
       assert.equal(rb.dispatchRemainsPaused, true);
@@ -413,7 +413,7 @@ describe("T18 Lifecycle Manager — isolation guards, safe upgrade/rollback, and
       assert.ok(rb.preservedAttemptIds.includes(pendingAttemptId));
       assert.ok(rb.preservedAttemptIds.includes(windowAttemptId));
 
-      // 8. Restart on compatible 0.1.0 and run startup reconciliation FIRST
+      // 8. Restart on compatible 0.2.0 and run startup reconciliation FIRST
       db = new HubDatabase(dataDir);
       assert.equal(getMigrationLockdownState(db), null, "Migration lockdown cleared after rollback");
       const peAfter = new PolicyEngine({ db });

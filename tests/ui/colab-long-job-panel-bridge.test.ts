@@ -760,7 +760,7 @@ describe("T10 Real Chromium SEP-1865 UI Bridge: Live Long-Job Supervision, Pause
       await browser.close();
       httpServer.close();
       await transport.close();
-      fs.rmSync(rootDir, { recursive: true, force: true });
+      fs.rmSync(rootDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 });

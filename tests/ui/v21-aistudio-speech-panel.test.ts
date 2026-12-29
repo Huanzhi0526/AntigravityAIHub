@@ -274,7 +274,7 @@ describe("V21 (#41) AI Studio Speech Studio panel UI (SEP-1865 bridge)", () => {
       server?.close();
       await client.close().catch(() => undefined);
       await transport.close().catch(() => undefined);
-      fs.rmSync(tmpRoot, { recursive: true, force: true });
+      fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 });

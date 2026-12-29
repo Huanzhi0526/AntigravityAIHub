@@ -219,7 +219,7 @@ describe("V16 (#36) Real Chromium UI Bridge: Flow Edit Mode Video & Scene Editor
       await browser.close();
       await new Promise<void>((r) => server.close(() => r()));
       await client.close();
-      fs.rmSync(tempRoot, { recursive: true, force: true });
+      fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 });

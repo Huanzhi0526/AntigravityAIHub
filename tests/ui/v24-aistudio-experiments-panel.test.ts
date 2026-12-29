@@ -275,7 +275,7 @@ describe("V24 (#44) AI Studio music, video & experiments panel UI", () => {
       await new Promise<void>((resolve) => (httpServer ? httpServer.close(() => resolve()) : resolve()));
       await client.close().catch(() => {});
       await transport.close().catch(() => {});
-      fs.rmSync(isolatedHome, { recursive: true, force: true });
+      fs.rmSync(isolatedHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 });

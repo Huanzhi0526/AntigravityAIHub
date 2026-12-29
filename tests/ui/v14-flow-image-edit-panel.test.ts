@@ -299,7 +299,7 @@ describe("V14 (#34) headless Chromium panel UI: Flow edit mode image edit & line
       if (browser) await browser.close();
       if (httpServer) await new Promise<void>((resolve) => httpServer!.close(() => resolve()));
       await client.close();
-      fs.rmSync(tmpDir, { recursive: true, force: true });
+      fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 });

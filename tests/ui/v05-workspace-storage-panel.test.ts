@@ -278,10 +278,10 @@ describe("V05 (#25) Headless Chromium storage config & artifact copy UI", () => 
       await new Promise<void>((resolve) => server.close(() => resolve()));
       await client.close();
       await transport.close();
-      fs.rmSync(dataDir, { recursive: true, force: true });
-      fs.rmSync(customDefDir, { recursive: true, force: true });
-      fs.rmSync(copyTargetDir, { recursive: true, force: true });
-      fs.rmSync(emptyPath, { recursive: true, force: true });
+      fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      fs.rmSync(customDefDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      fs.rmSync(copyTargetDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      fs.rmSync(emptyPath, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 });

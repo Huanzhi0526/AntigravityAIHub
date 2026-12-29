@@ -283,7 +283,7 @@ describe("V19 (#39) AI Studio Chat Tool Panel UI", () => {
     } finally {
       if (server) await new Promise<void>((resolve) => server!.close(() => resolve()));
       await client.close();
-      fs.rmSync(tmpRoot, { recursive: true, force: true });
+      fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 });

@@ -248,7 +248,7 @@ import {
   type WorkerStatusProvider,
 } from "../worker/index.js";
 
-export const HUB_VERSION = "0.1.0";
+export const HUB_VERSION = "0.2.0";
 export const PANEL_RESOURCE_URI = "ui://ai-hub/panel.html";
 export const ANTIGRAVITY_UI_EXTENSION_ID = "com.google.antigravity/ui";
 export const DEFAULT_SESSION_ID = "session_primary";

@@ -604,7 +604,7 @@ describe("T09 Real Chromium SEP-1865 UI Bridge: Colab 6-Phase Progress, Verified
       await browser.close();
       httpServer.close();
       await transport.close();
-      fs.rmSync(rootDir, { recursive: true, force: true });
+      fs.rmSync(rootDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 });

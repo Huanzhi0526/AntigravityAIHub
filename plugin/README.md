@@ -1,35 +1,37 @@
-# Antigravity AI Hub 插件
+# Antigravity AI Hub 插件（v0.2.0）
 
-Antigravity AI Hub 为 Windows 桌面版 Antigravity App 提供统一的本地 MCP 服务与 MCP Apps 会话右侧栏，用于在单一面板中核对当前项目并查看 Google Colab、Flow 与 AI Studio 的连接状态、能力级别与后续任务摘要。
+Antigravity AI Hub 是面向 Windows 桌面版 Antigravity App 的原生全局工具箱插件：通过统一的本地 MCP 服务与原生四页 MCP Apps 会话右侧栏，让用户手动操作或由 Agent 在统一授权和预算边界内协同管理 Google Colab、Flow 与 AI Studio 会员权益。
 
-## 当前版本范围（0.1.0 · 全部 18/18 工单本地闭环：T01–T18 / Issues #2–#19）
+## 当前版本范围（0.2.0 · 全部 27/27 子票本地闭环：V01–V27 / Issues #21–#47）
 
-- 提供 **10 个共享公开接口**（`hub_open`、`hub_status`、`hub_handoff`、`hub_policy`、`hub_plan`、`hub_submit`、`hub_control`、`hub_jobs`、`hub_artifacts`、`hub_diagnostics`）与 **5 个仅面板可见接口**（`hub_app_poll`、`hub_app_select_project`、`hub_app_set_tab`、`hub_app_aistudio_draft`、`hub_app_confirm_policy`）。
-- 支持从对话由 Agent 调用或从侧栏「＋」空参数手动启动；重复打开复用同一会话状态。
-- 严格执行项目隔离：项目未明确时提示选择项目，不默认展示或泄露其他项目的记录、草稿、任务、诊断或路径。
-- **三平台只读适配、计费核验与风险边界（T02–T04）**：
-  - **Google Colab（T02）**：自动探测用户本机已安装的官方 `colab` CLI 并仅执行只读命令，展示依赖状态、脱敏账号、混合总 CU（非纯赠额说明）、总消耗速率、三态实例归属（本任务自建 / 其他来源 / 归属未知禁停）与陈旧数据降级。
-  - **Google Flow（T03）**：支持隔离定位固定版 `gflow-cli v0.124.0` 与环境变量单独禁用，区分每日/月度 Flow 积分、其他 AI 积分（默认不自动补扣）与图片用量，并实施 429 限流退避、风控验证停试与非官方风险提示。
-  - **Google AI Studio（T04）**：实现 Fail-Closed 计费三态核验（普通非付费网页 / 付费风险已拦截 / 未知）与四类风险硬阻塞，严格区分网页可见限额与本机今日按模型计数，提供纯净普通 Playground 入口及项目级本地草稿与拟外发附件 SHA-256 预检清单。
-- **授权、四级预算与零消费预检（T05）**：按平台真实单位独立核算账号周期/项目/单任务上限与安全余量（绝不跨单位换算）；提额、换号、放宽权限或新增授权目录/脚本须由本人在右侧栏「预算」页确认生效；`hub_plan` 仅执行零消费 DAG 预检与成本上界估算。
-- **自主调度、控制监管与失联恢复（T06–T08）**：
-  - 通过 `hub_submit`、`hub_jobs`、`hub_artifacts` 实现 SQLite 原子预算预留、单次结算、不可篡改账本流水与请求唯一键幂等防重；
-  - 通过统一的 `hub_control` 支持 9 项动作：`pause_project` / `resume_project` / `pause_job` / `resume_job` / `cancel_job` / `early_stop_runtime` 与 `reconcile` / `retry_unsubmitted` / `redownload_artifact`（启动先对账、按原远端编号找回并区分实测与保守估计单次结算、仅重试已证实未提交项、`.part` + SHA-256 原子补下载零重新生成）。
-- **三平台受控执行模块与运维治理（Wave 4：T09 / T11 / T13 / T16）**：
-  - **Colab 受控短任务与释放核验（T09 / #10）**：默认保留只读，须本人确认 `windowsExecutionVerified` 门禁与允许硬件/已核准脚本 SHA-256/回收余量检查；严格执行 `new → upload → exec → download → stop → sessions` 五步闭环，创建超时查 `sessions` 防重开、下载失败仅补下载不重跑 `exec`、全路径强制释放且绝不触碰非自建实例；未证实释放持续告警 `RELEASE_PENDING`。
-  - **Flow 按张生图与部分成果恢复（T11 / #12）**：白名单模型/比例/像素/参考图实路径校验，强制锁定 `--provider flow`、`--count 1` 与 Hub 计算单次积分硬上限（`--max-credits` / `GFLOW_CLI_MAX_CREDITS`），0 积分同步扣减 `image_count`，落盘四项真实二进制图像核验（可解码、像素、SHA-256、跨张重复），损坏仅单张补下载且硬禁整批重跑。
-  - **AI Studio 人工网页接手与结果导入（T13 / #14）**：自动网页提交未开放或计费未知时自动停在 `waiting_handoff` 保留草稿与附件预检（外发上传 0、自动提交 0、付费 API 回退 0）；导入普通 Playground JSON 强制四重校验（任务归属、结构、必填与精确条数、纯数据防越权注入），重复导入幂等保护仅触发一次下游步骤，并显式标注 `manual_handoff` 与 `local_counter`。
-  - **脱敏排错诊断导出与安全历史清理（T16 / #17）**：`hub_diagnostics` 支持项目隔离的结构化脱敏排错导出（0 凭据、0 Cookie、0 `challengeToken`、0 提示词原文、0 绝对路径、0 跨项目数据）及两步式安全历史清理（`preview_cleanup` → `execute_cleanup`），严格保护磁盘用户素材（零删除并保留归档索引）、活动与待接手任务、活跃一次性许可草稿、未结算预留、当期已用预算账目、未释放远端资源（含 Colab 短/长任务 `RELEASE_PENDING` 实例）及防重 `requestKey` 墓碑。
-- **三平台高级执行与监管模块（Wave 5A：T10 / T12 / T14）**：
-  - **Colab 长任务监管与检查点保存（T10 / #11）**：支持 `.py`/`.ipynb` 已核准模板门禁、全周期预算（启动+运行+下载+回收余量）、实时进度/增量日志/检查点/停止时限监控、阈值前主动保存检查点与释放、暂停继续监管已有长任务、断网/休眠时钟跳变/磁盘满/重启四类故障受限窗口回收，以及三态交付报告（`训练试跑通过` / `完整训练完成` / `中断检查点恢复`）。
-  - **Flow 按报价生成与归档视频（T12 / #13）**：按视频模型、时长、分辨率、宽高比四维独立核价（硬禁复用图片报价尤其是 0 积分图片观测），受 `video_count` 与授权 `flow_credits` 双重约束，取消/断线绝不盲目假定已退款（必须先查远端任务），落盘执行 MP4/WebM 容器结构与 SHA-256 校验，并支持通过 `AI_HUB_FLOW_VIDEO_DISABLED=true` 单独禁用视频而不影响图片生成。
-  - **AI Studio 可核实 Playground 一次性许可自动分析（T14 / #15）**：默认 `bridge: null` 诚实保持 `handoff_required`（自动运行安全关闭，绝不谎称真实在线已启用）；接入经核实桥接后通过 `hub_handoff` 一次性四要素许可协议执行上传前与提交前双阶段复查，遇到付费/换号/挑战/DOM 漂移/防重锁缺失时零提交无损降级回 T13 `waiting_handoff`，提交后失联转 `reconciling` 防重复点击，回读沿用同源四重校验并标注 `automated` vs `manual_handoff`。
-- **三平台串联交付、双层终验裁决与本地生命周期验证（T15 / #16、T17 / #18、T18 / #19）**：
-  - **三平台串联与交付清单（T15 / #16）**：支持单次 `hub_plan` / `hub_submit` 编排「AI Studio 分析（兼容人工网页接手导入与经核实自动回读）→ Flow 逐张生成 4 张参考图 → Colab 训练集检查与试跑」，AI Studio 校验通过后自动向 Flow 第 1–4 步注入分张提示词；Colab 开机前强制「4 张合格且 SHA-256 互异参考图 + 脚本/输出目录校验」硬门禁（未齐时 Colab 开机恒为 0）；终态自动原子落盘 `AIHub/outputs/<jobId>/delivery-manifest.json`，历史清理时完整保留磁盘文件与归档索引。
-  - **受控零人工接手三平台验证与不可伪造双层终验裁决（T17 / #18）**：新增 `AutonomyVerificationVerdict` 硬代码门禁，严格区分「受控本地多进程零人工接手闭环（`127.0.0.1` 离线模拟 DOM + 假 `gflow` + 假 `colab`）」与「真实在线三平台自主终验」——未满足独立真实测试预算与三平台真实在线最小闭环前，`realOnlineAutonomousVerified` 恒为 `false`（`NOT_RUN`）并列出 4 项具体缺失条件；任一步回落人工接手时自动降级为管理版三平台工作流（`handoff_assisted_three_platform`，`paidApiFallbacks=0`）。默认打包服务严格保持 `bridge: null`（`autoRunEnabled=false`、`handoff_required`）。
-  - **本地安装、升级、防重回退与安全卸载验证（T18 / #19）**：确定性可复现打包（固定 ZIP 时间戳 + `dist/ai-hub-0.1.0.manifest.json` 逐文件 SHA-256）；通过 `hub_diagnostics(action="lifecycle_preflight")`、右侧栏「预算」页卡片与 `scripts/lifecycle-cli.mjs` 提供隔离目录安装、升级前自动暂停与 `node:sqlite` 一致性备份、迁移失败 `MIGRATION_LOCKDOWN` 封锁与防盲覆盖安全回退（回退后先对账防重跑），以及卸载前未释放远端资源（含 Colab 短/长任务 `RELEASE_PENDING` 与 T14 活跃许可）交还守卫，100% 保留项目磁盘产物与外部工具凭据。
+- **统一 MCP 接口（23 个工具）**：
+  - **10 个共享公开接口**：`hub_open`、`hub_status`、`hub_policy`、`hub_plan`、`hub_submit`、`hub_control`、`hub_jobs`、`hub_artifacts`、`hub_diagnostics`、`hub_handoff`。
+  - **13 个仅面板可见接口（`_meta.ui.visibility = ["app"]`）**：`hub_app_poll`、`hub_app_select_project`、`hub_app_set_tab`、`hub_app_confirm_policy`、`hub_app_submit_manual`、`hub_app_agent_share`、`hub_app_global_draft`、`hub_app_aistudio_draft`、`hub_app_aistudio_chat`、`hub_app_aistudio_image`、`hub_app_aistudio_speech`、`hub_app_aistudio_audio`、`hub_app_aistudio_reasoning`。
+- **全局工具箱与原生四页右侧栏（V01–V08）**：
+  - **免建项目直入（V01）**：SQLite Schema **v5**（`proj_000000000000` 全局归属 + `global_drafts` 会话隔离），空参、有工作区、无工作区均直接进入可用工具箱，不猜测目录或合并旧项目。
+  - **执行渠道真值防误提交（V02）**：5 类渠道（`simulated` / `readonly` / `draft_only` / `web_handoff` / `real_exec`）提交前复核与 `CHANNEL_CHANGED` 拦截，绝不把演示标为真实，也不把真实任务误标为模拟。
+  - **原生四页侧栏（V03）**：主导航「总览 / Colab / Flow / AI Studio」，顶栏「任务中心 / 设置」，消除已连接面板 `text_only` 误报，支持 `320–1000 px`、明暗双主题、`125%/150%` 缩放、全键盘导航与后台轮询 IME/焦点/选区/`scrollTop` 保护。
+  - **按用途搜索 18 项能力（V04）**：覆盖 Colab（4）、Flow（5）与 AI Studio（9），搜索「开机」「生图」「配音」「推理」等直达用途；同名模型（`Nano Banana`、`Veo`）跨平台并列展示绝不自动切换；单平台离线独立降级。
+  - **工作区按需关联与选择性交接（V05 / V08）**：可配置默认保存目录、单次原子复制副本不改默认位置、按任务绑定可信工作区；支持 4 选 2 产物与单条消息交接给 Agent（`grantsNewSpendAuth = 0`、可随时收回）。
+  - **统一双入口预算与全局任务中心（V06 / V07）**：手动与 Agent 共享分单位原子预留上限，本人面板确认提额/换号/扩权，单次手动执行不扩大 Agent 后续权限；全局任务中心 4 维筛选与双端对称控制。
+- **Google Colab（V09–V12 · 承接 T02/T09/T10）**：
+  - 本机 `google-colab-cli 0.8.1` 只读核对 5 态用量指标、最多 48 点真实历史曲线（不足 2 点不画假折线）与三态实例归属；
+  - 隔离验证无脚本独立开机/释放（`highMem`/倒计时/`sessions` 核实与 `RELEASE_PENDING` 持续提醒）、文件浏览与 `.part`+SHA-256 校验收发（`execCount = 0`、Drive 归档独立）、手动自建实例通过 `reuseRuntimeId` 交由 Agent 复用（`newCalls = 0`、不突破原回收期限）及 `interrupt_job`/`restart_kernel` 诚实探测。
+- **Google Flow（V13–V17 · 承接 T03/T11/T12）**：
+  - 隔离固定版 `gflow-cli v0.124.0` 多积分池与次数双约束、按张生图与不可覆盖原图谱系（5 类编辑路由与 SVG XSS 防护）；
+  - 四输入模式视频生成与 `specKey` 独立组合报价（禁复用图片价）及 MP4/WebM 二进制容器校验；本机 0 积分抽帧/场景编排导出一致性 vs 网页/云端分层；失联三分支判定与零重生成单张补下载。
+- **Google AI Studio（V18–V24 · 承接 T04/T13/T14）**：
+  - Fail-Closed 四态计费与表面核验（含 `specialized_tool` 净化入口、默认 `bridge = null` 保持 `handoff_required`、零付费 API 回退）、按用途草稿与四重防注入导入；
+  - 完整覆盖 Gemini 多轮对话与干净分支、AI Studio Nano Banana 连续改图（锁定 `aistudio_web`）、单/多人配音（WAV/MP3/OGG 核验、失败保脚本）、录音转写与 `[0, durationMs]` 时间点校验、普通推理 vs 专门决策示例（`Gemini Decision` 非门槛）与工具禁扩权、Lyria/视频/Live/Build/Agents 5 项实验可用性矩阵（硬锁设备与部署/发布权限）。
+- **跨平台串联、集中维护与生命周期（V25–V27）**：
+  - 跨平台受控闭环（Flow 4 选 2 → Gemini 分析 → Colab 复用手动实例零重复开机 + 自主 4 图硬门禁 + 四类故障冷重启零重投 + 四层防伪终验裁决）；
+  - 设置 → 维护区集中承载依赖检查、脱敏诊断导出（屏蔽 `global_drafts` 原文）、两步安全清理及 `0.1.0 (v4) → 0.2.0 (v5)` 迁移前备份、迁移失败封锁/防重回退与 `RELEASE_PENDING` 卸载守卫（日常四页零工程验收墙）。
+
+## 诚实边界（重要）
+
+- 除本机 `google-colab-cli 0.8.1` 只读查询外，**真实 Antigravity 桌面宿主交互、5 位陌生用户试用、主观语音人工试听以及 Colab / Flow / AI Studio 真实在线消费实测均严格标记为 `NOT_RUN`**。未核实的动作在工具箱中诚实展示阻塞原因与复测条件，绝不虚报为可直接执行。
 
 ## 运行前提
 
 - 本机已安装 Node.js 24 或更高版本（内置 `node:sqlite`）。
-- 仅在受信任的本地环境加载；升级、回退与数据目录管理请参考项目仓库文档。
+- 仅在受信任的本地环境加载；安装、升级、回退与数据目录管理请参考仓库内 `docs/INSTALL_UPGRADE_ROLLBACK.md` 与 `docs/RELEASE_ACCEPTANCE_0.2.md`。

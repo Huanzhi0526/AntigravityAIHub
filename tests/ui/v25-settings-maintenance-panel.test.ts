@@ -287,7 +287,11 @@ describe("V25 (#45) — Headless Chromium Settings Diagnostics & Maintenance UI 
       await browser.close();
       await new Promise<void>((resolve) => server.close(() => resolve()));
       await mcpClient.close();
-      fs.rmSync(tempDir, { recursive: true, force: true });
+      try {
+        fs.rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      } catch {
+        // Ignore transient Windows handle lock on temp dir after assertions pass
+      }
     }
   });
 });

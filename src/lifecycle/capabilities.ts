@@ -4,74 +4,74 @@ import type {
 } from "../shared/index.js";
 
 export const LIFECYCLE_PLUGIN_NAME = "ai-hub";
-export const LIFECYCLE_PLUGIN_VERSION = "0.1.0";
+export const LIFECYCLE_PLUGIN_VERSION = "0.2.0";
 export const COMPATIBLE_SCHEMA_CEILING = 5;
 
 /**
- * Single source of truth describing what this packaged version (v0.1.0) has verified
+ * Single source of truth describing what this packaged version (v0.2.0) has verified
  * via automated / read-only / strict validation vs what remains NOT_ENABLED or NOT_RUN.
  */
 export const HUB_PACKAGE_CAPABILITY_MATRIX: readonly CapabilityMatrixEntry[] = [
   {
     target: "desktop_host",
-    displayName: "Antigravity 插件包与右侧栏",
-    currentStageLabel: "打包与桥接已验证 · 真实桌面主环境待授权实测（NOT_RUN）",
+    displayName: "Antigravity 插件包、原生四页右侧栏与全局工具箱",
+    currentStageLabel: "0.2.0 打包、桥接与升级回退已自动化验证 · 真实桌面交互与 5 人试用待实测（NOT_RUN）",
     verifiedCapabilities: [
-      "build/plugin 目录与 dist/ai-hub-0.1.0.zip 均通过 agy plugin validate --strict --json（0 error / 0 warning）",
-      "无头 Chromium + 严格默认 CSP + SEP-1865 postMessage 桥接验证原生四栏右侧栏（总览/Colab/Flow/AI Studio + 任务中心/设置）、深浅色与窄栏零水平溢出",
-      "隔离目录安装、0.1.0（schema v4）→ 0.2 全局工具箱（schema v5）迁移前一致性备份（不合并重名旧项目、不扩大旧权限至全局）、迁移失败封锁与防重安全回退、卸载前 RELEASE_PENDING 交还守卫自动化闭环",
+      "V01–V08 / V25 / V27：build/plugin 目录与 dist/ai-hub-0.2.0.zip 均通过 agy plugin validate --strict --json（0 error / 0 warning）与确定性 SHA-256 清单核验",
+      "无头 Chromium + 严格默认 CSP（default-src 'none'）+ SEP-1865 postMessage 桥接验证原生四页右侧栏（总览/Colab/Flow/AI Studio + 顶栏任务中心/设置）、320–1000px 响应式、深浅色主题、键盘导航、输入法/焦点/选区保护、消除已连接面板 text_only 误报与日常页面零工程墙",
+      "全局工具箱（proj_000000000000）零向导直入、按任务工作区绑定与单次复制不改默认位置、4 选 2 产物与单条消息受限交接（零新增消费授权）、双入口统一预算/任务中心与 5 类执行渠道真值防误提交",
+      "隔离目录安装、0.1.0（schema v4）→ 0.2.0（schema v5）迁移前一致性备份（同名旧项目不合并、旧权限不扩至全局）、迁移失败封锁与防重安全回退、卸载前 RELEASE_PENDING 交还守卫自动化闭环",
     ],
     notEnabledOrNotRun: [
-      "真实 Antigravity 桌面 App 主配置目录安装、aux_pane 实时渲染与人工点击交互（NOT_RUN）",
-      "陌生用户 5 人可用性试用（NOT_RUN）",
+      "真实 Antigravity 桌面 App 主配置目录冷启动/重开/账号与工作区切换/320–1000px/明暗主题/125% 与 150% 缩放真机交互核验（NOT_RUN）",
+      "5 位未参与开发者的陌生用户试用（10/30/90 秒指标与模拟/扣用风险识别）（NOT_RUN）",
     ],
     externalToolBoundary:
-      "严禁自动修改用户日常主配置目录（~/.gemini/config/plugins 或 config.json），正式安装由用户按手册手动或隔离验证后执行。",
+      "严禁自动修改用户日常主配置目录（~/.gemini/config/plugins 或 config.json），正式安装由用户按手册手动或在独立测试工作区隔离验证后执行。",
   },
   {
     target: "colab",
-    displayName: "Google Colab",
-    currentStageLabel: "只读本机对照已验证 · 短/长任务监管与检查点仅隔离假 CLI 验证 · 真实云端算力待授权（NOT_RUN）",
+    displayName: "Google Colab（4 项能力：用量、独立开停、脚本/Notebook、文件传输与复用）",
+    currentStageLabel: "只读本机对照已验证 · 独立开停/文件传输/实例复用/长短任务仅隔离假 CLI 验证 · 真实云端算力待授权（NOT_RUN）",
     verifiedCapabilities: [
-      "T02：本机 google-colab-cli 0.8.1 只读查询对照一致，展示混合总 CU（非纯赠额）、三态实例归属与陈旧降级",
-      "T09：隔离假 CLI 子进程验证受监督短任务五步闭环（new→upload→exec→download→stop→sessions）与 RELEASE_PENDING 告警",
-      "T10：隔离假 CLI 子进程验证 .py/.ipynb 模板门禁、阈值前主动保存检查点、暂停续监、四类故障受限回收与三态交付报告",
+      "T02 / V09：本机 google-colab-cli 0.8.1 只读查询对照一致，5 态数据状态、最多 48 点真实历史曲线（不足 2 点不画假折线）、混合总 CU（非纯赠额）与三态实例归属",
+      "V10 / T09 / T10：隔离假 CLI 验证无脚本独立启动/释放运行时（含 highMem/倒计时/sessions 防重与释放核实）、受监督短任务五步闭环与长任务检查点监管及 RELEASE_PENDING 持续告警",
+      "V11 / V12：隔离假 CLI 验证指定实例文件浏览与原子 SHA-256 校验收发（execCount=0、Drive 权限独立）、Agent 通过 reuseRuntimeId 复用手动自建实例（newCalls=0、不突破原回收期限）及 interrupt_job/restart_kernel 诚实探测",
     ],
     notEnabledOrNotRun: [
-      "真实 Windows 云端算力开机、长/短任务脚本运行与实际 CU 扣费/释放实测：NOT_RUN（需单独测试预算与本人核准 windowsExecutionVerified）",
+      "真实 Windows 云端算力独立开机、文件收发、短/长任务运行、实例复用与实际 CU 扣费/后端释放实测：NOT_RUN（需单独测试预算与本人核准 windowsExecutionVerified）",
     ],
     externalToolBoundary:
       "沿用本机 colab CLI 独立授权；AI Hub 卸载绝不删除 colab OAuth 凭据，清理登录由原工具完成。",
   },
   {
     target: "flow",
-    displayName: "Google Flow",
-    currentStageLabel: "只读解析、按张生图与按报价生视频仅隔离假 CLI 验证 · 真实平台实测待授权（NOT_RUN）",
+    displayName: "Google Flow（5 项能力：生图、改图放大、生视频、场景编排、失联补下载）",
+    currentStageLabel: "只读解析、按张生图/改图、四维报价生视频/场景与失联补下载仅隔离假 CLI 验证 · 真实平台实测待授权（NOT_RUN）",
     verifiedCapabilities: [
-      "T03：隔离版本固定（gflow-cli v0.124.0）只读解析多积分池、默认不补扣 AI credits、429 退避与风控停试",
-      "T11：隔离假 gflow 子进程验证按张独立核价、单次积分硬上限、四项二进制图像核验与单张补下载（禁止整批重跑）",
-      "T12：隔离假 gflow 子进程验证四维独立视频核价（禁复用图片报价）、防盲目退款取消、MP4/WebM 容器校验与视频独立禁用隔离",
+      "T03 / V13 / V14：隔离固定版 gflow-cli v0.124.0 只读解析多积分池、Nano Banana/Pro/imagen-4 同名不跨平台、按张核价与双约束（积分池+张数）、原图谱系链与 5 类改图/放大/提取诚实路由及 SVG XSS 防护",
+      "T12 / V15 / V16：四输入模式视频生成与 specKey 防复用图片/其他规格报价、提交前变价/换号/过期拦截、MP4/WebM 二进制容器核验、本机 0 积分抽帧/场景编排导出一致性与网页编辑/云端重生成严格分层",
+      "V17 / T08：失联项三分支远端证据判定（待核对保预留禁重投 / 零重生成单张补下载 / 仅重试已证实未提交项）、commandId 跨重启幂等与双端对称 FlowRecoverySummary",
     ],
     notEnabledOrNotRun: [
-      "隔离安装真实 gflow-cli v0.124.0、官网余额对照与真实生图/生视频扣分实测：NOT_RUN（需用户授权与独立测试预算）",
+      "隔离安装真实 gflow-cli v0.124.0、官网余额对照与真实生图/改图/生视频扣分及补下载实测：NOT_RUN（需用户授权与独立测试预算）",
     ],
     externalToolBoundary:
-      "gflow-cli 不随插件分发；AI Hub 卸载绝不触碰 gflow 配置或浏览器登录态。",
+      "gflow-cli 不随插件分发；未核实的剪辑/批量命令不默认开放给 Agent；卸载绝不触碰 gflow 配置或浏览器登录态。",
   },
   {
     target: "aistudio",
-    displayName: "Google AI Studio",
-    currentStageLabel: "计费核验、草稿、人工接手与离线模拟 DOM 许可框架已验证 · 真实在线自动提交安全关闭（NOT_RUN）",
+    displayName: "Google AI Studio（按用途 9 类工具与跨平台串联协作）",
+    currentStageLabel: "全 9 类用途面板/草稿/网页接手与受控离线跨平台闭环已验证 · 真实在线自动提交安全关闭且真实消费待授权（NOT_RUN）",
     verifiedCapabilities: [
-      "T04：Fail-Closed 三态计费风险识别、纯净普通 Playground URL 净化、项目内本地草稿与附件 SHA-256 预检（零上传零付费 API）",
-      "T13：waiting_handoff 人工网页接手、四重校验纯数据结果导入（防越权注入）与幂等单次下游推进",
-      "T14：默认 bridge=null 诚实保持 handoff_required；本地 127.0.0.1 离线 Chromium 模拟 DOM 验证一次性许可、双阶段复查、付费突变无损降级与失联对账防重交",
-      "T15：多进程协议级自动化验证“AI Studio 接手分析 → Flow 逐张生成 4 张参考图 → Colab 4 图互异硬门禁试跑 → delivery-manifest.json”（允许人工接手的三平台集成验收）",
-      "T17：多进程受控离线（127.0.0.1 模拟 Playground DOM + 假 gflow + 假 colab）零人工接手三平台自动贯通、四大故障注入（换号/超预算/回执丢失/冷重启）零重复恢复与真实自主四门槛硬拦截已验证",
+      "T04 / T13 / T14 / V18：Fail-Closed 四态计费与页面核验（含 specialized_tool 净化入口、零付费 API 回退）、按用途草稿与附件预检、四重防注入导入、默认 bridge=null 安全保持 handoff_required 与 127.0.0.1 离线 DOM 一次性许可验证",
+      "V19–V24：完整覆盖 Gemini 多轮对话与干净分支、AI Studio Nano Banana 连续改图（锁定 ai_studio_web）、单/多人配音（planHash 预览、WAV/MP3/OGG 校验）、录音转写与时间点边界核验（缺失/越界标未知）、普通推理 vs 专门决策示例（Gemini Decision 不设发布门槛）及工具不扩权、Lyria/视频/Live/Build/Agents 五项实验可用性矩阵（硬锁麦克风/摄像头/部署/发布）",
+      "T15 / T17 / V26：跨平台多进程自动化验证「Flow 4 选 2 → V08 选择性交接 → Gemini 分析 → Colab 复用手动实例（newCalls=0）」与自主 4 图门禁闭环、四类故障冷重启零重投恢复及四层防伪终验裁决",
     ],
     notEnabledOrNotRun: [
-      "真实在线 aistudio.google.com 宿主浏览器自动提交与人工跑通闭环：NOT_RUN（默认自动提交安全关闭；需真实账号授权）",
-      "T17（#18）真实在线三平台自主终验：NOT_RUN（缺少独立真实测试预算与 AI Studio / Flow / Colab 三平台真实在线最小闭环实测，严禁以模拟/假 CLI 冒充实测）",
+      "真实在线 aistudio.google.com 网页接手与全 9 类工具逐账号可用性实测：NOT_RUN（默认自动提交安全关闭）",
+      "主观语音自然度与角色区分度人工试听评审（V21 voiceQualityAudit）：NOT_RUN",
+      "真实单平台与真实跨平台三平台最小闭环在线消费终验（V26 real_single_platform / real_three_platform_autonomous）：NOT_RUN（缺少独立测试预算与用户单独消费授权，严禁以模拟/假 CLI 冒充实测）",
     ],
     externalToolBoundary:
       "登录完全在宿主或用户浏览器中完成；AI Hub 数据库不保存 Cookie/API Key，卸载绝不触碰浏览器资料。",
@@ -83,7 +83,7 @@ export function buildLifecyclePackageInfo(databaseSchemaVersion: number): Lifecy
     pluginName: LIFECYCLE_PLUGIN_NAME,
     version: LIFECYCLE_PLUGIN_VERSION,
     databaseSchemaVersion,
-    packageFormat: "Antigravity Native Plugin (build/plugin + dist/ai-hub-0.1.0.zip)",
+    packageFormat: "Antigravity Native Plugin (build/plugin + dist/ai-hub-0.2.0.zip)",
     compatibleSchemaCeiling: COMPATIBLE_SCHEMA_CEILING,
     realDesktopHostLoadStatus: "NOT_RUN",
     realPlatformSpendStatus: "NOT_RUN",

@@ -1,9 +1,9 @@
 {
   "name": "antigravity-ai-hub",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "Antigravity AI Hub — 本地原生插件：通过统一 MCP 服务与 MCP Apps 右侧栏管理 Colab、Flow 与 AI Studio 会员权益与任务。",
+  "description": "Antigravity AI Hub 0.2 — 本地原生全局工具箱插件：通过统一 MCP 服务与原生四页 MCP Apps 右侧栏，让用户与 Agent 共同在授权和预算边界内管理 Google Colab、Flow 与 AI Studio 会员权益。",
   "engines": {
     "node": ">=24.0.0"
   },

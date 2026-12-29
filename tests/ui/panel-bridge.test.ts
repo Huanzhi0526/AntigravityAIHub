@@ -493,8 +493,8 @@ describe("Real Chromium + SEP-1865 MCP Apps postMessage bridge + live MCP Server
       await new Promise<void>((resolve) => server.close(() => resolve()));
       await client.close();
       await transport.close();
-      fs.rmSync(dataDir, { recursive: true, force: true });
-      fs.rmSync(isolatedCwd, { recursive: true, force: true });
+      fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      fs.rmSync(isolatedCwd, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 });

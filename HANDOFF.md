@@ -1,5 +1,29 @@
 # Antigravity AI Hub 项目交接
 
+## 2026-12-29 · 0.2.0 全量收官（Wave 6 · V27/#47 完成，27/27 工单闭环）
+
+已完成 **Antigravity AI Hub 0.2.0** 全部 **27 / 27 张工单（`V01–V27` / Issues `#21–#47`，承接 0.1 全部 `T01–T18`）** 的本地研发、主干合并、版本升级、确定性打包、宿主严格校验与全量自动化测试闭环：
+
+- **V27（#47）发布集成、55 故事/11 场景证据映射与发布门禁**（[`docs/RELEASE_ACCEPTANCE_0.2.md`](./docs/RELEASE_ACCEPTANCE_0.2.md) · [`docs/tickets/V27-issue-47.md`](./docs/tickets/V27-issue-47.md)）：
+  - 统一升级版本号至 **`0.2.0`**（`package.json`、`package-lock.json`、`plugin/plugin.json`、`HUB_VERSION`、`LIFECYCLE_PLUGIN_VERSION`、`scripts/build.mjs`、`scripts/validate-plugin.mjs`），核心 SQLite Schema 稳定锁定 **v5**（`005_global_toolbox_and_drafts`），零新增第三方运行时 npm 依赖。
+  - 修复全量回归发现的 2 处 AI Studio 视图返回按钮/渠道声明一致性问题（`src/panel/views/aistudio-image.ts`、`src/panel/views/aistudio-audio.ts`）以及 Windows 高并发下 UI 测试清理重试与等待时限问题。
+  - 新增 `tests/plugin/v27-release-acceptance.test.ts` 程序化门禁，核验 `0.2.0` 元数据、全部 27 份工单脱敏报告、55 条用户故事与 11 组场景完整映射、18 项三平台能力默认离线诚实降级与真实 `dist/ai-hub-0.2.0.zip` 的隔离安装/`v4→v5` 升级/迁移失败封锁回退/卸载守卫闭环。
+  - 同步更新 `README.md`、`plugin/README.md`、`plugin/skills/ai-hub/SKILL.md`、`docs/INSTALL_UPGRADE_ROLLBACK.md`、`THIRD_PARTY_NOTICES.md` 与 `AGENTS.md` 至 `0.2.0`。
+- **最终门禁实测结果（全部通过，退出码 0）**：
+  - `npm run typecheck`：PASS（0 错误）。
+  - 双次确定性构建 `npm run build`：`DETERMINISTIC_ZIP_MATCH=True`，产物 `dist/ai-hub-0.2.0.zip`（`1018.4 KiB`，7 文件，SHA-256 `e0c2d86302fa3806bd37f902975fb87c05519031a8686f1b35c6562d167548d9`）、`build/plugin/bin/panel.html`（`745.8 KiB`）、`build/plugin/bin/ai-hub-server.mjs`（`4164.9 KiB`）与 `dist/ai-hub-0.2.0.manifest.json`。
+  - `npm run validate:plugin`：`build/plugin/` 与 `dist/ai-hub-0.2.0.zip` 均通过 `agy plugin validate --strict --json`（`errors=0, warnings=0, notes=0`），manifest 逐文件 SHA-256 一致。
+  - `node scripts/lifecycle-cli.mjs verify-package --zip dist/ai-hub-0.2.0.zip`：`valid: true`、`sensitiveHits: 0`、`errors: []`。
+  - 全量 `npm test`（136 个测试文件）：**330 / 330 通过（150 / 150 套件，0 失败，0 跳过，耗时 ~4 分钟）**。
+  - 本机只读对照：`google-colab-cli 0.8.1` 脱敏只读查询一致性通过（V09 / T02，零写入）。
+- **严格红线与诚实 `NOT_RUN` 边界**：
+  - 全程未修改 `%USERPROFILE%\.gemini\config\plugins` 或 `config.json`，未执行 `git push` 或修改 GitHub Issue，未发起真实云端登录/上传/开机/扣费，零敏感信息泄露。
+  - **以下 4 项严格保持 `NOT_RUN`（待用户另行操作与独立测试预算授权，不代替发布或消费授权）**：
+    1. 真实 Antigravity 桌面 App 宿主交互验收（冷启动、连续唤起、关闭重开、账号与工作区切换、输入中刷新、`320–1000 px`、明暗双主题与 `125%/150%` 缩放）；
+    2. 5 位陌生用户可用性试用（10s/30s/90s 指标及 5/5 辨认模拟与扣用风险）；
+    3. AI Studio V21 主观语音自然度与角色区分度人工试听；
+    4. 真实外部三平台（Colab 真实云端算力 / Flow 真实 `gflow-cli v0.124.0` / AI Studio 真实在线 9 类工具与跨平台自主最小闭环）在线消费实测。
+
 ## 2026-12-29 · Wave 4B + Wave 5 全量合入主干（V20/#40 + V21/#41 + V22/#42 + V23/#43 + V24/#44 + V26/#46）
 
 已完成 0.2 **Wave 4B**（AI Studio 全用途工具箱补齐）与 **Wave 5**（跨平台接续、故障恢复与四层诚实裁决）全部 6 张工单的本地实现、独立验收与主干合入（核心 Schema 保持 **v5**，零核心迁移冲突，全部扩展表幂等自举，累计完成 **26 / 27** 张工单）：

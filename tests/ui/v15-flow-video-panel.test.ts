@@ -311,7 +311,11 @@ describe("V15 (#35) Real Chromium UI Bridge: Flow Video Spec-Bound Estimate, 4 I
       await browser.close();
       server.close();
       await mcpClient.close();
-      fs.rmSync(tempRoot, { recursive: true, force: true });
+      try {
+        fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      } catch {
+        // Ignore transient Windows handle lock on temp dir after assertions pass
+      }
     }
   });
 });

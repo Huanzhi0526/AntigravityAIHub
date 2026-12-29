@@ -444,7 +444,7 @@ describe("V17 (#37) Headless Chromium Task Center UI: Flow #3 disconnect, 可能
       if (httpServer) httpServer.close();
       await client.close();
       await transport.close();
-      fs.rmSync(tmpRoot, { recursive: true, force: true });
+      fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 });

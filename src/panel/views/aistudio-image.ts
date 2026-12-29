@@ -142,7 +142,7 @@ export function renderAiStudioImageView(
   return `
     <div class="panel-page aistudio-image-page" data-testid="aistudio-image-view">
       <div class="row-nowrap">
-        <button type="button" class="btn-back" data-action="aistudio-back-to-home" data-testid="aistudio-back-btn">
+        <button type="button" class="btn-back" data-action="aistudio-back-catalog" id="btn-aistudio-back-catalog" data-testid="aistudio-back-btn">
           ${renderIcon("back")}
           <span>返回 AI Studio</span>
         </button>
@@ -151,7 +151,7 @@ export function renderAiStudioImageView(
 
       <div class="page-head">
         <h2>生成与编辑图片（Nano Banana）</h2>
-        <p class="sub-text">渠道锁定 AI Studio 网页，严禁静默切 Flow 或开发者付费 API。原图与历史版本独立保存、永不覆盖。</p>
+        <p class="sub-text" data-testid="aistudio-tool-channel-disclaimer">渠道锁定 AI Studio 网页，严禁静默切 Flow 或开发者付费 API。原图与历史版本独立保存、永不覆盖。</p>
       </div>
 
       <div class="aistudio-surface-strip" data-patch-key="aistudio-image-surface" data-testid="aistudio-image-surface-strip">

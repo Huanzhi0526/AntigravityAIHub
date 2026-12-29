@@ -11,8 +11,8 @@ import { detectSensitivePatterns } from "../../src/shared/index.js";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..", "..");
 const buildPluginDir = path.join(repoRoot, "build", "plugin");
-const distZipPath = path.join(repoRoot, "dist", "ai-hub-0.1.0.zip");
-const distManifestPath = path.join(repoRoot, "dist", "ai-hub-0.1.0.manifest.json");
+const distZipPath = path.join(repoRoot, "dist", "ai-hub-0.2.0.zip");
+const distManifestPath = path.join(repoRoot, "dist", "ai-hub-0.2.0.manifest.json");
 
 const ALLOWED_TOP_LEVEL_MANIFEST_KEYS = new Set([
   "name",
@@ -40,7 +40,7 @@ const FORBIDDEN_FILE_PATTERNS = [
 describe("Plugin package manifest, hygiene, and agy strict validation", () => {
   it("keeps manifest strictly within allowed keys and excludes handoff/source/test/sensitive files", () => {
     assert.ok(fs.existsSync(buildPluginDir), "build/plugin directory must exist");
-    assert.ok(fs.existsSync(distZipPath), "dist/ai-hub-0.1.0.zip must exist");
+    assert.ok(fs.existsSync(distZipPath), "dist/ai-hub-0.2.0.zip must exist");
 
     const manifestPath = path.join(buildPluginDir, "plugin.json");
     const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf-8")) as Record<string, unknown>;
@@ -51,7 +51,7 @@ describe("Plugin package manifest, hygiene, and agy strict validation", () => {
       );
     }
     assert.equal(manifest.name, "ai-hub");
-    assert.equal(manifest.version, "0.1.0");
+    assert.equal(manifest.version, "0.2.0");
 
     const mcpConfigRaw = fs.readFileSync(path.join(buildPluginDir, "mcp_config.json"), "utf-8");
     assert.ok(mcpConfigRaw.includes("${PLUGIN_ROOT}"));
@@ -111,7 +111,7 @@ describe("Plugin package manifest, hygiene, and agy strict validation", () => {
   });
 
   it("produces a sanitized deterministic dist manifest with matching zip and per-file SHA-256 digests", () => {
-    assert.ok(fs.existsSync(distManifestPath), "dist/ai-hub-0.1.0.manifest.json must exist");
+    assert.ok(fs.existsSync(distManifestPath), "dist/ai-hub-0.2.0.manifest.json must exist");
     const rawManifest = fs.readFileSync(distManifestPath, "utf-8");
     assert.equal(
       detectSensitivePatterns(rawManifest).length,
@@ -131,9 +131,9 @@ describe("Plugin package manifest, hygiene, and agy strict validation", () => {
     };
 
     assert.equal(parsed.pluginName, "ai-hub");
-    assert.equal(parsed.pluginVersion, "0.1.0");
+    assert.equal(parsed.pluginVersion, "0.2.0");
     assert.equal(parsed.databaseSchemaVersion, 5);
-    assert.equal(parsed.zipFileName, "ai-hub-0.1.0.zip");
+    assert.equal(parsed.zipFileName, "ai-hub-0.2.0.zip");
     assert.equal(parsed.fileCount, parsed.files.length);
     assert.ok(parsed.fileCount >= 7);
 

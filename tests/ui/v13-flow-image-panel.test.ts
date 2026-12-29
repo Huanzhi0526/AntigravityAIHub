@@ -282,7 +282,7 @@ describe("V13 (#33) Real Chromium Flow Image Mode UI: pool strip, zero-spend est
       const frame = page.frameLocator("#panel");
 
       // 1. Pool strip visible with all 4 slots
-      await frame.getByTestId("flow-image-pool-strip").waitFor({ timeout: 8000 });
+      await frame.getByTestId("flow-image-pool-strip").waitFor({ timeout: 20000 });
       const poolText = await frame.getByTestId("flow-image-pool-strip").innerText();
       assert.ok(poolText.includes("每日 Flow 积分"));
       assert.ok(poolText.includes("月度 Flow 积分"));
@@ -339,7 +339,7 @@ describe("V13 (#33) Real Chromium Flow Image Mode UI: pool strip, zero-spend est
       if (browser) await browser.close();
       if (server) await new Promise<void>((resolve) => server!.close(() => resolve()));
       await client.close();
-      fs.rmSync(tmpDir, { recursive: true, force: true });
+      fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 });

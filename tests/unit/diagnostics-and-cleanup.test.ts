@@ -438,7 +438,7 @@ describe("T16 DiagnosticsService: desensitized diagnostics export, cross-project
 
       // 1. Verify REQUIRED diagnostic fields
       assert.equal(diagnostics.diagnosticsSchemaVersion, 1);
-      assert.equal(diagnostics.hubVersion, "0.1.0");
+      assert.equal(diagnostics.hubVersion, "0.2.0");
       assert.equal(diagnostics.snapshotSchemaVersion, 1);
       assert.equal(diagnostics.databaseSchemaVersion, 5);
       assert.equal(diagnostics.project.projectId, projA.projectId);

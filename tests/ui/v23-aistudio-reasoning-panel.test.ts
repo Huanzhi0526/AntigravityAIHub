@@ -279,7 +279,7 @@ describe("V23 (#43) reasoning & developer tools panel UI (375px SEP-1865 bridge)
       if (browser) await browser.close();
       if (server) await new Promise<void>((resolve) => server!.close(() => resolve()));
       await mcpClient.close();
-      fs.rmSync(isolatedHome, { recursive: true, force: true });
+      fs.rmSync(isolatedHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 });

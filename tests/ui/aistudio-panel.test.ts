@@ -482,9 +482,9 @@ describe("AI Studio T04 Side Panel UI (billing risks, pure Playground link, keyb
       await new Promise<void>((resolve) => server.close(() => resolve()));
       await client.close();
       await transport.close();
-      fs.rmSync(dataDir, { recursive: true, force: true });
-      fs.rmSync(isolatedCwd, { recursive: true, force: true });
-      fs.rmSync(assetDir, { recursive: true, force: true });
+      fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      fs.rmSync(isolatedCwd, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      fs.rmSync(assetDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 });

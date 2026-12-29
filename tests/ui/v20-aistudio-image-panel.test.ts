@@ -299,8 +299,8 @@ describe("V20 (#40) AI Studio Nano Banana Image Panel UI", () => {
       if (browser) await browser.close();
       if (httpServer) await new Promise<void>((resolve) => httpServer!.close(() => resolve()));
       await client.close();
-      fs.rmSync(tempHome, { recursive: true, force: true });
-      fs.rmSync(sampleDir, { recursive: true, force: true });
+      fs.rmSync(tempHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      fs.rmSync(sampleDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 });

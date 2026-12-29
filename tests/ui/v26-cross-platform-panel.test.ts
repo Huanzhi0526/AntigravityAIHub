@@ -580,7 +580,7 @@ describe("V26 (#46) Headless Chromium UI: 4-choose-2 selective handoff & 4-tier 
       if (httpServer) httpServer.close();
       await client.close();
       await transport.close();
-      fs.rmSync(tmpRoot, { recursive: true, force: true });
+      fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 });

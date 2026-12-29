@@ -382,7 +382,7 @@ describe("V10 (#30) Standalone Colab panel UI (MCP Apps headless Chromium)", () 
       await server.close();
       db.close();
       try {
-        fs.rmSync(tmpDir, { recursive: true, force: true });
+        fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
       } catch {
         // Ignore transient Windows lock on temp dir cleanup
       }

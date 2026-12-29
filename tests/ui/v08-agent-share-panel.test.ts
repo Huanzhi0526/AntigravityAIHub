@@ -342,7 +342,7 @@ describe("V08 (#28) Sidebar selective object handoff (headless Chromium UI)", ()
       await new Promise<void>((resolve) => (httpServer ? httpServer.close(() => resolve()) : resolve()));
       await client.close().catch(() => {});
       await transport.close().catch(() => {});
-      fs.rmSync(isolatedHome, { recursive: true, force: true });
+      fs.rmSync(isolatedHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 });

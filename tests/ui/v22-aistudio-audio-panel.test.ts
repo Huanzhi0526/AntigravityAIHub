@@ -260,9 +260,9 @@ describe("V22 (#42) AI Studio Audio Panel UI (SEP-1865 headless Chromium)", () =
       if (httpServer) httpServer.close();
       await client.close();
       await transport.close();
-      fs.rmSync(homeDir, { recursive: true, force: true });
-      fs.rmSync(dataDir, { recursive: true, force: true });
-      fs.rmSync(authDir, { recursive: true, force: true });
+      fs.rmSync(homeDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      fs.rmSync(authDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 });
