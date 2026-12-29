@@ -73,7 +73,7 @@
   - 升级 `scripts/build.mjs` 与 `scripts/validate-plugin.mjs` 支持固定时间戳确定性 `.zip` 打包与 `dist/ai-hub-0.1.0.manifest.json` 逐文件 SHA-256 校验；新增 `src/lifecycle/` 与 `scripts/lifecycle-cli.mjs`（硬拦截任何指向 `%USERPROFILE%\.gemini\config` 或 `config.json` 的路径）。
   - 实现隔离目录安装、升级前全项目自动暂停 + `node:sqlite` 一致性备份（覆盖 `ai-hub.sqlite` 与 `aistudio-state.sqlite` 及 `PRAGMA integrity_check`）+ 兼容包归档、迁移失败 `MIGRATION_LOCKDOWN` 封锁与防盲覆盖安全回退（严禁覆盖未决尝试记录，回退重启先自动对账再解锁）、以及卸载前未释放远端资源（含 T09 `colab_owned_runtimes`、T10 `colab_long_job_monitors`、T07 `job_runtimes` 与 T14 活跃许可）审计与交还守卫，100% 保留用户项目产物与外部工具凭据。
   - 在 `hub_diagnostics` 扩展 `lifecycle_preflight` 并在右侧栏「预算」页展示版本、已验证 vs `NOT_RUN` 能力验证矩阵、真实在线三平台自主四项硬门槛与升级/卸载预检状态。
-- **诚实待授权终验边界（`NOT_RUN`）**：全部 18 张工单的本地研发与自动化/本机只读严格校验均已 100% 闭环；真实桌面主配置目录安装、`aux_pane` 人工交互以及独立小额真实测试预算下的三平台真实在线最小闭环实测均保持 **`NOT_RUN`**，待用户单独授权后按 [操作手册](./docs/INSTALL_UPGRADE_ROLLBACK.md) 与 [T17 检查表](./docs/tickets/T17-issue-18.md) 执行。
+- **诚实分级与待授权终验边界**：全部 18 张工单的本地研发与自动化/本机只读严格校验均已 100% 闭环；经用户明确授权后，已通过 `agy plugin install .\build\plugin` 安装至本机主插件目录（`%USERPROFILE%\.gemini\config\plugins\ai-hub`），`agy plugin list` 与语言服务器 `GetAllPlugins` 均确认 `ai-hub 0.1.0` 为 `enabled`（组件：`1 skill (ai-hub), 1 MCP server (ai-hub_hub)`）。**仍严格保持 `NOT_RUN`**：桌面窗口内 `aux_pane` 右侧栏人工点击交互核验，以及独立小额真实测试预算下的三平台真实在线最小闭环消费实测（后续按 [操作手册](./docs/INSTALL_UPGRADE_ROLLBACK.md) 与 [T17 检查表](./docs/tickets/T17-issue-18.md) 执行）。
 
 ## 目录结构
 
@@ -124,12 +124,12 @@ node scripts/lifecycle-cli.mjs verify-package --zip dist/ai-hub-0.1.0.zip
 npm test
 ```
 
-## 隔离环境桌面验收步骤（待用户授权后手动执行）
+## 桌面环境验收步骤（本机 CLI 已授权安装；`aux_pane` 人工点击核验仍为 `NOT_RUN`）
 
-为严守“未经单独授权不修改用户日常主配置目录”的红线，本项目自动化流程不会自动安装到 `%USERPROFILE%\.gemini\config\plugins`。当您希望在真实 Antigravity 桌面 App 中人工核验原生右侧栏时，可按以下隔离或受控步骤操作：
+本项目自动化测试流程严守红线，绝不自行修改 `%USERPROFILE%\.gemini\config\plugins` 或 `config.json`。经用户明确授权后，本机已通过官方 `agy plugin install .\build\plugin` 完成安装至 `%USERPROFILE%\.gemini\config\plugins\ai-hub`（`ai-hub 0.1.0, enabled`，语言服务器已发现 `ai-hub` 技能与 `ai-hub_hub` MCP 服务）。如需复现安装或在真实 Antigravity 桌面 App 中人工核验原生右侧栏（当前 **`NOT_RUN`**），可按以下步骤操作：
 
 1. 先运行 `npm run build` 与 `npm run validate:plugin`，确认产物最新且 0 错误 0 警告。
-2. 若希望先在工作区隔离目录试用，可将 `build/plugin/` 复制到独立测试工作区的 `.agents/plugins/ai-hub/` 目录（或经您确认后通过 `agy plugin install .\dist\ai-hub-0.1.0.zip` 安装）。
+2. 若希望先在工作区隔离目录试用，可将 `build/plugin/` 复制到独立测试工作区的 `.agents/plugins/ai-hub/` 目录；若授权安装到主插件目录，请使用 `agy plugin install .\build\plugin`（`agy 1.5.30` 接收插件目录而非 `.zip` 文件本身）。
 3. 在 Antigravity 桌面 App 打开该测试工作区，依次核验：
    - 从侧栏「＋」手动点击 **AI Hub**（空参数 `{}` 启动）：确认弹出项目选择视图，未泄露其他项目数据。
    - 用键盘选择或登记项目后，确认顶部项目名更新且 Colab / Flow / AI Studio 均显示「未连接」与「未知」指标。

@@ -486,7 +486,7 @@
 
 
 
-## 2026-12-29 04:15 +08:00 · 当前交接 · 18/18 全项目收官闭环完成（Wave 5B + Wave 6：T15/#16 + T18/#19 + T17/#18）
+## 2026-12-29 04:15 +08:00 · 18/18 全项目收官闭环完成（Wave 5B + Wave 6：T15/#16 + T18/#19 + T17/#18）
 
 全项目最后一张收官工单 **`feat/issue-18-t17`（commit `d14d7fc`，T17 / GitHub Issue #18：验证预算内无需人工接手的三平台工作流）** 已通过 fast-forward 干净合入本地根目录 `main` 分支（基于 T15 主干 `7cc29a5`，此前 Wave 5B 已相继合入 T18 / #19 `2e50020` 与 T15 / #16 `7cc29a5`）。至此，**Antigravity AI Hub 全部 18 / 18 张工单（T01–T18 / Issues #2–#19）已完成本地研发、主干合入、全量文档/档案收官同步、确定性打包及本机只读严格校验与自动化回归闭环**。
 
@@ -572,3 +572,21 @@
 
 - **未决风险**：真实外网页面改版（`aistudio.google.com` DOM 变化）、非官方 CLI（`gflow-cli`）接口变动或 Windows `google-colab-cli` 云端网络波动属于客观外部依赖风险；工程层已通过 Fail-Closed 门禁、双阶段核查与无损管理版降级（`paidApiFallbacks === 0`）兜底。
 - **仓库状态**：18/18 本地收官完毕，无任何遗留后台进程；未执行 `git push`，等待主管审阅与后续用户授权决策。
+
+
+
+## 2026-12-29 09:35 +08:00 · 当前交接 · 首次公开推送前全历史脱敏与授权本机 CLI 主环境安装状态同步
+
+在首次公开推送远端 GitHub 仓库前，已完成本地仓库全历史脱敏清理与用户授权本机 CLI 主环境安装状态的诚实文档同步（全程严守红线：未修改 `plugin/` 目录，未触碰 `%USERPROFILE%\.gemini\config\`，未执行 `git push`）：
+
+1. **全历史脱敏清理（0 个人路径 / 0 用户名 / 0 会话 ID 残留）**：
+   - 使用确定性脚本配合 `git filter-branch -f --tree-filter` 重写 `main` 全量历史提交中 `HANDOFF.md` 与 `Gemini派工指南.md` 的早期本机绝对路径与会话标识，统一替换为 `<WORKSPACE_ROOT>`、`<USER_HOME>` 与 `<HISTORICAL_SESSION_ID>`；
+   - 清理 `refs/original/` 与已合入 `main` 的全部旧本地 `feat/issue-*` 分支引用，执行 reflog 过期与 `git gc --prune=now`，确保全库仅保留脱敏后的 `refs/heads/main`；
+   - 经全历史 `git log --all -p` 与全工作区静态复查，敏感词命中数为 `0`。
+2. **用户授权本机主环境 CLI 安装状态同步（严格分级）**：
+   - **已实测（经用户明确授权）**：主管已通过官方 `agy plugin install .\build\plugin` 完成安装至本机主插件目录（`%USERPROFILE%\.gemini\config\plugins\ai-hub`）；`agy plugin list` 与语言服务器 `GetAllPlugins` 均确认 `ai-hub 0.1.0` 为 `enabled`，组件为 `1 skill (ai-hub), 1 MCP server (ai-hub_hub)`；
+   - **字节级产物一致性**：未修改 `plugin/` 下任何打包输入文件，`npm run build` 与 `npm run validate:plugin` 复核确认 `dist/ai-hub-0.1.0.zip` 的确定性 SHA-256 仍严格保持为 `ab6c206814879fa6b0476f8cdff0c9d1a026f3374ef055c7ca05620108718ee3`（与刚安装到本机的 `build/plugin` 字节级一致，`agy plugin validate --strict` 均为 0 error、0 warning）；
+   - **仍严格保持 `NOT_RUN`**：
+     - 真实 Antigravity 桌面窗口内 `aux_pane` 右侧栏人工渲染与点击交互核验：**`NOT_RUN`**；
+     - 独立小额预算下的真实外部三平台（AI Studio 真实在线 `aistudio.google.com` / Flow 真实 `gflow-cli` / Colab 真实 Windows 云端算力）在线消费实测与真实三平台自主终验：**`NOT_RUN`**。
+3. **当前状态**：`AGENTS.md`、`README.md`、`docs/INSTALL_UPGRADE_ROLLBACK.md` 与 `HANDOFF.md` 已同步提交至本地 `main` 分支，等待主管复核后执行用户授权的首次公开推送。
