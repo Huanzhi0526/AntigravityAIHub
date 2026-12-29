@@ -1,5 +1,11 @@
 import { renderIcon } from "../icons.js";
-import type { PanelViewState, TaskFilterId } from "../types.js";
+import type {
+  PanelViewState,
+  TaskFilterId,
+  TaskPlatformFilterId,
+  TaskScopeFilterId,
+  TaskSourceFilterId,
+} from "../types.js";
 import { escapeHtml, formatBytes, formatShortTimeWithSeconds } from "../utils.js";
 import type {
   AiStudioHandoffStepView,
@@ -13,8 +19,14 @@ import type {
   JobDetailView,
   JobLogCategory,
   JobRuntimeView,
+  PlatformId,
 } from "../../shared/types.js";
-import { JOB_EXECUTION_MODE_LABELS, SETTLEMENT_SOURCE_LABELS } from "../../shared/types.js";
+import {
+  HUB_SCOPE_MODE_LABELS,
+  JOB_EXECUTION_MODE_LABELS,
+  JOB_TRIGGER_SOURCE_LABELS,
+  SETTLEMENT_SOURCE_LABELS,
+} from "../../shared/types.js";
 
 const LEDGER_TYPE_LABELS: Record<BudgetLedgerEntryType, string> = {
   reserve: "预留",
@@ -43,6 +55,13 @@ const LOG_CATEGORY_LABELS: Record<JobLogCategory, string> = {
   handoff: "网页接手",
 };
 
+// V07 (#27): Platform display labels for compact chips
+const PLATFORM_CHIP_LABELS: Record<PlatformId, string> = {
+  colab: "Colab",
+  flow: "Flow",
+  aistudio: "AI Studio",
+};
+
 function matchesFilter(job: JobDetailView, filter: TaskFilterId): boolean {
   if (filter === "all") return true;
   if (filter === "active") return job.status === "running" || job.status === "queued";
@@ -56,6 +75,37 @@ function matchesFilter(job: JobDetailView, filter: TaskFilterId): boolean {
     );
   }
   return job.status === "completed" || job.status === "cancelled";
+}
+
+// V07 (#27): Multi-axis filtering (status / source / platform / scope)
+function matchesAllFilters(state: PanelViewState, job: JobDetailView): boolean {
+  if (!matchesFilter(job, state.taskFilter)) {
+    return false;
+  }
+  if (state.taskSourceFilter !== "all") {
+    const src = job.triggerSource ?? "agent";
+    if (src !== state.taskSourceFilter) return false;
+  }
+  if (state.taskPlatformFilter !== "all") {
+    const platforms = job.platforms ?? Array.from(new Set(job.steps.map((s) => s.platform)));
+    if (!platforms.includes(state.taskPlatformFilter)) return false;
+  }
+  if (state.taskScopeFilter !== "all") {
+    const scope =
+      job.scopeMode ??
+      (job.projectId === "proj_000000000000" ? "global" : "legacy_project");
+    if (scope !== state.taskScopeFilter) return false;
+  }
+  return true;
+}
+
+function hasActiveFilters(state: PanelViewState): boolean {
+  return (
+    state.taskFilter !== "all" ||
+    state.taskSourceFilter !== "all" ||
+    state.taskPlatformFilter !== "all" ||
+    state.taskScopeFilter !== "all"
+  );
 }
 
 function renderReleaseEvidence(evidence: ColabReleaseEvidenceView): string {
@@ -137,7 +187,7 @@ function renderRuntimeBox(state: PanelViewState, job: JobDetailView, rt: JobRunt
                 <span>我已核对目标实例并知晓未保存文件风险</span>
               </label>
               <div class="action-row">
-                <button type="button" class="btn-danger" data-action="confirm-early-stop" data-job-id="${escapeHtml(job.jobId)}" data-runtime-id="${escapeHtml(rt.runtimeId)}" data-control-version="${rt.controlVersion}" data-testid="btn-confirm-early-stop-${escapeHtml(rt.runtimeId)}" ${!state.earlyStopAckChecked || state.busy ? "disabled" : ""}>确认停止</button>
+                <button type="button" class="btn-danger" data-action="confirm-early-stop" data-project-id="${escapeHtml(job.projectId)}" data-job-id="${escapeHtml(job.jobId)}" data-runtime-id="${escapeHtml(rt.runtimeId)}" data-control-version="${rt.controlVersion}" data-testid="btn-confirm-early-stop-${escapeHtml(rt.runtimeId)}" ${!state.earlyStopAckChecked || state.busy ? "disabled" : ""}>确认停止</button>
                 <button type="button" class="btn-outline" data-action="cancel-early-stop">取消</button>
               </div>
             </div>
@@ -293,22 +343,22 @@ function renderJobCard(state: PanelViewState, job: JobDetailView): string {
   if (state.canCallServerTools) {
     if (job.status === "running" || job.status === "queued") {
       actionButtons.push(
-        `<button type="button" class="btn-outline" data-action="pause-job" data-job-id="${escapeHtml(job.jobId)}" data-control-version="${job.controlVersion}" data-testid="btn-pause-job-${escapeHtml(job.jobId)}" ${state.busy ? "disabled" : ""}>暂停后续提交</button>`,
+        `<button type="button" class="btn-outline" data-action="pause-job" data-project-id="${escapeHtml(job.projectId)}" data-job-id="${escapeHtml(job.jobId)}" data-control-version="${job.controlVersion}" data-testid="btn-pause-job-${escapeHtml(job.jobId)}" ${state.busy ? "disabled" : ""}>暂停后续提交</button>`,
       );
     }
     if (job.status === "paused") {
       actionButtons.push(
-        `<button type="button" class="btn-solid" data-action="resume-job" data-job-id="${escapeHtml(job.jobId)}" data-control-version="${job.controlVersion}" data-testid="btn-resume-job-${escapeHtml(job.jobId)}" ${state.busy ? "disabled" : ""}>恢复任务</button>`,
+        `<button type="button" class="btn-solid" data-action="resume-job" data-project-id="${escapeHtml(job.projectId)}" data-job-id="${escapeHtml(job.jobId)}" data-control-version="${job.controlVersion}" data-testid="btn-resume-job-${escapeHtml(job.jobId)}" ${state.busy ? "disabled" : ""}>恢复任务</button>`,
       );
     }
     if (job.status === "running" || job.status === "paused" || job.status === "queued") {
       actionButtons.push(
-        `<button type="button" class="btn-danger" data-action="cancel-job" data-job-id="${escapeHtml(job.jobId)}" data-control-version="${job.controlVersion}" data-testid="btn-cancel-job-${escapeHtml(job.jobId)}" ${state.busy ? "disabled" : ""}>取消任务</button>`,
+        `<button type="button" class="btn-danger" data-action="cancel-job" data-project-id="${escapeHtml(job.projectId)}" data-job-id="${escapeHtml(job.jobId)}" data-control-version="${job.controlVersion}" data-testid="btn-cancel-job-${escapeHtml(job.jobId)}" ${state.busy ? "disabled" : ""}>取消任务</button>`,
       );
     }
     if (job.status === "reconciling") {
       actionButtons.push(
-        `<button type="button" class="btn-solid" data-action="control-reconcile" data-job-id="${escapeHtml(job.jobId)}" data-testid="btn-reconcile-job-${escapeHtml(job.jobId)}" ${state.busy ? "disabled" : ""}>核对原任务</button>`,
+        `<button type="button" class="btn-solid" data-action="control-reconcile" data-project-id="${escapeHtml(job.projectId)}" data-job-id="${escapeHtml(job.jobId)}" data-testid="btn-reconcile-job-${escapeHtml(job.jobId)}" ${state.busy ? "disabled" : ""}>核对原任务</button>`,
       );
     }
   }
@@ -448,18 +498,56 @@ function renderJobCard(state: PanelViewState, job: JobDetailView): string {
     `
     : "";
 
+  const triggerSrc = job.triggerSource ?? "agent";
+  const triggerSrcLabel = job.triggerSourceLabel ?? JOB_TRIGGER_SOURCE_LABELS[triggerSrc];
+  const scopeMode =
+    job.scopeMode ?? (job.projectId === "proj_000000000000" ? "global" : "legacy_project");
+  const scopeModeLabel = job.scopeModeLabel ?? HUB_SCOPE_MODE_LABELS[scopeMode];
+  const jobPlatforms = job.platforms ?? Array.from(new Set(job.steps.map((s) => s.platform)));
+  const platformChipsHtml =
+    jobPlatforms.length > 0
+      ? `<div class="platform-chips" data-testid="job-platforms-${escapeHtml(job.jobId)}">${jobPlatforms
+          .map((p) => `<span class="tag">${escapeHtml(PLATFORM_CHIP_LABELS[p] ?? p)}</span>`)
+          .join("")}</div>`
+      : "";
+  const usageSummaryHtml =
+    job.usageSummary && job.usageSummary.length > 0
+      ? `<div class="usage-summary-strip" data-testid="job-usage-${escapeHtml(job.jobId)}">${job.usageSummary
+          .map(
+            (u) =>
+              `<div class="usage-summary-item"><span class="sub-text">${escapeHtml(u.unitLabel)}</span><strong>预留 ${escapeHtml(u.reservedDisplay)} · 结算 ${escapeHtml(u.settledDisplay)}${u.releasedMinor > 0 ? ` · 退回 ${escapeHtml(u.releasedDisplay)}` : ""}${u.outstandingMinor > 0 ? ` · 待核 ${escapeHtml(u.outstandingDisplay)}` : ""}</strong></div>`,
+          )
+          .join("")}</div>`
+      : "";
+  const ongoingWarningText =
+    job.ongoingChargeWarning && job.ongoingChargeWarning !== job.inFlightWarning
+      ? job.ongoingChargeWarning
+      : null;
+  const preservedCount = job.preservedArtifactsCount ?? job.artifacts.length;
+
   return `
     <article class="card-section" data-patch-key="job-${escapeHtml(job.jobId)}" data-testid="job-card-${escapeHtml(job.jobId)}">
       <div class="row-nowrap">
         <h3>${escapeHtml(job.goal || job.jobId)}</h3>
         <div class="inline-group">
+          <span class="tag" data-testid="job-source-${escapeHtml(job.jobId)}">${escapeHtml(triggerSrcLabel)}</span>
+          <span class="tag" data-testid="job-scope-${escapeHtml(job.jobId)}">${escapeHtml(scopeModeLabel)}</span>
           <span class="tag" data-testid="job-mode-${escapeHtml(job.jobId)}">${escapeHtml(JOB_EXECUTION_MODE_LABELS[job.safetyAudit.executionMode] ?? job.safetyAudit.executionMode)}</span>
           <span class="${statusTagClass}" data-testid="job-status-${escapeHtml(job.jobId)}">${escapeHtml(job.statusLabel)}</span>
         </div>
       </div>
-      <div class="sub-text">进度 ${job.completedSteps}/${job.totalSteps} · ${job.safetyAudit.executionMode === "simulated" ? "模拟产物清单" : "产物清单"}（${job.artifacts.length}） · 真实外部调用 ${job.safetyAudit.externalRealCalls} · ${escapeHtml(formatShortTimeWithSeconds(job.updatedAt))}</div>
+      ${platformChipsHtml}
+      <div class="sub-text">进度 ${job.completedSteps}/${job.totalSteps} · ${job.safetyAudit.executionMode === "simulated" ? "模拟产物清单" : "产物清单"}（${preservedCount}） · 真实外部调用 ${job.safetyAudit.externalRealCalls} · ${escapeHtml(formatShortTimeWithSeconds(job.updatedAt))}</div>
+      ${usageSummaryHtml}
       ${job.blockedReason ? `<div class="notice notice-warn" role="status" data-testid="job-blocked-reason">[${escapeHtml(job.blockedCode ?? job.statusLabel)}] ${escapeHtml(job.blockedReason)}</div>` : ""}
       ${job.inFlightWarning ? `<div class="notice notice-warn" role="status" data-testid="job-inflight-warning">${escapeHtml(job.inFlightWarning)}</div>` : ""}
+      ${ongoingWarningText ? `<div class="notice notice-warn" role="status" data-testid="job-ongoing-warning-${escapeHtml(job.jobId)}">${escapeHtml(ongoingWarningText)}</div>` : ""}
+      ${
+        job.status === "cancelled" && preservedCount > 0
+          ? `<div class="sub-text" data-testid="job-preserved-artifacts-${escapeHtml(job.jobId)}">已保留完成步骤的 ${preservedCount} 项产物。</div>`
+          : ""
+      }
+      ${job.nextAction ? `<div class="sub-text" data-testid="job-next-action-${escapeHtml(job.jobId)}">下一步：${escapeHtml(job.nextAction)}</div>` : ""}
       ${pipelineHtml}
       ${handoffsHtml}
       ${renderJobFlowImages(state, job.flowImageItems)}
@@ -485,7 +573,8 @@ function renderJobCard(state: PanelViewState, job: JobDetailView): string {
 export function renderTasksView(state: PanelViewState, snapshot: HubSnapshot): string {
   const projCtrl = snapshot.tasks.projectControl;
   const jobs = snapshot.tasks.recentJobs;
-  const filteredJobs = jobs.filter((job) => matchesFilter(job, state.taskFilter));
+  const filteredJobs = jobs.filter((job) => matchesAllFilters(state, job));
+  const isErrorState = Boolean(state.taskListError) || snapshot.tasks.listState === "error";
 
   const filters: ReadonlyArray<{ id: TaskFilterId; label: string }> = [
     { id: "all", label: "全部" },
@@ -494,14 +583,62 @@ export function renderTasksView(state: PanelViewState, snapshot: HubSnapshot): s
     { id: "completed", label: "已完成" },
   ];
 
+  const sourceOptions: ReadonlyArray<{ id: TaskSourceFilterId; label: string }> = [
+    { id: "all", label: "全部来源" },
+    { id: "manual", label: "手动" },
+    { id: "agent", label: "Agent" },
+  ];
+
+  const platformOptions: ReadonlyArray<{ id: TaskPlatformFilterId; label: string }> = [
+    { id: "all", label: "全部平台" },
+    { id: "colab", label: "Colab" },
+    { id: "flow", label: "Flow" },
+    { id: "aistudio", label: "AI Studio" },
+  ];
+
+  const scopeOptions: ReadonlyArray<{ id: TaskScopeFilterId; label: string }> = [
+    { id: "all", label: "全部范围" },
+    { id: "global", label: "全局" },
+    { id: "workspace_bound", label: "工作区" },
+    { id: "legacy_project", label: "旧项目" },
+  ];
+
   const filterBar = `
-    <div class="segment segment-wrap" role="group" aria-label="任务筛选" data-patch-key="tasks-filter">
-      ${filters
-        .map(
-          (f) =>
-            `<button type="button" class="segment-btn ${state.taskFilter === f.id ? "on" : ""}" aria-pressed="${state.taskFilter === f.id ? "true" : "false"}" data-action="task-set-filter" data-task-filter="${f.id}">${f.label}</button>`,
-        )
-        .join("")}
+    <div class="task-filter-bar" data-patch-key="tasks-filter">
+      <div class="segment segment-wrap" role="group" aria-label="任务状态筛选">
+        ${filters
+          .map(
+            (f) =>
+              `<button type="button" class="segment-btn ${state.taskFilter === f.id ? "on" : ""}" aria-pressed="${state.taskFilter === f.id ? "true" : "false"}" data-action="task-set-filter" data-task-filter="${f.id}">${f.label}</button>`,
+          )
+          .join("")}
+      </div>
+      <div class="task-filter-grid">
+        <select id="task-filter-source" class="filter-select" aria-label="来源筛选" data-action="task-set-source-filter" data-testid="task-filter-source">
+          ${sourceOptions
+            .map(
+              (o) =>
+                `<option value="${o.id}" ${state.taskSourceFilter === o.id ? "selected" : ""}>${o.label}</option>`,
+            )
+            .join("")}
+        </select>
+        <select id="task-filter-platform" class="filter-select" aria-label="平台筛选" data-action="task-set-platform-filter" data-testid="task-filter-platform">
+          ${platformOptions
+            .map(
+              (o) =>
+                `<option value="${o.id}" ${state.taskPlatformFilter === o.id ? "selected" : ""}>${o.label}</option>`,
+            )
+            .join("")}
+        </select>
+        <select id="task-filter-scope" class="filter-select" aria-label="范围筛选" data-action="task-set-scope-filter" data-testid="task-filter-scope">
+          ${scopeOptions
+            .map(
+              (o) =>
+                `<option value="${o.id}" ${state.taskScopeFilter === o.id ? "selected" : ""}>${o.label}</option>`,
+            )
+            .join("")}
+        </select>
+      </div>
     </div>
   `;
 
@@ -525,10 +662,21 @@ export function renderTasksView(state: PanelViewState, snapshot: HubSnapshot): s
     `
     : "";
 
-  const jobsBody =
-    jobs.length === 0
+  const jobsBody = isErrorState
+    ? `
+      <div class="notice notice-danger" role="alert" data-patch-key="tasks-error" data-testid="tasks-error-state">
+        <strong>任务列表加载失败</strong>
+        <div class="sub-text">${escapeHtml(state.taskListError || snapshot.error?.message || "无法读取当前任务记录，请稍后重试。")}</div>
+        ${
+          state.canCallServerTools
+            ? `<div class="action-row"><button type="button" class="btn-outline" data-action="task-retry-load" data-testid="btn-retry-tasks">重试刷新</button></div>`
+            : ""
+        }
+      </div>
+    `
+    : jobs.length === 0
       ? `
-        <section class="section-group" data-patch-key="tasks-empty">
+        <section class="section-group" data-patch-key="tasks-empty" data-testid="tasks-empty-state">
           <p>暂无任务记录。您可以直接进入任一平台开始，或在对话中交给 Agent。</p>
           <div class="slot-list">
             <button type="button" class="slot-btn" data-action="switch-tab" data-tab="colab">
@@ -550,7 +698,18 @@ export function renderTasksView(state: PanelViewState, snapshot: HubSnapshot): s
         </section>
       `
       : filteredJobs.length === 0
-        ? `<p class="sub-text">当前筛选条件下没有任务。</p>`
+        ? `
+          <div class="notice" data-patch-key="tasks-no-matches" data-testid="tasks-no-matches">
+            <div class="row">
+              <span>当前筛选条件下无匹配任务</span>
+              ${
+                hasActiveFilters(state)
+                  ? `<button type="button" class="btn-outline" data-action="task-reset-filters" data-testid="btn-reset-task-filters">重置筛选</button>`
+                  : ""
+              }
+            </div>
+          </div>
+        `
         : `<div class="section-group" data-testid="job-list">${filteredJobs.map((j) => renderJobCard(state, j)).join("")}</div>`;
 
   const eventsHtml =

@@ -12,6 +12,10 @@ import type {
 export type SettingsSectionId = "budget" | "diagnostics" | "maintenance" | "project";
 export type FlowModeId = "image" | "video" | "edit";
 export type TaskFilterId = "all" | "active" | "attention" | "completed";
+// V07 (#27)
+export type TaskSourceFilterId = "all" | "manual" | "agent";
+export type TaskPlatformFilterId = "all" | "colab" | "flow" | "aistudio";
+export type TaskScopeFilterId = "all" | "global" | "workspace_bound" | "legacy_project";
 
 export interface PolicyFormDraft {
   accountAlias: string;
@@ -106,6 +110,11 @@ export interface PanelViewState {
   // V04 (#24) Cross-platform purpose search & AI Studio return scroll position
   globalSearchQuery: string;
   aiStudioCatalogScrollTop: number;
+  // V07 (#27) Global Task Center multi-axis filters & error state
+  taskSourceFilter: TaskSourceFilterId;
+  taskPlatformFilter: TaskPlatformFilterId;
+  taskScopeFilter: TaskScopeFilterId;
+  taskListError: string | null;
 }
 
 export interface AiStudioToolDef {

@@ -1481,6 +1481,38 @@ export interface InFlightControlNotice {
   warningMessage: string;
 }
 
+// V07 (#27) Global Task Center & dual-entry control types
+export type JobTriggerSource = "manual" | "agent";
+
+export const JOB_TRIGGER_SOURCE_LABELS: Record<JobTriggerSource, string> = {
+  manual: "手动",
+  agent: "Agent",
+};
+
+export const HUB_SCOPE_MODE_LABELS: Record<HubScopeMode, string> = {
+  global: "全局",
+  workspace_bound: "工作区",
+  legacy_project: "旧项目",
+};
+
+export type TaskListState = "empty" | "loaded" | "no_matches" | "error";
+
+export interface JobUsageSummaryItem {
+  platform: PlatformId;
+  unitKey: string;
+  unitLabel: string;
+  reservedMinor: number;
+  releasedMinor: number;
+  settledMinor: number;
+  outstandingMinor: number;
+  reservedDisplay: string;
+  releasedDisplay: string;
+  settledDisplay: string;
+  outstandingDisplay: string;
+  scale: number;
+  basis: string;
+}
+
 export interface JobDetailView {
   jobId: string;
   projectId: string;
@@ -1529,6 +1561,15 @@ export interface JobDetailView {
   workflowContext?: WorkflowStageContextView | null;
   deliveryManifest?: WorkflowDeliveryManifest | null;
   executionTruth?: PlanExecutionTruthSummary;
+  // V07 (#27)
+  triggerSource?: JobTriggerSource;
+  triggerSourceLabel?: string;
+  scopeMode?: HubScopeMode;
+  scopeModeLabel?: string;
+  platforms?: PlatformId[];
+  usageSummary?: JobUsageSummaryItem[];
+  ongoingChargeWarning?: string | null;
+  preservedArtifactsCount?: number;
 }
 
 export interface HubControlResult {
@@ -1582,6 +1623,10 @@ export interface TaskOverviewSummary {
   preservedArtifacts?: JobArtifactView[];
   unreleasedResourceCount?: number;
   idempotencyTombstoneCount?: number;
+  // V07 (#27)
+  listState?: TaskListState;
+  unfilteredTotalCount?: number;
+  allScopesCount?: number;
 }
 
 export interface HubSessionSummary {

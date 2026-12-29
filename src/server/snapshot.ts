@@ -78,6 +78,7 @@ import {
   type JobArtifactView,
   type JobDetailView,
   type JobStatus,
+  type JobTriggerSource,
   type LifecyclePreflightResult,
   type PanelBridgeMode,
   type PanelBridgeStatus,
@@ -937,12 +938,17 @@ export class HubService {
       dispatchMode?: DispatchMode;
       unattendedLongTask?: boolean;
       simulation?: SubmitSimulationOptions;
+      // V07 (#27)
+      source?: "agent" | "panel";
+      triggerSource?: JobTriggerSource;
     },
     host: HostDiagnostics,
   ): Promise<SubmitJobOperationOutcome> {
     const sessionId = normalizeSessionId(input.sessionId);
     const resolvedProjectId = this.resolveTargetProjectId(input.projectId, sessionId);
     const activeProject = resolvedProjectId ? this.db.getProjectById(resolvedProjectId) : null;
+    const effectiveTriggerSource: JobTriggerSource =
+      input.triggerSource ?? (input.source === "panel" ? "manual" : "agent");
 
     try {
       if (!resolvedProjectId) {
@@ -965,6 +971,7 @@ export class HubService {
           ? { unattendedLongTask: input.unattendedLongTask }
           : {}),
         ...(input.simulation ? { simulation: input.simulation } : {}),
+        triggerSource: effectiveTriggerSource,
       });
       const refreshedProject = this.db.getProjectById(result.job.projectId);
       const snapshot = await this.buildSnapshot({
@@ -1132,6 +1139,11 @@ export class HubService {
     status?: JobStatus;
     cursor?: string;
     limit?: number;
+    // V07 (#27)
+    includeAllScopes?: boolean;
+    triggerSource?: JobTriggerSource;
+    platform?: PlatformId;
+    scopeMode?: HubScopeMode;
   }): Promise<ListJobsOperationOutcome> {
     const sessionId = normalizeSessionId(input.sessionId);
     const resolvedProjectId = this.resolveTargetProjectId(input.projectId, sessionId);
@@ -1152,6 +1164,10 @@ export class HubService {
         status: input.status,
         cursor: input.cursor,
         limit: input.limit,
+        includeAllScopes: input.includeAllScopes,
+        triggerSource: input.triggerSource,
+        platform: input.platform,
+        scopeMode: input.scopeMode,
       });
       return { isError: false, result };
     } catch (error) {
@@ -3535,17 +3551,38 @@ export function formatJobsResultAsText(outcome: ListJobsOperationOutcome): strin
 
   const r = outcome.result;
   const lines: string[] = [];
-  lines.push(`项目「${r.projectAlias}」任务清单（共 ${r.totalCount} 项，本次返回 ${r.jobs.length} 项）`);
+  const scopeLabel = r.appliedFilters?.includeAllScopes ? "全部范围" : `项目「${r.projectAlias}」`;
+  lines.push(`${scopeLabel}任务清单（匹配 ${r.totalCount} 项，本次返回 ${r.jobs.length} 项${r.listState ? `，状态 ${r.listState}` : ""}）`);
   if (r.jobs.length === 0) {
-    lines.push("暂无任务记录。");
+    lines.push(r.listState === "no_matches" ? "当前筛选条件下无匹配任务。" : "暂无任务记录。");
   }
   for (const job of r.jobs) {
     const modeLabel =
       JOB_EXECUTION_MODE_LABELS[job.safetyAudit.executionMode] ?? job.safetyAudit.executionMode;
     const chargeTag = job.executionTruth?.mayIncurRealCharge ? "可能真实扣用" : "零真实扣用";
+    const originTag = job.triggerSourceLabel ? ` · 来源 ${job.triggerSourceLabel}` : "";
+    const scopeTag = job.scopeModeLabel ? ` · 范围 ${job.scopeModeLabel}` : "";
     lines.push(
-      `- ${job.jobId} [${job.statusLabel} · ${modeLabel} · ${chargeTag} · 控制 v${job.controlVersion}] ${job.goal}（进度 ${job.completedSteps}/${job.totalSteps} · 在途 ${job.inFlightStepCount} · 日志 ${job.logs.length} 条 · 实例 ${job.runtimes.length} 个 · 账本流水 ${job.ledgerEntries.length} 条 · 产物 ${job.artifacts.length} 项）`,
+      `- ${job.jobId} [${job.statusLabel} · ${modeLabel} · ${chargeTag}${originTag}${scopeTag} · 控制 v${job.controlVersion}] ${job.goal}（进度 ${job.completedSteps}/${job.totalSteps} · 在途 ${job.inFlightStepCount} · 日志 ${job.logs.length} 条 · 实例 ${job.runtimes.length} 个 · 账本流水 ${job.ledgerEntries.length} 条 · 产物 ${job.artifacts.length} 项）`,
     );
+    if (job.usageSummary && job.usageSummary.length > 0) {
+      lines.push(
+        `  用量汇总：${job.usageSummary
+          .map(
+            (u) =>
+              `${u.unitLabel} 预留 ${u.reservedDisplay} / 退回 ${u.releasedDisplay} / 结算 ${u.settledDisplay}${
+                u.outstandingMinor > 0 ? ` / 未结算 ${u.outstandingDisplay}` : ""
+              }`,
+          )
+          .join("；")}`,
+      );
+    }
+    if (job.ongoingChargeWarning) {
+      lines.push(`  持续消耗提醒：${job.ongoingChargeWarning}`);
+    }
+    if (job.nextAction) {
+      lines.push(`  下一步：${job.nextAction}`);
+    }
     if (job.steps.some((s) => s.executionChannelInfo)) {
       lines.push(
         `  步骤渠道：${job.steps
