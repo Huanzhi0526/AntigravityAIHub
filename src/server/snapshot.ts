@@ -5644,6 +5644,16 @@ export function formatControlResultAsText(outcome: ControlJobOperationOutcome): 
     lines.push(
       `当前任务状态：${r.job.jobId} [${r.job.statusLabel} · 控制 v${r.job.controlVersion}]（进度 ${r.job.completedSteps}/${r.job.totalSteps} · 日志 ${r.job.logs.length} 条）`,
     );
+    // V17 (#37): Surface Flow recovery summary identically in Agent text response
+    const fr = r.flowRecoverySummary ?? r.job.flowRecoverySummary;
+    if (fr) {
+      lines.push(
+        `Flow 失联恢复摘要：可打开保留 ${fr.preservedOpenableCount}/${fr.totalItems} · 待核对 ${fr.reconcilingCount} · 待补下载 ${fr.redownloadNeededCount} · 暂停/等待 ${fr.pausedOrQueuedCount} · ${fr.heldReservationDisplay} · 重新生成 ${fr.regenerationCount} 次 · 续派检查：${fr.continuationGuard.summary}`,
+      );
+      if (fr.possibleChargeWarning) {
+        lines.push(`费用与重试警告：${fr.possibleChargeWarning}`);
+      }
+    }
     if (r.job.deliveryManifest) {
       const m = r.job.deliveryManifest;
       lines.push(
@@ -5666,8 +5676,10 @@ export function formatControlResultAsText(outcome: ControlJobOperationOutcome): 
       `官方核对入口：${r.officialVerifyUrls.map((u) => `${u.platform}: ${u.url}`).join(" | ")}`,
     );
   }
-  for (const note of r.externalBalanceNotes ?? []) {
-    lines.push(`外部设备消费隔离提示：${note}`);
+  if (r.externalBalanceNotes && r.externalBalanceNotes.length > 0) {
+    for (const note of r.externalBalanceNotes) {
+      lines.push(`外部设备消费隔离提示：${note}`);
+    }
   }
   if (r.recoveredArtifacts && r.recoveredArtifacts.length > 0) {
     lines.push(`已核验产物引用（${r.recoveredArtifacts.length} 项）：`);
@@ -5789,6 +5801,16 @@ export function formatSubmitResultAsText(outcome: SubmitJobOperationOutcome): st
           item.containerSummary ? ` · 容器：${item.containerSummary}` : ""
         }`,
       );
+    }
+  }
+  // V17 (#37): Include Flow recovery summary in job text view
+  if (job.flowRecoverySummary) {
+    const fr = job.flowRecoverySummary;
+    lines.push(
+      `Flow 失联恢复摘要：可打开保留 ${fr.preservedOpenableCount}/${fr.totalItems} · 待核对 ${fr.reconcilingCount} · 待补下载 ${fr.redownloadNeededCount} · 暂停/等待 ${fr.pausedOrQueuedCount} · ${fr.heldReservationDisplay} · 重新生成 ${fr.regenerationCount} 次 · 续派：${fr.continuationGuard.summary}`,
+    );
+    if (fr.possibleChargeWarning) {
+      lines.push(`费用与重试警告：${fr.possibleChargeWarning}`);
     }
   }
   if (job.artifacts.length > 0) {

@@ -1,46 +1,16 @@
 # Antigravity AI Hub 项目交接
 
-## 2026-12-29 · V12（#32）让 Agent 复用手动实例运行脚本与 Notebook（分支 `feat/v02-32`）
+## 2026-12-29 · Wave 4A 全量合入主干（V11/#31 + V12/#32 + V14/#34 + V16/#36 + V17/#37 + V19/#39）
 
-- 新增 `src/adapters/colab/runtime-reuse.ts`（幂等自举 `colab_runtime_handoffs`，**未改 `src/storage/migrations.ts`**，Schema 保持 v5），通过 `ColabCombinedStepDriver` 路由 `reuseRuntimeId` 步骤：严格校验 `hub_owned` + `active` + 硬件匹配 + 脚本/Notebook SHA-256 + 原 `scheduledStopAt` 回收余量 + 实时 `whoami`/`sessions`；全程 `newCalls === 0`，失败绝不偷偷新开实例。
-- 支持 `postRunPolicy: "keep_for_user" | "release_after_run"`（均受原回收期限约束，任务结果与实例释放状态独立持久化与展示，`RELEASE_PENDING` 不隐藏计费风险）；`HUB_CONTROL_ACTIONS` 增量扩展 `interrupt_job` 与 `restart_kernel`（与 `early_stop_runtime` 严格区分，默认诚实报告 `supported: false` 及替代建议，未削弱既有 CLI 白名单）。
-- `src/panel/views/colab.ts` 仅新增 `renderColabReuseSection`（与 V11 文件浏览区并排共存，未改动独立开机表单），接通 `hub_handoff(platform: "colab", action: "colab_reuse_runtime")` 与 `hub_control(interrupt_job / restart_kernel)`。
-- 验证通过：`npm run typecheck`、`npm run build`、`npm run validate:plugin`（0 errors / 0 warnings），V12 新测试 7/7 PASS，回归测试 24/24 PASS。详见 [`docs/tickets/V12-issue-32.md`](./docs/tickets/V12-issue-32.md)。真实桌面交互、5 用户试用与真实云端消费保持 `NOT_RUN`。
+已完成 0.2 **Wave 4A** 全部 6 张平台深度能力工单的本地实现、独立验收与主干合入（Schema 保持 **v5**，零核心迁移冲突，全部扩展表幂等自举）：
 
-## 2026-12-29 · V16（#36）编辑 Flow 视频并组织场景交付（分支 `feat/v02-36`）
-
-已完成 **V16（#36）** 的本地实现、独立测试与严格校验（报告见 [`docs/tickets/V16-issue-36.md`](./docs/tickets/V16-issue-36.md)），核心 Schema 保持 **v5**（零修改 `src/storage/migrations.ts`）：
-
-- 新增 `src/adapters/flow/video-scene-editor.ts`（幂等自举 `flow_video_versions` / `flow_video_scenes` / `flow_scene_clips`），明确区分 5 类操作边界：`extend_clip`（`cloud_regeneration`，强制核价 + `--provider flow` 锁 + 禁第三方）、`edit_video`（`web_handoff` 定位原素材回导校验 / `cloud_regeneration` 核价）、`extract_frame` / `arrange_scenes` / `export_scene_deliverable`（均 `local_processing` · 0 积分）；原片永不覆盖，预览与导出清单按 `parityHash` 100% 一致，缺失/损坏片段精确定位远端补下载引用且 `regenerateCalls === 0`。
-- 向后兼容扩展 `hub_artifacts`（`flow_inspect_video_edit` / `flow_video_edit_op` / `flow_manage_scene` / `flow_export_scene`）与 `HubSnapshot.flowVideoScenes`。
-- 仅在 `src/panel/views/flow.ts` 的 `mode === "edit"` 新增 `renderFlowVideoSceneSection`（与 V14 图片编辑区并排共存，未改动图片/视频生成模式），并补齐稳定 `data-patch-key` 槽位。
-- 验证通过：`typecheck`、`build`、`validate:plugin`（0 errors / 0 warnings）与 V16 单元/stdio/UI 全部通过。桌面真机交互、5 用户试用与真实 Flow 在线消费保持 `NOT_RUN`。
-
-## 2026-12-29 · V19（#39）Gemini 多轮会话与授权附件分析（分支 `feat/v02-39`）
-
-已完成 **V19（#39）** 本地实现与独立验收（报告见 [`docs/tickets/V19-issue-39.md`](./docs/tickets/V19-issue-39.md)，Schema 保持 v5，未修改 `src/storage/migrations.ts`）：
-
-- 新增 `src/adapters/aistudio/gemini-chat.ts`（`aistudio_chat_sessions` / `aistudio_chat_turns` 幂等建表）：支持 `gemini-2.5-pro` / `gemini-2.5-flash` 附件白名单与上下文上限、敏感/穿越/可执行文件拦截、发送前账号/模型/附件/渠道透明预检、三渠道诚实分离（`direct_sidebar_chat` 受控注入 / `web_handoff_import` 网页接手导入 / `local_draft` 本地草稿，生产默认不调用线上接口且 `paidApiFallbackCount === 0`）、`requestKey` 幂等防重、重启 `submitting -> reconciling` 恢复、模型/账号变更保护与干净分支（`forkSession`）、原子 `.md`/`.txt` 保存与 V08 单条回答受限共享。
-- `hub_handoff`（`.strict()`）增量扩展 9 项 `chat_*` 动作，新增 `hub_app_aistudio_chat`（`visibility: ["app"]`）及 `HubSnapshot.aistudioChatSessions`；`src/panel/views/aistudio.ts` 仅升级 `chat` 工具详情视图（其余 8 项工具视图未动）。
-- 校验：`npm run typecheck` / `npm run build` / `npm run validate:plugin` 均 0 错误 0 警告；V19 + V18 + V08 单元/stdio/无头 Chromium UI 回归 **17/17 PASS**。桌面真实交互、5 用户试用与真实线上 `aistudio.google.com` 消费保持 `NOT_RUN`。
-
-## 2026-12-29 · V14（#34）基于原图编辑、放大和提取素材（分支 `feat/v02-34`）
-
-已完成 0.2 **Wave 4A / V14（#34）** 本地实现与自动化验证（报告见 [`docs/tickets/V14-issue-34.md`](./docs/tickets/V14-issue-34.md)；核心 Schema 保持 v5，未改 `src/storage/migrations.ts`）：
-
-- 新增 `src/adapters/flow/image-editor.ts`（幂等 `flow_image_versions` 表），支持 `reference_edit` / `inpaint_local` / `upscale` / `extract_asset` / `svg_edit` 能力与限额核验（诚实区分 `direct` / `web_handoff` / `blocked`）、严格锁定 `--provider flow`、授权目录参考图校验（`PATH_FORBIDDEN`）、原图 SHA-256 永不覆盖谱系链（`v1 -> v2 -> v3`）以及带任务归属校验和 SVG XSS 安全拦截的网页导入（显式标记 `web_handoff_import`）。
-- 扩展 `hub_artifacts`（`flow_inspect_image_edit` / `flow_edit_image` / `flow_import_edited_image` / `flow_list_image_versions`，保持 `.strict()` 与默认 `list` 向后兼容）与 `HubSnapshot.flowImageVersions` / Flow `PlatformStatusSummary.flowImageVersions`。
-- 在 `src/panel/views/flow.ts` 的 `mode === "edit"` 内新增 `renderFlowImageEditSection`（原图选择、实时通道状态、网页结果导入与原图/衍生版本对照及「基于此版本继续编辑」）；未改动图片/视频生成模式。
-- 验证结果：`typecheck` / `build` / `validate:plugin` 全绿（0 errors, 0 warnings），V14 单元/stdio/UI（5/5）与 V13 回归（4/4）全部通过。桌面真实交互、5 用户试用与真实 Flow 在线消费保持 `NOT_RUN`。
-
-## 2026-12-29 · V11（#31）浏览指定运行时并核验文件传输（分支 `feat/v02-31`）
-
-已完成 V11（#31）本地实现与隔离验收（报告见 [`docs/tickets/V11-issue-31.md`](./docs/tickets/V11-issue-31.md)，Schema 保持 v5，未改 `src/storage/migrations.ts`）：
-
-- 新增 `src/adapters/colab/file-browser.ts`（幂等 `colab_file_transfers` 表），提供 `listRemoteFiles` / `uploadFileToRuntime` / `downloadFileFromRuntime` / `listTransfers`，强制校验账号（`whoami`）、活跃 `hub_owned` 实例与后端 `sessions`、路径越界/软链接逃逸/敏感文件与显式授权输入清单。
-- 原子 `.part` + SHA-256 校验下载至工具箱默认目录或已绑定工作区目录；断线、`ENOSPC`、摘要损坏或同名冲突均保留已有文件且零重跑计算（`execCount === 0`）；`driveArchiveAuthorized` 显式固定为 `false`（不随本地关联自动开启）。
-- 扩展 `hub_artifacts`（`colab_list_files` / `colab_upload_file` / `colab_download_file` / `colab_list_transfers`）与 `HubSnapshot` Colab 平台摘要，并在 Colab 侧栏新增独立 `renderColabFilesSection`（未改动开机表单与复用区域）。
-- 验证：`typecheck` / `build` / `validate:plugin`（0 errors, 0 warnings）PASS；V11 新增测试 6/6 PASS；相关回归 17/17 PASS。真实桌面交互、5 用户试用与真实在线 Colab/Drive 实测保持 `NOT_RUN`。
+- **V11（#31）浏览指定运行时并核验文件传输**（[`docs/tickets/V11-issue-31.md`](./docs/tickets/V11-issue-31.md)）：新增 `src/adapters/colab/file-browser.ts`（`colab_file_transfers`），强校验 `whoami` / `hub_owned` / `sessions` / 路径穿越与授权目录，原子 `.part` + SHA-256 校验下载且 `execCount === 0`，显式固定 `driveArchiveAuthorized: false`，扩展 `hub_artifacts` 与 Colab 文件浏览区。
+- **V12（#32）让 Agent 复用手动实例运行脚本与 Notebook**（[`docs/tickets/V12-issue-32.md`](./docs/tickets/V12-issue-32.md)）：新增 `src/adapters/colab/runtime-reuse.ts`（`colab_runtime_handoffs`），通过 `reuseRuntimeId` 严格复用运行中 Hub 自建实例（`newCalls === 0`，支持 `keep_for_user`/`release_after_run` 且不突破原回收期限，任务结果与 `RELEASE_PENDING` 独立记录），扩展 `interrupt_job` / `restart_kernel` 诚实能力探测与 Colab 复用交接区。
+- **V14（#34）基于原图编辑、放大和提取素材**（[`docs/tickets/V14-issue-34.md`](./docs/tickets/V14-issue-34.md)）：新增 `src/adapters/flow/image-editor.ts`（`flow_image_versions`），支持 5 类编辑操作诚实路由（`direct` / `web_handoff` / `blocked`）、`--provider flow` 锁定、原图 SHA-256 不可覆盖谱系链及带 SVG XSS 安全防护的网页结果导入，并在 Flow 编辑模式集成原图与衍生版本对照区。
+- **V16（#36）编辑 Flow 视频并组织场景交付**（[`docs/tickets/V16-issue-36.md`](./docs/tickets/V16-issue-36.md)）：新增 `src/adapters/flow/video-scene-editor.ts`（`flow_video_versions` / `flow_video_scenes` / `flow_scene_clips`），明确区分本机处理（0 积分抽帧/编排/导出）、网页编辑器接手与云端重生成核价边界，原片不覆盖、预览与导出清单按 `parityHash` 100% 一致，缺失/损坏精准定位远端补下载且 `regenerateCalls === 0`。
+- **V17（#37）核对 Flow 失联项并只补下载缺失成果**（[`docs/tickets/V17-issue-37.md`](./docs/tickets/V17-issue-37.md)）：新增 `src/adapters/flow/reconcile-recovery.ts`，实现三分支远端证据判定（保预留禁盲重投 / 零重生成补下载 / 仅重试已证实未提交项）、续派门禁、`commandId` 跨重启幂等重放与统一 `FlowRecoverySummary`（任务中心与 Agent 对称一致）。
+- **V19（#39）Gemini 多轮会话与授权附件分析**（[`docs/tickets/V19-issue-39.md`](./docs/tickets/V19-issue-39.md)）：新增 `src/adapters/aistudio/gemini-chat.ts`（`aistudio_chat_sessions` / `aistudio_chat_turns`），支持附件白名单与敏感拦截、发送前零上传预检、三渠道诚实分离（零付费 API 回退）、模型/账号变更保护与干净分支（`forkSession`）、原子保存与 V08 单条回答受限共享。
+- **诚实边界**：桌面真机交互、5 位陌生用户试用与真实三平台在线消费实测保持 **`NOT_RUN`**。
 
 ## 2026-12-29 16:00 +08:00 · Wave 3 全量合入主干（V08/#28 + V10/#30 + V13/#33 + V15/#35 + V18/#38）
 

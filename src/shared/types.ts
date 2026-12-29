@@ -1844,6 +1844,8 @@ export interface JobDetailView {
   workflowContext?: WorkflowStageContextView | null;
   deliveryManifest?: WorkflowDeliveryManifest | null;
   executionTruth?: PlanExecutionTruthSummary;
+  // V17 (#37): Unified Flow disconnected item reconciliation & redownload-only recovery summary
+  flowRecoverySummary?: FlowRecoverySummary;
   // V07 (#27)
   triggerSource?: JobTriggerSource;
   triggerSourceLabel?: string;
@@ -1892,6 +1894,8 @@ export interface HubControlResult {
   fallbackSuggestion?: string | null;
   runtimePreserved?: boolean;
   handoff?: ColabRuntimeHandoffView;
+  // V17 (#37): Unified Flow recovery summary returned identically to Agent & Task Center
+  flowRecoverySummary?: FlowRecoverySummary;
 }
 
 export interface TaskOverviewSummary {
@@ -3750,4 +3754,82 @@ export interface FlowVideoScenesSnapshotSummary {
   scenes: FlowVideoSceneView[];
   missingClipCount: number;
   exportedSceneCount: number;
+}
+
+// V17 (#37): Unified Flow Disconnected Item Reconcile & Redownload-Only Recovery Types
+export type FlowRemoteEvidenceState =
+  | "remote_unknown"
+  | "remote_still_running"
+  | "remote_succeeded"
+  | "remote_confirmed_not_submitted";
+
+export type FlowRecoveryDecision =
+  | "waiting"
+  | "redownload_only"
+  | "retry_unsubmitted"
+  | "completed"
+  | "blocked"
+  | "queued";
+
+export interface FlowContinuationGuardView {
+  allowed: boolean;
+  checkedPause: boolean;
+  checkedPolicy: boolean;
+  checkedQuote: boolean;
+  pausedByUser: boolean;
+  policyBlocked: boolean;
+  quoteBlocked: boolean;
+  blockedCode: HubErrorCode | null;
+  blockedReason: string | null;
+  summary: string;
+}
+
+export interface FlowRecoveryItemDecisionView {
+  itemKind: "image" | "video";
+  stepId: string;
+  itemIndex: number;
+  totalItems: number;
+  status: string;
+  statusLabel: string;
+  remoteEvidence: FlowRemoteEvidenceState | null;
+  decision: FlowRecoveryDecision;
+  decisionLabel: string;
+  remoteId: string | null;
+  remoteArtifactRef: string | null;
+  openable: boolean;
+  holdReservation: boolean;
+  heldReservationCreditsMinor: number;
+  possibleChargeWarning: string | null;
+  canReconcile: boolean;
+  canRedownloadOnly: boolean;
+  canRetryUnsubmitted: boolean;
+  blindRetryBlocked: boolean;
+  regenerations: number;
+  settlementEntriesCount: number;
+  officialVerifyUrl: string;
+  nextCheckHint: string | null;
+}
+
+export interface FlowRecoverySummary {
+  jobId: string;
+  itemKind: "image" | "video" | "mixed";
+  totalItems: number;
+  completedCount: number;
+  preservedOpenableCount: number;
+  reconcilingCount: number;
+  redownloadNeededCount: number;
+  pausedOrQueuedCount: number;
+  confirmedUnsubmittedCount: number;
+  heldReservationCount: number;
+  heldReservationCreditsMinor: number;
+  heldReservationDisplay: string;
+  possibleChargeWarning: string | null;
+  blindRetryBlocked: boolean;
+  regenerationCount: number;
+  settlementCountByAttempt: Record<string, number>;
+  maxSettlementEntriesForAnyAttempt: number;
+  exactlyOnceSettled: boolean;
+  officialVerifyUrl: string;
+  continuationGuard: FlowContinuationGuardView;
+  items: FlowRecoveryItemDecisionView[];
 }

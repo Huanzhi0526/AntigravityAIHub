@@ -3137,13 +3137,19 @@ rootEl.addEventListener("click", (event) => {
   if (action === "control-reconcile") {
     const jobId = target.dataset.jobId;
     const stepId = target.dataset.stepId;
-    if (jobId) {
+    // V17 (#37): Idempotent double-click guard with round-scoped commandId + busy check
+    if (jobId && !state.busy) {
+      const matchedJob = state.snapshot?.tasks.recentJobs.find((j) => j.jobId === jobId);
+      const ctrlVer = target.dataset.controlVersion ?? String(matchedJob?.controlVersion ?? 1);
+      const recRound = String(matchedJob?.reconcileSummary?.reconcileAttempts ?? 0);
+      const commandId = `panel-reconcile-${jobId}-${stepId ?? "all"}-v${ctrlVer}-r${recRound}`;
       void callServerToolSafe(
         "hub_control",
         {
           action: "reconcile",
           source: "panel",
           jobId,
+          commandId,
           ...(stepId ? { stepId } : {}),
           reason: "用户在侧栏核对原任务",
         },
@@ -3156,7 +3162,10 @@ rootEl.addEventListener("click", (event) => {
   if (action === "control-retry-unsubmitted") {
     const jobId = target.dataset.jobId;
     const stepId = target.dataset.stepId;
-    if (jobId && stepId) {
+    if (jobId && stepId && !state.busy) {
+      const matchedJob = state.snapshot?.tasks.recentJobs.find((j) => j.jobId === jobId);
+      const ctrlVer = String(matchedJob?.controlVersion ?? 1);
+      const commandId = `panel-retry-${jobId}-${stepId}-v${ctrlVer}`;
       void callServerToolSafe(
         "hub_control",
         {
@@ -3164,6 +3173,7 @@ rootEl.addEventListener("click", (event) => {
           source: "panel",
           jobId,
           stepId,
+          commandId,
           reason: "用户在侧栏重试未提交步骤",
         },
         { liveMessage: "已触发安全重试。" },
@@ -3176,13 +3186,21 @@ rootEl.addEventListener("click", (event) => {
     const jobId = target.dataset.jobId;
     const stepId = target.dataset.stepId;
     const artifactId = target.dataset.artifactId;
-    if (jobId) {
+    // V17 (#37): Idempotent double-click guard with round-scoped commandId + busy check
+    if (jobId && !state.busy) {
+      const matchedJob = state.snapshot?.tasks.recentJobs.find((j) => j.jobId === jobId);
+      const ctrlVer = target.dataset.controlVersion ?? String(matchedJob?.controlVersion ?? 1);
+      const redlCount = String(
+        matchedJob?.artifacts.reduce((acc, a) => acc + (a.redownloadCount ?? 0), 0) ?? 0,
+      );
+      const commandId = `panel-redownload-${jobId}-${stepId ?? artifactId ?? "all"}-v${ctrlVer}-d${redlCount}`;
       void callServerToolSafe(
         "hub_control",
         {
           action: "redownload_artifact",
           source: "panel",
           jobId,
+          commandId,
           ...(stepId ? { stepId } : {}),
           ...(artifactId ? { artifactId } : {}),
           reason: "用户在侧栏补下载原产物",

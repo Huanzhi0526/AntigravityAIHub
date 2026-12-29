@@ -826,3 +826,5 @@ export * from "./video-ledger.js";
 export * from "./video-driver.js";
 // V16 (#36)
 export * from "./video-scene-editor.js";
+// V17 (#37): Unified Flow disconnected item reconcile & redownload-only recovery
+export * from "./reconcile-recovery.js";

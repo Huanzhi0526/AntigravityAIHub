@@ -32,6 +32,8 @@ import {
 } from "../adapters/flow/constants.js";
 import { FlowImageLedger } from "../adapters/flow/image-ledger.js";
 import { FlowVideoLedger } from "../adapters/flow/video-ledger.js";
+// V17 (#37): Unified Flow recovery summary builder
+import { buildFlowRecoverySummaryFromDb } from "../adapters/flow/reconcile-recovery.js";
 import {
   DEFAULT_COLAB_MIN_RECLAIM_MARGIN_MINUTES,
   PLATFORM_LABELS,
@@ -5423,6 +5425,20 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
 
     const flowImageItems = this.flowImageLedger.listByJob(jobRow.job_id, enriched.steps);
     const flowVideoItems = this.flowVideoLedger.listByJob(jobRow.job_id, enriched.steps);
+    // V17 (#37): Compute unified Flow recovery summary identically for Agent & Task Center UI
+    const liveProjCtrl = this.control.getProjectControl(projectId);
+    const flowRecoverySummary = buildFlowRecoverySummaryFromDb({
+      db: this.db,
+      projectId,
+      jobId: jobRow.job_id,
+      steps: enriched.steps,
+      flowImageItems,
+      flowVideoItems,
+      jobPaused: pauseRequested,
+      projectPaused: liveProjCtrl.dispatchPaused,
+      cancelRequested: Boolean(jobRow.cancel_requested_at),
+      hostExiting: this.supervision.isHostExiting(),
+    });
     const workflowContext = loadWorkflowStageContextView({
       conn,
       jobId: jobRow.job_id,
@@ -5487,6 +5503,8 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
       ...(jobExecutionTruth ? { executionTruth: jobExecutionTruth } : {}),
       ...(flowImageItems.length > 0 ? { flowImageItems } : {}),
       ...(flowVideoItems.length > 0 ? { flowVideoItems } : {}),
+      // V17 (#37)
+      ...(flowRecoverySummary ? { flowRecoverySummary } : {}),
       ...(workflowContext ? { workflowContext } : {}),
       ...(deliveryManifest ? { deliveryManifest } : {}),
       // V07 (#27)
@@ -7937,6 +7955,17 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
     ) {
       const nowIso = this.clock().toISOString();
       this.db.runInTransaction((tx) => {
+        // V17 (#37): Record explicit continuation guard pause audit before returning
+        if (preGuard.projectPaused || preGuard.pauseRequested) {
+          this.control.appendJobLogInTx(tx, {
+            jobId,
+            projectId: jobRow.project_id,
+            level: "warn",
+            category: "control",
+            message: `对账/补下载后已复核暂停状态：${preGuard.projectPaused ? "项目级已暂停新派发" : "任务已手动暂停"}，未自动续派后续子项。`,
+            createdAt: nowIso,
+          });
+        }
         this.refreshJobSummaryInTx(tx, jobId, nowIso);
         this.db.bumpStateVersionInTx();
       });

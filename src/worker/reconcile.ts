@@ -1171,6 +1171,10 @@ export class ReconcileCoordinator {
       externalBalanceNotes: externalNotes,
       message: summaryMessage,
       budgetSummary,
+      // V17 (#37): Surface unified Flow recovery summary identically to Agent & Task Center
+      ...(primaryJob?.flowRecoverySummary
+        ? { flowRecoverySummary: primaryJob.flowRecoverySummary }
+        : {}),
     };
   }
 
@@ -1355,6 +1359,10 @@ export class ReconcileCoordinator {
         ? `已安全重试原证实未提交的步骤「${targetStep.title}」，任务 ${jobId} 当前状态：${updatedJob.statusLabel}（进度 ${updatedJob.completedSteps}/${updatedJob.totalSteps}）。`
         : `安全重试步骤「${targetStep.title}」未完成：${execRes.haltedReason ?? updatedJob.blockedReason ?? "已拦截"}`,
       budgetSummary,
+      // V17 (#37)
+      ...(updatedJob.flowRecoverySummary
+        ? { flowRecoverySummary: updatedJob.flowRecoverySummary }
+        : {}),
     };
   }
 
@@ -1707,6 +1715,10 @@ export class ReconcileCoordinator {
           ? `已完成原产物安全补取（成功 ${recoveredCount} 项，经 .part 临时文件+长度/SHA-256 校验+原子改名落盘；重新生成次数 0，预算零重复扣用）。`
           : `原产物补取部分/全部失败（成功 ${recoveredCount} 项、失败 ${failedCount} 项，重新生成次数 0）：${notes.join("；")}`,
       budgetSummary,
+      // V17 (#37)
+      ...(updatedJob.flowRecoverySummary
+        ? { flowRecoverySummary: updatedJob.flowRecoverySummary }
+        : {}),
     };
   }
 

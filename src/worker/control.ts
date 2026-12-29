@@ -865,7 +865,60 @@ export class JobControlController {
     ) {
       const handler = this.reservedHandlers.get(rawInput.action);
       if (handler) {
-        return await handler({ ...rawInput, projectId }, actor);
+        // V17 (#37): Idempotent commandId replay guard across restarts & double-clicks
+        const reservedCommandId = this.validateOptionalCommandId(rawInput.commandId);
+        const targetType = rawInput.jobId?.trim() ? "job" : "project";
+        const targetId = rawInput.jobId?.trim() || projectId;
+        if (reservedCommandId) {
+          const replay = this.lookupCommandReplayInTx(this.db.getConnection(), {
+            commandId: reservedCommandId,
+            projectId,
+            targetType,
+            targetId,
+            action: rawInput.action,
+          });
+          if (replay) {
+            const refreshedJob =
+              targetType === "job"
+                ? this.callbacks.loadJobDetail(projectId, targetId) ?? undefined
+                : undefined;
+            return {
+              ...replay,
+              idempotent: true,
+              ...(refreshedJob ? { job: refreshedJob, jobs: [refreshedJob] } : {}),
+              ...(refreshedJob?.flowRecoverySummary
+                ? { flowRecoverySummary: refreshedJob.flowRecoverySummary }
+                : replay.flowRecoverySummary
+                  ? { flowRecoverySummary: replay.flowRecoverySummary }
+                  : {}),
+              message: `[幂等重放 · commandId=${sanitizeDisplayText(reservedCommandId, 48)}] ${replay.message}`,
+            };
+          }
+        }
+        const res = await handler({ ...rawInput, projectId }, actor);
+        // Only persist replay tombstones for applied outcomes (or non-redownload checks) so
+        // a failed transient redownload can be cleanly retried later by the user.
+        if (reservedCommandId && (rawInput.action !== "redownload_artifact" || res.applied)) {
+          this.db.runInTransaction((tx) => {
+            this.recordControlCommandInTx(tx, {
+              commandId: reservedCommandId,
+              projectId,
+              targetType,
+              targetId,
+              action: rawInput.action,
+              actor,
+              expectedVersion: res.previousVersion,
+              resultingVersion: res.currentVersion,
+              reason: rawInput.reason ?? `执行 ${rawInput.action}`,
+              outcome: {
+                ...res,
+                jobs: undefined,
+              },
+              createdAt: this.clock().toISOString(),
+            });
+          });
+        }
+        return res;
       }
       throw new HubError({
         code: HUB_ERROR_CODES.ADAPTER_UNAVAILABLE,
