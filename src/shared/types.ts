@@ -574,7 +574,34 @@ export interface PolicyUnitBudgetView {
   allocatableMinor: number;
   allocatableDisplay: string;
   poolNote?: string;
+  // V06 (#26): per-cycle, bottleneck & cross-day unsettled reservation visibility
+  cycleKey?: string;
+  cycleType?: BudgetCycleType;
+  accountCycleRemainingMinor?: number | null;
+  accountCycleRemainingDisplay?: string;
+  effectiveBottleneck?: BudgetBottleneckSource;
+  effectiveBottleneckLabel?: string;
+  crossDayUnsettledReservedMinor?: number;
+  crossDayUnsettledWarning?: string;
 }
+
+// V06 (#26): Unified dual-entry budget bottleneck classification
+export type BudgetBottleneckSource =
+  | "account_cycle"
+  | "workspace_project"
+  | "single_task"
+  | "safety_margin"
+  | "platform_verified"
+  | "unconfigured";
+
+export const BUDGET_BOTTLENECK_LABELS: Record<BudgetBottleneckSource, string> = {
+  account_cycle: "账号周期上限",
+  workspace_project: "工作区/项目上限",
+  single_task: "单任务上限",
+  safety_margin: "安全余量",
+  platform_verified: "平台实测可用",
+  unconfigured: "未设定上限",
+};
 
 export interface SanitizedAllowedDir {
   dirId: string;
@@ -624,6 +651,11 @@ export interface PendingPolicyProposalView {
   createdAt: string;
   expiresAt: string;
   resolvedAt: string | null;
+  // V06 (#26): scope, effective cycle & current in-flight reservation context
+  scopeLabel?: string;
+  cycleKey?: string;
+  cycleType?: BudgetCycleType;
+  inFlightReservedSummary?: string;
 }
 
 export interface PolicyChangeHistoryEntry {
@@ -777,6 +809,12 @@ export interface PlanUnitBudgetCheck {
   withinBudget: boolean;
   shortfallMinor: number;
   shortfallDisplay: string;
+  // V06 (#26): bottleneck attribution & actionable shortfall hints
+  effectiveBottleneck?: BudgetBottleneckSource;
+  effectiveBottleneckLabel?: string;
+  shortfallHintDisplay?: string;
+  shortfallSuggestions?: string[];
+  crossDayUnsettledReservedMinor?: number;
 }
 
 export interface ZeroSpendAudit {
@@ -1544,6 +1582,8 @@ export interface JobDetailView {
   blockedSteps: number;
   failedSteps: number;
   safetyAudit: JobSafetyAudit;
+  // V06 (#26): explicit one-shot manual run flag (never widens Agent authorization)
+  manualSingleRun?: boolean;
   createdAt: string;
   startedAt: string | null;
   finishedAt: string | null;
@@ -2106,6 +2146,8 @@ export interface DiagnosticsJobEntry {
   nextAction: string | null;
   settlementSources: SettlementSource[];
   safetyAudit: JobSafetyAudit;
+  // V06 (#26): explicit one-shot manual run flag (never widens Agent authorization)
+  manualSingleRun?: boolean;
   createdAt: string;
   startedAt: string | null;
   finishedAt: string | null;

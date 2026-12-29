@@ -623,10 +623,27 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
     ]);
   }
 
-  async submitPlan(rawInput: HubSubmitInput): Promise<HubSubmitResult> {
+  async submitPlan(
+    rawInput: HubSubmitInput,
+    options?: { trustedCallerRole?: "agent" | "panel" },
+  ): Promise<HubSubmitResult> {
     // Hard lockdown gate after a failed upgrade migration: NO new submissions permitted
     // until operators reconcile pending tasks and safely roll back to a compatible version.
     assertNotInMigrationLockdown(this.db);
+
+    // V06 (#26): Enforce trusted caller boundary for one-shot manual run authorization.
+    // Agents can NEVER grant manualSingleRun=true or widen permissions via this flag.
+    const trustedCallerRole: "agent" | "panel" = options?.trustedCallerRole ?? "agent";
+    if (rawInput.manualSingleRun === true && trustedCallerRole !== "panel") {
+      throw new HubError({
+        code: HUB_ERROR_CODES.CONFIRMATION_REQUIRED,
+        message: "单次手动执行授权（manualSingleRun）仅限本人在右侧栏发起，Agent 不可自行授予。",
+        retryable: false,
+        possibleCharge: false,
+        nextAction: "请由本人在右侧栏手动发起单次执行，或通过 hub_policy 发起策略提案等待本人确认。",
+      });
+    }
+    const isManualSingleRun = rawInput.manualSingleRun === true && trustedCallerRole === "panel";
 
     const projectId = validateProjectId(rawInput.projectId);
     const project = this.db.getProjectById(projectId);
@@ -661,6 +678,7 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
       ...(rawInput.unattendedLongTask !== undefined
         ? { unattendedLongTask: rawInput.unattendedLongTask }
         : {}),
+      ...(isManualSingleRun ? { manualSingleRun: true } : {}),
       ...(rawInput.simulation ? { simulation: rawInput.simulation } : {}),
       ...(rawInput.triggerSource ? { triggerSource: rawInput.triggerSource } : {}),
     };
@@ -837,16 +855,55 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
         summarizePlanExecutionTruth(liveChannelList);
       const jobId = `job_${crypto.randomBytes(6).toString("hex")}`;
       const accountAlias = currentPolicy.accountAlias ?? "未绑定";
-      const simJson = normalizedInput.simulation
-        ? JSON.stringify(normalizedInput.simulation)
-        : null;
+      // V06 (#26): Persist _manualSingleRun flag inside simulation_options_json (no schema bump!)
+      const simPayloadToPersist: Record<string, unknown> | null = isManualSingleRun
+        ? { ...(normalizedInput.simulation ?? {}), _manualSingleRun: true }
+        : normalizedInput.simulation
+          ? { ...normalizedInput.simulation }
+          : null;
+      const simJson = simPayloadToPersist ? JSON.stringify(simPayloadToPersist) : null;
       const effectiveJobExecutionMode: JobExecutionMode = deriveJobExecutionMode(
         liveExecutionTruth,
       );
 
+      // V06 (#26): Detect account switch between plan preview and submission -> ACCOUNT_MISMATCH
+      const previewAccountAlias = planInput._previewAccountAlias;
+      const previewAccountMismatch =
+        previewAccountAlias !== undefined &&
+        previewAccountAlias !== null &&
+        currentPolicy.accountAlias !== previewAccountAlias;
+      if (previewAccountMismatch && !channelMismatchFailure) {
+        channelMismatchFailure = {
+          stepId: preview.topologicalOrder[0] ?? null!,
+          code: HUB_ERROR_CODES.ACCOUNT_MISMATCH,
+          reason: `预检后绑定账号已切换（预检账号「${previewAccountAlias}」，当前账号「${currentPolicy.accountAlias ?? "未绑定"}」），必须重新核实并重新预检。`,
+          nextAction: "请确认目标账号后重新调用 hub_plan 预检再提交。",
+        };
+      }
+
+      // V06 (#26): For trusted manualSingleRun=true, ONLY bypass Agent-grant allowedPlatforms/allowedActions
+      // AUTH_REQUIRED blockers (all budget, account, revoked, cost, path, script & paid-key guards stay strict!).
+      const isOnlyAgentGrantBlocker = (b: { code: string; message: string }): boolean => {
+        if (b.code !== HUB_ERROR_CODES.AUTH_REQUIRED) return false;
+        return (
+          b.message.includes("尚未授权启用该平台") ||
+          b.message.includes("未在当前项目授权列表中")
+        );
+      };
+      const effectivePlanCanDispatch =
+        preview.canDispatch ||
+        (isManualSingleRun &&
+          currentPolicy.revokedAt === null &&
+          Boolean(currentPolicy.accountAlias) &&
+          this.policyEngine.hasConfiguredBudget(currentPolicy) &&
+          preview.blockers.length > 0 &&
+          preview.blockers.every(isOnlyAgentGrantBlocker));
+
       // If the plan itself failed preflight OR live channel re-verification failed, persist a zero-spend blocked job
-      if (!preview.canDispatch || channelMismatchFailure) {
-        const firstBlocker = preview.blockers[0];
+      if (!effectivePlanCanDispatch || channelMismatchFailure) {
+        const firstBlocker = isManualSingleRun
+          ? preview.blockers.find((b) => !isOnlyAgentGrantBlocker(b)) ?? preview.blockers[0]
+          : preview.blockers[0];
         const blockedCode: HubErrorCode = channelMismatchFailure
           ? channelMismatchFailure.code
           : (firstBlocker?.code ?? HUB_ERROR_CODES.BUDGET_BLOCKED);
@@ -1631,6 +1688,10 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
       }
 
       const simOptions = liveControl.simulationOptions;
+      // V06 (#26): Trusted manualSingleRun flag persisted ONLY by panel submission
+      const isJobManualSingleRun = Boolean(
+        simOptions && (simOptions as Record<string, unknown>)._manualSingleRun === true,
+      );
       const stepOverride: StepSimulationOverride | undefined =
         simOptions?.stepOverrides?.[storedStep.step_id];
       const autoPlaygroundCapable = Boolean(this.driver.shouldHandleAiStudioAutoStep?.(spec));
@@ -1742,6 +1803,7 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
         quoteEval,
         plannedChannelInfo: plannedChannelForStep,
         simulationOverride: stepOverride,
+        manualSingleRun: isJobManualSingleRun,
       });
 
       if (!reserveDecision.allowed) {
@@ -4075,6 +4137,7 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
     quoteEval: QuotedStepEvaluation;
     plannedChannelInfo?: StepExecutionChannelInfo;
     simulationOverride?: StepSimulationOverride;
+    manualSingleRun?: boolean;
   }):
     | {
         allowed: true;
@@ -4272,7 +4335,9 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
         );
       }
 
-      if (!latestPolicy.allowedPlatforms.includes(params.step.platform)) {
+      // V06 (#26): Trusted manualSingleRun bypasses ONLY Agent-grant allowedPlatforms/allowedActions
+      // for THIS single submission — policy_policies & policyVersion are NEVER modified!
+      if (!params.manualSingleRun && !latestPolicy.allowedPlatforms.includes(params.step.platform)) {
         return recordBlockAndReturn(
           HUB_ERROR_CODES.AUTH_REQUIRED,
           `步骤「${params.step.title}」所需平台 ${PLATFORM_LABELS[params.step.platform]} 已被撤销授权（策略 v${latestPolicy.policyVersion}），已拦截。`,
@@ -4280,7 +4345,7 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
         );
       }
 
-      if (!latestPolicy.allowedActions.includes(params.step.action)) {
+      if (!params.manualSingleRun && !latestPolicy.allowedActions.includes(params.step.action)) {
         return recordBlockAndReturn(
           HUB_ERROR_CODES.AUTH_REQUIRED,
           `步骤「${params.step.title}」动作「${PLAN_ACTION_LABELS[params.step.action]}」已被撤销授权（策略 v${latestPolicy.policyVersion}），已拦截。`,
@@ -4574,6 +4639,14 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
 
         if (requiredMinor > avail.effectiveAllocatableMinor) {
           const shortfall = requiredMinor - avail.effectiveAllocatableMinor;
+          const crossDayHint =
+            counters.crossDayUnsettledReservedMinor > 0
+              ? `（含跨日未决预留 ${formatMinorUnits(
+                  counters.crossDayUnsettledReservedMinor,
+                  need.scale,
+                  need.unitLabel,
+                )}）`
+              : "";
           return recordBlockAndReturn(
             HUB_ERROR_CODES.BUDGET_BLOCKED,
             `步骤「${params.step.title}」申请 ${PLATFORM_LABELS[need.platform]} · ${formatMinorUnits(
@@ -4596,7 +4669,7 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
               counters.accountReservedMinor,
               need.scale,
               need.unitLabel,
-            )}、缺口 ${formatMinorUnits(shortfall, need.scale, need.unitLabel)}），已阻止派发（严禁自动充值或回退付费 API）。`,
+            )}${crossDayHint}、缺口 ${formatMinorUnits(shortfall, need.scale, need.unitLabel)}），已阻止派发（严禁自动充值或回退付费 API）。`,
             "请等待在途预留核清/周期重置、缩小任务规模，或由本人在右侧栏「预算」页核准提额。",
           );
         }
@@ -4741,6 +4814,7 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
     projectReservedMinor: number;
     jobUsedMinor: number;
     jobReservedMinor: number;
+    crossDayUnsettledReservedMinor: number;
   } {
     const acctRow = conn
       .prepare(
@@ -4758,6 +4832,10 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
         : 0
       : 0;
     const accountReservedMinor = acctRow ? Number(acctRow.reserved_minor) : 0;
+    const crossDayUnsettledReservedMinor =
+      acctRow && acctRow.cycle_key !== params.currentCycleKey && accountReservedMinor > 0
+        ? accountReservedMinor
+        : 0;
 
     const projRow = conn
       .prepare(
@@ -4788,6 +4866,7 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
       projectReservedMinor: projRow ? Number(projRow.reserved_minor) : 0,
       jobUsedMinor: Math.max(0, Number(jobLedgerRow.job_used)),
       jobReservedMinor: Math.max(0, Number(jobLedgerRow.job_reserved)),
+      crossDayUnsettledReservedMinor,
     };
   }
 
@@ -5209,6 +5288,12 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
           autoTopups: Number(jobRow.auto_topups),
           unauthorizedPoolCharges: Number(jobRow.unauthorized_pool_charges),
         },
+        ...(Boolean(
+          safeJsonParse<Record<string, unknown>>(jobRow.simulation_options_json ?? "", {})
+            ._manualSingleRun === true,
+        )
+          ? { manualSingleRun: true }
+          : {}),
         createdAt: jobRow.created_at,
         startedAt: jobRow.started_at,
         finishedAt: jobRow.finished_at,

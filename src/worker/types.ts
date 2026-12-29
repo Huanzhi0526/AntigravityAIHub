@@ -440,6 +440,8 @@ export interface HubSubmitInput {
   simulation?: SubmitSimulationOptions;
   // V07 (#27)
   triggerSource?: JobTriggerSource;
+  // V06 (#26): one-shot manual execution flag — ONLY accepted from trusted panel caller role!
+  manualSingleRun?: boolean;
 }
 
 export interface HubSubmitResult {

@@ -1401,6 +1401,32 @@ rootEl.addEventListener("click", (event) => {
     return;
   }
 
+  // V06 (#26): Toggle sidebar zero-spend preview form & shortfall hint quick actions
+  if (action === "toggle-quick-preview") {
+    state.showQuickPreviewForm = !state.showQuickPreviewForm;
+    state.quickPreviewError = null;
+    render(state.showQuickPreviewForm ? "#quick-preview-count" : "#btn-toggle-quick-preview");
+    return;
+  }
+
+  if (action === "hint-reduce-usage") {
+    state.showQuickPreviewForm = true;
+    state.quickPreviewError = null;
+    state.liveMessage = "请调低生成数量或运行时长后重新零消费预估。";
+    render("#quick-preview-count");
+    return;
+  }
+
+  if (action === "hint-adjust-limit") {
+    state.showPolicyForm = true;
+    if (state.snapshot) {
+      hydratePolicyFormFromSnapshot(state.snapshot);
+    }
+    state.liveMessage = "请在编辑区调整对应平台上限，提额须由本人确认生效。";
+    render("#policy-proposal-form input");
+    return;
+  }
+
   if (action === "revoke-policy") {
     void callServerToolSafe(
       "hub_policy",
@@ -1702,6 +1728,23 @@ rootEl.addEventListener("input", (event) => {
     state.handoffImportDrafts[handoffImportRef] = target.value;
     return;
   }
+  const qpField = target.dataset.quickPreview;
+  if (qpField === "goal") {
+    state.quickPreviewGoal = target.value;
+    return;
+  }
+  if (qpField === "count") {
+    state.quickPreviewCount = target.value;
+    return;
+  }
+  if (qpField === "unitUpperBound") {
+    state.quickPreviewUnitUpperBound = target.value;
+    return;
+  }
+  if (qpField === "modelId") {
+    state.quickPreviewModelId = target.value;
+    return;
+  }
   const field = target.dataset.policyField as keyof PolicyFormDraft | undefined;
   if (field && target.type !== "checkbox") {
     (state.policyForm[field] as string) = target.value;
@@ -1730,6 +1773,25 @@ rootEl.addEventListener("change", (event) => {
       return;
     }
 
+    // V06 (#26): Quick zero-spend preview platform select
+    if (target.dataset.quickPreview === "platform") {
+      const val = target.value;
+      if (val === "flow" || val === "colab" || val === "aistudio") {
+        state.quickPreviewPlatform = val;
+        if (val === "flow") {
+          state.quickPreviewCount = "2";
+          state.quickPreviewUnitUpperBound = "2";
+        } else if (val === "colab") {
+          state.quickPreviewCount = "15";
+          state.quickPreviewUnitUpperBound = "2";
+        } else {
+          state.quickPreviewCount = "1";
+        }
+        state.quickPreviewError = null;
+        render("#quick-preview-platform");
+      }
+      return;
+    }
     const flowParam = target.dataset.flowParam;
     if (flowParam === "imageModel") state.flowImageModel = target.value;
     else if (flowParam === "aspectRatio") state.flowAspectRatio = target.value;
@@ -1796,6 +1858,76 @@ rootEl.addEventListener("submit", (event) => {
   if (form.id === "policy-proposal-form") {
     event.preventDefault();
     void submitPolicyAction("propose");
+    return;
+  }
+
+  // V06 (#26): Sidebar zero-spend preview form calling hub_plan directly
+  if (form.id === "budget-quick-preview-form") {
+    event.preventDefault();
+    state.quickPreviewError = null;
+    const plat = state.quickPreviewPlatform;
+    const goal = state.quickPreviewGoal.trim() || "快速零消费预检";
+    const countNum = Number(state.quickPreviewCount.trim());
+    if (!Number.isFinite(countNum) || countNum <= 0) {
+      state.quickPreviewError = "数量/时长必须为正数。";
+      render("#quick-preview-count");
+      return;
+    }
+    let step: Record<string, unknown>;
+    if (plat === "flow") {
+      const perItem = Number(state.quickPreviewUnitUpperBound.trim());
+      if (!Number.isFinite(perItem) || perItem < 0) {
+        state.quickPreviewError = "单张积分上界必须为非负数。";
+        render("#quick-preview-upper");
+        return;
+      }
+      step = {
+        stepId: "s_preview_flow",
+        title: `Flow 生成 ${Math.floor(countNum)} 张图片`,
+        platform: "flow",
+        action: "flow:generate_image",
+        count: Math.max(1, Math.floor(countNum)),
+        creditPool: "daily_flow_credits",
+        creditsPerItemUpperBound: perItem,
+      };
+    } else if (plat === "colab") {
+      const rate = Number(state.quickPreviewUnitUpperBound.trim());
+      if (!Number.isFinite(rate) || rate <= 0) {
+        state.quickPreviewError = "CU 费率上界必须为正数。";
+        render("#quick-preview-upper");
+        return;
+      }
+      step = {
+        stepId: "s_preview_colab",
+        title: `Colab 试跑 ${Math.floor(countNum)} 分钟`,
+        platform: "colab",
+        action: "colab:run_script",
+        maxDurationMinutes: countNum,
+        cuRateUpperBound: rate,
+      };
+    } else {
+      const modelId = state.quickPreviewModelId.trim() || "gemini-2.5-pro";
+      step = {
+        stepId: "s_preview_ai",
+        title: `AI Studio 分析（${modelId}）`,
+        platform: "aistudio",
+        action: "aistudio:analyze",
+        modelId,
+        submissionCount: Math.max(1, Math.floor(countNum)),
+        billingStatus: "free_playground_verified",
+      };
+    }
+    void callServerToolSafe(
+      "hub_plan",
+      {
+        goal,
+        steps: [step],
+      },
+      {
+        liveMessage: "已完成零消费预检（上传 0、预留 0、真实提交 0）。",
+        focusAfter: "#btn-budget-quick-preview",
+      },
+    );
     return;
   }
 

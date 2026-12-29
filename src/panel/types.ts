@@ -115,6 +115,14 @@ export interface PanelViewState {
   taskPlatformFilter: TaskPlatformFilterId;
   taskScopeFilter: TaskScopeFilterId;
   taskListError: string | null;
+  // V06 (#26): sidebar zero-spend preview form state & platform editor tab
+  showQuickPreviewForm: boolean;
+  quickPreviewPlatform: "flow" | "colab" | "aistudio";
+  quickPreviewGoal: string;
+  quickPreviewCount: string;
+  quickPreviewUnitUpperBound: string;
+  quickPreviewModelId: string;
+  quickPreviewError: string | null;
 }
 
 export interface AiStudioToolDef {

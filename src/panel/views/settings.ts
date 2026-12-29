@@ -11,15 +11,72 @@ import {
 } from "../../shared/types.js";
 
 function renderUnitBudgetRow(unit: PolicyUnitBudgetView): string {
+  // V06 (#26): show 可用 / 已用 / 待结算 / 安全余量 / 限制来源 & cross-day unsettled warnings
+  const bottleneckText = unit.effectiveBottleneckLabel ?? (unit.configured ? "已配置" : "未设定上限");
+  const crossDayHtml = unit.crossDayUnsettledWarning
+    ? `<div class="sub-text" data-testid="unit-crossday-warning-${escapeHtml(unit.platform)}-${escapeHtml(unit.unitKey)}">${escapeHtml(unit.crossDayUnsettledWarning)}</div>`
+    : "";
   return `
-    <div class="flat-item flat-item-subtle">
+    <div class="flat-item flat-item-subtle" data-testid="unit-budget-${escapeHtml(unit.platform)}-${escapeHtml(unit.unitKey)}">
       <div class="row-nowrap">
         <strong>${escapeHtml(unit.platformLabel.replace("Google ", ""))} · ${escapeHtml(unit.unitLabel)}</strong>
         <span class="tag ${unit.configured ? "tag-ok" : ""}">${unit.configured ? "已配置" : "未设定"}</span>
       </div>
-      <div class="sub-text">可再分配：<strong>${escapeHtml(unit.allocatableDisplay)}</strong> · 已用 ${escapeHtml(unit.accountUsedDisplay)} · 在途 ${escapeHtml(unit.accountReservedDisplay)}</div>
-      <div class="sub-text">上限：账号 ${escapeHtml(unit.accountCycleLimitDisplay)} / 项目 ${escapeHtml(unit.projectLimitDisplay)} / 单任务 ${escapeHtml(unit.taskLimitDisplay)}</div>
+      <div class="sub-text">可用：<strong>${escapeHtml(unit.allocatableDisplay)}</strong> · 已用 ${escapeHtml(unit.accountUsedDisplay)} · 待结算 ${escapeHtml(unit.accountReservedDisplay)} · 安全余量 ${escapeHtml(unit.safetyMarginDisplay)}</div>
+      <div class="sub-text">限制来源：${escapeHtml(bottleneckText)} · 上限：账号 ${escapeHtml(unit.accountCycleLimitDisplay)} / 工作区 ${escapeHtml(unit.projectLimitDisplay)} / 单任务 ${escapeHtml(unit.taskLimitDisplay)}</div>
+      ${crossDayHtml}
     </div>
+  `;
+}
+
+// V06 (#26): Zero-spend quick preview form calling hub_plan directly from the sidebar
+function renderQuickPreviewForm(state: PanelViewState): string {
+  const plat = state.quickPreviewPlatform;
+  const countLabel =
+    plat === "flow" ? "生成张数" : plat === "colab" ? "最长分钟" : "提交次数";
+  const upperLabel =
+    plat === "flow" ? "单张积分上界" : plat === "colab" ? "CU 费率上界(/h)" : "模型标识";
+  const errHtml = state.quickPreviewError
+    ? `<div class="notice notice-danger" role="alert">${escapeHtml(state.quickPreviewError)}</div>`
+    : "";
+  return `
+    <form id="budget-quick-preview-form" class="card-section" data-patch-key="quick-preview-form" data-testid="quick-preview-form">
+      <h3>零消费预估</h3>
+      <p class="sub-text">直接调用 hub_plan 预检：上传 0、预留 0、真实提交 0。未设预算也可查看预估与阻塞原因。</p>
+      <div class="form-grid">
+        <label class="field-stack">
+          <span class="field-label">平台</span>
+          <select class="field-input" id="quick-preview-platform" data-quick-preview="platform">
+            <option value="flow" ${plat === "flow" ? "selected" : ""}>Flow 图片</option>
+            <option value="colab" ${plat === "colab" ? "selected" : ""}>Colab 短任务</option>
+            <option value="aistudio" ${plat === "aistudio" ? "selected" : ""}>AI Studio 分析</option>
+          </select>
+        </label>
+        <label class="field-stack">
+          <span class="field-label">${countLabel}</span>
+          <input class="field-input" type="text" inputmode="numeric" id="quick-preview-count" data-quick-preview="count" value="${escapeHtml(state.quickPreviewCount)}" />
+        </label>
+      </div>
+      <div class="form-grid">
+        <label class="field-stack">
+          <span class="field-label">${upperLabel}</span>
+          ${
+            plat === "aistudio"
+              ? `<input class="field-input" type="text" id="quick-preview-model" data-quick-preview="modelId" value="${escapeHtml(state.quickPreviewModelId)}" placeholder="gemini-2.5-pro" />`
+              : `<input class="field-input" type="text" inputmode="decimal" id="quick-preview-upper" data-quick-preview="unitUpperBound" value="${escapeHtml(state.quickPreviewUnitUpperBound)}" />`
+          }
+        </label>
+        <label class="field-stack">
+          <span class="field-label">任务目标</span>
+          <input class="field-input" type="text" id="quick-preview-goal" data-quick-preview="goal" value="${escapeHtml(state.quickPreviewGoal)}" placeholder="快速零消费预检" />
+        </label>
+      </div>
+      ${errHtml}
+      <div class="action-row">
+        <button type="submit" id="btn-budget-quick-preview" data-testid="btn-budget-quick-preview" class="btn-solid" ${state.busy ? "disabled" : ""}>零消费预估</button>
+        <button type="button" class="btn-outline" data-action="toggle-quick-preview">收起</button>
+      </div>
+    </form>
   `;
 }
 
@@ -28,7 +85,7 @@ function renderPolicyForm(state: PanelViewState): string {
   return `
     <form id="policy-proposal-form" class="card-section" data-patch-key="policy-form" data-testid="policy-proposal-form">
       <h3>编辑上限与授权</h3>
-      <p class="sub-text">收紧与撤销立即生效；提额、换号或扩权将生成待本人确认的提案。</p>
+      <p class="sub-text">全局工具箱与工作区共用同一账号上限；工作区/单任务只能收紧。收紧与撤销立即生效；提额、换号或扩权须由本人确认。</p>
       <div class="form-grid">
         <label class="field-stack">
           <span class="field-label">账号别名</span>
@@ -99,6 +156,19 @@ function renderPlanCard(state: PanelViewState, plan: PlanPreviewResult): string 
     .filter(Boolean)
     .join("");
 
+  // V06 (#26): render per-unit shortfall hints ("还差 X 单位") + actionable buttons
+  const unitCostsHtml = plan.costSummaryByUnit
+    .map((u) => {
+      const bottleneckSuffix = u.effectiveBottleneckLabel ? ` · 限制：${u.effectiveBottleneckLabel}` : "";
+      if (u.shortfallMinor > 0) {
+        const hint = u.shortfallHintDisplay ?? `还差 ${u.shortfallDisplay}`;
+        return `<li class="sub-text" data-testid="plan-shortfall-${escapeHtml(plan.planId)}-${escapeHtml(u.unitKey)}">${escapeHtml(u.platformLabel.replace("Google ", ""))} · ${escapeHtml(u.unitLabel)}：预估 ${escapeHtml(u.estimatedUpperBoundDisplay)} / 可用 ${escapeHtml(u.effectiveAllocatableDisplay)} · <strong>缺口：${escapeHtml(hint)}</strong>${escapeHtml(bottleneckSuffix)}</li>`;
+      }
+      return `<li class="sub-text">${escapeHtml(u.platformLabel.replace("Google ", ""))} · ${escapeHtml(u.unitLabel)}：预估 ${escapeHtml(u.estimatedUpperBoundDisplay)} / 可用 ${escapeHtml(u.effectiveAllocatableDisplay)}${escapeHtml(bottleneckSuffix)}</li>`;
+    })
+    .join("");
+  const hasShortfall = plan.costSummaryByUnit.some((u) => u.shortfallMinor > 0 || !u.withinBudget);
+
   return `
     <div class="flat-item flat-item-subtle" data-testid="plan-item-${escapeHtml(plan.planId)}" data-plan-id="${escapeHtml(plan.planId)}">
       <div class="row-nowrap">
@@ -110,8 +180,17 @@ function renderPlanCard(state: PanelViewState, plan: PlanPreviewResult): string 
           ? `<div class="sub-text" data-testid="plan-truth-${escapeHtml(plan.planId)}">${escapeHtml(truth.overallLabel)} · ${mayCharge ? "可能真实扣用" : "零真实扣用"}</div>`
           : ""
       }
-      <div class="sub-text">计划 ${escapeHtml(plan.planId)} · 步骤 ${plan.steps.length} · 零消费预检</div>
+      <div class="sub-text">计划 ${escapeHtml(plan.planId)} · 步骤 ${plan.steps.length} · 零消费预检（上传 0 / 预留 0 / 提交 0）</div>
+      ${unitCostsHtml ? `<ul class="flat-list">${unitCostsHtml}</ul>` : ""}
       ${stepChannelsHtml ? `<ul class="flat-list">${stepChannelsHtml}</ul>` : ""}
+      ${
+        hasShortfall && state.canCallServerTools
+          ? `<div class="action-row" data-testid="plan-shortfall-actions-${escapeHtml(plan.planId)}">
+              <button type="button" class="btn-outline" data-action="hint-reduce-usage" ${state.busy ? "disabled" : ""}>减少用量</button>
+              <button type="button" class="btn-outline" data-action="hint-adjust-limit" ${state.busy ? "disabled" : ""}>调整上限</button>
+            </div>`
+          : ""
+      }
       ${
         state.canCallServerTools && plan.canDispatch
           ? `<div class="action-row"><button type="button" class="btn-solid" data-action="submit-plan" data-plan-id="${escapeHtml(plan.planId)}" data-policy-version="${plan.policyVersion}" data-overall-mode="${escapeHtml(overallMode)}" data-may-charge="${mayCharge ? "true" : "false"}" ${state.busy ? "disabled" : ""}>${escapeHtml(submitLabel)}</button></div>`
@@ -130,6 +209,11 @@ function renderBudgetSection(state: PanelViewState, snapshot: HubSnapshot): stri
             <div class="priority-card priority-card-warn" data-testid="proposal-${escapeHtml(prop.proposalId)}">
               <div class="priority-title">待本人确认提案（${escapeHtml(prop.proposalId)}）</div>
               <p class="sub-text">${escapeHtml(prop.reason)}</p>
+              ${
+                prop.scopeLabel || prop.cycleKey || prop.inFlightReservedSummary
+                  ? `<div class="sub-text" data-testid="proposal-meta-${escapeHtml(prop.proposalId)}">范围：${escapeHtml(prop.scopeLabel ?? "当前上下文")}${prop.cycleKey ? ` · 周期：${prop.cycleType === "monthly" ? "按月" : "按日"}（${escapeHtml(prop.cycleKey)}）` : ""}${prop.inFlightReservedSummary ? ` · ${escapeHtml(prop.inFlightReservedSummary)}` : ""}</div>`
+                  : ""
+              }
               <ul class="flat-list" data-testid="proposal-diffs">
                 ${prop.diffs
                   .map(
@@ -156,7 +240,7 @@ function renderBudgetSection(state: PanelViewState, snapshot: HubSnapshot): stri
   const budgetsHtml =
     budgets.length > 0
       ? `<div class="section-group">${budgets.map(renderUnitBudgetRow).join("")}</div>`
-      : `<p class="sub-text">暂未设定分平台上限。额外付费已关闭，禁止回退付费 API。</p>`;
+      : `<p class="sub-text">暂未设定分平台上限。未设预算也可点击「零消费预估」查看预估用量；额外付费已关闭，禁止回退付费 API。</p>`;
 
   const plansHtml =
     snapshot.policy.recentPlans.length > 0
@@ -197,9 +281,16 @@ function renderBudgetSection(state: PanelViewState, snapshot: HubSnapshot): stri
       }</div>`
     : "";
 
+  const scopeText = snapshot.activeProject
+    ? isGlobalToolboxId(snapshot.activeProject.projectId)
+      ? "全局工具箱（两端共享账号预算）"
+      : `${snapshot.activeProject.alias}（仅可收紧共享账号预算）`
+    : "全局工具箱（两端共享账号预算）";
+
   return `
     <section class="section-group" data-patch-key="settings-budget" data-testid="panel-budget">
       <div class="card-section" data-testid="policy-summary-card">
+        <div class="key-val-row"><span class="key">预算范围</span><span class="val" data-testid="policy-scope-label">${escapeHtml(scopeText)}</span></div>
         <div class="key-val-row"><span class="key">策略版本</span><span class="val">策略 v${snapshot.policy.policyVersion}${snapshot.policy.revoked ? " · 已撤销授权" : ""}</span></div>
         <div class="key-val-row"><span class="key">默认保存位置</span><span class="val">${escapeHtml(snapshot.policy.outputDirScope || "AIHub/outputs")}</span></div>
         <div class="key-val-row"><span class="key">付费边界</span><span class="val">额外付费已关闭 · 禁止回退付费 API</span></div>
@@ -208,13 +299,15 @@ function renderBudgetSection(state: PanelViewState, snapshot: HubSnapshot): stri
       ${proposalsHtml}
       <div class="action-row">
         ${
-          state.canCallServerTools && snapshot.activeProject
+          state.canCallServerTools
             ? `<button type="button" id="btn-toggle-policy-form" class="btn-outline" data-action="toggle-policy-form" ${state.busy ? "disabled" : ""}>${state.showPolicyForm ? "收起编辑" : "调整上限"}</button>
+               <button type="button" id="btn-toggle-quick-preview" data-testid="btn-toggle-quick-preview" class="btn-outline" data-action="toggle-quick-preview" ${state.busy ? "disabled" : ""}>${state.showQuickPreviewForm ? "收起预估" : "零消费预估"}</button>
                <button type="button" id="btn-revoke-policy" class="btn-danger" data-action="revoke-policy" ${state.busy ? "disabled" : ""}>撤销授权</button>`
-            : `<span class="sub-text">需先在「项目」中绑定记录后可编辑上限。</span>`
+            : `<span class="sub-text">当前为只读预览模式。</span>`
         }
       </div>
       ${state.showPolicyForm ? renderPolicyForm(state) : ""}
+      ${state.showQuickPreviewForm ? renderQuickPreviewForm(state) : ""}
       <div class="section-group section-split">
         <h3>分平台预算</h3>
         ${budgetsHtml}

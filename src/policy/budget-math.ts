@@ -1,9 +1,11 @@
 import crypto from "node:crypto";
 import {
+  BUDGET_BOTTLENECK_LABELS,
   FLOW_CREDIT_POOL_LABELS,
   HUB_ERROR_CODES,
   HubError,
   PLAN_ACTION_LABELS,
+  type BudgetBottleneckSource,
   type PolicyDiffItem,
 } from "../shared/index.js";
 import {
@@ -149,6 +151,21 @@ export interface UnitAvailabilityResult {
   platformVerifiedAvailableMinor: number | null;
   minApplicableRemainingMinor: number;
   effectiveAllocatableMinor: number;
+  // V06 (#26): bottleneck attribution for clear user explanation
+  effectiveBottleneck: BudgetBottleneckSource;
+  effectiveBottleneckLabel: string;
+}
+
+// V06 (#26): Format actionable shortfall text (e.g., "还差 3 积分")
+export function formatShortfallHintDisplay(
+  shortfallMinor: number,
+  scale: number,
+  unitLabel: string,
+): string {
+  if (shortfallMinor <= 0) {
+    return "0";
+  }
+  return `还差 ${formatMinorUnits(shortfallMinor, scale, unitLabel)}`;
 }
 
 export function computeUnitBudgetAvailability(
@@ -189,21 +206,52 @@ export function computeUnitBudgetAvailability(
       platformVerifiedAvailableMinor,
       minApplicableRemainingMinor: 0,
       effectiveAllocatableMinor: 0,
+      effectiveBottleneck: "unconfigured",
+      effectiveBottleneckLabel: BUDGET_BOTTLENECK_LABELS.unconfigured,
     };
   }
 
-  const candidates = [
-    accountCycleRemainingMinor,
-    projectRemainingMinor,
-    taskLimitMinor,
-    platformVerifiedAvailableMinor,
-  ].filter((v): v is number => v !== null);
+  const taggedCandidates: Array<{ source: BudgetBottleneckSource; value: number }> = [];
+  if (accountCycleRemainingMinor !== null) {
+    taggedCandidates.push({ source: "account_cycle", value: accountCycleRemainingMinor });
+  }
+  if (projectRemainingMinor !== null) {
+    taggedCandidates.push({ source: "workspace_project", value: projectRemainingMinor });
+  }
+  if (taskLimitMinor !== null) {
+    taggedCandidates.push({ source: "single_task", value: taskLimitMinor });
+  }
+  if (platformVerifiedAvailableMinor !== null) {
+    taggedCandidates.push({ source: "platform_verified", value: platformVerifiedAvailableMinor });
+  }
 
-  const minApplicableRemainingMinor = candidates.length > 0 ? Math.min(...candidates) : 0;
+  let minApplicableRemainingMinor = 0;
+  let effectiveBottleneck: BudgetBottleneckSource = "unconfigured";
+  if (taggedCandidates.length > 0) {
+    let best = taggedCandidates[0]!;
+    for (let i = 1; i < taggedCandidates.length; i += 1) {
+      const cur = taggedCandidates[i]!;
+      if (cur.value < best.value) {
+        best = cur;
+      }
+    }
+    minApplicableRemainingMinor = best.value;
+    effectiveBottleneck = best.source;
+  }
+
   const effectiveAllocatableMinor = Math.max(
     0,
     minApplicableRemainingMinor - input.tier.safetyMarginMinor,
   );
+
+  // If raw remaining > 0 but safetyMargin eats it all to 0, safety_margin is the active bottleneck
+  if (
+    input.tier.safetyMarginMinor > 0 &&
+    minApplicableRemainingMinor > 0 &&
+    effectiveAllocatableMinor === 0
+  ) {
+    effectiveBottleneck = "safety_margin";
+  }
 
   return {
     configured: true,
@@ -213,6 +261,8 @@ export function computeUnitBudgetAvailability(
     platformVerifiedAvailableMinor,
     minApplicableRemainingMinor,
     effectiveAllocatableMinor,
+    effectiveBottleneck,
+    effectiveBottleneckLabel: BUDGET_BOTTLENECK_LABELS[effectiveBottleneck],
   };
 }
 
