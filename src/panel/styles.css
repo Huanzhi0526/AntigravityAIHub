@@ -1176,6 +1176,85 @@ details.flat-details[open] > summary {
   min-width: 0;
 }
 
+/* V22 (#42): Audio transcription & timestamp anchor review */
+.audio-summary-box {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--hover);
+  font-size: 13.5px;
+  overflow-wrap: anywhere;
+}
+
+.audio-segment-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.audio-segment-btn {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.audio-segment-btn:hover {
+  background: var(--hover);
+}
+
+.audio-segment-active {
+  border-color: var(--accent, var(--green));
+  background: var(--hover);
+}
+
+.audio-segment-unknown {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 9px;
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.audio-segment-copy {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.audio-clip-review {
+  border-left: 3px solid var(--green);
+}
+
+.audio-clip-excerpt {
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--hover);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.audio-transcript-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+
 /* Narrow container rules (320px – 365px) */
 @container (max-width: 365px) {
   .hub-header {

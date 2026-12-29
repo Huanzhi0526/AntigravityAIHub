@@ -2,6 +2,9 @@ import type {
   AiStudioChatChannelMode,
   AiStudioChatPreSendDisclosure,
   AiStudioChatSessionDetail,
+  // V22 (#42)
+  AiStudioAudioInspectionResult,
+  AiStudioAudioTranscriptView,
   AiStudioDraftDetail,
   CleanupExecuteResult,
   CleanupPreviewResult,
@@ -128,6 +131,18 @@ export interface PanelViewState {
   aiStudioChatCopiedTurnId: string | null;
   aiStudioChatFeedback: string | null;
   aiStudioChatError: string | null;
+  // V22 (#42): Audio transcription & timestamped summary UI state
+  aiStudioAudioPathInput: string;
+  aiStudioAudioAuthorizedDirInput: string;
+  aiStudioAudioInspection: AiStudioAudioInspectionResult | null;
+  aiStudioAudioActiveTranscript: AiStudioAudioTranscriptView | null;
+  aiStudioAudioSelectedSegmentIndex: number | null;
+  aiStudioAudioImportTranscript: string;
+  aiStudioAudioImportSummary: string;
+  aiStudioAudioImportSegmentsJson: string;
+  aiStudioAudioImportReceipt: string;
+  aiStudioAudioFeedback: string | null;
+  aiStudioAudioError: string | null;
   panelConnected: boolean;
   showProjectSwitcher: boolean;
   showPolicyForm: boolean;

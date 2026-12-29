@@ -2257,6 +2257,8 @@ export interface HubSnapshot {
   flowImageVersions?: FlowImageVersionView[];
   // V19 (#39) Multi-turn Gemini chat sessions summary
   aistudioChatSessions?: AiStudioChatSessionSummary[];
+  // V22 (#42) Audio transcription & timestamped summaries
+  aistudioAudioTranscripts?: AiStudioAudioTranscriptView[];
   // V16 (#36)
   flowVideoScenes?: FlowVideoScenesSnapshotSummary;
   warnings: string[];
@@ -3832,4 +3834,148 @@ export interface FlowRecoverySummary {
   officialVerifyUrl: string;
   continuationGuard: FlowContinuationGuardView;
   items: FlowRecoveryItemDecisionView[];
+}
+
+// V22 (#42): Audio Transcription & Timestamped Summary
+export type AiStudioAudioFormat = "wav" | "mp3" | "m4a" | "ogg" | "flac";
+
+export type AiStudioAudioDurationSource = "container_header" | "unknown";
+
+export type AiStudioAudioExecutionOrigin =
+  | "controlled_transcribe"
+  | "web_handoff_import"
+  | "local_draft";
+
+export const AI_STUDIO_AUDIO_ORIGIN_LABELS: Record<AiStudioAudioExecutionOrigin, string> = {
+  controlled_transcribe: "受控转写（离线/驱动）",
+  web_handoff_import: "网页接手导入",
+  local_draft: "本地草稿",
+};
+
+export type AiStudioAudioTranscriptStatus =
+  | "draft"
+  | "waiting_handoff"
+  | "completed"
+  | "failed";
+
+export const AI_STUDIO_AUDIO_STATUS_LABELS: Record<AiStudioAudioTranscriptStatus, string> = {
+  draft: "本地草稿",
+  waiting_handoff: "待网页接手",
+  completed: "已完成",
+  failed: "失败已保留",
+};
+
+export type AiStudioAudioTimestampStatus = "verified" | "unknown";
+
+export interface AiStudioAudioSegmentInput {
+  label?: string | null;
+  text: string;
+  startMs?: number | string | null;
+  endMs?: number | string | null;
+  startTime?: string | number | null;
+  endTime?: string | number | null;
+  timestampText?: string | null;
+}
+
+export interface AiStudioAudioReviewRange {
+  startMs: number;
+  endMs: number;
+  durationMs: number;
+}
+
+export interface AiStudioAudioSegmentView {
+  segmentIndex: number;
+  label: string | null;
+  text: string;
+  startMs: number | null;
+  endMs: number | null;
+  timestampDisplay: string;
+  timestampStatus: AiStudioAudioTimestampStatus;
+  reviewRangeMs: AiStudioAudioReviewRange | null;
+  validationNote: string | null;
+}
+
+export interface AiStudioAudioInspectionResult {
+  ok: boolean;
+  authorized: boolean;
+  blockers: string[];
+  errorCode: string | null;
+  fileName: string | null;
+  displayLocation: string | null;
+  pathFingerprint: string | null;
+  format: AiStudioAudioFormat | null;
+  mimeType: string | null;
+  sizeBytes: number | null;
+  audioSha256: string | null;
+  durationMs: number | null;
+  durationSource: AiStudioAudioDurationSource;
+  durationDisplay: string;
+  accountAlias: string;
+  destinationOrigin: string;
+  maxSizeBytes: number;
+  maxDurationMs: number;
+  externalUploadCount: 0;
+  paidApiFallbackCount: 0;
+}
+
+export interface AiStudioAudioTranscriptView {
+  transcriptId: string;
+  projectId: string;
+  jobId: string | null;
+  fileName: string;
+  audioDisplayLocation: string;
+  audioFormat: AiStudioAudioFormat;
+  mimeType: string;
+  audioSha256: string;
+  durationMs: number | null;
+  durationSource: AiStudioAudioDurationSource;
+  durationDisplay: string;
+  sizeBytes: number;
+  accountAlias: string;
+  destinationOrigin: string;
+  executionOrigin: AiStudioAudioExecutionOrigin;
+  executionOriginLabel: string;
+  status: AiStudioAudioTranscriptStatus;
+  statusLabel: string;
+  transcriptText: string;
+  summaryText: string;
+  segments: AiStudioAudioSegmentView[];
+  verifiedTimestampCount: number;
+  unknownTimestampCount: number;
+  receiptHash: string | null;
+  requestKey: string | null;
+  remoteRef: string | null;
+  savedFileName: string | null;
+  savedFormat: "md" | "json" | null;
+  savedSha256: string | null;
+  errorCode: string | null;
+  errorMessage: string | null;
+  externalUploadCount: number;
+  paidApiFallbackCount: 0;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AiStudioAudioSaveResult {
+  transcriptId: string;
+  fileName: string;
+  format: "md" | "json";
+  relativePath: string;
+  sizeBytes: number;
+  sha256: string;
+  savedAt: string;
+}
+
+export interface AiStudioAudioReviewClipView {
+  transcriptId: string;
+  segmentIndex: number;
+  available: boolean;
+  timestampStatus: AiStudioAudioTimestampStatus;
+  timestampDisplay: string;
+  reviewRangeMs: AiStudioAudioReviewRange | null;
+  audioDisplayLocation: string;
+  audioSha256: string;
+  durationMs: number | null;
+  excerpt: string;
+  reason: string | null;
 }

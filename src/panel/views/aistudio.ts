@@ -1,5 +1,7 @@
 import { evaluateCapabilityCatalog, searchCapabilities } from "../../capabilities/index.js";
 import { renderIcon, type IconName } from "../icons.js";
+// V22 (#42): Dedicated audio transcription & timestamped summary view
+import { renderAiStudioAudioView } from "./aistudio-audio.js";
 import { AISTUDIO_TOOLS, type AiStudioToolDef, type PanelViewState } from "../types.js";
 import { escapeHtml, getPlatformSummary, safeRenderPlatformSection } from "../utils.js";
 import {
@@ -409,6 +411,10 @@ function renderAiStudioToolEditor(state: PanelViewState, snapshot: HubSnapshot, 
   // V19 (#39): Upgrade ONLY the `chat` tool view; keep the other 8 tools untouched for Wave 4B.
   if (toolId === "chat") {
     return renderAiStudioChatView(state, snapshot);
+  }
+  // V22 (#42): Delegate ONLY the `audio` tool view to dedicated module
+  if (toolId === "audio") {
+    return renderAiStudioAudioView(state, snapshot);
   }
   const tool = getToolDefForId(toolId);
   const aiEntries = getAiStudioCapabilityEntries(snapshot);

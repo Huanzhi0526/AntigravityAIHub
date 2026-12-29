@@ -13,6 +13,8 @@ import {
   type FlowImageEditDriver,
   // V19 (#39)
   GeminiChatEngine,
+  // V22 (#42)
+  AudioTranscriberEngine,
   listColabHardwareOptions,
   // V11 (#31)
   ColabFileBrowserService,
@@ -40,6 +42,8 @@ import {
   type AiStudioDiagnosticsReport,
   type AiStudioObservationInput,
   type GeminiChatControlledResponder,
+  // V22 (#42)
+  type AiStudioAudioControlledDriver,
   type PlaygroundDomObservation,
   type PureUrlCheckResult,
   type StepPermitAuditEventView,
@@ -106,6 +110,12 @@ import {
   type AiStudioChatSaveReplyResult,
   type AiStudioChatSessionDetail,
   type AiStudioChatSessionSummary,
+  // V22 (#42)
+  type AiStudioAudioFormat,
+  type AiStudioAudioInspectionResult,
+  type AiStudioAudioSaveResult,
+  type AiStudioAudioSegmentInput,
+  type AiStudioAudioTranscriptView,
   type AiStudioChatShareReplyResult,
   type AiStudioChatTurnView,
   type AiStudioDraftDetail,
@@ -278,6 +288,12 @@ export type AiStudioHandoffAction =
   | "chat_save_reply"
   | "chat_share_reply"
   | "chat_fork_session"
+  // V22 (#42) Audio transcription & timestamped summary actions
+  | "audio_inspect"
+  | "audio_transcribe"
+  | "audio_import_transcript"
+  | "audio_save_transcript"
+  | "audio_list_transcripts"
   // V12 (#32) Manual Colab runtime -> Agent reuse handoff actions
   | "colab_reuse_runtime"
   | "colab_list_handoffs";
@@ -368,6 +384,25 @@ export interface AiStudioHandoffInput {
   forkSession?: boolean;
   saveFormat?: "md" | "txt";
   remoteMessageRef?: string;
+  // V22 (#42) Audio transcription fields
+  audioPath?: string;
+  authorizedAudioDirs?: string[];
+  destinationOrigin?: string;
+  audioMaxSizeBytes?: number;
+  audioMaxDurationMs?: number;
+  audioMode?: "controlled" | "local_draft";
+  transcriptId?: string;
+  transcriptText?: string;
+  summaryText?: string;
+  audioSegments?: AiStudioAudioSegmentInput[];
+  audioReceiptHash?: string;
+  audioFormat?: AiStudioAudioFormat;
+  audioSha256?: string;
+  audioDurationMs?: number | null;
+  audioSizeBytes?: number | null;
+  audioSaveFormat?: "md" | "json";
+  audioFileName?: string;
+  remoteAudioRef?: string;
   // V12 (#32) Manual Colab runtime reuse handoff fields
   reuseRuntimeId?: string;
   scriptId?: string;
@@ -420,6 +455,11 @@ export interface AiStudioHandoffResult {
   chatSaveResult?: AiStudioChatSaveReplyResult;
   chatShareResult?: AiStudioChatShareReplyResult;
   chatForkedFromSessionId?: string | null;
+  // V22 (#42) Audio transcription result fields
+  audioInspection?: AiStudioAudioInspectionResult;
+  audioTranscript?: AiStudioAudioTranscriptView;
+  audioTranscripts?: AiStudioAudioTranscriptView[];
+  audioSaveResult?: AiStudioAudioSaveResult;
   // V12 (#32) Manual Colab runtime reuse handoff results
   colabHandoff?: import("../shared/index.js").ColabRuntimeHandoffView;
   colabHandoffs?: import("../shared/index.js").ColabRuntimeHandoffView[];
@@ -726,6 +766,8 @@ export class HubService {
   readonly aiStudio: AiStudioAdapter;
   // V19 (#39)
   readonly geminiChat: GeminiChatEngine;
+  // V22 (#42)
+  readonly audioTranscriber: AudioTranscriberEngine;
   readonly colabRuntimeLedger: ColabRuntimeLedger;
   // V10 (#30)
   private readonly colabStandaloneDriver?: ColabStandaloneRuntimeDriver;
@@ -804,6 +846,8 @@ export class HubService {
     }
     // V19 (#39): Co-located idempotent multi-turn Gemini chat engine
     this.geminiChat = new GeminiChatEngine(this.aiStudio.store, { clock: this.clock });
+    // V22 (#42): Co-located idempotent audio transcription & timestamp engine
+    this.audioTranscriber = new AudioTranscriberEngine(this.aiStudio.store, { clock: this.clock });
 
     this.adapters =
       deps.adapters ??
@@ -873,6 +917,11 @@ export class HubService {
   // V19 (#39): Register/clear controlled local responder (never calls live online APIs!)
   setAiStudioChatControlledResponder(responder: GeminiChatControlledResponder | null): void {
     this.geminiChat.setControlledResponder(responder);
+  }
+
+  // V22 (#42): Register/clear controlled offline audio transcriber driver (never calls live online APIs!)
+  setAiStudioAudioControlledDriver(driver: AiStudioAudioControlledDriver | null): void {
+    this.audioTranscriber.setControlledDriver(driver);
   }
 
   markPanelConnected(rawSessionId?: string): string {
@@ -2944,6 +2993,315 @@ export class HubService {
     let resolvedProject: ActiveProjectSummary | null = null;
 
     try {
+      // V22 (#42) Audio transcription & timestamped summary actions
+      if (
+        input.action === "audio_inspect" ||
+        input.action === "audio_transcribe" ||
+        input.action === "audio_import_transcript" ||
+        input.action === "audio_save_transcript" ||
+        input.action === "audio_list_transcripts"
+      ) {
+        if (callerRole === "panel") {
+          this.markPanelConnected(sessionId);
+        }
+        const activeProj = input.projectId
+          ? this.db.getProjectById(input.projectId)
+          : (existingSession?.activeProjectId
+              ? this.db.getProjectById(existingSession.activeProjectId)
+              : null) ?? this.db.ensureGlobalToolboxProject();
+        if (!activeProj) {
+          throw new HubError({
+            code: HUB_ERROR_CODES.PROJECT_NOT_FOUND,
+            message: "未找到指定的项目或全局工具箱上下文。",
+            retryable: false,
+            possibleCharge: false,
+            nextAction: "请刷新侧栏或传入有效的 projectId。",
+          });
+        }
+        resolvedProject = activeProj;
+        const overview = this.aiStudio.getOverviewDetail(activeProj.projectId);
+
+        const resolveAuthorizedAudioDirs = (): string[] => {
+          const dirs: string[] = [];
+          if (input.authorizedAudioDirs && input.authorizedAudioDirs.length > 0) {
+            dirs.push(...input.authorizedAudioDirs);
+          }
+          if (input.workspacePath && input.workspacePath.trim()) {
+            dirs.push(input.workspacePath.trim());
+          }
+          if (input.jobId && input.jobId.trim()) {
+            const binding = getTaskWorkspaceBindingRealPath(this.db, activeProj.projectId, {
+              jobId: input.jobId.trim(),
+            });
+            if (binding && binding.status === "active") {
+              dirs.push(binding.realPath);
+            }
+          }
+          return dirs;
+        };
+
+        if (input.action === "audio_list_transcripts") {
+          const audioTranscripts = this.audioTranscriber.listTranscripts(activeProj.projectId, 20);
+          const snapshot = await this.buildSnapshot({
+            sessionId,
+            activeProject: activeProj,
+            reusedExistingSession,
+            refresh: false,
+            host,
+            reason: `已读取 ${audioTranscripts.length} 条录音转写记录。`,
+            callerRole,
+          });
+          const result: AiStudioHandoffResult = {
+            ok: true,
+            action: input.action,
+            platform: "aistudio",
+            projectId: activeProj.projectId,
+            summary: `当前上下文共 ${audioTranscripts.length} 条录音转写记录（外部上传=0 · 付费 API 回退=0）。`,
+            aistudio: overview,
+            audioTranscripts,
+            counters: overview.counters,
+            snapshot,
+          };
+          return { result, isError: false };
+        }
+
+        if (input.action === "audio_inspect") {
+          if (!input.audioPath || !input.audioPath.trim()) {
+            throw new HubError({
+              code: HUB_ERROR_CODES.INVALID_INPUT,
+              message: "音频预检必须提供本地绝对文件路径（audioPath）。",
+              retryable: false,
+              possibleCharge: false,
+              nextAction: "请选择授权目录内的 WAV/MP3/M4A/OGG/FLAC 音频文件。",
+            });
+          }
+          const audioInspection = this.audioTranscriber.inspect({
+            audioPath: input.audioPath,
+            authorizedDirs: resolveAuthorizedAudioDirs(),
+            requireAuthorizedRoot: true,
+            accountAlias: input.accountAlias ?? input.expectedAccountAlias ?? overview.accountAlias,
+            destinationOrigin: input.destinationOrigin,
+            maxSizeBytes: input.audioMaxSizeBytes,
+            maxDurationMs: input.audioMaxDurationMs,
+            throwIfBlocked: false,
+          });
+          const audioTranscripts = this.audioTranscriber.listTranscripts(activeProj.projectId, 20);
+          const snapshot = await this.buildSnapshot({
+            sessionId,
+            activeProject: activeProj,
+            reusedExistingSession,
+            refresh: false,
+            host,
+            reason: audioInspection.ok
+              ? `音频预检通过：${audioInspection.fileName}`
+              : `音频预检已拦截：${audioInspection.blockers[0] ?? "未通过授权或格式校验"}`,
+            callerRole,
+          });
+          const result: AiStudioHandoffResult = {
+            ok: audioInspection.ok,
+            action: input.action,
+            platform: "aistudio",
+            projectId: activeProj.projectId,
+            summary: audioInspection.ok
+              ? `音频预检通过：${audioInspection.fileName}（${audioInspection.format?.toUpperCase()} · 时长 ${audioInspection.durationDisplay} · 账号 ${audioInspection.accountAlias} · 目的地 ${audioInspection.destinationOrigin} · 外部上传=0）。`
+              : `音频预检已拦截（零上传）：${audioInspection.blockers.join("；")}`,
+            aistudio: overview,
+            audioInspection,
+            audioTranscripts,
+            counters: overview.counters,
+            snapshot,
+            ...(audioInspection.ok
+              ? {}
+              : {
+                  error: {
+                    code: (audioInspection.errorCode ?? HUB_ERROR_CODES.PATH_FORBIDDEN) as HubErrorPayload["code"],
+                    message: audioInspection.blockers[0] ?? "音频预检未通过。",
+                    retryable: false,
+                    possibleCharge: false,
+                    nextAction: "请确认文件位于已授权目录内、格式受支持且未超体积/时长限制。",
+                  },
+                }),
+          };
+          return { result, isError: !audioInspection.ok };
+        }
+
+        if (input.action === "audio_transcribe") {
+          if (!input.audioPath || !input.audioPath.trim()) {
+            throw new HubError({
+              code: HUB_ERROR_CODES.INVALID_INPUT,
+              message: "发起录音转写必须提供本地绝对文件路径（audioPath）。",
+              retryable: false,
+              possibleCharge: false,
+              nextAction: "请先通过预检核对授权音频文件。",
+            });
+          }
+          const transcribed = await this.audioTranscriber.transcribeControlled({
+            projectId: activeProj.projectId,
+            jobId: input.jobId,
+            audioPath: input.audioPath,
+            authorizedDirs: resolveAuthorizedAudioDirs(),
+            requireAuthorizedRoot: true,
+            accountAlias: input.accountAlias ?? input.expectedAccountAlias ?? overview.accountAlias,
+            destinationOrigin: input.destinationOrigin,
+            promptNote: input.promptText,
+            requestKey: input.requestKey,
+            maxSizeBytes: input.audioMaxSizeBytes,
+            maxDurationMs: input.audioMaxDurationMs,
+            mode: input.audioMode,
+          });
+          const audioTranscripts = this.audioTranscriber.listTranscripts(activeProj.projectId, 20);
+          const isFailed = transcribed.record.status === "failed";
+          const snapshot = await this.buildSnapshot({
+            sessionId,
+            activeProject: activeProj,
+            reusedExistingSession,
+            refresh: false,
+            host,
+            reason: isFailed
+              ? `受控转写失败已保留：${transcribed.record.errorMessage ?? "驱动异常"}`
+              : `录音转写记录已保存（${transcribed.record.executionOriginLabel} · ${transcribed.record.statusLabel}）`,
+            callerRole,
+          });
+          const result: AiStudioHandoffResult = {
+            ok: !isFailed,
+            action: input.action,
+            platform: "aistudio",
+            projectId: activeProj.projectId,
+            summary: isFailed
+              ? `受控转写失败（已保留记录与原参数，零上传）：${transcribed.record.errorMessage ?? "驱动异常"}`
+              : transcribed.idempotent
+                ? `幂等命中已有转写记录 [${transcribed.record.transcriptId}]（${transcribed.record.executionOriginLabel}，无重复写入）。`
+                : `录音转写 [${transcribed.record.transcriptId}]（${transcribed.record.executionOriginLabel} · ${transcribed.record.statusLabel}）：已核验时间点=${transcribed.record.verifiedTimestampCount} · 未知=${transcribed.record.unknownTimestampCount} · 外部上传=0。`,
+            aistudio: overview,
+            audioInspection: transcribed.inspection,
+            audioTranscript: transcribed.record,
+            audioTranscripts,
+            idempotent: transcribed.idempotent,
+            counters: overview.counters,
+            snapshot,
+            ...(isFailed
+              ? {
+                  error: {
+                    code: (transcribed.record.errorCode ?? HUB_ERROR_CODES.ADAPTER_UNAVAILABLE) as HubErrorPayload["code"],
+                    message: transcribed.record.errorMessage ?? "受控转写失败。",
+                    retryable: true,
+                    possibleCharge: false,
+                    nextAction: "已保留原音频与失败记录；可检查受控驱动或改走网页接手导入。",
+                  },
+                }
+              : {}),
+          };
+          return { result, isError: isFailed };
+        }
+
+        if (input.action === "audio_import_transcript") {
+          const imported = this.audioTranscriber.importWebHandoffTranscript({
+            projectId: activeProj.projectId,
+            jobId: input.jobId,
+            transcriptId: input.transcriptId,
+            audioPath: input.audioPath,
+            authorizedDirs: resolveAuthorizedAudioDirs(),
+            requireAuthorizedRoot: true,
+            fileName: input.audioFileName,
+            audioFormat: input.audioFormat,
+            audioSha256: input.audioSha256,
+            durationMs: input.audioDurationMs,
+            sizeBytes: input.audioSizeBytes,
+            accountAlias: input.accountAlias ?? input.expectedAccountAlias ?? overview.accountAlias,
+            destinationOrigin: input.destinationOrigin,
+            transcriptText: input.transcriptText ?? input.rawResultText ?? "",
+            summaryText: input.summaryText,
+            segments: input.audioSegments,
+            receiptHash: input.audioReceiptHash,
+            requestKey: input.requestKey,
+            remoteRef: input.remoteAudioRef,
+          });
+          const audioTranscripts = this.audioTranscriber.listTranscripts(activeProj.projectId, 20);
+          const snapshot = await this.buildSnapshot({
+            sessionId,
+            activeProject: activeProj,
+            reusedExistingSession,
+            refresh: false,
+            host,
+            reason: imported.idempotent
+              ? `重复回执幂等命中 [${imported.record.transcriptId}]`
+              : `已导入网页接手转写结果 [${imported.record.transcriptId}]`,
+            callerRole,
+          });
+          const result: AiStudioHandoffResult = {
+            ok: true,
+            action: input.action,
+            platform: "aistudio",
+            projectId: activeProj.projectId,
+            summary: imported.idempotent
+              ? `检测到重复回执（幂等去重，未重复写入/计次）：[${imported.record.transcriptId}]（${imported.record.executionOriginLabel}）。`
+              : `已导入网页转写结果 [${imported.record.transcriptId}]（来源：${imported.record.executionOriginLabel} · 已核验时间点=${imported.record.verifiedTimestampCount} · 未知=${imported.record.unknownTimestampCount}）。`,
+            aistudio: overview,
+            audioTranscript: imported.record,
+            audioTranscripts,
+            idempotent: imported.idempotent,
+            counters: overview.counters,
+            snapshot,
+          };
+          return { result, isError: false };
+        }
+
+        if (input.action === "audio_save_transcript") {
+          if (!input.transcriptId) {
+            throw new HubError({
+              code: HUB_ERROR_CODES.INVALID_INPUT,
+              message: "保存转写结果必须提供 transcriptId。",
+              retryable: false,
+              possibleCharge: false,
+              nextAction: "请先选择一条录音转写记录。",
+            });
+          }
+          const defaultDir = resolveDefaultSaveDir(this.db).absolutePath;
+          const dataDir = this.db.getDataDir();
+          const baseOutputRoot = defaultDir ?? (dataDir ? path.join(dataDir, "outputs") : null);
+          if (!baseOutputRoot) {
+            throw new HubError({
+              code: HUB_ERROR_CODES.PATH_FORBIDDEN,
+              message: "当前未配置默认保存目录，无法写入转写文件。",
+              retryable: false,
+              possibleCharge: false,
+              nextAction: "请在「设置 → 存储」中配置默认保存目录后重试。",
+            });
+          }
+          const outputDir = path.join(baseOutputRoot, "audio-transcripts");
+          const savedRes = this.audioTranscriber.saveTranscript({
+            projectId: activeProj.projectId,
+            transcriptId: input.transcriptId,
+            outputDir,
+            format: input.audioSaveFormat ?? "md",
+          });
+          const audioTranscripts = this.audioTranscriber.listTranscripts(activeProj.projectId, 20);
+          const snapshot = await this.buildSnapshot({
+            sessionId,
+            activeProject: activeProj,
+            reusedExistingSession,
+            refresh: false,
+            host,
+            reason: `已原子保存转写文件 ${savedRes.saved.fileName}`,
+            callerRole,
+          });
+          const result: AiStudioHandoffResult = {
+            ok: true,
+            action: input.action,
+            platform: "aistudio",
+            projectId: activeProj.projectId,
+            summary: `已原子保存转写与时间点摘要：${savedRes.saved.fileName}（${savedRes.saved.sizeBytes} B · SHA-256 ${savedRes.saved.sha256.slice(0, 12)}…）。`,
+            aistudio: overview,
+            audioTranscript: savedRes.record,
+            audioTranscripts,
+            audioSaveResult: savedRes.saved,
+            counters: overview.counters,
+            snapshot,
+          };
+          return { result, isError: false };
+        }
+      }
+
       // V19 (#39) Multi-turn Gemini chat with authorized attachments
       if (
         input.action === "chat_create_session" ||
@@ -5186,6 +5544,12 @@ export class HubService {
             aistudioChatSessions: this.geminiChat.listSessions(activeProject.projectId, 20),
           }
         : {}),
+      // V22 (#42) Compact audio transcription & timestamped summaries
+      ...(activeProject
+        ? {
+            aistudioAudioTranscripts: this.audioTranscriber.listTranscripts(activeProject.projectId, 20),
+          }
+        : {}),
       // V16 (#36)
       flowVideoScenes: buildFlowVideoScenesSummary(
         this.db,
@@ -6400,6 +6764,27 @@ export function formatAiStudioHandoffAsText(result: AiStudioHandoffResult): stri
   if (result.chatSaveResult) {
     const sr = result.chatSaveResult;
     lines.push(`已保存回答：${sr.fileName}（${sr.sizeBytes} B · SHA-256 ${sr.sha256.slice(0, 12)}…）`);
+  }
+
+  // V22 (#42) Audio transcription summary
+  if (result.audioInspection) {
+    const insp = result.audioInspection;
+    lines.push(
+      `音频预检：${insp.ok ? "通过" : "已拦截"} · 文件=${insp.fileName ?? "未知"} · 格式=${insp.format ?? "未知"} · 时长=${insp.durationDisplay} · 账号=${insp.accountAlias} · 目的地=${insp.destinationOrigin} · 外部上传=0 · 付费 API 回退=0`,
+    );
+    if (insp.blockers.length > 0) {
+      lines.push(`预检阻塞项：${insp.blockers.join("；")}`);
+    }
+  }
+  if (result.audioTranscript) {
+    const tr = result.audioTranscript;
+    lines.push(
+      `录音转写 [${tr.transcriptId}]（${tr.executionOriginLabel} · ${tr.statusLabel}）：已核验时间点=${tr.verifiedTimestampCount} · 未知=${tr.unknownTimestampCount} · 外部上传=${tr.externalUploadCount}`,
+    );
+  }
+  if (result.audioSaveResult) {
+    const sr = result.audioSaveResult;
+    lines.push(`已保存转写：${sr.fileName}（${sr.sizeBytes} B · SHA-256 ${sr.sha256.slice(0, 12)}…）`);
   }
 
   lines.push(

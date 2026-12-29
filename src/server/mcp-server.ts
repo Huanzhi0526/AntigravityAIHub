@@ -655,6 +655,12 @@ const AISTUDIO_HANDOFF_ACTION_ENUM = z.enum([
   "chat_save_reply",
   "chat_share_reply",
   "chat_fork_session",
+  // V22 (#42) Audio transcription & timestamped summary actions
+  "audio_inspect",
+  "audio_transcribe",
+  "audio_import_transcript",
+  "audio_save_transcript",
+  "audio_list_transcripts",
   // V12 (#32) Manual Colab runtime -> Agent reuse handoff actions
   "colab_reuse_runtime",
   "colab_list_handoffs",
@@ -662,6 +668,20 @@ const AISTUDIO_HANDOFF_ACTION_ENUM = z.enum([
 
 // V19 (#39) Chat mode enum
 const AISTUDIO_CHAT_MODE_ENUM = z.enum(["direct_controlled", "web_handoff", "local_draft"]);
+
+// V22 (#42) Audio segment input schema
+const AISTUDIO_AUDIO_FORMAT_ENUM = z.enum(["wav", "mp3", "m4a", "ogg", "flac"]);
+const AISTUDIO_AUDIO_SEGMENT_SCHEMA = z
+  .object({
+    label: z.string().max(80).nullable().optional(),
+    text: z.string().min(1).max(4000),
+    startMs: z.union([z.number(), z.string()]).nullable().optional(),
+    endMs: z.union([z.number(), z.string()]).nullable().optional(),
+    startTime: z.union([z.number(), z.string()]).nullable().optional(),
+    endTime: z.union([z.number(), z.string()]).nullable().optional(),
+    timestampText: z.string().max(64).nullable().optional(),
+  })
+  .strict();
 
 // V08 (#28) Message input schema for single/selected message shares
 const AGENT_SHARE_MESSAGE_INPUT_SCHEMA = z
@@ -780,11 +800,68 @@ const HUB_HANDOFF_INPUT_SCHEMA = z
     forkSession: z.boolean().optional(),
     saveFormat: z.enum(["md", "txt"]).optional(),
     remoteMessageRef: z.string().min(1).max(120).optional(),
+    // V22 (#42) Audio transcription fields
+    audioPath: z.string().min(1).max(512).optional(),
+    authorizedAudioDirs: z.array(z.string().min(1).max(512)).max(10).optional(),
+    destinationOrigin: z.string().min(1).max(256).optional(),
+    audioMaxSizeBytes: z.number().int().min(1024).max(50 * 1024 * 1024).optional(),
+    audioMaxDurationMs: z.number().int().min(1000).max(6 * 60 * 60 * 1000).optional(),
+    audioMode: z.enum(["controlled", "local_draft"]).optional(),
+    transcriptId: z.string().min(1).max(64).optional(),
+    transcriptText: z.string().max(120_000).optional(),
+    summaryText: z.string().max(16_000).optional(),
+    audioSegments: z.array(AISTUDIO_AUDIO_SEGMENT_SCHEMA).max(500).optional(),
+    audioReceiptHash: z.string().min(1).max(128).optional(),
+    audioFormat: AISTUDIO_AUDIO_FORMAT_ENUM.optional(),
+    audioSha256: z.string().min(64).max(64).optional(),
+    audioDurationMs: z.number().int().min(0).max(24 * 60 * 60 * 1000).nullable().optional(),
+    audioSizeBytes: z.number().int().min(0).max(50 * 1024 * 1024).nullable().optional(),
+    audioSaveFormat: z.enum(["md", "json"]).optional(),
+    audioFileName: z.string().min(1).max(160).optional(),
+    remoteAudioRef: z.string().min(1).max(120).optional(),
     // V12 (#32) Manual Colab runtime reuse handoff fields
     reuseRuntimeId: z.string().min(1).max(64).optional(),
     scriptId: z.string().min(1).max(64).optional(),
     postRunPolicy: z.enum(["keep_for_user", "release_after_run"]).optional(),
     scriptTimeoutMinutes: z.number().positive().max(10080).optional(),
+  })
+  .strict();
+
+// V22 (#42) App-only audio transcription tool schema (visibility: ["app"])
+const HUB_APP_AISTUDIO_AUDIO_INPUT_SCHEMA = z
+  .object({
+    action: z.enum([
+      "audio_inspect",
+      "audio_transcribe",
+      "audio_import_transcript",
+      "audio_save_transcript",
+      "audio_list_transcripts",
+    ]),
+    projectId: z.string().min(1).max(64).optional(),
+    sessionId: z.string().min(1).max(64).optional(),
+    jobId: z.string().min(1).max(64).optional(),
+    workspacePath: z.string().min(1).max(512).optional(),
+    accountAlias: z.string().min(1).max(256).optional(),
+    requestKey: z.string().min(1).max(128).optional(),
+    promptText: z.string().max(4000).optional(),
+    audioPath: z.string().min(1).max(512).optional(),
+    authorizedAudioDirs: z.array(z.string().min(1).max(512)).max(10).optional(),
+    destinationOrigin: z.string().min(1).max(256).optional(),
+    audioMaxSizeBytes: z.number().int().min(1024).max(50 * 1024 * 1024).optional(),
+    audioMaxDurationMs: z.number().int().min(1000).max(6 * 60 * 60 * 1000).optional(),
+    audioMode: z.enum(["controlled", "local_draft"]).optional(),
+    transcriptId: z.string().min(1).max(64).optional(),
+    transcriptText: z.string().max(120_000).optional(),
+    summaryText: z.string().max(16_000).optional(),
+    audioSegments: z.array(AISTUDIO_AUDIO_SEGMENT_SCHEMA).max(500).optional(),
+    audioReceiptHash: z.string().min(1).max(128).optional(),
+    audioFormat: AISTUDIO_AUDIO_FORMAT_ENUM.optional(),
+    audioSha256: z.string().min(64).max(64).optional(),
+    audioDurationMs: z.number().int().min(0).max(24 * 60 * 60 * 1000).nullable().optional(),
+    audioSizeBytes: z.number().int().min(0).max(50 * 1024 * 1024).nullable().optional(),
+    audioSaveFormat: z.enum(["md", "json"]).optional(),
+    audioFileName: z.string().min(1).max(160).optional(),
+    remoteAudioRef: z.string().min(1).max(120).optional(),
   })
   .strict();
 
@@ -1808,6 +1885,45 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
       description:
         "仅限右侧栏界面调用：创建、读取、分支多轮 Gemini 会话，执行发送前预检（账号/模型/附件/上下文/渠道透明），记录受控直接对话、网页接手导入或本地草稿，原子保存单个回答并仅将指定单条回答交给 Agent（V08 受限引用）。",
       inputSchema: HUB_APP_AISTUDIO_CHAT_INPUT_SCHEMA,
+      annotations: {
+        readOnlyHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: {
+          visibility: ["app"],
+        },
+      },
+    },
+    async (args, ctx): Promise<CallToolResult> => {
+      const host = extractHostDiagnostics(server, ctx);
+      service.markPanelConnected(args.sessionId);
+      const { result, isError } = await service.handleAiStudioHandoff(
+        {
+          platform: "aistudio",
+          ...args,
+        },
+        host,
+        "panel",
+      );
+      return {
+        isError,
+        content: [{ type: "text", text: formatAiStudioHandoffAsText(result) }],
+        structuredContent: result as unknown as Record<string, unknown>,
+      };
+    },
+  );
+
+  // V22 (#42) App-only audio transcription & timestamped summary tool (visibility: ["app"])
+  registerAppTool(
+    server,
+    "hub_app_aistudio_audio",
+    {
+      title: "面板录音转写与时间点核对",
+      description:
+        "仅限右侧栏界面调用：预检授权音频（文件/魔数/真实时长/大小/账号/外发目的地），发起受控或本地转写准备，导入网页接手结果（重复回执幂等去重、越界/缺失时间点标为未知不编造），并原子保存 Markdown/JSON。",
+      inputSchema: HUB_APP_AISTUDIO_AUDIO_INPUT_SCHEMA,
       annotations: {
         readOnlyHint: false,
         idempotentHint: false,
