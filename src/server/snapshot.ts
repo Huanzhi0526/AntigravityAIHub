@@ -529,7 +529,6 @@ export class HubService {
   private readonly colabStandaloneDriver?: ColabStandaloneRuntimeDriver;
   private readonly colabStandaloneLedger: ColabStandaloneRuntimeLedger;
   private readonly colabTargetPlatform: NodeJS.Platform;
-  private readonly clock?: () => Date;
   private readonly ownedAiStudioStore: AiStudioStore | null;
   private readonly adapters: AdapterRegistry;
   private readonly policy: PolicyProvider;
@@ -556,7 +555,6 @@ export class HubService {
       deps.colabStandaloneDriver?.standaloneLedger ??
       new ColabStandaloneRuntimeLedger(deps.db);
     this.colabTargetPlatform = deps.colabTargetPlatform ?? process.platform;
-    this.clock = deps.clock;
     if (deps.aiStudio) {
       this.aiStudio = deps.aiStudio;
       this.ownedAiStudioStore = null;
