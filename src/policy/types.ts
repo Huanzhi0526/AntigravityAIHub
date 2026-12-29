@@ -262,6 +262,13 @@ export interface PlanStepInput {
   flowVideoIndex?: number;
   flowVideoTotal?: number;
   flowVideoBatchGroupId?: string;
+  // V15 (#35): 4 video input modes & spec-bound quote fingerprint/expiry
+  videoInputMode?: "text_to_video" | "image_to_video" | "first_last_frame" | "reference_assets";
+  startFramePath?: string;
+  endFramePath?: string;
+  referenceAssetPaths?: string[];
+  quoteSpecFingerprint?: string;
+  quoteExpiresAt?: string;
   submissionCount?: number;
   billingStatus?: AiStudioBillingStatus;
   /** T13: explicit AI Studio manual web handoff mode & local draft/result contract */
@@ -294,6 +301,8 @@ export interface StepQuoteRequest {
   durationSeconds?: number;
   resolution?: string;
   aspectRatio?: string;
+  // V15 (#35)
+  videoInputMode?: "text_to_video" | "image_to_video" | "first_last_frame" | "reference_assets";
 }
 
 export interface StepQuoteResult {
@@ -305,6 +314,9 @@ export interface StepQuoteResult {
   billingStatus?: AiStudioBillingStatus;
   mediaType?: "image" | "video";
   videoQuoteVerified?: boolean;
+  // V15 (#35)
+  quoteSpecFingerprint?: string;
+  quoteExpiresAt?: string;
   note: string;
 }
 

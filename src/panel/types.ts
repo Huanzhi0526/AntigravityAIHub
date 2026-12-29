@@ -62,6 +62,38 @@ export interface PanelViewState {
   flowVideoModel: string;
   flowVideoDuration: string;
   flowVideoMode: string;
+  // V15 (#35): Spec-bound Flow video UI state
+  flowVideoInputMode: "text_to_video" | "image_to_video" | "first_last_frame" | "reference_assets";
+  flowVideoResolution: string;
+  flowVideoAspectRatio: string;
+  flowVideoCreditPool: "daily_flow_credits" | "monthly_flow_credits";
+  flowVideoStartFramePath: string;
+  flowVideoEndFramePath: string;
+  flowVideoReferencePaths: string;
+  flowVideoCreditUpperBound: string;
+  flowVideoEstimate: {
+    specKey: string;
+    quotedCredits: number | null;
+    creditPool: string;
+    attachmentsCount: number;
+    attachmentsSummary: string;
+    quoteExpiresAt: string | null;
+    canDispatch: boolean;
+    blockers: string[];
+    planId: string | null;
+    previewAccountAlias: string | null;
+    prompt: string;
+    modelId: string;
+    durationSeconds: number;
+    resolution: string;
+    aspectRatio: string;
+    videoInputMode: "text_to_video" | "image_to_video" | "first_last_frame" | "reference_assets";
+    startFramePath?: string;
+    endFramePath?: string;
+    referenceAssetPaths?: string[];
+  } | null;
+  flowVideoSubmitError: string | null;
+  flowVideoSubmitStatus: string | null;
   flowPreviewMessage: string | null;
   // V13 (#33) Flow Image mode zero-spend estimate & authorized reference inputs
   flowImageRefsDraft: string;

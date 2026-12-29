@@ -353,15 +353,40 @@ function renderFlowVideoRow(state: PanelViewState, item: FlowVideoItemView): str
           ? "tag tag-danger"
           : "tag";
 
+  // V15 (#35): Show spec details, remote task ref, stage, container verification badge, delivery path & preserved remote ref
+  const modeLabel = item.videoInputModeLabel ?? "文字生成";
+  const specLine = `${item.durationSeconds}s · ${escapeHtml(item.resolution)} · ${escapeHtml(item.aspectRatio)} · ${escapeHtml(modeLabel)}`;
+  const quoteLine =
+    item.actualCredits !== null
+      ? `实测 ${item.actualCredits} 积分`
+      : item.quotedCredits !== null
+        ? `报价 ${item.quotedCredits} 积分`
+        : "待核价";
+  const containerBadge =
+    item.containerFormat && item.containerFormat !== "unknown"
+      ? `<span class="tag ${item.openable ? "tag-ok" : "tag-danger"}" data-testid="flow-video-container-${escapeHtml(item.stepId)}">${escapeHtml(item.containerFormat.toUpperCase())} ${item.openable ? "可打开" : "校验未通过"}${item.shortSha256 ? ` · ${escapeHtml(item.shortSha256)}` : ""}</span>`
+      : "";
+  const preservedRefLine =
+    item.remoteId && (item.remoteRefPreserved || item.status === "failed" || item.status === "reconciling" || item.status === "redownload_needed")
+      ? `<div class="sub-text" data-testid="flow-video-remote-${escapeHtml(item.stepId)}">远端引用（已保留）：<code>${escapeHtml(item.remoteId)}</code> · 阶段：${escapeHtml(item.remoteStageLabel)}</div>`
+      : item.remoteId
+        ? `<div class="sub-text" data-testid="flow-video-remote-${escapeHtml(item.stepId)}">远端任务：<code>${escapeHtml(item.remoteId)}</code> · 阶段：${escapeHtml(item.remoteStageLabel)}</div>`
+        : "";
+  const deliveryLine = item.relativePath
+    ? `<div class="sub-text" data-testid="flow-video-path-${escapeHtml(item.stepId)}">交付位置：${escapeHtml(item.relativePath)}</div>`
+    : "";
+
   return `
     <li class="flat-item" data-testid="overview-flow-video-${escapeHtml(item.stepId)}">
       <div class="row-nowrap">
         <strong>第 ${item.itemIndex}/${item.totalItems} 条 · ${escapeHtml(item.modelId)}</strong>
         <span class="${tagClass}">${escapeHtml(item.statusLabel)}</span>
       </div>
-      <div class="sub-text">${item.durationSeconds}s · ${escapeHtml(item.resolution)} · ${
-        item.quotedCredits !== null ? `报价 ${item.quotedCredits} 积分` : "待核价"
-      }</div>
+      <div class="sub-text">${specLine} · ${quoteLine}</div>
+      ${containerBadge ? `<div class="inline-group">${containerBadge}</div>` : ""}
+      ${preservedRefLine}
+      ${deliveryLine}
+      ${item.blockedReason ? `<div class="sub-text">${escapeHtml(item.blockedReason)}</div>` : ""}
       <div class="action-row">
         ${
           state.canCallServerTools &&
@@ -379,6 +404,163 @@ function renderFlowVideoRow(state: PanelViewState, item: FlowVideoItemView): str
         }
       </div>
     </li>
+  `;
+}
+
+// V15 (#35): Inline video spec compatibility helper (zero node imports, browser-safe)
+function computeVideoCompatHint(state: PanelViewState): string | null {
+  const model = state.flowVideoModel;
+  const inputMode = state.flowVideoInputMode;
+  const resolution = state.flowVideoResolution;
+  if (inputMode === "reference_assets" && model === "veo-3-fast") {
+    return "不兼容：veo-3-fast 不支持「角色/素材参考」多图输入，请切换至 veo-3 或 veo-2。";
+  }
+  if (resolution === "1080p" && model === "veo-2") {
+    return "不兼容：veo-2 仅支持 720p 分辨率，请改为 720p 或切换至 veo-3-fast / veo-3。";
+  }
+  if (inputMode === "image_to_video" && !state.flowVideoStartFramePath.trim()) {
+    return "提示：「图片生视频」需提供 1 张已授权且可读的 PNG / JPEG / WebP 图片路径。";
+  }
+  if (inputMode === "first_last_frame") {
+    const hasStart = Boolean(state.flowVideoStartFramePath.trim());
+    const hasEnd = Boolean(state.flowVideoEndFramePath.trim());
+    if (!hasStart || !hasEnd) {
+      return `提示：「首尾帧过渡」必须同时提供首帧与尾帧图片（当前${!hasStart ? "缺少首帧" : "缺少尾帧"}）。`;
+    }
+  }
+  if (inputMode === "reference_assets") {
+    const refs = state.flowVideoReferencePaths
+      .split(/[\n,;]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (refs.length === 0) {
+      return "提示：「角色/素材参考」需提供 1–3 张已授权参考图路径。";
+    }
+    if (refs.length > 3) {
+      return `不兼容：角色/素材参考最多支持 3 张图片（当前 ${refs.length} 张）。`;
+    }
+  }
+  return null;
+}
+
+function renderFlowVideoComposerSection(
+  state: PanelViewState,
+  plat: { flowVideoDisabled?: boolean; flowVideoDisabledReason?: string },
+  creditMetrics: string,
+): string {
+  const inputMode = state.flowVideoInputMode;
+  const compatHint = computeVideoCompatHint(state);
+  const est = state.flowVideoEstimate;
+  const durVal = state.flowVideoDuration;
+
+  const fileInputsHtml =
+    inputMode === "image_to_video"
+      ? `
+        <div class="field-group">
+          <label class="sub-text" for="flow-video-start-frame">首帧/源图片（已授权路径）</label>
+          <input type="text" id="flow-video-start-frame" class="text-input" data-testid="flow-video-start-frame" data-flow-video-input="startFramePath" value="${escapeHtml(state.flowVideoStartFramePath)}" placeholder="例如：authorized/start.png" />
+        </div>
+      `
+      : inputMode === "first_last_frame"
+        ? `
+          <div class="field-group">
+            <label class="sub-text" for="flow-video-start-frame">首帧图片（已授权路径）</label>
+            <input type="text" id="flow-video-start-frame" class="text-input" data-testid="flow-video-start-frame" data-flow-video-input="startFramePath" value="${escapeHtml(state.flowVideoStartFramePath)}" placeholder="例如：authorized/start.png" />
+          </div>
+          <div class="field-group">
+            <label class="sub-text" for="flow-video-end-frame">尾帧图片（已授权路径）</label>
+            <input type="text" id="flow-video-end-frame" class="text-input" data-testid="flow-video-end-frame" data-flow-video-input="endFramePath" value="${escapeHtml(state.flowVideoEndFramePath)}" placeholder="例如：authorized/end.png" />
+          </div>
+        `
+        : inputMode === "reference_assets"
+          ? `
+            <div class="field-group">
+              <label class="sub-text" for="flow-video-ref-assets">参考图片路径（1–3 张，换行或逗号分隔）</label>
+              <textarea id="flow-video-ref-assets" class="text-input" rows="2" data-testid="flow-video-ref-assets" data-flow-video-input="referenceAssetPaths" placeholder="例如：authorized/hero.png&#10;authorized/prop.png">${escapeHtml(state.flowVideoReferencePaths)}</textarea>
+            </div>
+          `
+          : "";
+
+  const estimateCardHtml = est
+    ? `
+      <div class="notice ${est.canDispatch ? "notice-ok" : "notice-warn"}" role="status" data-testid="flow-video-estimate-card">
+        <div class="row-nowrap">
+          <strong>${est.canDispatch ? "按规格核价完成" : "核价拦截 / 待调整"}</strong>
+          <span class="tag">${est.quotedCredits !== null ? `${est.quotedCredits} 积分` : "报价未知"}</span>
+        </div>
+        <div class="sub-text">规格指纹：<code>${escapeHtml(est.specKey)}</code></div>
+        <div class="sub-text">计费池：${est.creditPool === "monthly_flow_credits" ? "月度 Flow 积分" : "每日 Flow 积分"} · 附件：${escapeHtml(est.attachmentsSummary)}</div>
+        ${est.quoteExpiresAt ? `<div class="sub-text">报价有效期至：${escapeHtml(est.quoteExpiresAt)}</div>` : ""}
+        ${est.blockers.length > 0 ? `<div class="sub-text">阻塞原因：${escapeHtml(est.blockers.join("；"))}</div>` : ""}
+      </div>
+    `
+    : "";
+
+  const submitStatusHtml = state.flowVideoSubmitError
+    ? `<div class="notice notice-danger" role="alert" data-testid="flow-video-submit-error">${escapeHtml(state.flowVideoSubmitError)}</div>`
+    : state.flowVideoSubmitStatus
+      ? `<div class="notice notice-ok" role="status" data-testid="flow-video-submit-status">${escapeHtml(state.flowVideoSubmitStatus)}</div>`
+      : "";
+
+  return `
+    <section class="section-group" data-patch-key="flow-composer">
+      <div class="row-nowrap">
+        <h3>生成视频</h3>
+        <span class="sub-text">按规格独立核价${creditMetrics ? ` · ${creditMetrics}` : ""}</span>
+      </div>
+      ${state.flowPreviewMessage ? `<div class="notice" role="status" data-testid="flow-preview-notice">${escapeHtml(state.flowPreviewMessage)}</div>` : ""}
+      ${compatHint ? `<div class="notice notice-warn" role="status" data-testid="flow-video-compat-hint">${escapeHtml(compatHint)}</div>` : ""}
+      ${estimateCardHtml}
+      ${submitStatusHtml}
+      <div class="composer-box">
+        <div class="composer-params">
+          <select id="flow-video-input-mode" aria-label="输入方式" data-testid="flow-video-input-mode" data-flow-param="videoInputMode">
+            <option value="text_to_video" ${inputMode === "text_to_video" ? "selected" : ""}>文字生成</option>
+            <option value="image_to_video" ${inputMode === "image_to_video" ? "selected" : ""}>图片生视频</option>
+            <option value="first_last_frame" ${inputMode === "first_last_frame" ? "selected" : ""}>首尾帧过渡</option>
+            <option value="reference_assets" ${inputMode === "reference_assets" ? "selected" : ""}>角色/素材参考</option>
+          </select>
+          <select id="flow-video-model" aria-label="视频模型" data-testid="flow-video-model" data-flow-param="videoModel">
+            ${selectOptions(["veo-3-fast", "veo-3", "veo-2"], state.flowVideoModel)}
+          </select>
+          <select id="flow-video-duration" aria-label="视频时长" data-testid="flow-video-duration" data-flow-param="videoDuration">
+            ${selectOptions(["4s", "5s", "8s"], durVal)}
+          </select>
+          <select id="flow-video-resolution" aria-label="视频分辨率" data-testid="flow-video-resolution" data-flow-param="videoResolution">
+            ${selectOptions(["720p", "1080p"], state.flowVideoResolution)}
+          </select>
+          <select id="flow-video-aspect" aria-label="画幅比例" data-testid="flow-video-aspect" data-flow-param="videoAspectRatio">
+            ${selectOptions(["16:9", "9:16"], state.flowVideoAspectRatio)}
+          </select>
+          <select id="flow-video-pool" aria-label="计费池" data-testid="flow-video-pool" data-flow-param="videoCreditPool">
+            <option value="daily_flow_credits" ${state.flowVideoCreditPool === "daily_flow_credits" ? "selected" : ""}>每日 Flow 积分</option>
+            <option value="monthly_flow_credits" ${state.flowVideoCreditPool === "monthly_flow_credits" ? "selected" : ""}>月度 Flow 积分</option>
+          </select>
+        </div>
+        <div class="field-group">
+          <label class="sub-text" for="flow-video-credit-cap">单条积分上界（可选，提交前仍会按规格实时复核）</label>
+          <input type="number" min="0" step="1" id="flow-video-credit-cap" class="text-input" data-testid="flow-video-credit-cap" data-flow-video-input="creditsPerItemUpperBound" value="${escapeHtml(state.flowVideoCreditUpperBound)}" placeholder="例如：10（留空则依赖实时报价源）" />
+        </div>
+        ${fileInputsHtml}
+        <textarea
+          id="flow-prompt-input"
+          aria-label="Flow 提示词"
+          data-flow-prompt="true"
+          placeholder="描述镜头运动、构图和时长（不复用图片报价）"
+        >${escapeHtml(state.flowPromptDraft)}</textarea>
+        <div class="action-row" style="justify-content:space-between;flex-wrap:wrap;">
+          <button type="button" class="btn-link" data-action="open-settings-section" data-section="budget">查看积分上限</button>
+          <div class="inline-group" style="flex-wrap:wrap;">
+            <button type="button" class="btn-outline" id="btn-flow-video-estimate" data-testid="btn-flow-video-estimate" data-action="flow-video-estimate" ${
+              plat.flowVideoDisabled || state.busy ? "disabled" : ""
+            }>按规格核价</button>
+            <button type="button" class="btn-solid" id="btn-flow-video-generate" data-testid="btn-flow-video-generate" data-action="flow-video-generate" ${
+              plat.flowVideoDisabled || state.busy || !est || !est.canDispatch ? "disabled" : ""
+            }>${renderIcon("send")}<span>生成视频</span></button>
+          </div>
+        </div>
+      </div>
+    </section>
   `;
 }
 
@@ -535,8 +717,8 @@ export function renderFlowView(state: PanelViewState, snapshot: HubSnapshot): st
     } else {
       const itemsHtml =
         plat.flowVideoItems && plat.flowVideoItems.length > 0
-          ? `<ul class="flat-list">${plat.flowVideoItems.map((v) => renderFlowVideoRow(state, v)).join("")}</ul>`
-          : `<div class="preview-frame"><div class="inline-group">${renderIcon("video")}<strong>视频创作预览区</strong></div><p class="sub-text">视频按时长、模型与分辨率独立核价；未确认报价前不会提交生成。</p></div>`;
+          ? `<ul class="flat-list" data-testid="flow-video-list">${plat.flowVideoItems.map((v) => renderFlowVideoRow(state, v)).join("")}</ul>`
+          : `<div class="preview-frame" data-testid="flow-video-list"><div class="inline-group">${renderIcon("video")}<strong>视频创作预览区</strong></div><p class="sub-text">视频按模型、时长、分辨率、画幅与输入方式独立核价；未确认报价前不会提交生成。</p></div>`;
 
       const videoDisabledBanner = plat.flowVideoDisabled
         ? `<div class="notice notice-warn" role="status">${escapeHtml(
@@ -544,47 +726,11 @@ export function renderFlowView(state: PanelViewState, snapshot: HubSnapshot): st
           )}</div>`
         : "";
 
-      const paramsHtml = `
-        <select id="flow-video-model" aria-label="视频模型" data-flow-param="videoModel">
-          ${selectOptions(["Veo"], state.flowVideoModel)}
-        </select>
-        <select id="flow-video-duration" aria-label="视频时长" data-flow-param="videoDuration">
-          ${selectOptions(["4 秒", "8 秒"], state.flowVideoDuration)}
-        </select>
-        <select id="flow-video-mode" aria-label="生成方式" data-flow-param="videoMode">
-          ${selectOptions(["文字", "首尾帧", "参考图"], state.flowVideoMode)}
-        </select>
-      `;
-
-      const previewNotice = state.flowPreviewMessage
-        ? `<div class="notice" role="status" data-testid="flow-preview-notice">${escapeHtml(state.flowPreviewMessage)}</div>`
-        : "";
-
+      // V15 (#35): Dedicated spec-bound Flow video composer (Image mode above stays intact!)
       contentHtml = `
         ${videoDisabledBanner}
         ${itemsHtml}
-        <section class="section-group" data-patch-key="flow-composer">
-          <div class="row-nowrap">
-            <h3>生成视频</h3>
-            <span class="sub-text">按时长核价${creditMetrics ? ` · ${creditMetrics}` : ""}</span>
-          </div>
-          ${previewNotice}
-          <div class="composer-box">
-            <textarea
-              id="flow-prompt-input"
-              aria-label="Flow 提示词"
-              data-flow-prompt="true"
-              placeholder="描述镜头运动、构图和时长"
-            >${escapeHtml(state.flowPromptDraft)}</textarea>
-            <div class="composer-params">${paramsHtml}</div>
-            <div class="row-nowrap">
-              <button type="button" class="btn-link" data-action="open-settings-section" data-section="budget">查看积分上限</button>
-              <button type="button" class="btn-solid" id="btn-flow-preview" data-action="flow-preview-estimate" ${
-                plat.flowVideoDisabled ? "disabled" : ""
-              }>${renderIcon("send")}<span>预估用量</span></button>
-            </div>
-          </div>
-        </section>
+        ${renderFlowVideoComposerSection(state, plat, creditMetrics)}
       `;
     }
 

@@ -113,6 +113,11 @@ export interface StepLiveQuote {
   blockCode?: HubErrorCode;
   blockReason?: string;
   blockNextAction?: string;
+  // V15 (#35): spec-bound video quote metadata
+  quoteSpecFingerprint?: string;
+  quoteExpiresAt?: string;
+  mediaType?: "image" | "video";
+  videoQuoteVerified?: boolean;
   note: string;
 }
 

@@ -1,5 +1,14 @@
 # Antigravity AI Hub 项目交接
 
+## 2026-12-29 15:57 +08:00 · V15（#35）按规格核价并生成 Flow 视频
+
+已完成 **V15（#35）** 并合入 `main`（报告见 [`docs/tickets/V15-issue-35.md`](./docs/tickets/V15-issue-35.md)）：
+
+- **四模式输入与兼容矩阵**：支持 `text_to_video` / `image_to_video` / `first_last_frame` / `reference_assets`（1–3 张）及 `4s`/`5s`/`8s` 时长；拦截缺尾帧、非图片/伪造 PNG、越权路径（`PATH_FORBIDDEN`）、超限参考图与不支持的模型/分辨率组合（`INVALID_INPUT`）。
+- **按规格绑定核价与防变价/换号/过期**：以 `specKey = model|duration|resolution|aspectRatio|videoInputMode` 绑定 `quoteSpecFingerprint`，严禁复用图片报价（含 `0` 积分观测）或其他规格报价（`COST_UNKNOWN`）；提交前复核报价上浮（`BUDGET_BLOCKED`）、账号切换（`ACCOUNT_MISMATCH`）与过期失效（`COST_UNKNOWN`），全程锁定 `--provider flow`。
+- **原生 Flow 视频模式 UI 与长任务持久化**：升级 `src/panel/views/flow.ts` 中 `flowMode === "video"` 区域（与 #33 图片模式完全解耦），提供上下文文件输入、实时不兼容提示、`按规格核价`（`hub_plan`）与 `生成视频`（`hub_app_submit_manual` 传 `planId`）双按钮、`flow-video-list` 容器（展示规格、远端引用、阶段、MP4/WebM 容器校验与 SHA-256、交付位置及失败保留引用）。
+- **验证结果**：`npm run typecheck`、`npm run build`、`npm run validate:plugin`（0 errors / 0 warnings）、新增 V15 测试 5/5 PASS、既有 Flow 视频回归 8/8 PASS。桌面主窗口真实交互、5 用户试用与真实 Flow 在线消费仍为 `NOT_RUN`。
+
 ## 2026-12-29 15:57 +08:00 · V18（#38）核实 AI Studio 会话与计费，支持网页接手
 
 已完成 **V18（#38）** 并合入 `main`（报告见 [`docs/tickets/V18-issue-38.md`](./docs/tickets/V18-issue-38.md)）：

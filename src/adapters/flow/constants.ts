@@ -116,7 +116,7 @@ export type AllowedFlowVideoModel = (typeof ALLOWED_FLOW_VIDEO_MODELS)[number];
 
 export const DEFAULT_FLOW_VIDEO_MODEL: AllowedFlowVideoModel = "veo-3-fast";
 
-export const ALLOWED_FLOW_VIDEO_DURATIONS_SECONDS = [5, 8] as const;
+export const ALLOWED_FLOW_VIDEO_DURATIONS_SECONDS = [4, 5, 8] as const;
 
 export type AllowedFlowVideoDurationSeconds =
   (typeof ALLOWED_FLOW_VIDEO_DURATIONS_SECONDS)[number];
@@ -134,6 +134,155 @@ export const ALLOWED_FLOW_VIDEO_ASPECT_RATIOS = ["16:9", "9:16", "1:1"] as const
 export type AllowedFlowVideoAspectRatio = (typeof ALLOWED_FLOW_VIDEO_ASPECT_RATIOS)[number];
 
 export const DEFAULT_FLOW_VIDEO_ASPECT_RATIO: AllowedFlowVideoAspectRatio = "16:9";
+
+// V15 (#35): Four Flow video input modes & model compatibility matrix
+export const FLOW_VIDEO_INPUT_MODES = [
+  "text_to_video",
+  "image_to_video",
+  "first_last_frame",
+  "reference_assets",
+] as const;
+
+export type FlowVideoInputMode = (typeof FLOW_VIDEO_INPUT_MODES)[number];
+
+export const DEFAULT_FLOW_VIDEO_INPUT_MODE: FlowVideoInputMode = "text_to_video";
+
+export const FLOW_VIDEO_INPUT_MODE_LABELS: Record<FlowVideoInputMode, string> = {
+  text_to_video: "文字生成",
+  image_to_video: "图片生视频",
+  first_last_frame: "首尾帧过渡",
+  reference_assets: "角色/素材参考",
+};
+
+export const FLOW_VIDEO_SUPPORTED_IMAGE_EXTENSIONS = [
+  ".png",
+  ".jpg",
+  ".jpeg",
+  ".webp",
+] as const;
+
+export const FLOW_VIDEO_MAX_REFERENCE_ASSETS = 3;
+
+export const FLOW_VIDEO_QUOTE_DEFAULT_TTL_MS = 10 * 60 * 1000;
+
+export interface FlowVideoModelCapability {
+  inputModes: readonly FlowVideoInputMode[];
+  durations: readonly number[];
+  resolutions: readonly AllowedFlowVideoResolution[];
+  aspectRatios: readonly AllowedFlowVideoAspectRatio[];
+  maxReferenceAssets: number;
+}
+
+export const FLOW_VIDEO_MODEL_CAPABILITIES: Record<
+  AllowedFlowVideoModel,
+  FlowVideoModelCapability
+> = {
+  "veo-3-fast": {
+    inputModes: ["text_to_video", "image_to_video", "first_last_frame"],
+    durations: [4, 5, 8],
+    resolutions: ["720p", "1080p"],
+    aspectRatios: ["16:9", "9:16", "1:1"],
+    maxReferenceAssets: 0,
+  },
+  "veo-3": {
+    inputModes: ["text_to_video", "image_to_video", "first_last_frame", "reference_assets"],
+    durations: [4, 5, 8],
+    resolutions: ["720p", "1080p"],
+    aspectRatios: ["16:9", "9:16", "1:1"],
+    maxReferenceAssets: 3,
+  },
+  "veo-3-quality": {
+    inputModes: ["text_to_video", "image_to_video", "first_last_frame", "reference_assets"],
+    durations: [5, 8],
+    resolutions: ["720p", "1080p"],
+    aspectRatios: ["16:9", "9:16", "1:1"],
+    maxReferenceAssets: 3,
+  },
+  "veo-2": {
+    inputModes: ["text_to_video", "image_to_video", "first_last_frame", "reference_assets"],
+    durations: [4, 5, 8],
+    resolutions: ["720p"],
+    aspectRatios: ["16:9", "9:16", "1:1"],
+    maxReferenceAssets: 3,
+  },
+  "veo-2-fast": {
+    inputModes: ["text_to_video", "image_to_video"],
+    durations: [4, 5],
+    resolutions: ["720p"],
+    aspectRatios: ["16:9", "9:16"],
+    maxReferenceAssets: 0,
+  },
+  "flow-video-default": {
+    inputModes: ["text_to_video", "image_to_video", "first_last_frame", "reference_assets"],
+    durations: [4, 5, 8],
+    resolutions: ["720p", "1080p"],
+    aspectRatios: ["16:9", "9:16", "1:1"],
+    maxReferenceAssets: 3,
+  },
+};
+
+export function checkFlowVideoSpecCompatibility(params: {
+  modelId: string;
+  durationSeconds: number;
+  resolution: string;
+  aspectRatio: string;
+  videoInputMode: FlowVideoInputMode;
+}): { ok: true } | { ok: false; reason: string; nextAction: string } {
+  const normModel = params.modelId.trim().toLowerCase() as AllowedFlowVideoModel;
+  const cap = FLOW_VIDEO_MODEL_CAPABILITIES[normModel];
+  if (!cap) {
+    return {
+      ok: false,
+      reason: `视频模型「${params.modelId}」不在支持矩阵内。`,
+      nextAction: `请选用允许的 Flow 视频模型（${ALLOWED_FLOW_VIDEO_MODELS.join(" / ")}）。`,
+    };
+  }
+  if (!cap.inputModes.includes(params.videoInputMode)) {
+    const allowedLabels = cap.inputModes.map((m) => FLOW_VIDEO_INPUT_MODE_LABELS[m]).join(" / ");
+    return {
+      ok: false,
+      reason: `模型「${normModel}」不支持「${FLOW_VIDEO_INPUT_MODE_LABELS[params.videoInputMode]}」（${params.videoInputMode}）输入模式（支持：${allowedLabels}）。`,
+      nextAction:
+        params.videoInputMode === "reference_assets"
+          ? "请切换至支持角色/素材多图参考的模型（如 veo-3 或 veo-2），或改用其他输入模式。"
+          : `请改用该模型支持的输入模式（${allowedLabels}）或切换至 veo-3。`,
+    };
+  }
+  if (!cap.durations.includes(params.durationSeconds)) {
+    return {
+      ok: false,
+      reason: `模型「${normModel}」不支持 ${params.durationSeconds}s 时长（支持：${cap.durations.map((d) => `${d}s`).join(" / ")}）。`,
+      nextAction: `请选择支持的时长（${cap.durations.map((d) => `${d}s`).join(" / ")}）并重新核价。`,
+    };
+  }
+  const normRes = params.resolution.trim().toLowerCase() as AllowedFlowVideoResolution;
+  if (!cap.resolutions.includes(normRes)) {
+    return {
+      ok: false,
+      reason: `模型「${normModel}」不支持 ${params.resolution} 分辨率（支持：${cap.resolutions.join(" / ")}）。`,
+      nextAction: `请选择 ${cap.resolutions.join(" / ")} 分辨率，或切换至支持 ${params.resolution} 的模型（如 veo-3 / veo-3-fast）。`,
+    };
+  }
+  const normAspect = params.aspectRatio.trim() as AllowedFlowVideoAspectRatio;
+  if (!cap.aspectRatios.includes(normAspect)) {
+    return {
+      ok: false,
+      reason: `模型「${normModel}」不支持 ${params.aspectRatio} 宽高比（支持：${cap.aspectRatios.join(" / ")}）。`,
+      nextAction: `请选择支持的宽高比（${cap.aspectRatios.join(" / ")}）并重新核价。`,
+    };
+  }
+  return { ok: true };
+}
+
+export function computeFlowVideoSpecKey(params: {
+  modelId: string;
+  durationSeconds: number;
+  resolution: string;
+  aspectRatio: string;
+  videoInputMode: FlowVideoInputMode;
+}): string {
+  return `${params.modelId.trim().toLowerCase()}|${params.durationSeconds}s|${params.resolution.trim().toLowerCase()}|${params.aspectRatio.trim()}|${params.videoInputMode}`;
+}
 
 export const DEFAULT_FLOW_VIDEO_POLL_INTERVAL_MS = 1500;
 

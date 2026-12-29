@@ -1456,6 +1456,207 @@ rootEl.addEventListener("click", (event) => {
     return;
   }
 
+  // V15 (#35): Zero-spend spec-bound Flow video estimate via hub_plan
+  if (action === "flow-video-estimate") {
+    if (!state.canCallServerTools) {
+      state.flowVideoSubmitError = "当前客户端不支持调用服务端核价工具。";
+      render("#btn-flow-video-estimate");
+      return;
+    }
+    const prompt = state.flowPromptDraft.trim() || "Flow 视频生成";
+    const modelId = state.flowVideoModel;
+    const durationSeconds = Number.parseInt(state.flowVideoDuration, 10) || 5;
+    const resolution = state.flowVideoResolution;
+    const aspectRatio = state.flowVideoAspectRatio;
+    const videoInputMode = state.flowVideoInputMode;
+    const creditPool = state.flowVideoCreditPool;
+    const startFramePath = state.flowVideoStartFramePath.trim() || undefined;
+    const endFramePath = state.flowVideoEndFramePath.trim() || undefined;
+    const referenceAssetPaths = state.flowVideoReferencePaths
+      .split(/[\n,;]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const specKey = `${modelId}|${durationSeconds}s|${resolution}|${aspectRatio}|${videoInputMode}`;
+
+    const step: Record<string, unknown> = {
+      stepId: "s_vid_1",
+      title: `Flow 视频（${durationSeconds}s ${resolution}）`,
+      platform: "flow",
+      action: "flow:generate_video",
+      modelId,
+      durationSeconds,
+      resolution,
+      aspectRatio,
+      count: 1,
+      creditPool,
+      prompt,
+      videoInputMode,
+    };
+    const upperBoundRaw = state.flowVideoCreditUpperBound.trim();
+    if (upperBoundRaw !== "") {
+      const upperBoundNum = Number(upperBoundRaw);
+      if (Number.isFinite(upperBoundNum) && upperBoundNum >= 0) {
+        step.creditsPerItemUpperBound = upperBoundNum;
+      }
+    }
+    if (videoInputMode === "image_to_video" && startFramePath) {
+      step.startFramePath = startFramePath;
+    } else if (videoInputMode === "first_last_frame") {
+      if (startFramePath) step.startFramePath = startFramePath;
+      if (endFramePath) step.endFramePath = endFramePath;
+    } else if (videoInputMode === "reference_assets" && referenceAssetPaths.length > 0) {
+      step.referenceAssetPaths = referenceAssetPaths;
+    }
+
+    const attachmentsList =
+      videoInputMode === "image_to_video"
+        ? startFramePath
+          ? [startFramePath]
+          : []
+        : videoInputMode === "first_last_frame"
+          ? [startFramePath, endFramePath].filter((x): x is string => Boolean(x))
+          : videoInputMode === "reference_assets"
+            ? referenceAssetPaths
+            : [];
+    const attachmentsSummary =
+      attachmentsList.length > 0
+        ? `${attachmentsList.length} 个（${attachmentsList.map((p) => p.split(/[\\/]/).pop() ?? p).join("、")}）`
+        : "无附件（纯文字）";
+
+    state.busy = true;
+    state.flowVideoSubmitError = null;
+    state.flowVideoSubmitStatus = null;
+    render("#btn-flow-video-estimate");
+
+    void (async () => {
+      try {
+        const res = await app.callServerTool({
+          name: "hub_plan",
+          arguments: {
+            ...(state.snapshot?.activeProject?.projectId
+              ? { projectId: state.snapshot.activeProject.projectId }
+              : {}),
+            goal: `Flow 视频按规格核价：${specKey}`,
+            steps: [step],
+          },
+        });
+        const sc = (res.structuredContent ?? {}) as Record<string, unknown>;
+        const plan = (sc.plan ?? sc) as Record<string, unknown>;
+        const planSteps = Array.isArray(plan.steps)
+          ? (plan.steps as Array<Record<string, unknown>>)
+          : [];
+        const estList = Array.isArray(planSteps[0]?.estimatedCosts)
+          ? (planSteps[0]!.estimatedCosts as Array<Record<string, unknown>>)
+          : [];
+        const creditEst = estList.find((c) => c.unitKey === "flow_credits");
+        const quotedCredits =
+          typeof creditEst?.minorUnits === "number" ? creditEst.minorUnits : null;
+        const blockers = Array.isArray(plan.blockers)
+          ? (plan.blockers as Array<Record<string, unknown>>).map((b) =>
+              String(b.message ?? b.code ?? "未知阻塞"),
+            )
+          : [];
+        const errorObj = sc.error as Record<string, unknown> | undefined;
+        if (errorObj && blockers.length === 0) {
+          blockers.push(String(errorObj.message ?? errorObj.code ?? "核价失败"));
+        }
+        const canDispatch = Boolean(plan.canDispatch) && !res.isError;
+        state.flowVideoEstimate = {
+          specKey,
+          quotedCredits,
+          creditPool,
+          attachmentsCount: attachmentsList.length,
+          attachmentsSummary,
+          quoteExpiresAt:
+            typeof plan.generatedAt === "string"
+              ? new Date(Date.parse(plan.generatedAt) + 10 * 60 * 1000).toISOString()
+              : null,
+          canDispatch,
+          blockers,
+          planId: typeof plan.planId === "string" ? plan.planId : null,
+          previewAccountAlias:
+            typeof state.snapshot?.policy?.accountAlias === "string"
+              ? state.snapshot.policy.accountAlias
+              : null,
+          prompt,
+          modelId,
+          durationSeconds,
+          resolution,
+          aspectRatio,
+          videoInputMode,
+          startFramePath,
+          endFramePath,
+          referenceAssetPaths:
+            videoInputMode === "reference_assets" ? referenceAssetPaths : undefined,
+        };
+        if (isHubSnapshot(sc.snapshot)) {
+          state.snapshot = sc.snapshot;
+        }
+        state.liveMessage = canDispatch
+          ? `已按规格核价（${specKey}）：${quotedCredits ?? "待定"} 积分，未产生上传或扣用。`
+          : `按规格核价已拦截：${blockers[0] ?? "存在不兼容项"}`;
+      } catch (err) {
+        state.flowVideoSubmitError = `按规格核价失败：${err instanceof Error ? err.message : String(err)}`;
+      } finally {
+        state.busy = false;
+        render("#btn-flow-video-estimate");
+      }
+    })();
+    return;
+  }
+
+  // V15 (#35): Submit verified spec-bound Flow video plan via hub_app_submit_manual
+  if (action === "flow-video-generate") {
+    const est = state.flowVideoEstimate;
+    if (!est || !est.canDispatch || !est.planId) {
+      state.flowVideoSubmitError = "请先点击「按规格核价」并确认无阻塞后，再提交生成视频。";
+      render("#btn-flow-video-estimate");
+      return;
+    }
+
+    state.busy = true;
+    state.flowVideoSubmitError = null;
+    state.flowVideoSubmitStatus = null;
+    render("#btn-flow-video-generate");
+
+    void (async () => {
+      try {
+        const res = await app.callServerTool({
+          name: "hub_app_submit_manual",
+          arguments: {
+            ...(state.snapshot?.activeProject?.projectId
+              ? { projectId: state.snapshot.activeProject.projectId }
+              : {}),
+            planId: est.planId,
+            requestKey: `panel_fvid_${Date.now().toString(36)}`,
+            dispatchMode: "async",
+            manualSingleRun: true,
+          },
+        });
+        const sc = (res.structuredContent ?? {}) as Record<string, unknown>;
+        if (isHubSnapshot(sc.snapshot)) {
+          state.snapshot = sc.snapshot;
+        }
+        const job = sc.job as Record<string, unknown> | undefined;
+        const err = sc.error as Record<string, unknown> | undefined;
+        if (res.isError || err) {
+          state.flowVideoSubmitError = `提交被拦截：${String(err?.message ?? err?.code ?? "请重新核价后重试")}`;
+        } else if (job && job.status === "blocked") {
+          state.flowVideoSubmitError = `提交已阻断 [${String(job.blockedCode ?? "")}]：${String(job.blockedReason ?? "请重新按规格核价")}`;
+        } else {
+          state.flowVideoSubmitStatus = `已提交 Flow 视频任务（${est.specKey}），正在跟踪远端状态。`;
+          state.flowVideoEstimate = null;
+        }
+      } catch (err) {
+        state.flowVideoSubmitError = `视频提交失败：${err instanceof Error ? err.message : String(err)}`;
+      } finally {
+        state.busy = false;
+        render("#btn-flow-video-estimate");
+      }
+    })();
+    return;
+  }
+
   if (action === "open-aistudio-tool") {
     const toolId = target.dataset.toolId;
     if (toolId) {
@@ -2328,6 +2529,28 @@ rootEl.addEventListener("input", (event) => {
     state.flowImageEstimateError = null;
     return;
   }
+  // V15 (#35): Flow video file path inputs (clear stale estimate when attachments change)
+  const videoInputKey = target.dataset.flowVideoInput;
+  if (videoInputKey === "startFramePath") {
+    state.flowVideoStartFramePath = target.value;
+    state.flowVideoEstimate = null;
+    return;
+  }
+  if (videoInputKey === "endFramePath") {
+    state.flowVideoEndFramePath = target.value;
+    state.flowVideoEstimate = null;
+    return;
+  }
+  if (videoInputKey === "referenceAssetPaths") {
+    state.flowVideoReferencePaths = target.value;
+    state.flowVideoEstimate = null;
+    return;
+  }
+  if (videoInputKey === "creditsPerItemUpperBound") {
+    state.flowVideoCreditUpperBound = target.value;
+    state.flowVideoEstimate = null;
+    return;
+  }
   const toolDraftId = target.dataset.aistudioToolDraft;
   if (toolDraftId) {
     state.aiStudioToolDrafts[toolDraftId] = target.value;
@@ -2470,9 +2693,52 @@ rootEl.addEventListener("change", (event) => {
       }
       state.flowImageLastPlan = null;
       state.flowImageEstimateError = null;
-    } else if (flowParam === "videoModel") state.flowVideoModel = target.value;
-    else if (flowParam === "videoDuration") state.flowVideoDuration = target.value;
-    else if (flowParam === "videoMode") state.flowVideoMode = target.value;
+    } else if (flowParam === "videoModel") {
+      // V15 (#35)
+      state.flowVideoModel = target.value;
+      state.flowVideoEstimate = null;
+      state.flowVideoSubmitError = null;
+      render("#flow-video-model");
+    } else if (flowParam === "videoDuration") {
+      state.flowVideoDuration = target.value;
+      state.flowVideoEstimate = null;
+      state.flowVideoSubmitError = null;
+      render("#flow-video-duration");
+    } else if (flowParam === "videoMode") {
+      state.flowVideoMode = target.value;
+      state.flowVideoEstimate = null;
+    } else if (flowParam === "videoInputMode") {
+      const val = target.value;
+      if (
+        val === "text_to_video" ||
+        val === "image_to_video" ||
+        val === "first_last_frame" ||
+        val === "reference_assets"
+      ) {
+        state.flowVideoInputMode = val;
+        state.flowVideoMode = val;
+        state.flowVideoEstimate = null;
+        state.flowVideoSubmitError = null;
+        render("#flow-video-input-mode");
+      }
+    } else if (flowParam === "videoResolution") {
+      state.flowVideoResolution = target.value;
+      state.flowVideoEstimate = null;
+      state.flowVideoSubmitError = null;
+      render("#flow-video-resolution");
+    } else if (flowParam === "videoAspectRatio") {
+      state.flowVideoAspectRatio = target.value;
+      state.flowVideoEstimate = null;
+      state.flowVideoSubmitError = null;
+      render("#flow-video-aspect");
+    } else if (flowParam === "videoCreditPool") {
+      if (target.value === "daily_flow_credits" || target.value === "monthly_flow_credits") {
+        state.flowVideoCreditPool = target.value;
+        state.flowVideoEstimate = null;
+        state.flowVideoSubmitError = null;
+        render("#flow-video-pool");
+      }
+    }
 
     const aiToolId = target.dataset.aistudioToolId;
     const aiParamKey = target.dataset.aistudioParamKey;
