@@ -103,6 +103,9 @@ export interface PanelViewState {
   globalDraftPlatform: "general" | "colab" | "flow" | "aistudio";
   globalDraftShared: boolean;
   globalDraftError: string | null;
+  // V04 (#24) Cross-platform purpose search & AI Studio return scroll position
+  globalSearchQuery: string;
+  aiStudioCatalogScrollTop: number;
 }
 
 export interface AiStudioToolDef {

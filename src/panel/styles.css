@@ -1203,3 +1203,69 @@ details.flat-details[open] > summary {
     max-width: 760px;
   }
 }
+
+/* V04 (#24) Compact cross-platform capability search results */
+.cap-result-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cap-result-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 11px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--paper);
+  min-width: 0;
+}
+
+.cap-result-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.cap-result-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.cap-result-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  font-size: 13px;
+  color: var(--sub);
+}
+
+.cap-result-action {
+  align-self: flex-start;
+  margin-top: 2px;
+  min-height: 36px;
+  padding: 5px 10px;
+}
+
+.cap-detail-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--hover);
+  font-size: 13px;
+  color: var(--sub);
+}
+
+.cap-detail-meta strong {
+  color: var(--text);
+  font-weight: 500;
+}

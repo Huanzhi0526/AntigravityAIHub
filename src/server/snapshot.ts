@@ -17,6 +17,11 @@ import {
   type StepPermitGateResult,
   type StepPermitGateStage,
 } from "../adapters/index.js";
+import {
+  evaluateCapabilityCatalog,
+  findSameNameConflicts,
+  searchCapabilities,
+} from "../capabilities/index.js";
 import { DiagnosticsService } from "../diagnostics/index.js";
 import { buildLifecycleSnapshotSummary } from "../lifecycle/uninstall-guard.js";
 import {
@@ -114,6 +119,10 @@ export interface OpenOrStatusInput {
   refresh?: boolean;
   sinceVersion?: number;
   callerRole?: "panel" | "agent";
+  // V04 (#24) capability catalog search & filter
+  capabilityQuery?: string;
+  capabilityPlatform?: PlatformId;
+  includeCapabilities?: boolean;
 }
 
 export interface SelectProjectInput {
@@ -1494,6 +1503,9 @@ export class HubService {
         reason: resolutionReason,
         detectedWorkspace,
         callerRole,
+        // V04 (#24)
+        capabilityQuery: input.capabilityQuery,
+        capabilityPlatform: input.capabilityPlatform,
       });
 
       return { snapshot, isError: false };
@@ -2626,6 +2638,9 @@ export class HubService {
     error?: HubErrorPayload;
     detectedWorkspace?: DetectedWorkspaceCandidate | null;
     callerRole?: "panel" | "agent";
+    // V04 (#24)
+    capabilityQuery?: string;
+    capabilityPlatform?: PlatformId;
   }): Promise<HubSnapshot> {
     const callerRole = params.callerRole ?? "agent";
     const session = this.db.getSession(params.sessionId) ?? {
@@ -2826,6 +2841,24 @@ export class HubService {
       );
     }
 
+    // V04 (#24) Evaluate unified three-platform capability catalog from live states
+    const capabilityCatalog = evaluateCapabilityCatalog({
+      platforms,
+      aistudio,
+      policy,
+      evaluatedAt: generatedAt,
+      query: params.capabilityQuery,
+      platformFilter: params.capabilityPlatform,
+    });
+    const hasCapabilityFilter =
+      Boolean(params.capabilityQuery && params.capabilityQuery.trim().length > 0) ||
+      Boolean(params.capabilityPlatform);
+    const capabilitySearchResults = hasCapabilityFilter
+      ? searchCapabilities(capabilityCatalog, params.capabilityQuery, {
+          platform: params.capabilityPlatform,
+        }).map((m) => m.entry)
+      : undefined;
+
     return {
       schemaVersion: 1,
       hubVersion: HUB_VERSION,
@@ -2855,6 +2888,9 @@ export class HubService {
       panelBridge,
       lifecycle,
       autonomyVerdict: lifecycle.autonomyVerdict,
+      // V04 (#24)
+      capabilityCatalog,
+      ...(capabilitySearchResults !== undefined ? { capabilitySearchResults } : {}),
       warnings,
       ...(params.error ? { error: params.error } : {}),
     };
@@ -3194,6 +3230,49 @@ export function formatSnapshotAsText(snapshot: HubSnapshot): string {
         }${
           job.blockedCode ? ` · 拦截 [${job.blockedCode}]: ${job.blockedReason}` : ""
         }）`,
+      );
+    }
+  }
+
+  // V04 (#24) Unified capability directory & search results for Agent parity
+  if (snapshot.capabilityCatalog) {
+    const cat = snapshot.capabilityCatalog;
+    lines.push("");
+    if (snapshot.capabilitySearchResults !== undefined) {
+      const results = snapshot.capabilitySearchResults;
+      const qLabel = cat.query ? `「${cat.query}」` : "全部";
+      const pLabel = cat.platformFilter ? ` · 平台：${cat.platformFilter}` : "";
+      lines.push(`按用途能力检索结果（查询：${qLabel}${pLabel} · 共命中 ${results.length} 项）：`);
+      if (results.length === 0) {
+        lines.push("  未找到匹配能力，可尝试搜索“生图”“配音”“推理”“视频”“算力”或模型别名。");
+      } else {
+        for (const item of results) {
+          const verifiedText = item.verifiedAt ?? "尚未核实";
+          const degradedTag = item.degraded
+            ? ` [已降级：${item.degradationReason ?? "状态受限"}]`
+            : "";
+          lines.push(
+            `- [${item.platformLabel}] ${item.title}（${item.id}）${degradedTag} · 单位：${item.unitLabel} · 账号可用：${item.accountAvailable} · 手动：${item.manualExecutableLabel} · Agent：${item.agentExecutableLabel} · 动作：${item.actionLabel} · 验证时间：${verifiedText}`,
+          );
+          if (item.channelDisclaimer) {
+            lines.push(`  渠道边界：${item.channelDisclaimer}`);
+          }
+          if (item.blockedReason) {
+            lines.push(
+              `  阻塞原因：${item.blockedReason}${item.retestCondition ? `；复测条件：${item.retestCondition}` : ""}`,
+            );
+          }
+          lines.push(`  下一步：${item.nextAction}`);
+        }
+        const conflicts = findSameNameConflicts(cat, results);
+        for (const conflict of conflicts) {
+          lines.push(`  同名模型渠道提示（${conflict.alias}）：${conflict.note}`);
+        }
+      }
+    } else {
+      const s = cat.summary;
+      lines.push(
+        `三平台能力目录：共 ${s.total} 项（Colab ${s.byPlatform.colab} / Flow ${s.byPlatform.flow} / AI Studio ${s.byPlatform.aistudio} · 直接可用 ${s.directManualCount} / 网页接手 ${s.webHandoffCount} / 本地草稿 ${s.draftOnlyCount} / 待修复 ${s.repairRequiredCount} / 不可用 ${s.unavailableCount}）。可通过 hub_status(capabilityQuery=...) 按用途检索。`,
       );
     }
   }

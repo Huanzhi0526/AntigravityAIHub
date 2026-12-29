@@ -1,8 +1,18 @@
 # Antigravity AI Hub 项目交接
 
-## 2026-12-29 15:37 +08:00 · V09（#29）Colab 算力用量与活动实例只读核对（分支 `feat/v02-29`）
+## 2026-12-29 15:38 +08:00 · V04（#24）按用途搜索三平台功能并进入可用操作
 
-已完成 [Issue #29](https://github.com/Huanzhi0526/AntigravityAIHub/issues/29)（报告见 [`docs/tickets/V09-issue-29.md`](./docs/tickets/V09-issue-29.md)），基于 `main` / `214c799`，未修改 `src/storage/migrations.ts`（保持 v5），未修改用户主配置目录，未推送或合并：
+已在独立工作树完成 **V04（#24）** 开发与验证并合入 `main`（验收报告见 [`docs/tickets/V04-issue-24.md`](./docs/tickets/V04-issue-24.md)）：
+
+- 新增纯 TypeScript 统一能力目录与搜索引擎 `src/capabilities/`（`catalog.ts`/`search.ts`/`index.ts`），覆盖 Colab（4）、Flow（5）、AI Studio（全部 9 类）共 **18 项**能力，并支持 `extraDescriptors` 扩展复核。
+- 按 live 状态独立降级（缺依赖、旧快照、Flow 视频禁用、AI Studio `dom_changed`、付费 Key 风险），同名模型（「生图」「Nano Banana」「Veo」）并列展示不自动切换，普通推理与 `Gemini Decision` 分开标识，不呈现虚假运行按钮。
+- 扩展 `hub_status`（`capabilityQuery`/`capabilityPlatform`/`includeCapabilities`）与 `HubSnapshot.capabilityCatalog` / `capabilitySearchResults`，Agent 与右侧栏共用同一份能力真值。
+- 总览三平台入口下方增加紧凑跨平台用途搜索（保持 `375x760` 下导航底边 `<= 125px` 与三平台首屏可见）；AI Studio 改为实时渲染能力目录与元数据/阻塞/复测说明，并保留进出工具的搜索词与滚动位置（含 `Escape` 返回）。未修改 `src/storage/migrations.ts`。
+- 校验：`npm run typecheck`、`npm run build`、`npm run validate:plugin`（0 errors / 0 warnings）及 V04 单测（5）、stdio 集成（1）、无头 Chromium UI（1）与 Wave 1 回归测试均通过。真实桌面宿主、5 用户试用与真实三平台在线消费保持 `NOT_RUN`。
+
+## 2026-12-29 15:37 +08:00 · V09（#29）Colab 算力用量与活动实例只读核对
+
+已完成 [Issue #29](https://github.com/Huanzhi0526/AntigravityAIHub/issues/29) 并合入 `main`（报告见 [`docs/tickets/V09-issue-29.md`](./docs/tickets/V09-issue-29.md)），未修改 `src/storage/migrations.ts`（保持 v5）：
 
 - **显式数据状态与真实历史曲线**：新增 `ColabUsageDataState`（`verified | verified_zero | stale | no_data | read_error`）与 `ColabUsageSample`；`ColabReadOnlyCacheStore` 在 `colab-readonly-cache.json` 中持久化最多 48 个真实核实采样点（按 `sampledAt` 去重，兼容 0.1.0 缓存），陈旧回退仅保留原读数、原采样时间与既有历史，绝不补写假点。
 - **诚实 UI 与三态运行时归属**：`src/panel/views/colab.ts` 区分「未获取」「读取失败」「已核实为零」「陈旧数据」，常驻混合总余额说明（不猜赠额拆分）；仅 `usageHistory.length >= 2` 时渲染真实 SVG 折线图，不足 2 点明确提示不画虚假曲线；每台活动实例标注三态归属、硬件/`machineShape`/`variant`、状态与 `https://colab.research.google.com/` 官网核对入口，只读阶段强制 `stopAllowed: false`。

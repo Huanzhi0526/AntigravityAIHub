@@ -1,4 +1,9 @@
-import { renderIcon } from "../icons.js";
+import {
+  evaluateCapabilityCatalog,
+  findSameNameConflicts,
+  searchCapabilities,
+} from "../../capabilities/index.js";
+import { renderIcon, type IconName } from "../icons.js";
 import type { PanelViewState } from "../types.js";
 import {
   escapeHtml,
@@ -7,7 +12,7 @@ import {
   safeRenderPlatformSection,
   selectTopPriorityItem,
 } from "../utils.js";
-import type { HubSnapshot, PlatformId } from "../../shared/types.js";
+import type { CapabilityEntryView, HubSnapshot, PlatformId } from "../../shared/types.js";
 
 function getPlatformBrief(snapshot: HubSnapshot, id: PlatformId): {
   title: string;
@@ -214,6 +219,135 @@ function renderOverviewQuotaAside(snapshot: HubSnapshot): string {
   `;
 }
 
+// V04 (#24) Compact cross-platform purpose search placed below the 3 platform slots
+// so nav bottom stays <= 125px and all 3 platforms remain visible above fold at 375x760.
+function getCapabilityTagClass(entry: CapabilityEntryView): string {
+  if (entry.manualExecutable === "direct" && !entry.degraded) return "tag tag-ok";
+  if (entry.manualExecutable === "repair_required" || entry.manualExecutable === "unavailable") {
+    return "tag tag-warn";
+  }
+  return "tag";
+}
+
+function getCapabilityIconName(entry: CapabilityEntryView): IconName {
+  if (entry.icon === "gpu") return "gpu";
+  if (entry.icon === "image") return "image";
+  if (entry.icon === "video") return "video";
+  if (entry.icon === "mic") return "mic";
+  if (entry.icon === "wave") return "wave";
+  if (entry.icon === "music") return "music";
+  if (entry.icon === "compare") return "compare";
+  if (entry.icon === "code") return "code";
+  if (entry.icon === "folder") return "folder";
+  if (entry.icon === "link") return "link";
+  if (entry.icon === "chat") return "chat";
+  return "doc";
+}
+
+function renderGlobalCapabilitySearch(state: PanelViewState, snapshot: HubSnapshot): string {
+  const query = state.globalSearchQuery.trim();
+  const catalog =
+    snapshot.capabilityCatalog ??
+    evaluateCapabilityCatalog({
+      platforms: snapshot.platforms,
+      aistudio: snapshot.aistudio,
+      policy: snapshot.policy,
+      evaluatedAt: snapshot.generatedAt,
+    });
+
+  let resultsHtml = "";
+  if (query.length > 0) {
+    const matches = searchCapabilities(catalog, query).map((m) => m.entry);
+    const conflicts = findSameNameConflicts(catalog, matches);
+
+    const conflictHtml = conflicts
+      .map(
+        (c) =>
+          `<div class="notice notice-warn" role="status" data-testid="overview-same-name-notice-${escapeHtml(c.alias.replace(/\s+/g, "-").toLowerCase())}">${escapeHtml(c.note)}</div>`,
+      )
+      .join("");
+
+    if (matches.length === 0) {
+      resultsHtml = `<p class="sub-text" data-testid="overview-capability-empty">没有匹配「${escapeHtml(query)}」的功能，试试“生图”“配音”“推理”“视频”“算力”或“Nano Banana”。</p>`;
+    } else {
+      const itemsHtml = matches
+        .slice(0, 12)
+        .map((entry) => {
+          const safeId = escapeHtml(entry.id);
+          const tagCls = getCapabilityTagClass(entry);
+          const route = entry.panelRoute;
+          const actionBtnClass =
+            entry.actionKind === "run_direct" && entry.canRunDirect
+              ? "btn-solid cap-result-action"
+              : "btn-outline cap-result-action";
+          const routeAttrs = [
+            `data-action="open-capability"`,
+            `data-cap-id="${safeId}"`,
+            `data-cap-tab="${escapeHtml(route.tab)}"`,
+            `data-cap-action-kind="${escapeHtml(entry.actionKind)}"`,
+            route.toolId ? `data-cap-tool-id="${escapeHtml(route.toolId)}"` : "",
+            route.flowMode ? `data-cap-flow-mode="${escapeHtml(route.flowMode)}"` : "",
+            route.settingsSection
+              ? `data-cap-settings-section="${escapeHtml(route.settingsSection)}"`
+              : "",
+          ]
+            .filter(Boolean)
+            .join(" ");
+
+          return `
+            <div class="cap-result-item" data-testid="overview-cap-result-${safeId}" data-cap-platform="${escapeHtml(entry.platform)}">
+              <div class="cap-result-head">
+                <span class="inline-group">
+                  ${renderIcon(getCapabilityIconName(entry))}
+                  <strong class="cap-result-title">${escapeHtml(entry.title)}</strong>
+                </span>
+                <span class="${tagCls}">${escapeHtml(entry.manualExecutableLabel)}</span>
+              </div>
+              <div class="cap-result-meta">
+                <span class="tag">${escapeHtml(entry.platformLabel)}</span>
+                <span>单位：${escapeHtml(entry.unitLabel)}</span>
+                <span>Agent：${escapeHtml(entry.agentExecutableLabel)}</span>
+              </div>
+              ${
+                entry.channelDisclaimer
+                  ? `<div class="sub-text">${escapeHtml(entry.channelDisclaimer)}</div>`
+                  : ""
+              }
+              ${
+                entry.blockedReason
+                  ? `<div class="sub-text">原因：${escapeHtml(entry.blockedReason)}${entry.retestCondition ? `（复测：${escapeHtml(entry.retestCondition)}）` : ""}</div>`
+                  : ""
+              }
+              <button type="button" class="${actionBtnClass}" ${routeAttrs} data-testid="overview-cap-action-${safeId}">
+                ${escapeHtml(entry.actionLabel)}
+              </button>
+            </div>
+          `;
+        })
+        .join("");
+
+      resultsHtml = `${conflictHtml}<div class="cap-result-list" data-testid="overview-capability-results">${itemsHtml}</div>`;
+    }
+  }
+
+  return `
+    <section class="section-group section-split" aria-label="按用途搜索三平台功能" data-patch-key="overview-capability-search">
+      <label class="search-box">
+        ${renderIcon("search")}
+        <input
+          id="overview-capability-search"
+          type="search"
+          aria-label="按用途搜索三平台功能"
+          placeholder="搜索三平台功能（如生图、配音、推理、算力、Nano Banana）"
+          value="${escapeHtml(state.globalSearchQuery)}"
+          data-testid="overview-capability-search-input"
+        />
+      </label>
+      ${resultsHtml}
+    </section>
+  `;
+}
+
 export function renderOverviewView(state: PanelViewState, snapshot: HubSnapshot): string {
   const priorityHtml = renderOverviewPriority(state, snapshot);
 
@@ -243,6 +377,8 @@ export function renderOverviewView(state: PanelViewState, snapshot: HubSnapshot)
       }),
     )
     .join("");
+
+  const capabilitySearchHtml = renderGlobalCapabilitySearch(state, snapshot);
 
   const recentToolsHtml = `
     <section class="section-group section-split" data-patch-key="overview-quick-tools">
@@ -360,6 +496,7 @@ export function renderOverviewView(state: PanelViewState, snapshot: HubSnapshot)
           <div class="slot-list">${slotsHtml}</div>
           ${detectedWorkspaceHtml}
         </section>
+        ${capabilitySearchHtml}
         ${recentToolsHtml}
         ${globalDraftsHtml}
         ${agentTipHtml}
