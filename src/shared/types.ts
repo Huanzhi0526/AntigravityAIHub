@@ -2261,6 +2261,8 @@ export interface HubSnapshot {
   aistudioAudioTranscripts?: AiStudioAudioTranscriptView[];
   // V21 (#41) AI Studio speech synthesis runs summary
   aistudioSpeechRuns?: AiStudioSpeechRunView[];
+  // V20 (#40) Compact AI Studio Nano Banana image versions summary
+  aistudioImageVersions?: AiStudioImageVersionView[];
   // V16 (#36)
   flowVideoScenes?: FlowVideoScenesSnapshotSummary;
   // V24 (#44) AI Studio music, video, live & experimental availability matrix
@@ -4295,4 +4297,126 @@ export interface AiStudioExperimentsSummary {
   safetyGates: AiStudioExperimentSafetyGates;
   billingBoundaryLabels: Record<AiStudioBillingBoundary, string>;
   evaluatedAt: string;
+}
+
+// ============================================================
+// V20 (#40) AI Studio Nano Banana Image & Iterative Editing Types
+// ============================================================
+
+export type AiStudioImageModelId = "nano-banana" | "nano-banana-pro";
+
+export type AiStudioImageAspectRatio = "1:1" | "16:9" | "9:16" | "4:3" | "3:4";
+
+export type AiStudioImageChannelKind = "ai_studio_web";
+
+export type AiStudioImageProviderLock = "aistudio_web";
+
+export type AiStudioImageRunMode = "controlled" | "web_handoff" | "local_draft";
+
+export type AiStudioImageExecutionOrigin =
+  | "draft"
+  | "waiting_web_handoff"
+  | "generated_controlled"
+  | "imported_web_handoff"
+  | "failed";
+
+export const AI_STUDIO_IMAGE_ORIGIN_LABELS: Record<AiStudioImageExecutionOrigin, string> = {
+  draft: "本地草稿（未生成）",
+  waiting_web_handoff: "待网页接手（未生成）",
+  generated_controlled: "受控生成（已核验）",
+  imported_web_handoff: "网页接手导入（已核验）",
+  failed: "执行失败（未覆盖原件）",
+};
+
+export const AI_STUDIO_IMAGE_ASPECT_RATIOS: readonly AiStudioImageAspectRatio[] = [
+  "1:1",
+  "16:9",
+  "9:16",
+  "4:3",
+  "3:4",
+] as const;
+
+export interface AiStudioImageModelSpec {
+  modelId: AiStudioImageModelId;
+  displayName: string;
+  supportsReferenceImages: boolean;
+  maxReferenceImages: number;
+  maxCountPerRun: number;
+  supportedAspectRatios: AiStudioImageAspectRatio[];
+  channelKind: AiStudioImageChannelKind;
+  providerLocked: AiStudioImageProviderLock;
+  limitsSummary: string;
+  description: string;
+}
+
+export interface AiStudioImageVersionView {
+  versionId: string;
+  projectId: string;
+  chainId: string;
+  parentVersionId: string | null;
+  revisionIndex: number;
+  modelId: AiStudioImageModelId;
+  prompt: string;
+  aspectRatio: AiStudioImageAspectRatio;
+  count: number;
+  referenceInputs: AiStudioAttachmentManifestItem[];
+  channelKind: AiStudioImageChannelKind;
+  providerLocked: AiStudioImageProviderLock;
+  flowFallbackCount: 0;
+  paidApiFallbackCount: 0;
+  executionOrigin: AiStudioImageExecutionOrigin;
+  executionOriginLabel: string;
+  accountAlias: string;
+  billingState: AiStudioBillingState;
+  billingStateLabel: string;
+  originalSha256: string | null;
+  artifactPath: string | null;
+  fileName: string | null;
+  sha256: string | null;
+  mimeType: string | null;
+  format: "png" | "jpeg" | "webp" | "unknown";
+  width: number | null;
+  height: number | null;
+  sizeBytes: number | null;
+  isVerifiedReal: boolean;
+  isSelected: boolean;
+  errorCode: string | null;
+  errorMessage: string | null;
+  createdAt: string;
+}
+
+export interface AiStudioImageInspectResult {
+  models: AiStudioImageModelSpec[];
+  activeModel: AiStudioImageModelSpec;
+  accountAlias: string;
+  billingState: AiStudioBillingState;
+  billingStateLabel: string;
+  surfaceVerificationState: AiStudioSurfaceVerificationState;
+  surfaceVerificationLabel: string;
+  channelKind: AiStudioImageChannelKind;
+  providerLocked: AiStudioImageProviderLock;
+  sanitizedEntryUrl: string;
+  aspectRatio: AiStudioImageAspectRatio;
+  count: number;
+  referenceInputs: AiStudioAttachmentManifestItem[];
+  controlledDriverAvailable: boolean;
+  canAutoSubmit: boolean;
+  blockingReasons: string[];
+  flowFallbackCount: 0;
+  paidApiFallbackCount: 0;
+}
+
+export interface AiStudioImagePreviewResult {
+  versionId: string;
+  chainId: string;
+  revisionIndex: number;
+  fileName: string;
+  mimeType: string;
+  width: number;
+  height: number;
+  sizeBytes: number;
+  sha256: string;
+  originalSha256: string | null;
+  executionOrigin: AiStudioImageExecutionOrigin;
+  dataUrl: string;
 }

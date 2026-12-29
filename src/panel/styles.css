@@ -1772,3 +1772,47 @@ details.flat-details[open] > summary {
   overflow-wrap: anywhere;
   word-break: break-word;
 }
+
+/* V20 (#40): AI Studio Nano Banana image generation & iterative editing */
+.aistudio-image-page {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.aistudio-image-controls {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 8px;
+  min-width: 0;
+}
+
+.aistudio-image-actions {
+  flex-wrap: wrap;
+}
+
+.aistudio-image-version-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.aistudio-image-version-selected {
+  border-color: var(--accent, #2563eb);
+}
+
+.aistudio-image-wrap {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.aistudio-image-preview-img {
+  width: 100%;
+  max-width: 320px;
+  height: auto;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  object-fit: contain;
+}

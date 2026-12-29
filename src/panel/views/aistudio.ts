@@ -6,6 +6,7 @@ import { renderAiStudioAudioView } from "./aistudio-audio.js";
 // V21 (#41): Dedicated speech synthesis panel view
 import { renderAiStudioSpeechView } from "./aistudio-speech.js";
 import { AISTUDIO_TOOLS, type AiStudioToolDef, type PanelViewState } from "../types.js";
+import { renderAiStudioImageView } from "./aistudio-image.js";
 import { escapeHtml, getPlatformSummary, safeRenderPlatformSection } from "../utils.js";
 import {
   AI_STUDIO_CHAT_CHANNEL_LABELS,
@@ -422,6 +423,10 @@ function renderAiStudioToolEditor(state: PanelViewState, snapshot: HubSnapshot, 
   // V24 (#44): Dedicated panel view for music (Lyria), video & experiments
   if (toolId === "music" || toolId === "video" || toolId === "experiments") {
     return renderAiStudioExperimentsView(state, snapshot, toolId);
+  }
+  // V20 (#40): Upgrade ONLY the `image` tool view via dedicated module
+  if (toolId === "image") {
+    return renderAiStudioImageView(state, snapshot);
   }
   const tool = getToolDefForId(toolId);
   const aiEntries = getAiStudioCapabilityEntries(snapshot);

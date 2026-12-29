@@ -10,6 +10,13 @@ import type {
   AiStudioSpeechMode,
   AiStudioSpeechPlanPreview,
   AiStudioSpeechSpeakerInput,
+  // V20 (#40)
+  AiStudioImageAspectRatio,
+  AiStudioImageInspectResult,
+  AiStudioImageModelId,
+  AiStudioImagePreviewResult,
+  AiStudioImageRunMode,
+  AiStudioImageVersionView,
   CleanupExecuteResult,
   CleanupPreviewResult,
   DiagnosticsExportResult,
@@ -167,6 +174,20 @@ export interface PanelViewState {
   aiStudioSpeechImportPath: string;
   aiStudioSpeechFeedback: string | null;
   aiStudioSpeechError: string | null;
+  // V20 (#40): Nano Banana image generation & iterative editing state (image tool view only)
+  aiStudioImageModelId: AiStudioImageModelId;
+  aiStudioImageAspectRatio: AiStudioImageAspectRatio;
+  aiStudioImageCount: number;
+  aiStudioImageMode: AiStudioImageRunMode;
+  aiStudioImagePromptInput: string;
+  aiStudioImageRefsInput: string;
+  aiStudioImageImportPath: string;
+  aiStudioImageInspect: AiStudioImageInspectResult | null;
+  aiStudioImageVersions: AiStudioImageVersionView[];
+  aiStudioImageSelectedVersionId: string | null;
+  aiStudioImagePreview: AiStudioImagePreviewResult | null;
+  aiStudioImageFeedback: string | null;
+  aiStudioImageError: string | null;
   panelConnected: boolean;
   showProjectSwitcher: boolean;
   showPolicyForm: boolean;

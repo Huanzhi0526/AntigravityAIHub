@@ -42,6 +42,8 @@ export * from "./gemini-chat.js";
 export * from "./audio-transcriber.js";
 // V21 (#41): Single & multi-speaker AI Studio speech synthesis engine
 export * from "./speech-studio.js";
+// V20 (#40): AI Studio Nano Banana image generation & iterative editing
+export * from "./nano-banana-studio.js";
 export * from "./handoff-step-driver.js";
 export * from "./loopback-http-bridge.js";
 // V24 (#44): Music (Lyria), Video, Live & Experiments availability matrix

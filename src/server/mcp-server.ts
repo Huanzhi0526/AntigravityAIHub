@@ -667,6 +667,14 @@ const AISTUDIO_HANDOFF_ACTION_ENUM = z.enum([
   "speech_synthesize",
   "speech_import_audio",
   "speech_list_runs",
+  // V20 (#40) AI Studio Nano Banana image & iterative edit actions
+  "image_inspect",
+  "image_generate",
+  "image_edit",
+  "image_import",
+  "image_list_versions",
+  "image_select_version",
+  "image_preview",
   // V12 (#32) Manual Colab runtime -> Agent reuse handoff actions
   "colab_reuse_runtime",
   "colab_list_handoffs",
@@ -871,6 +879,19 @@ const HUB_HANDOFF_INPUT_SCHEMA = z
     speechAudioBase64: z.string().max(15_000_000).optional(),
     speechAllowWebHandoff: z.boolean().optional(),
     speechCreateWaitingRun: z.boolean().optional(),
+    // V20 (#40) AI Studio Nano Banana image & iterative edit fields
+    imageVersionId: z.string().min(1).max(64).optional(),
+    parentVersionId: z.string().min(1).max(64).optional(),
+    targetVersionId: z.string().min(1).max(64).optional(),
+    imageChainId: z.string().min(1).max(64).optional(),
+    imageModelId: z.string().min(1).max(64).optional(),
+    imageAspectRatio: z.string().min(1).max(16).optional(),
+    imageCount: z.number().int().min(1).max(4).optional(),
+    imageMode: z.enum(["controlled", "web_handoff", "local_draft"]).optional(),
+    imageProvider: z.string().min(1).max(64).optional(),
+    imageBytesBase64: z.string().max(24_000_000).optional(),
+    localImagePath: z.string().min(1).max(512).optional(),
+    verifyAspectRatio: z.boolean().optional(),
     // V12 (#32) Manual Colab runtime reuse handoff fields
     reuseRuntimeId: z.string().min(1).max(64).optional(),
     scriptId: z.string().min(1).max(64).optional(),
@@ -1090,6 +1111,39 @@ const HUB_APP_AISTUDIO_SPEECH_INPUT_SCHEMA = z
     speechAudioBase64: z.string().max(15_000_000).optional(),
     speechAllowWebHandoff: z.boolean().optional(),
     speechCreateWaitingRun: z.boolean().optional(),
+  })
+  .strict();
+
+// V20 (#40) App-only AI Studio Nano Banana image tool schema (visibility: ["app"])
+const HUB_APP_AISTUDIO_IMAGE_INPUT_SCHEMA = z
+  .object({
+    action: z.enum([
+      "image_inspect",
+      "image_generate",
+      "image_edit",
+      "image_import",
+      "image_list_versions",
+      "image_select_version",
+      "image_preview",
+    ]),
+    projectId: z.string().min(1).max(64).optional(),
+    sessionId: z.string().min(1).max(64).optional(),
+    imageVersionId: z.string().min(1).max(64).optional(),
+    parentVersionId: z.string().min(1).max(64).optional(),
+    targetVersionId: z.string().min(1).max(64).optional(),
+    imageChainId: z.string().min(1).max(64).optional(),
+    imageModelId: z.string().min(1).max(64).optional(),
+    targetModel: z.string().min(1).max(120).optional(),
+    imageAspectRatio: z.string().min(1).max(16).optional(),
+    imageCount: z.number().int().min(1).max(4).optional(),
+    imageMode: z.enum(["controlled", "web_handoff", "local_draft"]).optional(),
+    imageProvider: z.string().min(1).max(64).optional(),
+    promptText: z.string().max(4000).optional(),
+    attachmentPaths: z.array(z.string().min(1).max(512)).max(20).optional(),
+    accountAlias: z.string().min(1).max(128).optional(),
+    imageBytesBase64: z.string().max(24_000_000).optional(),
+    localImagePath: z.string().min(1).max(512).optional(),
+    verifyAspectRatio: z.boolean().optional(),
   })
   .strict();
 
@@ -2090,6 +2144,45 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
       description:
         "仅限右侧栏界面调用：列出语音模型/角色/音色与计费条件，执行与 Agent 一致的角色分配预览，进行受控本地试听或创建待导入任务，并按原任务归属（runId/jobId）校验导入真实 WAV/MP3/OGG 音频。失败严格保留脚本与音色设置；付费 API 回退与第三方供应商调用始终为 0。",
       inputSchema: HUB_APP_AISTUDIO_SPEECH_INPUT_SCHEMA,
+      annotations: {
+        readOnlyHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: {
+          visibility: ["app"],
+        },
+      },
+    },
+    async (args, ctx): Promise<CallToolResult> => {
+      const host = extractHostDiagnostics(server, ctx);
+      service.markPanelConnected(args.sessionId);
+      const { result, isError } = await service.handleAiStudioHandoff(
+        {
+          platform: "aistudio",
+          ...args,
+        },
+        host,
+        "panel",
+      );
+      return {
+        isError,
+        content: [{ type: "text", text: formatAiStudioHandoffAsText(result) }],
+        structuredContent: result as unknown as Record<string, unknown>,
+      };
+    },
+  );
+
+  // V20 (#40) App-only AI Studio Nano Banana image & iterative edit tool (panel -> Hub, visibility: ["app"])
+  registerAppTool(
+    server,
+    "hub_app_aistudio_image",
+    {
+      title: "面板 AI Studio Nano Banana 生图与连续改图",
+      description:
+        "仅限右侧栏界面调用：核验 AI Studio 图像模型（Nano Banana / Nano Banana Pro）、画幅与参考图限制，锁定 ai_studio_web 渠道（零 Flow / 付费 API 回退），执行受控生图、基于指定版本连续改图（不覆盖原件）、网页接手导入真伪核验、版本选用与预览。",
+      inputSchema: HUB_APP_AISTUDIO_IMAGE_INPUT_SCHEMA,
       annotations: {
         readOnlyHint: false,
         idempotentHint: false,

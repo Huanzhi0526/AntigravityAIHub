@@ -16,6 +16,13 @@ import type {
   AiStudioAudioSegmentInput,
   AiStudioAudioTranscriptView,
   AiStudioDraftDetail,
+  // V20 (#40)
+  AiStudioImageAspectRatio,
+  AiStudioImageInspectResult,
+  AiStudioImageModelId,
+  AiStudioImagePreviewResult,
+  AiStudioImageRunMode,
+  AiStudioImageVersionView,
   // V21 (#41)
   AiStudioSpeechMode,
   AiStudioSpeechPlanPreview,
@@ -396,6 +403,13 @@ function ingestSnapshotFromStructuredContent(
     state.aiStudioChatImportDrafts = {};
     state.aiStudioChatError = null;
     state.aiStudioChatFeedback = null;
+    // V20 (#40): Isolate AI Studio Nano Banana image state when switching workspace/project context
+    state.aiStudioImageInspect = null;
+    state.aiStudioImageVersions = [];
+    state.aiStudioImageSelectedVersionId = null;
+    state.aiStudioImagePreview = null;
+    state.aiStudioImageError = null;
+    state.aiStudioImageFeedback = null;
     // V22 (#42): Isolate audio transcription state when switching workspace/project context
     state.aiStudioAudioInspection = null;
     state.aiStudioAudioActiveTranscript = null;
@@ -960,6 +974,85 @@ async function callAiStudioSpeechTool(
       error instanceof Error
         ? `操作失败（已保留脚本与音色设置）：${error.message}`
         : "操作失败（已保留脚本与音色设置），请重试。";
+  } finally {
+    state.busy = false;
+    render(options?.focusAfter);
+  }
+}
+
+// V20 (#40): App-only AI Studio Nano Banana image & iterative edit caller
+async function callAiStudioImageTool(
+  args: Record<string, unknown>,
+  options?: {
+    focusAfter?: string;
+    clearPromptOnSuccess?: boolean;
+    clearImportPathOnSuccess?: boolean;
+  },
+): Promise<void> {
+  if (!state.canCallServerTools) {
+    state.aiStudioImageError = "当前宿主未开放工具调用能力，无法执行生图或改图操作。";
+    render(options?.focusAfter);
+    return;
+  }
+  state.busy = true;
+  state.aiStudioImageError = null;
+  state.aiStudioImageFeedback = null;
+  render(options?.focusAfter);
+  try {
+    const projectId = state.snapshot?.activeProject?.projectId;
+    const payload = projectId ? { projectId, ...args } : { ...args };
+    const result = await app.callServerTool({
+      name: "hub_app_aistudio_image",
+      arguments: payload,
+    });
+    const structured = (result.structuredContent ?? {}) as {
+      ok?: boolean;
+      summary?: string;
+      imageInspect?: AiStudioImageInspectResult;
+      imageVersion?: AiStudioImageVersionView;
+      imageVersions?: AiStudioImageVersionView[];
+      imagePreview?: AiStudioImagePreviewResult;
+      snapshot?: HubSnapshot;
+      error?: { message?: string; nextAction?: string };
+    };
+    if (structured.snapshot && isHubSnapshot(structured.snapshot)) {
+      ingestSnapshotFromStructuredContent(structured.snapshot);
+    }
+    if (structured.imageVersions) {
+      state.aiStudioImageVersions = structured.imageVersions;
+    } else if (structured.snapshot?.aistudioImageVersions) {
+      state.aiStudioImageVersions = structured.snapshot.aistudioImageVersions;
+    }
+    if (structured.imageInspect) {
+      state.aiStudioImageInspect = structured.imageInspect;
+    }
+    if (structured.imageVersion) {
+      if (structured.imageVersion.isVerifiedReal) {
+        state.aiStudioImageSelectedVersionId = structured.imageVersion.versionId;
+      }
+    }
+    if (structured.imagePreview) {
+      state.aiStudioImagePreview = structured.imagePreview;
+    }
+    if (result.isError || structured.ok === false) {
+      const errMsg =
+        structured.error?.message ?? structured.summary ?? "操作失败（原件与输入已保留）。";
+      const next = structured.error?.nextAction ? ` ${structured.error.nextAction}` : "";
+      state.aiStudioImageError = `${errMsg}${next}`;
+      state.liveMessage = state.aiStudioImageError;
+      return;
+    }
+    if (options?.clearPromptOnSuccess) {
+      state.aiStudioImagePromptInput = "";
+    }
+    if (options?.clearImportPathOnSuccess) {
+      state.aiStudioImageImportPath = "";
+    }
+    state.aiStudioImageFeedback = structured.summary ?? "操作已完成。";
+    state.liveMessage = state.aiStudioImageFeedback;
+  } catch (error) {
+    state.aiStudioImageError =
+      error instanceof Error ? `操作失败：${error.message}` : "操作失败，请重试。";
   } finally {
     state.busy = false;
     render(options?.focusAfter);
@@ -3723,6 +3816,99 @@ rootEl.addEventListener("click", (event) => {
     return;
   }
 
+  // V20 (#40): AI Studio Nano Banana image button actions (all type="button")
+  if (action === "aistudio-image-inspect") {
+    const attachmentPaths = state.aiStudioImageRefsInput
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    void callAiStudioImageTool(
+      {
+        action: "image_inspect",
+        imageModelId: state.aiStudioImageModelId,
+        imageAspectRatio: state.aiStudioImageAspectRatio,
+        imageCount: state.aiStudioImageCount,
+        ...(attachmentPaths.length > 0 ? { attachmentPaths } : {}),
+      },
+      { focusAfter: '[data-testid="aistudio-image-inspect-btn"]' },
+    );
+    return;
+  }
+  if (action === "aistudio-image-generate") {
+    const attachmentPaths = state.aiStudioImageRefsInput
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    void callAiStudioImageTool(
+      {
+        action: "image_generate",
+        imageModelId: state.aiStudioImageModelId,
+        imageAspectRatio: state.aiStudioImageAspectRatio,
+        imageCount: state.aiStudioImageCount,
+        imageMode: state.aiStudioImageMode,
+        promptText: state.aiStudioImagePromptInput,
+        ...(attachmentPaths.length > 0 ? { attachmentPaths } : {}),
+      },
+      { focusAfter: '[data-testid="aistudio-image-generate-btn"]' },
+    );
+    return;
+  }
+  if (action === "aistudio-image-edit") {
+    const parentVersionId = target.dataset.parentVersionId ?? "";
+    const attachmentPaths = state.aiStudioImageRefsInput
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    void callAiStudioImageTool(
+      {
+        action: "image_edit",
+        parentVersionId,
+        imageModelId: state.aiStudioImageModelId,
+        imageAspectRatio: state.aiStudioImageAspectRatio,
+        imageCount: state.aiStudioImageCount,
+        imageMode: state.aiStudioImageMode,
+        promptText: state.aiStudioImagePromptInput,
+        ...(attachmentPaths.length > 0 ? { attachmentPaths } : {}),
+      },
+      { focusAfter: '[data-testid="aistudio-image-edit-btn"]' },
+    );
+    return;
+  }
+  if (action === "aistudio-image-import") {
+    const parentVersionId = target.dataset.parentVersionId || undefined;
+    void callAiStudioImageTool(
+      {
+        action: "image_import",
+        ...(parentVersionId ? { parentVersionId } : {}),
+        imageModelId: state.aiStudioImageModelId,
+        imageAspectRatio: state.aiStudioImageAspectRatio,
+        promptText: state.aiStudioImagePromptInput || "网页接手导入图片",
+        localImagePath: state.aiStudioImageImportPath.trim(),
+      },
+      {
+        focusAfter: '[data-testid="aistudio-image-import-btn"]',
+        clearImportPathOnSuccess: true,
+      },
+    );
+    return;
+  }
+  if (action === "aistudio-image-select") {
+    const versionId = target.dataset.versionId ?? "";
+    void callAiStudioImageTool(
+      { action: "image_select_version", imageVersionId: versionId },
+      { focusAfter: `[data-testid="aistudio-image-select-${versionId}"]` },
+    );
+    return;
+  }
+  if (action === "aistudio-image-preview") {
+    const versionId = target.dataset.versionId ?? "";
+    void callAiStudioImageTool(
+      { action: "image_preview", imageVersionId: versionId },
+      { focusAfter: `[data-testid="aistudio-image-preview-${versionId}"]` },
+    );
+    return;
+  }
+
   if (action === "aistudio-chat-preview") {
     const attachmentPaths = state.aiStudioChatAttachmentsInput
       .split(/\r?\n/)
@@ -4544,6 +4730,19 @@ rootEl.addEventListener("input", (event) => {
     state.aiStudioChatPromptInput = target.value;
     return;
   }
+  // V20 (#40): AI Studio Nano Banana image text inputs
+  if (target.id === "aistudio-image-prompt") {
+    state.aiStudioImagePromptInput = target.value;
+    return;
+  }
+  if (target.id === "aistudio-image-refs") {
+    state.aiStudioImageRefsInput = target.value;
+    return;
+  }
+  if (target.id === "aistudio-image-import-path") {
+    state.aiStudioImageImportPath = target.value;
+    return;
+  }
   // V24 (#44): Experiment view text inputs
   if (target.id === "aistudio-exp-job-id") {
     state.aiStudioExpJobId = target.value;
@@ -4823,6 +5022,42 @@ rootEl.addEventListener("change", (event) => {
     if (target.id === "aistudio-exp-import-kind") {
       state.aiStudioExpImportKind = target.value;
       render("#aistudio-exp-import-kind");
+      return;
+    }
+    // V20 (#40): AI Studio Nano Banana image selectors
+    if (target.id === "aistudio-image-model") {
+      const val = target.value;
+      if (val === "nano-banana" || val === "nano-banana-pro") {
+        state.aiStudioImageModelId = val as AiStudioImageModelId;
+        state.aiStudioImageInspect = null;
+        render("#aistudio-image-model");
+      }
+      return;
+    }
+    if (target.id === "aistudio-image-ratio") {
+      const val = target.value;
+      if (val === "1:1" || val === "16:9" || val === "9:16" || val === "4:3" || val === "3:4") {
+        state.aiStudioImageAspectRatio = val as AiStudioImageAspectRatio;
+        state.aiStudioImageInspect = null;
+        render("#aistudio-image-ratio");
+      }
+      return;
+    }
+    if (target.id === "aistudio-image-count") {
+      const parsed = Number.parseInt(target.value, 10);
+      if (parsed >= 1 && parsed <= 4) {
+        state.aiStudioImageCount = parsed;
+        state.aiStudioImageInspect = null;
+        render("#aistudio-image-count");
+      }
+      return;
+    }
+    if (target.id === "aistudio-image-mode") {
+      const val = target.value;
+      if (val === "controlled" || val === "web_handoff" || val === "local_draft") {
+        state.aiStudioImageMode = val as AiStudioImageRunMode;
+        render("#aistudio-image-mode");
+      }
       return;
     }
     // V10 (#30): Standalone Colab runtime hardware selector
