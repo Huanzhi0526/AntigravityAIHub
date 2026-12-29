@@ -172,6 +172,14 @@ export function createInitialViewState(): PanelViewState {
     toolboxStorageError: null,
     artifactCopyTargetDraft: "",
     artifactCopyFeedback: {},
+    // V08 (#28)
+    canSendMessages: false,
+    agentShareSelectedByJob: {},
+    agentShareOpenJobId: null,
+    agentSharePurposeDraft: "",
+    agentShareError: null,
+    agentShareFeedback: null,
+    copiedShareRef: null,
   };
 }
 

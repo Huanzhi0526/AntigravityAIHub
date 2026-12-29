@@ -1977,6 +1977,8 @@ export interface HubSnapshot {
   capabilitySearchResults?: CapabilityEntryView[];
   // V05 (#25)
   workspaceStorage?: WorkspaceStorageSnapshotSummary;
+  // V08 (#28)
+  agentShares?: AgentShareSnapshotSummary;
   warnings: string[];
   error?: HubErrorPayload;
 }
@@ -2911,4 +2913,82 @@ export interface TaskWorkspaceBindingView {
   scopeSummary: string;
   createdAt: string;
   updatedAt: string;
+}
+
+// ============================================================
+// V08 (#28) Selective Object Handoff (artifacts/messages -> Agent)
+// ============================================================
+
+export type AgentShareStatus =
+  | "active"
+  | "received"
+  | "reclaimed"
+  | "revoked"
+  | "expired";
+
+export const AGENT_SHARE_STATUS_LABELS: Record<AgentShareStatus, string> = {
+  active: "待接收",
+  received: "已接收",
+  reclaimed: "已收回",
+  revoked: "已撤销",
+  expired: "已过期",
+};
+
+export const AGENT_SHARE_AUTH_BOUNDARY_NOTICE =
+  "仅共享所选对象，不隐含任何新的消费、上传或运行授权";
+
+export type AgentShareItemKind = "artifact" | "message";
+
+export interface AgentShareItemView {
+  itemId: string;
+  itemKind: AgentShareItemKind;
+  artifactId: string | null;
+  messageId: string | null;
+  title: string;
+  relativePath: string | null;
+  contentExcerpt: string | null;
+  sha256: string;
+  originLabel: string;
+}
+
+export interface AgentShareBundleView {
+  shareId: string;
+  shareRef: string;
+  projectId: string;
+  sourceJobId: string | null;
+  workspaceFingerprint: string | null;
+  purpose: string;
+  targetSummary: string;
+  grantsNewSpendAuth: false;
+  authBoundaryNotice: string;
+  status: AgentShareStatus;
+  statusLabel: string;
+  expiresAt: string;
+  receiveCount: number;
+  items: AgentShareItemView[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AgentShareMessageInput {
+  messageId: string;
+  title?: string;
+  contentText: string;
+  originLabel?: string;
+}
+
+export interface AgentShareReceiveResult {
+  bundle: AgentShareBundleView;
+  idempotentReplay: boolean;
+  verifiedFilesCount: number;
+  verifiedMessagesCount: number;
+  sourceJobId: string | null;
+  verifiedAt: string;
+}
+
+export interface AgentShareSnapshotSummary {
+  activeCount: number;
+  receivedCount: number;
+  reclaimedCount: number;
+  bundles: AgentShareBundleView[];
 }

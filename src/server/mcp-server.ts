@@ -493,6 +493,30 @@ const AISTUDIO_HANDOFF_ACTION_ENUM = z.enum([
   "complete_auto_readback",
   "reconcile_auto_result",
   "list_permits",
+  // V08 (#28) Selective object handoff actions
+  "create_agent_share",
+  "list_agent_shares",
+  "receive_agent_share",
+  "reclaim_agent_share",
+  "revoke_agent_share",
+]);
+
+// V08 (#28) Message input schema for single/selected message shares
+const AGENT_SHARE_MESSAGE_INPUT_SCHEMA = z
+  .object({
+    messageId: z.string().min(1).max(64),
+    title: z.string().min(1).max(120).optional(),
+    contentText: z.string().min(1).max(20000),
+    originLabel: z.string().min(1).max(64).optional(),
+  })
+  .strict();
+
+const AGENT_SHARE_STATUS_ENUM = z.enum([
+  "active",
+  "received",
+  "reclaimed",
+  "revoked",
+  "expired",
 ]);
 
 const GLOBAL_DRAFT_PLATFORM_ENUM = z.enum(["colab", "flow", "aistudio", "general"]);
@@ -573,6 +597,44 @@ const HUB_HANDOFF_INPUT_SCHEMA = z
     autoRunEnabled: z.boolean().optional(),
     remoteSessionRef: z.string().min(1).max(120).optional(),
     completedAt: z.string().min(1).max(64).optional(),
+    // V08 (#28) Selective object handoff fields
+    shareId: z.string().min(1).max(64).optional(),
+    shareRef: z.string().min(1).max(64).optional(),
+    artifactIds: z.array(z.string().min(1).max(64)).max(50).optional(),
+    messages: z.array(AGENT_SHARE_MESSAGE_INPUT_SCHEMA).max(10).optional(),
+    purpose: z.string().min(1).max(240).optional(),
+    targetSummary: z.string().min(1).max(160).optional(),
+    expectedWorkspaceFingerprint: z.string().min(1).max(64).optional(),
+    expectedSourceJobId: z.string().min(1).max(64).optional(),
+    shareStatus: AGENT_SHARE_STATUS_ENUM.optional(),
+    expiresInSeconds: z.number().int().min(1).max(604800).optional(),
+  })
+  .strict();
+
+// V08 (#28) App-only selective agent share management schema (visibility: ["app"])
+const HUB_APP_AGENT_SHARE_INPUT_SCHEMA = z
+  .object({
+    action: z.enum([
+      "create_agent_share",
+      "list_agent_shares",
+      "receive_agent_share",
+      "reclaim_agent_share",
+      "revoke_agent_share",
+    ]),
+    projectId: z.string().min(1).max(64).optional(),
+    sessionId: z.string().min(1).max(64).optional(),
+    jobId: z.string().min(1).max(64).optional(),
+    workspacePath: z.string().min(1).max(512).optional(),
+    shareId: z.string().min(1).max(64).optional(),
+    shareRef: z.string().min(1).max(64).optional(),
+    artifactIds: z.array(z.string().min(1).max(64)).max(50).optional(),
+    messages: z.array(AGENT_SHARE_MESSAGE_INPUT_SCHEMA).max(10).optional(),
+    purpose: z.string().min(1).max(240).optional(),
+    targetSummary: z.string().min(1).max(160).optional(),
+    expectedWorkspaceFingerprint: z.string().min(1).max(64).optional(),
+    expectedSourceJobId: z.string().min(1).max(64).optional(),
+    shareStatus: AGENT_SHARE_STATUS_ENUM.optional(),
+    expiresInSeconds: z.number().int().min(1).max(604800).optional(),
   })
   .strict();
 
@@ -1358,6 +1420,45 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
         isError,
         content: [{ type: "text", text: formatAiStudioHandoffAsText(modelSafeResult) }],
         structuredContent: modelSafeResult as unknown as Record<string, unknown>,
+      };
+    },
+  );
+
+  // V08 (#28) App-only selective object handoff tool (panel -> Agent, visibility: ["app"])
+  registerAppTool(
+    server,
+    "hub_app_agent_share",
+    {
+      title: "面板受限交接管理（仅所选文件或消息）",
+      description:
+        "仅限右侧栏本人界面调用（模型不可见）：预览并创建仅包含所选产物或单条消息的受限交接引用（shareRef），查看全部历史交接，并随时收回/撤销交接（不删除原文件、不隐含任何新消费授权）。",
+      inputSchema: HUB_APP_AGENT_SHARE_INPUT_SCHEMA,
+      annotations: {
+        readOnlyHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: {
+          visibility: ["app"],
+        },
+      },
+    },
+    async (args, ctx): Promise<CallToolResult> => {
+      const host = extractHostDiagnostics(server, ctx);
+      service.markPanelConnected(args.sessionId);
+      const { result, isError } = await service.handleAiStudioHandoff(
+        {
+          platform: "aistudio",
+          ...args,
+        },
+        host,
+        "panel",
+      );
+      return {
+        isError,
+        content: [{ type: "text", text: formatAiStudioHandoffAsText(result) }],
+        structuredContent: result as unknown as Record<string, unknown>,
       };
     },
   );

@@ -129,6 +129,14 @@ export interface PanelViewState {
   toolboxStorageError: string | null;
   artifactCopyTargetDraft: string;
   artifactCopyFeedback: Record<string, { ok: boolean; text: string }>;
+  // V08 (#28) selective object handoff (artifacts/messages -> Agent)
+  canSendMessages: boolean;
+  agentShareSelectedByJob: Record<string, string[]>;
+  agentShareOpenJobId: string | null;
+  agentSharePurposeDraft: string;
+  agentShareError: string | null;
+  agentShareFeedback: string | null;
+  copiedShareRef: string | null;
 }
 
 export interface AiStudioToolDef {
