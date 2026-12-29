@@ -5,6 +5,7 @@ import type {
   FlowImageItemView,
   FlowVideoItemView,
   HubSnapshot,
+  PlatformStatusSummary,
 } from "../../shared/types.js";
 
 function renderFlowImageRow(state: PanelViewState, item: FlowImageItemView): string {
@@ -17,13 +18,37 @@ function renderFlowImageRow(state: PanelViewState, item: FlowImageItemView): str
           ? "tag tag-danger"
           : "tag";
 
+  // V13 (#33): Show decodable badge, verified pixel dimensions, short SHA-256, and save path
+  const decodableBadge =
+    item.decodable === true
+      ? `<span class="tag tag-ok" data-testid="flow-image-decodable-${escapeHtml(item.stepId)}">可解码</span>`
+      : item.decodable === false
+        ? `<span class="tag tag-danger" data-testid="flow-image-decodable-${escapeHtml(item.stepId)}">损坏不可解码</span>`
+        : `<span class="tag" data-testid="flow-image-decodable-${escapeHtml(item.stepId)}">待核验</span>`;
+
   return `
-    <li class="flat-item" data-testid="overview-flow-image-${escapeHtml(item.stepId)}">
+    <li class="flat-item flow-gallery-item" data-testid="overview-flow-image-${escapeHtml(item.stepId)}">
       <div class="row-nowrap">
         <strong>第 ${item.itemIndex}/${item.totalItems} 张 · ${escapeHtml(item.modelId)}</strong>
-        <span class="${tagClass}">${escapeHtml(item.statusLabel)}</span>
+        <span class="inline-group">
+          ${decodableBadge}
+          <span class="${tagClass}">${escapeHtml(item.statusLabel)}</span>
+        </span>
       </div>
-      <div class="sub-text">${escapeHtml(item.aspectRatio)} · ${escapeHtml(item.dimensionsDisplay)} · ${escapeHtml(item.chargeEvidence)}</div>
+      <div class="sub-text">${escapeHtml(item.aspectRatio)} · ${escapeHtml(item.dimensionsDisplay)}${
+        item.shortSha256 ? ` · SHA-256 ${escapeHtml(item.shortSha256)}` : ""
+      }</div>
+      ${
+        item.relativePath
+          ? `<div class="sub-text flow-save-path" data-testid="flow-image-path-${escapeHtml(item.stepId)}">保存位置：${escapeHtml(item.relativePath)}</div>`
+          : ""
+      }
+      <div class="sub-text">${escapeHtml(item.chargeEvidence)}</div>
+      ${
+        item.blockedReason
+          ? `<div class="sub-text" style="color:var(--danger)">原因：${escapeHtml(item.blockedReason)}</div>`
+          : ""
+      }
       <div class="action-row">
         ${
           state.canCallServerTools && item.status === "reconciling"
@@ -38,6 +63,283 @@ function renderFlowImageRow(state: PanelViewState, item: FlowImageItemView): str
         }
       </div>
     </li>
+  `;
+}
+
+// V13 (#33): Flow Image mode pool & quota strip
+function renderFlowImagePoolStrip(
+  snapshot: HubSnapshot,
+  plat: PlatformStatusSummary,
+): string {
+  const metricByKey = new Map(plat.metrics.map((m) => [m.key, m]));
+  const daily = metricByKey.get("daily_flow_credits");
+  const monthly = metricByKey.get("monthly_flow_credits");
+  const otherAi = metricByKey.get("other_ai_credits");
+  const imageQuota = metricByKey.get("image_quota");
+
+  const imgBudget = snapshot.policy.budgets.find(
+    (b) => b.platform === "flow" && b.unitKey === "image_count",
+  );
+  const imgRemainingDisplay = imgBudget
+    ? imgBudget.configured
+      ? `可分配 ${imgBudget.allocatableMinor} 张`
+      : imgBudget.taskLimitMinor !== null
+        ? `单任务上限 ${imgBudget.taskLimitMinor} 张`
+        : imageQuota?.displayValue ?? "未知"
+    : imageQuota?.displayValue ?? "未知";
+
+  const formatMetric = (m: typeof daily): string => {
+    if (!m) return "未知";
+    return `${m.displayValue}${m.freshness === "stale" ? "（陈旧）" : ""}`;
+  };
+
+  return `
+    <section class="flow-pool-strip" aria-label="Flow 积分池与次数限制" data-testid="flow-image-pool-strip" data-patch-key="flow-image-pool-strip">
+      <div class="flow-pool-cell">
+        <span class="flow-pool-label">每日 Flow 积分</span>
+        <strong class="flow-pool-val" data-testid="flow-pool-daily">${escapeHtml(formatMetric(daily))}</strong>
+      </div>
+      <div class="flow-pool-cell">
+        <span class="flow-pool-label">月度 Flow 积分</span>
+        <strong class="flow-pool-val" data-testid="flow-pool-monthly">${escapeHtml(formatMetric(monthly))}</strong>
+      </div>
+      <div class="flow-pool-cell">
+        <span class="flow-pool-label">其他 AI 积分</span>
+        <strong class="flow-pool-val" data-testid="flow-pool-other">${escapeHtml(formatMetric(otherAi))}</strong>
+        <span class="flow-pool-note">不自动补扣</span>
+      </div>
+      <div class="flow-pool-cell">
+        <span class="flow-pool-label">图片次数限制</span>
+        <strong class="flow-pool-val" data-testid="flow-pool-image-count">${escapeHtml(imgRemainingDisplay)}</strong>
+      </div>
+    </section>
+  `;
+}
+
+// V13 (#33): Flow Image mode gallery & partial-failure preservation notice
+function renderFlowImageGallery(
+  state: PanelViewState,
+  plat: PlatformStatusSummary,
+): string {
+  const items = plat.flowImageItems ?? [];
+  if (items.length === 0) {
+    return `
+      <div class="preview-frame" data-testid="flow-image-gallery" data-patch-key="flow-image-gallery">
+        <div class="inline-group">${renderIcon("image")}<strong>图片创作预览区</strong></div>
+        <p class="sub-text">在下方输入画面描述并先点击「预估用量」（零上传、零预留、零扣费），确认报价与积分池后再逐张生成。</p>
+      </div>
+    `;
+  }
+
+  const succeededCount = items.filter((i) => i.status === "completed").length;
+  const issueCount = items.filter(
+    (i) =>
+      i.status === "blocked" ||
+      i.status === "failed" ||
+      i.status === "reconciling" ||
+      i.status === "redownload_needed" ||
+      i.status === "duplicate_alert",
+  ).length;
+  const partialNotice =
+    succeededCount > 0 && issueCount > 0
+      ? `<div class="notice notice-warn" role="status" data-testid="flow-image-partial-notice">部分未完成：已保留 ${succeededCount} 张已核验成功图片，另有 ${issueCount} 张待处理（严禁整批重跑、不换池、不切平台）。</div>`
+      : "";
+
+  return `
+    <section class="section-group" data-testid="flow-image-gallery" data-patch-key="flow-image-gallery">
+      <div class="row-nowrap">
+        <h3>逐张进度与原图</h3>
+        <span class="sub-text">已完成 ${succeededCount}/${items.length} 张</span>
+      </div>
+      ${partialNotice}
+      <ul class="flat-list">${items.map((img) => renderFlowImageRow(state, img)).join("")}</ul>
+    </section>
+  `;
+}
+
+// V13 (#33): Inline zero-spend estimate readout
+function renderFlowImageEstimateResult(
+  state: PanelViewState,
+  snapshot: HubSnapshot,
+  plat: PlatformStatusSummary,
+): string {
+  if (state.flowImageEstimateError) {
+    return `
+      <div class="notice notice-danger" role="alert" data-testid="flow-image-estimate-result">
+        <strong>预估未通过：</strong>${escapeHtml(state.flowImageEstimateError)}
+      </div>
+    `;
+  }
+
+  const plan = state.flowImageLastPlan;
+  if (!plan) {
+    return state.flowPreviewMessage
+      ? `<div class="notice" role="status" data-testid="flow-preview-notice">${escapeHtml(state.flowPreviewMessage)}</div>`
+      : "";
+  }
+
+  const firstStep = plan.steps[0];
+  const channelInfo = firstStep?.executionChannelInfo;
+  const channelText = channelInfo
+    ? `${channelInfo.channelLabel}（${channelInfo.driverId}）`
+    : plan.executionTruth?.overallLabel ?? "未核实渠道";
+
+  const creditCost = plan.costSummaryByUnit.find((u) => u.unitKey === "flow_credits");
+  const countCost = plan.costSummaryByUnit.find((u) => u.unitKey === "image_count");
+  const poolLabel =
+    state.flowCreditPool === "monthly_flow_credits" ? "月度 Flow 积分" : "每日 Flow 积分";
+
+  const metricByKey = new Map(plat.metrics.map((m) => [m.key, m]));
+  const dailyVal = metricByKey.get("daily_flow_credits")?.displayValue ?? "未知";
+  const monthlyVal = metricByKey.get("monthly_flow_credits")?.displayValue ?? "未知";
+  const otherAiVal = metricByKey.get("other_ai_credits")?.displayValue ?? "未知";
+
+  const inputChecks = plan.steps.flatMap((s) => s.inputChecks);
+  const uniqueAttachments = Array.from(
+    new Map(inputChecks.map((c) => [c.label, c])).values(),
+  );
+  const attachmentsHtml =
+    uniqueAttachments.length > 0
+      ? uniqueAttachments
+          .map(
+            (att) =>
+              `<span class="tag ${att.allowed ? "tag-ok" : "tag-danger"}">${escapeHtml(att.label)} · ${
+                att.allowed ? "已授权" : "已拦截"
+              }</span>`,
+          )
+          .join(" ")
+      : `<span class="sub-text">无参考图附件</span>`;
+
+  const blockersHtml =
+    plan.blockers.length > 0
+      ? `
+        <ul class="flat-list" style="margin-top:6px">
+          ${plan.blockers
+            .map(
+              (b) =>
+                `<li class="sub-text" style="color:var(--danger)">[${escapeHtml(b.code)}] ${escapeHtml(b.message)}</li>`,
+            )
+            .join("")}
+        </ul>
+      `
+      : "";
+
+  const audit = plan.zeroSpendAudit;
+  const perItemText = state.flowCreditsPerItemDraft.trim();
+  const quoteDisplay =
+    creditCost?.unknownCost
+      ? "未知（COST_UNKNOWN · 已拦截启动）"
+      : `${perItemText ? `${perItemText} 积分/张 · ` : ""}合计 ${creditCost?.estimatedUpperBoundDisplay ?? "未知"}`;
+
+  const imgBudget = snapshot.policy.budgets.find(
+    (b) => b.platform === "flow" && b.unitKey === "image_count",
+  );
+  const imgLimitText = imgBudget?.allocatableDisplay ?? countCost?.effectiveAllocatableDisplay ?? "未配置";
+
+  return `
+    <div class="flow-estimate-card ${plan.canDispatch ? "flow-estimate-ok" : "flow-estimate-blocked"}" role="status" data-testid="flow-image-estimate-result">
+      <div class="row-nowrap">
+        <strong>${plan.canDispatch ? "零消费预估通过 · 可启动生成" : "零消费预估已拦截 · 禁止启动"}</strong>
+        <span class="tag ${plan.canDispatch ? "tag-ok" : "tag-danger"}">${plan.canDispatch ? "可派发" : "已拦截"}</span>
+      </div>
+      <div class="key-val-row"><span class="key">实际执行渠道</span><span class="val" data-testid="flow-est-channel">${escapeHtml(channelText)}</span></div>
+      <div class="key-val-row"><span class="key">预估核价（逐张）</span><span class="val" data-testid="flow-est-quote">${escapeHtml(quoteDisplay)}</span></div>
+      <div class="key-val-row"><span class="key">本次数量 / 次数限额</span><span class="val" data-testid="flow-est-count">${escapeHtml(countCost?.estimatedUpperBoundDisplay ?? state.flowImageCount)} · 限额 ${escapeHtml(imgLimitText)}</span></div>
+      <div class="key-val-row"><span class="key">指定积分池</span><span class="val">${escapeHtml(poolLabel)}</span></div>
+      <div class="key-val-row"><span class="key">池余额核对</span><span class="val">每日 ${escapeHtml(dailyVal)} · 月度 ${escapeHtml(monthlyVal)} · 其他 AI ${escapeHtml(otherAiVal)}（不自动补扣）</span></div>
+      <div class="key-val-row"><span class="key">授权参考图附件</span><span class="val" data-testid="flow-est-attachments">${attachmentsHtml}</span></div>
+      <div class="sub-text" data-testid="flow-est-zero-audit">零消费审计：上传 ${audit.externalUploadCalls} · 预留 ${audit.reservedDelta} · 真实提交 ${audit.externalGenerateCalls}</div>
+      ${blockersHtml}
+    </div>
+  `;
+}
+
+// V13 (#33): Upgraded Flow Image mode composer (leaves Video mode untouched for #35)
+function renderFlowImageComposer(
+  state: PanelViewState,
+  snapshot: HubSnapshot,
+  plat: PlatformStatusSummary,
+): string {
+  const canSubmit =
+    Boolean(state.flowImageLastPlan?.canDispatch) &&
+    state.canCallServerTools &&
+    !state.busy;
+
+  return `
+    <section class="section-group" data-patch-key="flow-composer">
+      <div class="row-nowrap">
+        <h3>生成图片</h3>
+        <span class="sub-text">逐张独立核价 · 仅 Flow 渠道</span>
+      </div>
+      ${renderFlowImageEstimateResult(state, snapshot, plat)}
+      <div class="composer-box">
+        <textarea
+          id="flow-prompt-input"
+          aria-label="Flow 提示词"
+          data-flow-prompt="true"
+          placeholder="描述想生成的画面细节"
+        >${escapeHtml(state.flowPromptDraft)}</textarea>
+        <div class="field-stack">
+          <label class="field-label" for="flow-image-refs-input">授权参考图路径（可选，每行一个）</label>
+          <textarea
+            id="flow-image-refs-input"
+            class="field-textarea flow-refs-textarea"
+            data-testid="flow-image-refs"
+            data-flow-refs="true"
+            rows="2"
+            placeholder="填写项目已授权输入目录内的本地参考图路径（留空则为文生图）"
+          >${escapeHtml(state.flowImageRefsDraft)}</textarea>
+        </div>
+        <div class="composer-params">
+          <select id="flow-image-model" aria-label="图片模型" data-flow-param="imageModel">
+            ${selectOptions(["Nano Banana", "Nano Banana Pro", "imagen-4"], state.flowImageModel)}
+          </select>
+          <select id="flow-aspect-ratio" aria-label="画幅比例" data-flow-param="aspectRatio">
+            ${selectOptions(["16:9", "1:1", "9:16", "4:3", "3:4"], state.flowAspectRatio)}
+          </select>
+          <select id="flow-image-count" aria-label="生成数量" data-flow-param="imageCount">
+            ${selectOptions(["1 张", "2 张", "4 张"], state.flowImageCount)}
+          </select>
+          <select id="flow-credit-pool" aria-label="扣费积分池" data-flow-param="creditPool">
+            <option value="daily_flow_credits" ${state.flowCreditPool === "daily_flow_credits" ? "selected" : ""}>每日 Flow 积分</option>
+            <option value="monthly_flow_credits" ${state.flowCreditPool === "monthly_flow_credits" ? "selected" : ""}>月度 Flow 积分</option>
+          </select>
+        </div>
+        <div class="flow-quote-input-row">
+          <label class="field-label" for="flow-credits-per-item">单张报价上界（积分，留空视为未知）</label>
+          <input
+            id="flow-credits-per-item"
+            class="field-input flow-credits-input"
+            type="text"
+            inputmode="decimal"
+            data-flow-credits-per-item="true"
+            value="${escapeHtml(state.flowCreditsPerItemDraft)}"
+            placeholder="如 0 或 2"
+          />
+        </div>
+        <div class="row flow-composer-actions">
+          <button type="button" class="btn-link" data-action="open-settings-section" data-section="budget">查看积分上限</button>
+          <div class="action-row">
+            <button
+              type="button"
+              class="btn-outline"
+              id="btn-flow-image-estimate"
+              data-testid="btn-flow-image-estimate"
+              data-action="flow-image-estimate"
+              ${state.busy || !state.canCallServerTools ? "disabled" : ""}
+            >预估用量</button>
+            <button
+              type="button"
+              class="btn-solid"
+              id="btn-flow-image-generate"
+              data-testid="btn-flow-image-generate"
+              data-action="flow-image-generate"
+              ${canSubmit ? "" : "disabled"}
+            >${renderIcon("send")}<span>生成图片</span></button>
+          </div>
+        </div>
+      </div>
+    </section>
   `;
 }
 
@@ -223,47 +525,36 @@ export function renderFlowView(state: PanelViewState, snapshot: HubSnapshot): st
           </div>
         </section>
       `;
+    } else if (mode === "image") {
+      // V13 (#33): Dedicated Flow Image mode UI
+      contentHtml = `
+        ${renderFlowImagePoolStrip(snapshot, plat)}
+        ${renderFlowImageGallery(state, plat)}
+        ${renderFlowImageComposer(state, snapshot, plat)}
+      `;
     } else {
       const itemsHtml =
-        mode === "video"
-          ? plat.flowVideoItems && plat.flowVideoItems.length > 0
-            ? `<ul class="flat-list">${plat.flowVideoItems.map((v) => renderFlowVideoRow(state, v)).join("")}</ul>`
-            : `<div class="preview-frame"><div class="inline-group">${renderIcon("video")}<strong>视频创作预览区</strong></div><p class="sub-text">视频按时长、模型与分辨率独立核价；未确认报价前不会提交生成。</p></div>`
-          : plat.flowImageItems && plat.flowImageItems.length > 0
-            ? `<ul class="flat-list">${plat.flowImageItems.map((img) => renderFlowImageRow(state, img)).join("")}</ul>`
-            : `<div class="preview-frame"><div class="inline-group">${renderIcon("image")}<strong>图片创作预览区</strong></div><p class="sub-text">在下方输入画面描述，先预估用量；当前操作不会自动扣用或上传素材。</p></div>`;
+        plat.flowVideoItems && plat.flowVideoItems.length > 0
+          ? `<ul class="flat-list">${plat.flowVideoItems.map((v) => renderFlowVideoRow(state, v)).join("")}</ul>`
+          : `<div class="preview-frame"><div class="inline-group">${renderIcon("video")}<strong>视频创作预览区</strong></div><p class="sub-text">视频按时长、模型与分辨率独立核价；未确认报价前不会提交生成。</p></div>`;
 
-      const videoDisabledBanner =
-        mode === "video" && plat.flowVideoDisabled
-          ? `<div class="notice notice-warn" role="status">${escapeHtml(
-              plat.flowVideoDisabledReason ?? "视频生成当前已关闭，图片功能仍可使用。",
-            )}</div>`
-          : "";
+      const videoDisabledBanner = plat.flowVideoDisabled
+        ? `<div class="notice notice-warn" role="status">${escapeHtml(
+            plat.flowVideoDisabledReason ?? "视频生成当前已关闭，图片功能仍可使用。",
+          )}</div>`
+        : "";
 
-      const paramsHtml =
-        mode === "video"
-          ? `
-            <select id="flow-video-model" aria-label="视频模型" data-flow-param="videoModel">
-              ${selectOptions(["Veo"], state.flowVideoModel)}
-            </select>
-            <select id="flow-video-duration" aria-label="视频时长" data-flow-param="videoDuration">
-              ${selectOptions(["4 秒", "8 秒"], state.flowVideoDuration)}
-            </select>
-            <select id="flow-video-mode" aria-label="生成方式" data-flow-param="videoMode">
-              ${selectOptions(["文字", "首尾帧", "参考图"], state.flowVideoMode)}
-            </select>
-          `
-          : `
-            <select id="flow-image-model" aria-label="图片模型" data-flow-param="imageModel">
-              ${selectOptions(["Nano Banana", "Nano Banana Pro"], state.flowImageModel)}
-            </select>
-            <select id="flow-aspect-ratio" aria-label="画幅比例" data-flow-param="aspectRatio">
-              ${selectOptions(["16:9", "1:1", "9:16"], state.flowAspectRatio)}
-            </select>
-            <select id="flow-image-count" aria-label="生成数量" data-flow-param="imageCount">
-              ${selectOptions(["1 张", "2 张", "4 张"], state.flowImageCount)}
-            </select>
-          `;
+      const paramsHtml = `
+        <select id="flow-video-model" aria-label="视频模型" data-flow-param="videoModel">
+          ${selectOptions(["Veo"], state.flowVideoModel)}
+        </select>
+        <select id="flow-video-duration" aria-label="视频时长" data-flow-param="videoDuration">
+          ${selectOptions(["4 秒", "8 秒"], state.flowVideoDuration)}
+        </select>
+        <select id="flow-video-mode" aria-label="生成方式" data-flow-param="videoMode">
+          ${selectOptions(["文字", "首尾帧", "参考图"], state.flowVideoMode)}
+        </select>
+      `;
 
       const previewNotice = state.flowPreviewMessage
         ? `<div class="notice" role="status" data-testid="flow-preview-notice">${escapeHtml(state.flowPreviewMessage)}</div>`
@@ -274,8 +565,8 @@ export function renderFlowView(state: PanelViewState, snapshot: HubSnapshot): st
         ${itemsHtml}
         <section class="section-group" data-patch-key="flow-composer">
           <div class="row-nowrap">
-            <h3>${mode === "video" ? "生成视频" : "生成图片"}</h3>
-            <span class="sub-text">${mode === "video" ? "按时长核价" : "按张核价"}${creditMetrics ? ` · ${creditMetrics}` : ""}</span>
+            <h3>生成视频</h3>
+            <span class="sub-text">按时长核价${creditMetrics ? ` · ${creditMetrics}` : ""}</span>
           </div>
           ${previewNotice}
           <div class="composer-box">
@@ -283,13 +574,13 @@ export function renderFlowView(state: PanelViewState, snapshot: HubSnapshot): st
               id="flow-prompt-input"
               aria-label="Flow 提示词"
               data-flow-prompt="true"
-              placeholder="${mode === "video" ? "描述镜头运动、构图和时长" : "描述想生成的画面细节"}"
+              placeholder="描述镜头运动、构图和时长"
             >${escapeHtml(state.flowPromptDraft)}</textarea>
             <div class="composer-params">${paramsHtml}</div>
             <div class="row-nowrap">
               <button type="button" class="btn-link" data-action="open-settings-section" data-section="budget">查看积分上限</button>
               <button type="button" class="btn-solid" id="btn-flow-preview" data-action="flow-preview-estimate" ${
-                mode === "video" && plat.flowVideoDisabled ? "disabled" : ""
+                plat.flowVideoDisabled ? "disabled" : ""
               }>${renderIcon("send")}<span>预估用量</span></button>
             </div>
           </div>

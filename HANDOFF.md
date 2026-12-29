@@ -1,11 +1,22 @@
 # Antigravity AI Hub 项目交接
 
-## 2026-12-29 · V08（#28）仅把选定文件或消息交给 Agent（`feat/v02-28`）
+## 2026-12-29 · V13（#33）在 Flow 预估并逐张生成图片
+
+完成 0.2 **V13（#33）** 并合入 `main`（报告见 [`docs/tickets/V13-issue-33.md`](./docs/tickets/V13-issue-33.md)）：
+
+- 统一模型别名映射（`Nano Banana` → `nano-banana`、`Nano Banana Pro` → `nano-banana-pro`、`imagen-4`），`PolicyEngine` 与 `FlowImageStepDriver` 共享 `normalizeFlowImageModelAlias`。
+- 强化积分不足/跨池（`ai_credits`）/跨平台（`platform_swap`、`fallback_platform`）硬拦截，部分失败时完整保留前序已核验成功图片与远端引用，零换池、零切平台、零第三方付费回退。
+- 升级 Flow Tab 图片模式：顶部每日/月度/其他 AI 积分（不自动补扣）/图片次数限制条；提示词、授权参考图路径、模型/画幅/数量/积分池与单张报价上界输入；`type="button"` 零消费「预估用量」（`hub_plan`, `expandPerImage: true`）与校验通过后方可点击的「生成图片」（`hub_app_submit_manual`）；内联预估回显与逐张原图列表（可解码、像素尺寸、短 SHA-256、保存路径、部分失败保留提示）。
+- 验证：`typecheck` / `build` / `validate:plugin`（0 errors, 0 warnings）全通过；新增 V13 单元（2/2）、stdio 集成（1/1）、无头 Chromium UI（1/1）及既有 Flow 回归（9/9）全部通过。真实桌面交互、5 用户试用与真实线上 Flow 消费保持 `NOT_RUN`。
+
+## 2026-12-29 · V08（#28）仅把选定文件或消息交给 Agent
+
+已完成 **V08（#28）** 并合入 `main`（报告见 [`docs/tickets/V08-issue-28.md`](./docs/tickets/V08-issue-28.md)）：
 
 - 新增 `src/handoff/agent-share.ts` 与 `src/handoff/index.ts`（幂等自举 `agent_share_bundles` / `agent_share_items`，未修改 `src/storage/migrations.ts`）：支持产物严格子集（4 选 2）与单条消息交接、强制 `grantsNewSpendAuth: false` 与角色权限隔离、接收端来源归属/工作区指纹/过期/收回/实时 SHA-256 核验、幂等接收（`idempotentReplay`）与用户收回保留原文件。
 - 扩展 `hub_handoff` 并新增 `hub_app_agent_share`（`visibility: ["app"]`）与 `HubSnapshot.agentShares`。
 - 侧栏任务中心（`src/panel/views/tasks.ts`）增加产物复选框、「交给 Agent」内联预览（`type="button"`，适配无 `allow-forms` 沙箱）、`ui/message` 直发或受限 `shareRef` 复制回落与「收回交接」。
-- 验收：`npm run typecheck` / `npm run build` / `npm run validate:plugin`（0 errors, 0 warnings）PASS；新增 V08 单测/stdio/无头 Chromium UI（5/5）及受影响回归 V05/V07（7/7）全部 PASS。详见 [`docs/tickets/V08-issue-28.md`](./docs/tickets/V08-issue-28.md)。真实桌面宿主联调、5 用户试用与真实平台在线消费保持 `NOT_RUN`。
+- 验收：`npm run typecheck` / `npm run build` / `npm run validate:plugin`（0 errors, 0 warnings）PASS；新增 V08 单测/stdio/无头 Chromium UI（5/5）及受影响回归 V05/V07（7/7）全部 PASS。真实桌面宿主联调、5 用户试用与真实平台在线消费保持 `NOT_RUN`。
 
 ## 2026-12-29 15:41 +08:00 · Wave 2 全量合入主干（V04/#24 + V05/#25 + V06/#26 + V07/#27 + V09/#29 + V25/#45）
 

@@ -41,6 +41,7 @@ import {
   FLOW_OFFICIAL_URL,
   GFLOW_DEFAULT_TIMEOUT_MS,
   GFLOW_EXIT_CODE_CREDIT_CAP,
+  normalizeFlowImageModelAlias,
 } from "./constants.js";
 import {
   inspectFlowImageBytes,
@@ -381,7 +382,8 @@ export function validateFlowImageStepParams(
     };
   }
 
-  const modelId = (step.modelId ?? DEFAULT_FLOW_IMAGE_MODEL).trim().toLowerCase();
+  // V13 (#33): Normalize UI & Agent model aliases (e.g. "Nano Banana" -> "nano-banana", "Nano Banana Pro" -> "nano-banana-pro")
+  const modelId = normalizeFlowImageModelAlias(step.modelId ?? DEFAULT_FLOW_IMAGE_MODEL);
   if (!ALLOWED_MODEL_SET.has(modelId)) {
     const isPaid = PAID_PROVIDER_TOKEN_RE.test(modelId) || /gemini/i.test(modelId);
     return {
@@ -1330,6 +1332,27 @@ export class FlowImageStepDriver implements StepExecutionDriver {
       asNonNegNumber(parsedJson.pool_remaining) ??
       asNonNegNumber(parsedJson.remaining_credits);
 
+    // V13 (#33): Hard anti-fallback guard when selected Flow pool lacks sufficient credits
+    const explicitInsufficient =
+      parsedJson.insufficient_credits === true ||
+      parsedJson.pool_exhausted === true ||
+      parsedJson.platform_swap === true ||
+      (typeof parsedJson.fallback_platform === "string" && parsedJson.fallback_platform.trim().length > 0);
+    if (explicitInsufficient || (platformAvailable !== null && platformAvailable < quotedCredits)) {
+      const poolLabel = FLOW_CREDIT_POOL_LABELS[resolvedPool];
+      const availText = platformAvailable !== null ? `${platformAvailable}` : "不足";
+      const reason = `第 ${seq.itemIndex}/${seq.totalItems} 张图所选积分池（${poolLabel}）余额不足（可用 ${availText}，需 ${quotedCredits} 积分）；已硬性拦截，禁止换池至未授权其他 AI 积分、禁止切换平台或走第三方付费服务，已保留前序成功图片。`;
+      recordBlockedLedger(HUB_ERROR_CODES.BUDGET_BLOCKED, reason, resolvedPool);
+      return {
+        known: false,
+        creditPool: resolvedPool,
+        blockCode: HUB_ERROR_CODES.BUDGET_BLOCKED,
+        blockReason: reason,
+        blockNextAction: "已保留前序成功图片；请等待积分池重置或调低生成数量后重新预估。",
+        note: reason,
+      };
+    }
+
     this.ledger.upsertItem({
       jobId: ctx.jobId,
       stepId: ctx.stepId,
@@ -1491,8 +1514,41 @@ export class FlowImageStepDriver implements StepExecutionDriver {
         };
       }
 
-      // 2. Paid / non-Flow provider refusal
+      // 2. Paid / non-Flow provider refusal & V13 (#33) anti-pool-swap / anti-platform-swap refusal
       const paidReason = detectPaidOrNonFlowResponse(parsedJson, combinedRaw);
+      const unauthorizedPoolOrSwap =
+        parsedJson?.fallback_to_ai_credits === true ||
+        parsedJson?.uses_ai_credits === true ||
+        normalizePoolFromCli(parsedJson?.credit_pool ?? parsedJson?.pool) === "ai_credits" ||
+        parsedJson?.platform_swap === true ||
+        parsedJson?.insufficient_credits === true ||
+        (typeof parsedJson?.fallback_platform === "string" &&
+          parsedJson.fallback_platform.trim().length > 0);
+      if (unauthorizedPoolOrSwap && !paidReason) {
+        const reason = `第 ${seq.itemIndex}/${seq.totalItems} 张图执行时检测到积分不足或尝试跨池/跨平台回退（ai_credits / 其他平台），已硬性拦截（零换池、零切平台、零第三方付费回退），并保留前序成功图片。`;
+        this.ledger.upsertItem({
+          jobId: ctx.jobId,
+          stepId: ctx.stepId,
+          projectId: ctx.projectId,
+          itemIndex: seq.itemIndex,
+          totalItems: seq.totalItems,
+          modelId: validated.params.modelId,
+          aspectRatio: validated.params.aspectRatio,
+          creditCapPassed: effectiveCreditCap,
+          chargeBasis: "not_charged",
+          chargeEvidence: "拒绝积分不足时换池/切平台回退，未扣费",
+          status: "blocked",
+          blockedCode: HUB_ERROR_CODES.BUDGET_BLOCKED,
+          blockedReason: reason,
+          nowIso: this.now().toISOString(),
+        });
+        return {
+          outcome: "failed_before_submit",
+          code: HUB_ERROR_CODES.BUDGET_BLOCKED,
+          reason,
+          nextAction: "已退回本张预留并保留已完成图片；严禁自动换池、切平台或使用第三方付费服务。",
+        };
+      }
       if (paidReason || issue.kind === "unsupported_provider") {
         const reason = paidReason ?? issue.detail;
         this.ledger.upsertItem({

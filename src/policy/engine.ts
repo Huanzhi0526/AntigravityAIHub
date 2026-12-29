@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import {
   ALLOWED_FLOW_ASPECT_RATIOS,
   ALLOWED_FLOW_IMAGE_MODELS,
+  normalizeFlowImageModelAlias,
   ALLOWED_FLOW_VIDEO_ASPECT_RATIOS,
   ALLOWED_FLOW_VIDEO_DURATIONS_SECONDS,
   ALLOWED_FLOW_VIDEO_MODELS,
@@ -1430,7 +1431,8 @@ export class PolicyEngine implements PolicyProvider {
 
         if (step.action === "flow:generate_image") {
           if (step.modelId !== undefined) {
-            const normalizedModel = step.modelId.trim().toLowerCase();
+            // V13 (#33): Normalize UI/Agent model aliases ("Nano Banana" -> "nano-banana", etc.)
+            const normalizedModel = normalizeFlowImageModelAlias(step.modelId);
             if (!ALLOWED_FLOW_MODEL_SET.has(normalizedModel)) {
               const isPaidLike = PAID_OR_NON_FLOW_MODEL_RE.test(normalizedModel);
               stepBlockers.push({
