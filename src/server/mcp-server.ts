@@ -27,7 +27,7 @@ import {
   HubService,
   PANEL_RESOURCE_URI,
   formatAiStudioHandoffAsText,
-  formatArtifactsResultAsText,
+  formatArtifactsOperationAsText,
   formatConfirmPolicyResultAsText,
   formatControlResultAsText,
   formatDiagnosticsResultAsText,
@@ -208,6 +208,17 @@ const PLAN_STEP_INPUT_SCHEMA = z
   })
   .strict();
 
+// V05 (#25) Per-task trusted workspace binding schema (strictly scoped to one task/plan)
+const TASK_WORKSPACE_BINDING_INPUT_SCHEMA = z
+  .object({
+    workspacePath: z.string().min(1).max(512),
+    allowedInputPaths: z.array(z.string().min(1).max(512)).max(30).optional(),
+    outputSubdir: z.string().min(1).max(256).optional(),
+    targetAccountAlias: z.string().min(1).max(64).optional(),
+    targetPlatform: z.enum(["colab", "flow", "aistudio", "multi"]).optional(),
+  })
+  .strict();
+
 const HUB_PLAN_INPUT_SCHEMA = z
   .object({
     projectId: z.string().min(1).max(64).optional(),
@@ -218,6 +229,8 @@ const HUB_PLAN_INPUT_SCHEMA = z
     stopConditions: z.array(z.string().min(1).max(160)).max(10).optional(),
     expandPerImage: z.boolean().optional(),
     expandPerVideo: z.boolean().optional(),
+    // V05 (#25)
+    taskWorkspaceBinding: TASK_WORKSPACE_BINDING_INPUT_SCHEMA.optional(),
   })
   .strict();
 
@@ -364,11 +377,36 @@ const HUB_JOBS_INPUT_SCHEMA = z
 
 const HUB_ARTIFACTS_INPUT_SCHEMA = z
   .object({
+    // V05 (#25): defaults to "list" for 100% backward compatibility
+    action: z
+      .enum([
+        "list",
+        "get_storage_config",
+        "set_default_dir",
+        "copy_to_workspace",
+        "save_as",
+        "bind_task_workspace",
+        "get_task_binding",
+        "revoke_task_binding",
+      ])
+      .optional(),
     projectId: z.string().min(1).max(64).optional(),
     sessionId: z.string().min(1).max(64).optional(),
     jobId: z.string().min(1).max(64).optional(),
     cursor: z.string().min(1).max(64).optional(),
     limit: z.number().int().min(1).max(50).optional(),
+    defaultDir: z.string().min(1).max(512).optional(),
+    artifactId: z.string().min(1).max(64).optional(),
+    targetDir: z.string().min(1).max(512).optional(),
+    targetFileName: z.string().min(1).max(160).optional(),
+    conflictStrategy: z.enum(["rename", "fail"]).optional(),
+    bindingId: z.string().min(1).max(64).optional(),
+    planId: z.string().min(1).max(64).optional(),
+    workspacePath: z.string().min(1).max(512).optional(),
+    allowedInputPaths: z.array(z.string().min(1).max(512)).max(30).optional(),
+    outputSubdir: z.string().min(1).max(256).optional(),
+    targetAccountAlias: z.string().min(1).max(64).optional(),
+    targetPlatform: z.enum(["colab", "flow", "aistudio", "multi"]).optional(),
   })
   .strict();
 
@@ -1117,13 +1155,13 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
   server.registerTool(
     "hub_artifacts",
     {
-      title: "查询任务模拟产物清单与校验摘要",
+      title: "查询产物清单、全局保存位置、单次复制/另存与单任务工作区关联",
       description:
-        "按 jobId 与分页游标查询当前项目已生成的模拟产物清单、相对归档路径与 SHA-256 校验摘要（严格项目隔离，绝不含大文件字节流或本机绝对路径）。",
+        "默认 action='list' 查询当前上下文的产物清单与校验摘要（向后兼容）；亦支持 get_storage_config / set_default_dir 配置全局工具箱默认保存目录（无需工作区）、copy_to_workspace / save_as 原子复制单份副本（保留原件、不改默认位置、重名自动重命名），以及 bind_task_workspace / get_task_binding / revoke_task_binding 仅对指定任务绑定可信工作区（严格阻止越界、软链接逃逸与敏感文件外发）。",
       inputSchema: HUB_ARTIFACTS_INPUT_SCHEMA,
       annotations: {
-        readOnlyHint: true,
-        idempotentHint: true,
+        readOnlyHint: false,
+        idempotentHint: false,
         openWorldHint: false,
       },
       _meta: {
@@ -1132,14 +1170,33 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
         },
       },
     },
-    async (args): Promise<CallToolResult> => {
-      const outcome = await service.listArtifacts(args);
+    async (args, ctx): Promise<CallToolResult> => {
+      const host = extractHostDiagnostics(server, ctx);
+      const outcome = await service.handleArtifacts(args, host);
+      if (outcome.action === "list") {
+        return {
+          isError: outcome.isError,
+          content: [{ type: "text", text: formatArtifactsOperationAsText(outcome) }],
+          structuredContent: {
+            ...(outcome.result ? outcome.result : {}),
+            ...(outcome.error ? { error: outcome.error } : {}),
+          },
+        };
+      }
+      const modelSafeSnapshot = outcome.snapshot ? redactSnapshotForModel(outcome.snapshot) : undefined;
       return {
         isError: outcome.isError,
-        content: [{ type: "text", text: formatArtifactsResultAsText(outcome) }],
+        content: [{ type: "text", text: formatArtifactsOperationAsText(outcome) }],
         structuredContent: {
-          ...(outcome.result ? outcome.result : {}),
+          action: outcome.action,
+          ...(outcome.storageConfig ? { storageConfig: outcome.storageConfig } : {}),
+          ...(outcome.copyResult ? { copyResult: outcome.copyResult } : {}),
+          ...(outcome.copyRecords ? { copyRecords: outcome.copyRecords } : {}),
+          ...(outcome.binding !== undefined ? { binding: outcome.binding } : {}),
+          ...(outcome.bindings ? { bindings: outcome.bindings } : {}),
+          ...(outcome.summary ? { summary: outcome.summary } : {}),
           ...(outcome.error ? { error: outcome.error } : {}),
+          ...(modelSafeSnapshot ? { snapshot: modelSafeSnapshot } : {}),
         },
       };
     },

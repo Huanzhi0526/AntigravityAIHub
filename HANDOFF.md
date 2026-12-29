@@ -1,50 +1,17 @@
 # Antigravity AI Hub 项目交接
 
-## 2026-12-29 15:40 +08:00 · V06（#26）统一两端预算、零消费预估和本人授权
+## 2026-12-29 15:41 +08:00 · Wave 2 全量合入主干（V04/#24 + V05/#25 + V06/#26 + V07/#27 + V09/#29 + V25/#45）
 
-已完成 [Issue #26](https://github.com/Huanzhi0526/AntigravityAIHub/issues/26) 并合入 `main`（验收报告见 [`docs/tickets/V06-issue-26.md`](./docs/tickets/V06-issue-26.md)），零 SQL 迁移升级（保持 Schema v5）：
+已完成 0.2 **Wave 2** 全部 6 张工单的本地实现、独立验收与主干合入（Schema 保持 v5，零核心迁移冲突，全部新扩展表均幂等自举）：
 
-- 全局工具箱（`proj_000000000000`）可直接配置预算并零消费预估（`hub_policy`/`hub_plan`/`hub_submit` 未传项目时默认归入全局工具箱）；修复工作区项目配置收紧上限时误清空全局共享 `account_cycle_budgets` 周期上限的问题。
-- 新增 `effectiveBottleneck` / `effectiveBottleneckLabel`（含 `safety_margin` 吞噬与 `unconfigured`）、`shortfallHintDisplay`（如 `还差 3 积分`）、`shortfallSuggestions`（`减少用量` / `调整上限`）、跨日未决预留结转告警以及提案 `scopeLabel` / `cycleKey` / `inFlightReservedSummary`。
-- 预检与提交之间账号切换返回 `ACCOUNT_MISMATCH`；新增面板专用工具 `hub_app_submit_manual`（`visibility: ["app"]`）强制 `trustedCallerRole` 边界，`manualSingleRun: true` 仅单次在预算内执行，不改 `project_policies`、不升 `policyVersion`、不放宽 Agent 后续权限。
-- 侧栏 `settings.ts` 预算区块展示 `可用 / 已用 / 待结算 / 安全余量 / 限制来源`、跨日未决提示、提案范围与在途摘要、零消费预估表单（直连 `hub_plan`）与缺口快捷按钮。
-- 验证：`npm run typecheck`、`npm run build`、`npm run validate:plugin`（0 错误 0 警告）及 15 / 15 项 V06 新增与回归测试全部通过；真实桌面重装交互、5 用户试用与真实外部云端消费保持 `NOT_RUN`。
+- **V05（#25）全局保存、单次复制与按任务关联工作区**（报告见 [`docs/tickets/V05-issue-25.md`](./docs/tickets/V05-issue-25.md)）：新增 `src/workspace/`（`artifact_copy_records` / `task_workspace_bindings`），支持无工作区配置默认保存目录、原子 `.part`+SHA-256 单次复制/另存副本（保留原件、不改默认位置、冲突重命名/安全报错）、单任务可信工作区绑定（拦截越界/软链接逃逸/敏感文件/未授权外发与撤权阻断）。
+- **V06（#26）统一两端预算、零消费预估和本人授权**（报告见 [`docs/tickets/V06-issue-26.md`](./docs/tickets/V06-issue-26.md)）：全局工具箱直接配置预算与零消费预估、工作区仅收紧不清空共享账号上限、`effectiveBottleneck`/`shortfallHintDisplay`、跨日未决预留、面板专用 `hub_app_submit_manual` 与 `manualSingleRun` 单次不扩权边界。
+- **V25（#45）集中设置与维护及 0.1→0.2 升级回退**（报告见 [`docs/tickets/V25-issue-45.md`](./docs/tickets/V25-issue-45.md)）：集中诊断与维护区、日常四页零工程验收矩阵、`global_drafts` 脱敏黑名单、v4→v5 备份先于迁移、双同名旧项目无合并保留及回退/卸载守卫。
+- **V07（#27）全局任务中心与双端任务控制**（报告见 [`docs/tickets/V07-issue-27.md`](./docs/tickets/V07-issue-27.md)）：`job_origin_meta` 记录手动/Agent 来源与范围、`hub_jobs` 4 维筛选与空态/零匹配/错误态区分、双端控制同步与诚实在途扣费/保留产物提示。
+- **V04（#24）按用途搜索三平台功能并进入可用操作**（报告见 [`docs/tickets/V04-issue-24.md`](./docs/tickets/V04-issue-24.md)）：新增 `src/capabilities/` 覆盖三平台 18 项能力与扩展复核、同名模型分列不自动切换、单平台独立降级、总览与 AI Studio 统一搜索与诚实动作门禁（零虚假运行按钮）。
+- **V09（#29）Colab 算力用量与活动实例只读核对**（报告见 [`docs/tickets/V09-issue-29.md`](./docs/tickets/V09-issue-29.md)）：显式 5 态数据状态、最多 48 点真实历史采样（不足 2 点绝不画假曲线）、三态实例归属与官网核对入口、本机只读脱敏一致性核验通过。
 
-## 2026-12-29 15:40 +08:00 · V25（#45）集中设置与维护及 0.1→0.2 升级回退验证
-
-已完成 **V25（#45）** 并合入 `main`（报告见 [`docs/tickets/V25-issue-45.md`](./docs/tickets/V25-issue-45.md)）：
-
-- **设置集中诊断与维护**：`src/panel/views/settings.ts` 完善「设置 → 诊断」（宿主桥接、Colab/Flow 版本状态、AI Studio 桥接状态、全局/旧项目脱敏导出与内存摘要兜底）与「设置 → 维护」（可清理 vs 受保护计数、`RELEASE_PENDING`/`MIGRATION_LOCKDOWN`/回退待对账提示、明确区分打包隔离验证与真实桌面/消费 `NOT_RUN`）；确认 4 个日常页零工程验收矩阵与 `NOT_RUN` 墙。
-- **脱敏加固**：`src/diagnostics/exporter.ts` 将 `global_drafts.prompt_text` / `global_drafts.title` 纳入禁用列与零泄露黑名单。
-- **v4→v5 升级/回退/卸载守卫**：`src/lifecycle/manager.ts` 在旧版 schema（如 0.1.0 `v4`）上实现**备份先于迁移**（原始连接校验通过后再迁移至 `v5`），并将 `global_drafts` 纳入回退合并表；`src/lifecycle/uninstall-guard.ts` 新增 `listAllScopeProjects(db)` 覆盖全局工具箱 `proj_000000000000` 与全部旧项目；同步更新 `src/lifecycle/capabilities.ts` 与 `docs/INSTALL_UPGRADE_ROLLBACK.md`。
-- **验证**：`npm run typecheck`、`npm run build`、`npm run validate:plugin`（0 error/0 warning/0 note）、`verify-package`（`sensitiveHits: 0`）全过；新增 3 套与回归 6 套测试共 **16 / 16 PASS**。真实桌面主环境安装、5 人试用与真实三平台在线消费保持 **`NOT_RUN`**。
-
-## 2026-12-29 15:39 +08:00 · V07（#27）全局任务中心与双端任务控制完成
-
-已完成 [Issue #27](https://github.com/Huanzhi0526/AntigravityAIHub/issues/27) 并合入 `main`（报告见 [`docs/tickets/V07-issue-27.md`](./docs/tickets/V07-issue-27.md)）：
-
-- 零核心迁移升级（`HUB_MIGRATIONS` 保持 v5）：在 `src/worker/control.ts` 通过幂等 `ensureJobOriginMetaSchema` 建表 `job_origin_meta`，记录每条任务的 `triggerSource`（`manual` / `agent`）与 `scopeMode`（`global` / `workspace_bound` / `legacy_project`）。
-- 向后兼容扩展 `hub_jobs`（`includeAllScopes`、`triggerSource`、`platform`、`scopeMode`、`listState`、`unfilteredTotalCount`）；跨范围查询自动脱敏其他工作区 `outputDir` / `unsavedFiles`，默认严格保持项目隔离；`JobDetailView` 补充来源/范围标签、平台标签、按单位 `usageSummary`、`ongoingChargeWarning`、`preservedArtifactsCount` 与默认 `nextAction`。
-- 强化双端共享控制诚实语义与跨范围控制：`pause_job` / `pause_project` 同步提示运行中步骤与未停机实例；`cancel_job` 明确展示未结算预留与保留产物；前端任务中心补齐 4 维筛选（状态 / 来源 / 平台 / 范围）、空态 vs 零匹配（带重置筛选）vs 错误态（带重试刷新）及同步防连点保护。
-- 验证通过：`typecheck`、`build`、`validate:plugin`（0 error / 0 warning），新增及受影响回归测试 **13/13 PASS**。真实桌面交互、5 用户试用与真实云端消费保持 `NOT_RUN`。
-
-## 2026-12-29 15:38 +08:00 · V04（#24）按用途搜索三平台功能并进入可用操作
-
-已在独立工作树完成 **V04（#24）** 开发与验证并合入 `main`（验收报告见 [`docs/tickets/V04-issue-24.md`](./docs/tickets/V04-issue-24.md)）：
-
-- 新增纯 TypeScript 统一能力目录与搜索引擎 `src/capabilities/`（`catalog.ts`/`search.ts`/`index.ts`），覆盖 Colab（4）、Flow（5）、AI Studio（全部 9 类）共 **18 项**能力，并支持 `extraDescriptors` 扩展复核。
-- 按 live 状态独立降级（缺依赖、旧快照、Flow 视频禁用、AI Studio `dom_changed`、付费 Key 风险），同名模型（「生图」「Nano Banana」「Veo」）并列展示不自动切换，普通推理与 `Gemini Decision` 分开标识，不呈现虚假运行按钮。
-- 扩展 `hub_status`（`capabilityQuery`/`capabilityPlatform`/`includeCapabilities`）与 `HubSnapshot.capabilityCatalog` / `capabilitySearchResults`，Agent 与右侧栏共用同一份能力真值。
-- 总览三平台入口下方增加紧凑跨平台用途搜索（保持 `375x760` 下导航底边 `<= 125px` 与三平台首屏可见）；AI Studio 改为实时渲染能力目录与元数据/阻塞/复测说明，并保留进出工具的搜索词与滚动位置（含 `Escape` 返回）。未修改 `src/storage/migrations.ts`。
-- 校验：`npm run typecheck`、`npm run build`、`npm run validate:plugin`（0 errors / 0 warnings）及 V04 单测（5）、stdio 集成（1）、无头 Chromium UI（1）与 Wave 1 回归测试均通过。真实桌面宿主、5 用户试用与真实三平台在线消费保持 `NOT_RUN`。
-
-## 2026-12-29 15:37 +08:00 · V09（#29）Colab 算力用量与活动实例只读核对
-
-已完成 [Issue #29](https://github.com/Huanzhi0526/AntigravityAIHub/issues/29) 并合入 `main`（报告见 [`docs/tickets/V09-issue-29.md`](./docs/tickets/V09-issue-29.md)），未修改 `src/storage/migrations.ts`（保持 v5）：
-
-- **显式数据状态与真实历史曲线**：新增 `ColabUsageDataState`（`verified | verified_zero | stale | no_data | read_error`）与 `ColabUsageSample`；`ColabReadOnlyCacheStore` 在 `colab-readonly-cache.json` 中持久化最多 48 个真实核实采样点（按 `sampledAt` 去重，兼容 0.1.0 缓存），陈旧回退仅保留原读数、原采样时间与既有历史，绝不补写假点。
-- **诚实 UI 与三态运行时归属**：`src/panel/views/colab.ts` 区分「未获取」「读取失败」「已核实为零」「陈旧数据」，常驻混合总余额说明（不猜赠额拆分）；仅 `usageHistory.length >= 2` 时渲染真实 SVG 折线图，不足 2 点明确提示不画虚假曲线；每台活动实例标注三态归属、硬件/`machineShape`/`variant`、状态与 `https://colab.research.google.com/` 官网核对入口，只读阶段强制 `stopAllowed: false`。
-- **验证**：`npm run typecheck` / `npm run build` / `npm run validate:plugin` 全 `PASS`（0 errors, 0 warnings）；新增 6/6 用例与既有 Colab 回归 13/13 用例全 `PASS`；本机只读 `verify-colab-readonly.ts` 脱敏核验 `PASS`（`connected_readonly_parity_pass`，`mutatingCommandsExecuted=0`，`sensitiveLeaksCount=0`）。真实桌面重装验收、5 用户试用及真实在线消费保持 `NOT_RUN`。
+未修改用户日常主配置目录、未推送远端、未触发真实外部云端消费。真实桌面主环境交互、5 用户试用与真实三平台在线消费保持 `NOT_RUN`。
 
 ## 2026-12-29 15:22 +08:00 · Wave 1 全量合入主干（V01/#21 + V02/#22 + V03/#23）
 

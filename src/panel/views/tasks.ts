@@ -525,6 +525,60 @@ function renderJobCard(state: PanelViewState, job: JobDetailView): string {
       : null;
   const preservedCount = job.preservedArtifactsCount ?? job.artifacts.length;
 
+  // V05 (#25): Per-task workspace binding disclosure & artifact one-time copy / save-as actions
+  const bindingHtml = job.taskWorkspaceBinding
+    ? `
+      <div class="notice" data-testid="job-workspace-binding-${escapeHtml(job.jobId)}">
+        <strong>单任务工作区关联 · ${escapeHtml(job.taskWorkspaceBinding.workspaceAlias)} (#${escapeHtml(job.taskWorkspaceBinding.workspaceFingerprint.slice(0, 8))})</strong>
+        <div class="sub-text">输入范围：${job.taskWorkspaceBinding.allowedInputs.length} 项 · 账号：${escapeHtml(job.taskWorkspaceBinding.targetAccountAlias ?? "未指定")} · 平台：${escapeHtml(job.taskWorkspaceBinding.targetPlatform ?? "未指定")} · 输出：${escapeHtml(job.taskWorkspaceBinding.outputSubdir)}${job.taskWorkspaceBinding.status === "revoked" ? " · 已撤销" : ""}</div>
+      </div>
+    `
+    : "";
+
+  const artifactsHtml =
+    job.artifacts.length > 0
+      ? `
+        <div class="section-group" data-testid="job-artifacts-${escapeHtml(job.jobId)}">
+          <div class="sub-text"><strong>已保存产物（${job.artifacts.length}）</strong> · 单次复制或另存保留原件且不改全局默认位置</div>
+          ${
+            state.canCallServerTools
+              ? `<input type="text" class="field-input" data-artifact-copy-target="true" data-testid="artifact-copy-target-${escapeHtml(job.jobId)}" value="${escapeHtml(state.artifactCopyTargetDraft)}" placeholder="目标目录路径（留空复制至已绑定/检测工作区）" maxlength="512" />`
+              : ""
+          }
+          <ul class="flat-list">
+            ${job.artifacts
+              .slice(0, 10)
+              .map((art) => {
+                const fb = state.artifactCopyFeedback[art.artifactId];
+                return `
+                  <li class="flat-item flat-item-subtle" data-testid="job-artifact-${escapeHtml(art.artifactId)}">
+                    <div class="row-nowrap">
+                      <strong>${escapeHtml(art.title)}</strong>
+                      <span class="sub-text">${formatBytes(art.sizeBytes)}</span>
+                    </div>
+                    <div class="sub-text mono-text">${escapeHtml(art.relativePath)} · ${escapeHtml(art.sha256.slice(0, 12))}</div>
+                    ${
+                      state.canCallServerTools
+                        ? `<div class="action-row">
+                            <button type="button" class="btn-outline" data-action="copy-artifact-workspace" data-job-id="${escapeHtml(job.jobId)}" data-artifact-id="${escapeHtml(art.artifactId)}" data-testid="btn-copy-workspace-${escapeHtml(art.artifactId)}" ${state.busy ? "disabled" : ""}>保存到当前工作区</button>
+                            <button type="button" class="btn-outline" data-action="save-artifact-as" data-job-id="${escapeHtml(job.jobId)}" data-artifact-id="${escapeHtml(art.artifactId)}" data-testid="btn-save-as-${escapeHtml(art.artifactId)}" ${state.busy ? "disabled" : ""}>另存副本</button>
+                          </div>`
+                        : ""
+                    }
+                    ${
+                      fb
+                        ? `<div class="notice ${fb.ok ? "notice-ok" : "notice-danger"}" data-testid="artifact-copy-feedback-${escapeHtml(art.artifactId)}">${escapeHtml(fb.text)}</div>`
+                        : ""
+                    }
+                  </li>
+                `;
+              })
+              .join("")}
+          </ul>
+        </div>
+      `
+      : "";
+
   return `
     <article class="card-section" data-patch-key="job-${escapeHtml(job.jobId)}" data-testid="job-card-${escapeHtml(job.jobId)}">
       <div class="row-nowrap">
@@ -548,12 +602,14 @@ function renderJobCard(state: PanelViewState, job: JobDetailView): string {
           : ""
       }
       ${job.nextAction ? `<div class="sub-text" data-testid="job-next-action-${escapeHtml(job.jobId)}">下一步：${escapeHtml(job.nextAction)}</div>` : ""}
+      ${bindingHtml}
       ${pipelineHtml}
       ${handoffsHtml}
       ${renderJobFlowImages(state, job.flowImageItems)}
       ${renderJobFlowVideos(state, job.flowVideoItems)}
       ${unverifiedReleaseHtml}
       ${runtimesHtml}
+      ${artifactsHtml}
       ${deliveryHtml}
       ${actionButtons.length > 0 ? `<div class="action-row">${actionButtons.join("")}</div>` : ""}
       <details class="flat-details" data-patch-key="steps-${escapeHtml(job.jobId)}">

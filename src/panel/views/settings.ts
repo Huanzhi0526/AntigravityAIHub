@@ -539,7 +539,30 @@ function renderProjectSection(state: PanelViewState, snapshot: HubSnapshot): str
   const detectedWs = snapshot.detectedWorkspace;
   const wsCardHtml = detectedWs?.available
     ? `<div class="sub-text">检测到的工作区：${escapeHtml(detectedWs.alias ?? "当前目录")}（${escapeHtml(detectedWs.note)}）</div>`
-    : "";
+    : `<div class="sub-text" data-testid="workspace-detect-fallback-note">未绑定或未识别到工作区时，全局工具箱仍可正常使用并保存成果至默认目录。</div>`;
+
+  // V05 (#25): Global toolbox default save directory configuration & per-task workspace binding notice
+  const storage = snapshot.workspaceStorage;
+  const storageLabel = storage?.defaultSaveDirLabel ?? "<toolbox-default>/toolbox-outputs";
+  const storageModeLabel = storage?.configuredCustomDir ? "已自定义" : "工具箱默认";
+  const storageCardHtml = `
+    <div class="card-section" data-patch-key="toolbox-storage-card" data-testid="toolbox-storage-card">
+      <h3>全局默认保存位置</h3>
+      <div class="key-val-row"><span class="key">当前目录</span><span class="val mono-text" data-testid="toolbox-default-dir-label">${escapeHtml(storageLabel)}</span></div>
+      <div class="key-val-row"><span class="key">模式</span><span class="val">${escapeHtml(storageModeLabel)} · 副本记录 ${storage?.recentCopiesCount ?? 0} 条 · 单任务关联 ${storage?.recentBindingsCount ?? 0} 条</span></div>
+      <p class="sub-text">单次复制到工作区或另存副本均保留原件，不会改变此处默认目录；任务关联工作区仅对该任务生效，不影响全局默认模式或其他任务。</p>
+      ${state.toolboxStorageError ? `<div class="notice notice-danger" role="alert" data-testid="toolbox-storage-error">${escapeHtml(state.toolboxStorageError)}</div>` : ""}
+      ${state.toolboxStorageMessage ? `<div class="notice notice-ok" role="status" data-testid="toolbox-storage-message">${escapeHtml(state.toolboxStorageMessage)}</div>` : ""}
+      ${
+        state.canCallServerTools
+          ? `<form id="toolbox-default-dir-form" data-testid="toolbox-default-dir-form" class="action-row">
+              <input id="toolbox-default-dir-input" data-testid="toolbox-default-dir-input" class="field-input" type="text" maxlength="512" value="${escapeHtml(state.toolboxDefaultDirDraft)}" placeholder="输入本地可写绝对目录路径" style="flex:1 1 160px" />
+              <button type="button" id="btn-save-default-dir" data-action="save-default-dir" data-testid="btn-save-default-dir" class="btn-solid" ${state.busy ? "disabled" : ""}>保存默认目录</button>
+            </form>`
+          : ""
+      }
+    </div>
+  `;
 
   return `
     <section class="section-group" data-patch-key="settings-project" data-testid="project-selector">
@@ -554,6 +577,7 @@ function renderProjectSection(state: PanelViewState, snapshot: HubSnapshot): str
             : ""
         }
       </div>
+      ${storageCardHtml}
       <div class="section-group">
         <h3>查阅或切换旧项目记录</h3>
         ${listHtml}

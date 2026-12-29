@@ -166,6 +166,12 @@ export function createInitialViewState(): PanelViewState {
     quickPreviewUnitUpperBound: "2",
     quickPreviewModelId: "gemini-2.5-pro",
     quickPreviewError: null,
+    // V05 (#25)
+    toolboxDefaultDirDraft: "",
+    toolboxStorageMessage: null,
+    toolboxStorageError: null,
+    artifactCopyTargetDraft: "",
+    artifactCopyFeedback: {},
   };
 }
 

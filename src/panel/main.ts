@@ -367,6 +367,9 @@ function ingestSnapshotFromStructuredContent(
     state.handoffImportDrafts = {};
     state.handoffImportErrors = {};
     state.copiedHandoffRef = null;
+    // V05 (#25): Isolate copy feedback & storage errors when switching workspace/project context
+    state.artifactCopyFeedback = {};
+    state.toolboxStorageError = null;
     resetAiStudioDraftEditor(state, candidate.aistudio?.selectedModel ?? "gemini-2.5-pro");
     resetDiagnosticsUiState(state);
   }
@@ -494,6 +497,92 @@ function submitGlobalDraftForm(): void {
     payload.draftId = state.globalDraftId;
   }
   void callGlobalDraftTool(payload, { focusAfter: "#btn-global-draft-save" });
+}
+
+// V05 (#25): Shared hub_artifacts caller for global storage config, one-time copy & save-as
+function submitToolboxDefaultDirForm(): void {
+  const defaultDir = state.toolboxDefaultDirDraft.trim();
+  if (!defaultDir) {
+    state.toolboxStorageError = "请输入合法、可写的本地绝对目录路径。";
+    state.toolboxStorageMessage = null;
+    state.liveMessage = state.toolboxStorageError;
+    render("#toolbox-default-dir-input");
+    return;
+  }
+  void callArtifactsStorageTool(
+    { action: "set_default_dir", defaultDir },
+    { focusAfter: "#btn-save-default-dir" },
+  );
+}
+
+async function callArtifactsStorageTool(
+  args: Record<string, unknown>,
+  options: { artifactId?: string; focusAfter?: string | null } = {},
+): Promise<void> {
+  if (!state.canCallServerTools) return;
+  const requestProjectId = state.loadedProjectId;
+  state.busy = true;
+  if (args.action === "set_default_dir") {
+    state.toolboxStorageError = null;
+    state.toolboxStorageMessage = null;
+  }
+  render(options.focusAfter);
+  try {
+    const result = await app.callServerTool({ name: "hub_artifacts", arguments: args });
+    const structured = result.structuredContent as
+      | {
+          action?: string;
+          summary?: string;
+          error?: { message?: string; nextAction?: string };
+          snapshot?: unknown;
+        }
+      | undefined;
+
+    if (structured?.snapshot) {
+      ingestSnapshotFromStructuredContent(structured.snapshot, {
+        liveMessage: structured.summary,
+      });
+    }
+
+    // Ignore late responses for feedback UI if active project switched while in flight
+    if (requestProjectId !== state.loadedProjectId && args.action !== "set_default_dir") {
+      return;
+    }
+
+    if (result.isError || structured?.error) {
+      const msg = `${structured?.error?.message ?? "操作失败。"}${
+        structured?.error?.nextAction ? `（${structured.error.nextAction}）` : ""
+      }`;
+      if (args.action === "set_default_dir") {
+        state.toolboxStorageError = msg;
+        state.toolboxStorageMessage = null;
+      } else if (options.artifactId) {
+        state.artifactCopyFeedback[options.artifactId] = { ok: false, text: msg };
+      }
+      state.liveMessage = msg;
+    } else {
+      const msg = structured?.summary ?? "已完成操作。";
+      if (args.action === "set_default_dir") {
+        state.toolboxStorageError = null;
+        state.toolboxStorageMessage = msg;
+        state.toolboxDefaultDirDraft = "";
+      } else if (options.artifactId) {
+        state.artifactCopyFeedback[options.artifactId] = { ok: true, text: msg };
+      }
+      state.liveMessage = msg;
+    }
+  } catch (error) {
+    const msg = `存储操作失败：${error instanceof Error ? error.message : String(error)}`;
+    if (args.action === "set_default_dir") {
+      state.toolboxStorageError = msg;
+    } else if (options.artifactId && requestProjectId === state.loadedProjectId) {
+      state.artifactCopyFeedback[options.artifactId] = { ok: false, text: msg };
+    }
+    state.liveMessage = msg;
+  } finally {
+    state.busy = false;
+    render(options.focusAfter);
+  }
 }
 
 async function callGlobalDraftTool(
@@ -1613,6 +1702,33 @@ rootEl.addEventListener("click", (event) => {
     return;
   }
 
+  // V05 (#25): Save default dir via click (works inside sandboxed iframes without allow-forms)
+  if (action === "save-default-dir") {
+    submitToolboxDefaultDirForm();
+    return;
+  }
+
+  // V05 (#25): One-time artifact copy to workspace or save-as without altering global default dir
+  if (action === "copy-artifact-workspace" || action === "save-artifact-as") {
+    const artifactId = target.dataset.artifactId;
+    const jobId = target.dataset.jobId;
+    if (artifactId && jobId) {
+      const targetDir = state.artifactCopyTargetDraft.trim();
+      const copyAction = action === "copy-artifact-workspace" ? "copy_to_workspace" : "save_as";
+      void callArtifactsStorageTool(
+        {
+          action: copyAction,
+          jobId,
+          artifactId,
+          ...(targetDir ? { targetDir } : {}),
+          conflictStrategy: "rename",
+        },
+        { artifactId, focusAfter: `[data-testid="btn-${action === "copy-artifact-workspace" ? "copy-workspace" : "save-as"}-${CSS.escape(artifactId)}"]` },
+      );
+    }
+    return;
+  }
+
   if (action === "open-link") {
     const url = target.dataset.url;
     if (url && state.canOpenLinks) {
@@ -1697,6 +1813,15 @@ rootEl.addEventListener("input", (event) => {
   }
   if (target.id === "project-alias-input") {
     state.aliasDraft = target.value;
+    return;
+  }
+  // V05 (#25)
+  if (target.id === "toolbox-default-dir-input") {
+    state.toolboxDefaultDirDraft = target.value;
+    return;
+  }
+  if (target.dataset.artifactCopyTarget === "true") {
+    state.artifactCopyTargetDraft = target.value;
     return;
   }
   if (target.id === "global-draft-title") {
@@ -1835,6 +1960,13 @@ rootEl.addEventListener("submit", (event) => {
   if (form.id === "global-draft-form") {
     event.preventDefault();
     submitGlobalDraftForm();
+    return;
+  }
+
+  // V05 (#25): Save global toolbox default save directory
+  if (form.id === "toolbox-default-dir-form") {
+    event.preventDefault();
+    submitToolboxDefaultDirForm();
     return;
   }
 

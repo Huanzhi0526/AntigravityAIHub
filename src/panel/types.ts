@@ -123,6 +123,12 @@ export interface PanelViewState {
   quickPreviewUnitUpperBound: string;
   quickPreviewModelId: string;
   quickPreviewError: string | null;
+  // V05 (#25) global toolbox storage & artifact copy state
+  toolboxDefaultDirDraft: string;
+  toolboxStorageMessage: string | null;
+  toolboxStorageError: string | null;
+  artifactCopyTargetDraft: string;
+  artifactCopyFeedback: Record<string, { ok: boolean; text: string }>;
 }
 
 export interface AiStudioToolDef {
