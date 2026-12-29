@@ -1,5 +1,14 @@
 # Antigravity AI Hub 项目交接
 
+## 2026-12-29 · V07（#27）全局任务中心与双端任务控制完成（分支 `feat/v02-27`）
+
+已完成 [Issue #27](https://github.com/Huanzhi0526/AntigravityAIHub/issues/27) 全部本地研发与验证（报告见 [`docs/tickets/V07-issue-27.md`](./docs/tickets/V07-issue-27.md)）：
+
+- 零核心迁移升级（`HUB_MIGRATIONS` 保持 v5）：在 `src/worker/control.ts` 通过幂等 `ensureJobOriginMetaSchema` 建表 `job_origin_meta`，记录每条任务的 `triggerSource`（`manual` / `agent`）与 `scopeMode`（`global` / `workspace_bound` / `legacy_project`）。
+- 向后兼容扩展 `hub_jobs`（`includeAllScopes`、`triggerSource`、`platform`、`scopeMode`、`listState`、`unfilteredTotalCount`）；跨范围查询自动脱敏其他工作区 `outputDir` / `unsavedFiles`，默认严格保持项目隔离；`JobDetailView` 补充来源/范围标签、平台标签、按单位 `usageSummary`、`ongoingChargeWarning`、`preservedArtifactsCount` 与默认 `nextAction`。
+- 强化双端共享控制诚实语义与跨范围控制：`pause_job` / `pause_project` 同步提示运行中步骤与未停机实例；`cancel_job` 明确展示未结算预留与保留产物；前端任务中心补齐 4 维筛选（状态 / 来源 / 平台 / 范围）、空态 vs 零匹配（带重置筛选）vs 错误态（带重试刷新）及同步防连点保护。
+- 验证通过：`typecheck`、`build`、`validate:plugin`（0 error / 0 warning），新增及受影响回归测试 **13/13 PASS**。真实桌面交互、5 用户试用与真实云端消费保持 `NOT_RUN`。
+
 ## 2026-12-29 15:22 +08:00 · Wave 1 全量合入主干（V01/#21 + V02/#22 + V03/#23）
 
 已完成 0.2 **Wave 1** 全部 3 张基础工单合入本地 `main` 与联合集成回归：

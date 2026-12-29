@@ -7,10 +7,12 @@ import type {
   HubControlAction,
   HubControlResult as SharedHubControlResult,
   HubErrorCode,
+  HubScopeMode,
   JobArtifactKind,
   JobArtifactView,
   JobDetailView,
   JobStatus,
+  JobTriggerSource,
   PlatformId,
   PolicyUnitBudgetView,
   ProjectAuditEvent,
@@ -19,6 +21,7 @@ import type {
   StepExecutionChannelInfo,
   StepUnitCostView,
   SupervisionStatusSummary,
+  TaskListState,
   TaskOverviewSummary,
 } from "../shared/index.js";
 import type { StepChannelInspectContext } from "./execution-channel.js";
@@ -435,6 +438,8 @@ export interface HubSubmitInput {
   dispatchMode?: DispatchMode;
   unattendedLongTask?: boolean;
   simulation?: SubmitSimulationOptions;
+  // V07 (#27)
+  triggerSource?: JobTriggerSource;
 }
 
 export interface HubSubmitResult {
@@ -501,6 +506,11 @@ export interface HubJobsQueryInput {
   status?: JobStatus;
   cursor?: string;
   limit?: number;
+  // V07 (#27)
+  includeAllScopes?: boolean;
+  triggerSource?: JobTriggerSource;
+  platform?: PlatformId;
+  scopeMode?: HubScopeMode;
 }
 
 export interface HubJobsQueryResult {
@@ -512,6 +522,16 @@ export interface HubJobsQueryResult {
   totalCount: number;
   budgetSummary: PolicyUnitBudgetView[];
   supervision?: SupervisionStatusSummary;
+  // V07 (#27)
+  listState?: TaskListState;
+  unfilteredTotalCount?: number;
+  appliedFilters?: {
+    includeAllScopes: boolean;
+    status?: JobStatus;
+    triggerSource?: JobTriggerSource;
+    platform?: PlatformId;
+    scopeMode?: HubScopeMode;
+  };
 }
 
 export interface HubArtifactsQueryInput {

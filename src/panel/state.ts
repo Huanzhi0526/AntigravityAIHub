@@ -16,6 +16,9 @@ export type {
   PolicyFormDraft,
   SettingsSectionId,
   TaskFilterId,
+  TaskPlatformFilterId,
+  TaskScopeFilterId,
+  TaskSourceFilterId,
 } from "./types.js";
 export { AISTUDIO_TOOLS } from "./types.js";
 export {
@@ -147,6 +150,11 @@ export function createInitialViewState(): PanelViewState {
     globalDraftPlatform: "general",
     globalDraftShared: false,
     globalDraftError: null,
+    // V07 (#27)
+    taskSourceFilter: "all",
+    taskPlatformFilter: "all",
+    taskScopeFilter: "all",
+    taskListError: null,
   };
 }
 

@@ -35,6 +35,9 @@ import {
   type PolicyFormDraft,
   type SettingsSectionId,
   type TaskFilterId,
+  type TaskPlatformFilterId,
+  type TaskScopeFilterId,
+  type TaskSourceFilterId,
 } from "./state.js";
 
 const ACTIVE_POLL_INTERVAL_MS = 4000;
@@ -972,6 +975,28 @@ rootEl.addEventListener("click", (event) => {
     return;
   }
 
+  // V07 (#27): Reset all 4 filter axes & retry task list reload on error
+  if (action === "task-reset-filters") {
+    state.taskFilter = "all";
+    state.taskSourceFilter = "all";
+    state.taskPlatformFilter = "all";
+    state.taskScopeFilter = "all";
+    state.taskListError = null;
+    state.liveMessage = "已重置全部任务筛选条件。";
+    render("#task-filter-source");
+    return;
+  }
+
+  if (action === "task-retry-load") {
+    state.taskListError = null;
+    void callServerToolSafe(
+      "hub_app_poll",
+      { refresh: true },
+      { liveMessage: "已重新加载任务列表。", focusAfter: "#btn-tasks-back", isPoll: true },
+    );
+    return;
+  }
+
   if (action === "flow-set-mode") {
     const mode = (target.dataset.flowMode as FlowModeId | undefined) ?? "image";
     state.flowMode = mode;
@@ -1107,7 +1132,12 @@ rootEl.addEventListener("click", (event) => {
   }
 
   if (action === "pause-job" || action === "resume-job" || action === "cancel-job") {
+    // V07 (#27): Synchronous double-click guard + cross-scope projectId forwarding
+    if (state.busy) {
+      return;
+    }
     const jobId = target.dataset.jobId;
+    const jobProjectId = target.dataset.projectId;
     const verRaw = target.dataset.controlVersion;
     if (jobId && verRaw) {
       const expectedVersion = Number.parseInt(verRaw, 10);
@@ -1118,6 +1148,7 @@ rootEl.addEventListener("click", (event) => {
         {
           action: controlAction,
           source: "panel",
+          ...(jobProjectId ? { projectId: jobProjectId } : {}),
           jobId,
           expectedVersion,
           commandId: `panel-${action}-${jobId}-v${expectedVersion}`,
@@ -1147,7 +1178,9 @@ rootEl.addEventListener("click", (event) => {
   }
 
   if (action === "confirm-early-stop") {
+    if (state.busy) return;
     const jobId = target.dataset.jobId;
+    const jobProjectId = target.dataset.projectId;
     const runtimeId = target.dataset.runtimeId;
     const verRaw = target.dataset.controlVersion;
     if (jobId && runtimeId && verRaw && state.earlyStopAckChecked) {
@@ -1159,6 +1192,7 @@ rootEl.addEventListener("click", (event) => {
         {
           action: "early_stop_runtime",
           source: "panel",
+          ...(jobProjectId ? { projectId: jobProjectId } : {}),
           jobId,
           runtimeId,
           expectedVersion,
@@ -1260,6 +1294,7 @@ rootEl.addEventListener("click", (event) => {
         "hub_submit",
         {
           planId,
+          source: "panel", // V07 (#27): Attribute manual panel submissions accurately
           ...(policyVersion !== undefined && Number.isFinite(policyVersion) ? { policyVersion } : {}),
           requestKey: `panel-run-${planId}-v${policyVersion ?? 0}`,
         },
@@ -1620,6 +1655,23 @@ rootEl.addEventListener("change", (event) => {
   if (!target) return;
 
   if (target instanceof HTMLSelectElement) {
+    // V07 (#27): Global Task Center multi-axis filter selects
+    if (target.dataset.action === "task-set-source-filter") {
+      state.taskSourceFilter = (target.value as TaskSourceFilterId) || "all";
+      render("#task-filter-source");
+      return;
+    }
+    if (target.dataset.action === "task-set-platform-filter") {
+      state.taskPlatformFilter = (target.value as TaskPlatformFilterId) || "all";
+      render("#task-filter-platform");
+      return;
+    }
+    if (target.dataset.action === "task-set-scope-filter") {
+      state.taskScopeFilter = (target.value as TaskScopeFilterId) || "all";
+      render("#task-filter-scope");
+      return;
+    }
+
     const flowParam = target.dataset.flowParam;
     if (flowParam === "imageModel") state.flowImageModel = target.value;
     else if (flowParam === "aspectRatio") state.flowAspectRatio = target.value;

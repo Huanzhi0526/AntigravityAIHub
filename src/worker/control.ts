@@ -2,16 +2,19 @@ import crypto from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { isColabLongJobStep, type PlanStepInput } from "../policy/index.js";
 import {
+  GLOBAL_TOOLBOX_PROJECT_ID,
   HUB_ERROR_CODES,
   HubError,
   JOB_RUNTIME_STATUS_LABELS,
   RUNTIME_OWNERSHIP_LABELS,
   sanitizeDisplayText,
   validateProjectId,
+  type ActiveProjectSummary,
   type EarlyStopConfirmationDetails,
   type HubControlAction,
   type HubControlResult,
   type HubErrorCode,
+  type HubScopeMode,
   type InFlightControlNotice,
   type JobDetailView,
   type JobLogCategory,
@@ -21,6 +24,8 @@ import {
   type JobRuntimeView,
   type JobStatus,
   type JobStepStatus,
+  type JobTriggerSource,
+  type JobUsageSummaryItem,
   type PlatformId,
   type ProjectDispatchControlView,
   type RuntimeOwnership,
@@ -281,15 +286,144 @@ export function buildJobInFlightWarning(params: {
       .map((r) => r.sessionName)
       .join("、")}），已标为「待释放核实」，仍可能持续计费，请核对官方管理页。`;
   }
+  const runningRuntimes = params.runtimes.filter((r) => r.status === "running");
   if (params.cancelRequested && params.inFlightStepIds.length > 0) {
     return `已阻止所有后续依赖步骤；当前仍有 ${params.inFlightStepIds.length} 个已提交在途步骤（${params.inFlightStepIds.join(
       "、",
     )}）无法中断或正在核对终止，仍可能产生消耗，将继续监管直至结算。`;
   }
-  if (params.pauseRequested && params.inFlightStepIds.length > 0) {
-    return `已停止新派发；当前有 ${params.inFlightStepIds.length} 个已在途步骤（${params.inFlightStepIds.join(
-      "、",
-    )}）仍可能产生消耗并继续受监管回收与结算。`;
+  if (params.cancelRequested && runningRuntimes.length > 0) {
+    return `已阻止所有后续依赖步骤；但仍有 ${runningRuntimes.length} 个运行中实例（${runningRuntimes
+      .map((r) => r.sessionName)
+      .join("、")}）未停机，仍可能持续计费，请确认释放状态。`;
+  }
+  if (params.pauseRequested && (params.inFlightStepIds.length > 0 || runningRuntimes.length > 0)) {
+    const parts: string[] = [];
+    if (params.inFlightStepIds.length > 0) {
+      parts.push(`${params.inFlightStepIds.length} 个已在途步骤（${params.inFlightStepIds.join("、")}）`);
+    }
+    if (runningRuntimes.length > 0) {
+      parts.push(`${runningRuntimes.length} 个运行中实例（${runningRuntimes.map((r) => r.sessionName).join("、")}）未停机`);
+    }
+    return `已停止新派发（暂停不会中断运行中步骤或停机）；当前${parts.join("、")}仍可能产生消耗并继续受监管回收与结算。`;
+  }
+  return null;
+}
+
+// V07 (#27) Idempotent job origin metadata table (no core HUB_MIGRATIONS bump)
+export function ensureJobOriginMetaSchema(conn: DatabaseSync): void {
+  conn.exec(`
+    CREATE TABLE IF NOT EXISTS job_origin_meta (
+      job_id TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL,
+      trigger_source TEXT NOT NULL DEFAULT 'agent' CHECK(trigger_source IN ('manual', 'agent')),
+      scope_mode TEXT NOT NULL DEFAULT 'legacy_project' CHECK(scope_mode IN ('global', 'workspace_bound', 'legacy_project')),
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_job_origin_meta_project ON job_origin_meta(project_id);
+    CREATE INDEX IF NOT EXISTS idx_job_origin_meta_source ON job_origin_meta(trigger_source);
+  `);
+}
+
+export function resolveProjectScopeMode(
+  project: Pick<ActiveProjectSummary, "projectId" | "scopeKind"> | null | undefined,
+  projectId: string,
+): HubScopeMode {
+  if (projectId === GLOBAL_TOOLBOX_PROJECT_ID || project?.scopeKind === "global") {
+    return "global";
+  }
+  if (project?.scopeKind === "workspace") {
+    return "workspace_bound";
+  }
+  return "legacy_project";
+}
+
+export function upsertJobOriginMetaInTx(
+  conn: DatabaseSync,
+  params: {
+    jobId: string;
+    projectId: string;
+    triggerSource: JobTriggerSource;
+    scopeMode: HubScopeMode;
+    nowIso: string;
+  },
+): void {
+  ensureJobOriginMetaSchema(conn);
+  conn
+    .prepare(
+      `INSERT INTO job_origin_meta (job_id, project_id, trigger_source, scope_mode, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(job_id) DO UPDATE SET
+         trigger_source = excluded.trigger_source,
+         scope_mode = excluded.scope_mode,
+         updated_at = excluded.updated_at`,
+    )
+    .run(
+      params.jobId,
+      params.projectId,
+      params.triggerSource,
+      params.scopeMode,
+      params.nowIso,
+      params.nowIso,
+    );
+}
+
+export function getJobOriginMeta(
+  conn: DatabaseSync,
+  jobId: string,
+): { triggerSource: JobTriggerSource; scopeMode: HubScopeMode } | null {
+  ensureJobOriginMetaSchema(conn);
+  const row = conn
+    .prepare("SELECT trigger_source, scope_mode FROM job_origin_meta WHERE job_id = ?")
+    .get(jobId) as { trigger_source: JobTriggerSource; scope_mode: HubScopeMode } | undefined;
+  if (!row) {
+    return null;
+  }
+  return {
+    triggerSource: row.trigger_source,
+    scopeMode: row.scope_mode,
+  };
+}
+
+export function buildOngoingChargeWarning(params: {
+  status: JobStatus;
+  pauseRequested: boolean;
+  cancelRequested: boolean;
+  inFlightWarning: string | null;
+  runtimes: JobRuntimeView[];
+  usageSummary: JobUsageSummaryItem[];
+}): string | null {
+  if (params.inFlightWarning) {
+    return params.inFlightWarning;
+  }
+  const unsettled = params.usageSummary.filter((u) => u.outstandingMinor > 0);
+  if (
+    unsettled.length > 0 &&
+    (params.cancelRequested ||
+      params.status === "cancelled" ||
+      params.status === "reconciling" ||
+      params.pauseRequested ||
+      params.status === "paused")
+  ) {
+    const details = unsettled.map((u) => `${u.unitLabel} ${u.outstandingDisplay}`).join("、");
+    return `仍有未结算/待核对预留用量（${details}）；${
+      params.cancelRequested || params.status === "cancelled"
+        ? "取消不会自动假设已退款，"
+        : "暂停不会停止已在途消耗，"
+    }请继续核对原任务与账本。`;
+  }
+  const runningRuntimes = params.runtimes.filter((r) => r.status === "running");
+  if (
+    runningRuntimes.length > 0 &&
+    (params.pauseRequested ||
+      params.status === "paused" ||
+      params.cancelRequested ||
+      params.status === "cancelled")
+  ) {
+    return `仍有 ${runningRuntimes.length} 个运行中实例（${runningRuntimes
+      .map((r) => r.sessionName)
+      .join("、")}）未停机，仍可能持续计费。`;
   }
   return null;
 }
@@ -981,18 +1115,34 @@ export class JobControlController {
       this.assertExpectedVersion(params.expectedVersion, currentVersion, "项目调度控制");
 
       const inFlightStepIds = this.listProjectInFlightStepIdsInTx(conn, params.projectId);
+      // V07 (#27): Also report running runtimes honestly on project pause
+      const runningProjectRuntimes = conn
+        .prepare(
+          `SELECT session_name FROM job_runtimes WHERE project_id = ? AND status = 'running'`,
+        )
+        .all(params.projectId) as Array<{ session_name: string }>;
+      const hasActiveWork = inFlightStepIds.length > 0 || runningProjectRuntimes.length > 0;
       const inFlightNotice: InFlightControlNotice = {
-        hasInFlightSteps: inFlightStepIds.length > 0,
+        hasInFlightSteps: hasActiveWork,
         inFlightStepIds,
-        possibleCharge: inFlightStepIds.length > 0,
+        possibleCharge: hasActiveWork,
         nonCancellableStepIds: [],
         unconfirmedCancelStepIds: [],
-        warningMessage:
-          inFlightStepIds.length > 0
-            ? `已停止本项目新派发；当前有 ${inFlightStepIds.length} 个已在途步骤（${inFlightStepIds.join(
-                "、",
-              )}）仍可能产生消耗并继续受监管回收与结算。`
-            : "已停止本项目新派发；当前无在途执行步骤。",
+        warningMessage: hasActiveWork
+          ? `已停止本项目新派发（不会停机或中断运行中步骤）；当前${
+              inFlightStepIds.length > 0
+                ? `有 ${inFlightStepIds.length} 个已在途步骤（${inFlightStepIds.join("、")}）`
+                : ""
+            }${
+              inFlightStepIds.length > 0 && runningProjectRuntimes.length > 0 ? "、" : ""
+            }${
+              runningProjectRuntimes.length > 0
+                ? `有 ${runningProjectRuntimes.length} 个运行中实例（${runningProjectRuntimes
+                    .map((r) => r.session_name)
+                    .join("、")}）未停机`
+                : ""
+            }仍可能产生消耗并继续受监管回收与结算。`
+          : "已停止本项目新派发；当前无在途执行步骤或运行中实例。",
       };
 
       // Idempotent repeat when already paused at current version
@@ -1481,18 +1631,30 @@ export class JobControlController {
       }
 
       const inFlightStepIds = this.listJobInFlightStepIdsInTx(conn, params.jobId);
+      // V07 (#27): Also report running runtimes honestly on job pause
+      const runningJobRuntimes = conn
+        .prepare(
+          `SELECT session_name FROM job_runtimes WHERE job_id = ? AND status = 'running'`,
+        )
+        .all(params.jobId) as Array<{ session_name: string }>;
+      const hasActiveWork = inFlightStepIds.length > 0 || runningJobRuntimes.length > 0;
       const inFlightNotice: InFlightControlNotice = {
-        hasInFlightSteps: inFlightStepIds.length > 0,
+        hasInFlightSteps: hasActiveWork,
         inFlightStepIds,
-        possibleCharge: inFlightStepIds.length > 0,
+        possibleCharge: hasActiveWork,
         nonCancellableStepIds: [],
         unconfirmedCancelStepIds: [],
-        warningMessage:
-          inFlightStepIds.length > 0
-            ? `已停止新派发；已在途步骤（${inFlightStepIds.join(
-                "、",
-              )}）仍可能产生消耗并继续受监管回收与结算。`
-            : "已停止后续步骤派发；当前无在途步骤。",
+        warningMessage: hasActiveWork
+          ? `已停止新派发（暂停不会中断运行中步骤或停机）；${
+              inFlightStepIds.length > 0
+                ? `已在途步骤（${inFlightStepIds.join("、")}）`
+                : ""
+            }${inFlightStepIds.length > 0 && runningJobRuntimes.length > 0 ? "、" : ""}${
+              runningJobRuntimes.length > 0
+                ? `运行中实例（${runningJobRuntimes.map((r) => r.session_name).join("、")}）未停机`
+                : ""
+            }仍可能产生消耗并继续受监管回收与结算。`
+          : "已停止后续步骤派发；当前无在途步骤或运行中实例。",
       };
 
       // Idempotent duplicate click when already paused or pause already requested at current version
@@ -2539,21 +2701,30 @@ export class JobControlController {
 
     this.callbacks.onJobFinalized?.(params.projectId, params.jobId);
     const updatedJob = this.callbacks.loadJobDetail(params.projectId, params.jobId)!;
+    const preservedCount = updatedJob.artifacts.length;
+    const unsettledList = (updatedJob.usageSummary ?? []).filter((u) => u.outstandingMinor > 0);
+    const unsettledSummaryNote =
+      unsettledList.length > 0
+        ? `仍有未结算/冻结预留：${unsettledList.map((u) => `${u.unitLabel} ${u.outstandingDisplay}`).join("、")}。`
+        : "";
+    const preservedNote =
+      preservedCount > 0 ? `已保留完成步骤的 ${preservedCount} 项产物。` : "";
+
     const warningMessage =
       nonCancellableStepIds.length > 0
         ? `已阻止所有后续依赖步骤，但已提交步骤（${nonCancellableStepIds.join(
             "、",
-          )}）无法中途终止、仍可能产生扣用；将继续监管并核对已发生消耗。`
+          )}）无法中途终止、仍可能产生扣用；将继续监管并核对已发生消耗。${unsettledSummaryNote}${preservedNote}`
         : unconfirmedCancelStepIds.length > 0
           ? `已阻止后续步骤，但步骤（${unconfirmedCancelStepIds.join(
               "、",
-            )}）取消未获远端确认，已进入待释放/待回收核实状态（仍可能扣用）。`
-          : "已阻止所有后续依赖步骤，并已终止可取消的在途步骤与退回未提交预留。";
+            )}）取消未获远端确认，已进入待释放/待回收核实状态（仍可能扣用）。${unsettledSummaryNote}${preservedNote}`
+          : `已阻止所有后续依赖步骤，并已终止可取消的在途步骤与退回未提交预留。${unsettledSummaryNote}${preservedNote}`;
 
     const inFlightNotice: InFlightControlNotice = {
       hasInFlightSteps: stillSupervisedInFlight,
       inFlightStepIds: [...nonCancellableStepIds, ...unconfirmedCancelStepIds],
-      possibleCharge: anyPossibleCharge,
+      possibleCharge: anyPossibleCharge || unsettledList.length > 0,
       nonCancellableStepIds,
       unconfirmedCancelStepIds,
       warningMessage,

@@ -289,6 +289,8 @@ const HUB_SUBMIT_INPUT_SCHEMA = z
     requestKey: z.string().min(1).max(128),
     dispatchMode: z.enum(["sync", "async"]).optional(),
     unattendedLongTask: z.boolean().optional(),
+    // V07 (#27)
+    source: z.enum(["agent", "panel"]).optional(),
     simulation: z
       .object({
         stepOverrides: z.record(z.string().min(1).max(64), STEP_SIMULATION_OVERRIDE_SCHEMA).optional(),
@@ -352,6 +354,11 @@ const HUB_JOBS_INPUT_SCHEMA = z
     status: JOB_STATUS_ENUM.optional(),
     cursor: z.string().min(1).max(64).optional(),
     limit: z.number().int().min(1).max(50).optional(),
+    // V07 (#27)
+    includeAllScopes: z.boolean().optional(),
+    triggerSource: z.enum(["manual", "agent"]).optional(),
+    platform: PLATFORM_ENUM.optional(),
+    scopeMode: z.enum(["global", "workspace_bound", "legacy_project"]).optional(),
   })
   .strict();
 
@@ -1027,9 +1034,9 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
   server.registerTool(
     "hub_jobs",
     {
-      title: "查询当前项目任务、步骤进展与预算账本流水",
+      title: "查询全局或当前项目任务、步骤进展与预算账本流水",
       description:
-        "按 jobId 或分页游标查询当前项目的模拟任务列表、步骤状态流转、尝试记录、预留/退回/结算流水及拦截原因（严格项目隔离）。",
+        "按 jobId、分页游标及多维筛选条件（status / triggerSource / platform / scopeMode / includeAllScopes）查询任务列表、步骤状态流转、各单位用量汇总、持续消耗提醒、产物清单与下一步动作。默认严格隔离当前项目；传入 includeAllScopes=true 可在全局任务中心汇总多范围任务（自动隔离其他工作区私有路径）。返回 listState（empty / loaded / no_matches）。",
       inputSchema: HUB_JOBS_INPUT_SCHEMA,
       annotations: {
         readOnlyHint: true,

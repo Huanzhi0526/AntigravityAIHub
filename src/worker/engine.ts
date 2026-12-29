@@ -48,11 +48,14 @@ import {
 import {
   FLOW_CREDIT_POOL_LABELS,
   HUB_ERROR_CODES,
+  HUB_SCOPE_MODE_LABELS,
   HubError,
   JOB_STATUS_LABELS,
   JOB_STEP_STATUS_LABELS,
+  JOB_TRIGGER_SOURCE_LABELS,
   PLAN_ACTION_LABELS,
   SETTLEMENT_SOURCE_LABELS,
+  isGlobalToolboxId,
   sanitizeDisplayText,
   validateProjectId,
   type AiStudioHandoffStepView,
@@ -65,6 +68,7 @@ import {
   type BudgetLedgerEntryView,
   type HubControlResult as SharedHubControlResult,
   type HubErrorCode,
+  type HubScopeMode,
   type JobArtifactKind,
   type JobArtifactView,
   type JobDetailView,
@@ -72,6 +76,8 @@ import {
   type JobStatus,
   type JobStepStatus,
   type JobStepView,
+  type JobTriggerSource,
+  type JobUsageSummaryItem,
   type PlanAction,
   type PlanExecutionTruthSummary,
   type PlanPreviewResult,
@@ -85,6 +91,7 @@ import {
   type StepUnitCostView,
   type SubmissionState,
   type SupervisionStatusSummary,
+  type TaskListState,
   type TaskOverviewSummary,
 } from "../shared/index.js";
 import type { HubDatabase } from "../storage/index.js";
@@ -104,7 +111,12 @@ import {
   JobControlController,
   SupervisionGuard,
   buildJobInFlightWarning,
+  buildOngoingChargeWarning,
   createDefaultProjectControlView,
+  ensureJobOriginMetaSchema,
+  getJobOriginMeta,
+  resolveProjectScopeMode,
+  upsertJobOriginMetaInTx,
   type ActiveStepAbortHandle,
 } from "./control.js";
 import {
@@ -493,6 +505,7 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
     ensureReconcileSchema(this.db);
     ensureDiagnosticsSchema(this.db);
     ensureWorkflowSchema(this.db);
+    ensureJobOriginMetaSchema(this.db.getConnection()); // V07 (#27)
     this.flowImageLedger = new FlowImageLedger(this.db);
     this.flowVideoLedger = new FlowVideoLedger(this.db);
     this.reconciler = new ReconcileCoordinator(this);
@@ -649,7 +662,10 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
         ? { unattendedLongTask: rawInput.unattendedLongTask }
         : {}),
       ...(rawInput.simulation ? { simulation: rawInput.simulation } : {}),
+      ...(rawInput.triggerSource ? { triggerSource: rawInput.triggerSource } : {}),
     };
+    const triggerSource: JobTriggerSource = rawInput.triggerSource ?? "agent"; // V07 (#27)
+    const scopeMode: HubScopeMode = resolveProjectScopeMode(project, projectId); // V07 (#27)
     const payloadFingerprint = computeSubmissionFingerprint(normalizedInput);
 
     // Phase 1: Atomic idempotency check (active jobs + cleaned-history tombstones) + supervision/pause checks + job creation in BEGIN IMMEDIATE transaction
@@ -1122,6 +1138,15 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
           isProjectPaused ? null : nowIso,
           nowIso,
         );
+
+      // V07 (#27): Persist trigger source & scope mode without modifying core schema migrations
+      upsertJobOriginMetaInTx(conn, {
+        jobId,
+        projectId,
+        triggerSource,
+        scopeMode,
+        nowIso,
+      });
 
       const insertStep = conn.prepare(
         `INSERT INTO job_steps (
@@ -3298,10 +3323,32 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
       });
     }
 
+    const conn = this.db.getConnection();
+    ensureJobOriginMetaSchema(conn); // V07 (#27)
     const budgetSummary = this.policyEngine.getOverview(projectId).budgets;
+    const includeAllScopes = input.includeAllScopes === true;
+    const appliedFilters = {
+      includeAllScopes,
+      ...(input.status ? { status: input.status } : {}),
+      ...(input.triggerSource ? { triggerSource: input.triggerSource } : {}),
+      ...(input.platform ? { platform: input.platform } : {}),
+      ...(input.scopeMode ? { scopeMode: input.scopeMode } : {}),
+    };
 
     if (input.jobId) {
-      const detail = this.loadJobDetail(projectId, input.jobId.trim());
+      const targetJobId = input.jobId.trim();
+      let detail = this.loadJobDetail(projectId, targetJobId);
+      if (!detail && includeAllScopes) {
+        const ownerRow = conn
+          .prepare("SELECT project_id FROM jobs WHERE job_id = ?")
+          .get(targetJobId) as { project_id: string } | undefined;
+        if (ownerRow) {
+          detail = this.loadJobDetail(ownerRow.project_id, targetJobId);
+          if (detail && ownerRow.project_id !== projectId) {
+            detail = this.redactCrossScopeJobDetail(detail);
+          }
+        }
+      }
       if (!detail) {
         throw new HubError({
           code: HUB_ERROR_CODES.JOB_NOT_FOUND,
@@ -3318,6 +3365,9 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
         jobs: [detail],
         nextCursor: null,
         totalCount: 1,
+        unfilteredTotalCount: 1,
+        listState: "loaded",
+        appliedFilters,
         budgetSummary,
         supervision: this.supervision.getStatus(),
       };
@@ -3325,31 +3375,79 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
 
     const offset = parseOffsetCursor(input.cursor);
     const limit = Math.max(1, Math.min(50, Math.floor(input.limit ?? 10)));
-    const conn = this.db.getConnection();
 
-    const whereClause = input.status ? "WHERE project_id = ? AND status = ?" : "WHERE project_id = ?";
-    const baseParams = input.status ? [projectId, input.status] : [projectId];
+    // V07 (#27): Unfiltered total distinguishes true empty vs zero filter matches
+    const unfilteredRow = includeAllScopes
+      ? (conn.prepare("SELECT COUNT(*) AS cnt FROM jobs").get() as { cnt: number })
+      : (conn
+          .prepare("SELECT COUNT(*) AS cnt FROM jobs WHERE project_id = ?")
+          .get(projectId) as { cnt: number });
+    const unfilteredTotalCount = Number(unfilteredRow.cnt);
+
+    const conditions: string[] = [];
+    const filterParams: Array<string | number> = [];
+    if (!includeAllScopes) {
+      conditions.push("j.project_id = ?");
+      filterParams.push(projectId);
+    }
+    if (input.status) {
+      conditions.push("j.status = ?");
+      filterParams.push(input.status);
+    }
+    if (input.triggerSource) {
+      conditions.push("COALESCE(om.trigger_source, 'agent') = ?");
+      filterParams.push(input.triggerSource);
+    }
+    if (input.platform) {
+      conditions.push(
+        "EXISTS (SELECT 1 FROM job_steps js WHERE js.job_id = j.job_id AND js.platform = ?)",
+      );
+      filterParams.push(input.platform);
+    }
+    if (input.scopeMode) {
+      conditions.push(
+        `COALESCE(om.scope_mode, CASE
+          WHEN j.project_id = 'proj_000000000000' THEN 'global'
+          WHEN p.scope_kind = 'workspace' THEN 'workspace_bound'
+          ELSE 'legacy_project'
+        END) = ?`,
+      );
+      filterParams.push(input.scopeMode);
+    }
+
+    const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+    const fromClause = `
+      FROM jobs j
+      LEFT JOIN job_origin_meta om ON om.job_id = j.job_id
+      LEFT JOIN projects p ON p.project_id = j.project_id
+    `;
 
     const totalRow = conn
-      .prepare(`SELECT COUNT(*) AS cnt FROM jobs ${whereClause}`)
-      .get(...baseParams) as { cnt: number };
+      .prepare(`SELECT COUNT(*) AS cnt ${fromClause} ${whereClause}`)
+      .get(...filterParams) as { cnt: number };
     const totalCount = Number(totalRow.cnt);
 
     const rows = conn
       .prepare(
-        `SELECT job_id FROM jobs ${whereClause} ORDER BY created_at DESC, job_id DESC LIMIT ? OFFSET ?`,
+        `SELECT j.job_id, j.project_id ${fromClause} ${whereClause} ORDER BY j.created_at DESC, j.job_id DESC LIMIT ? OFFSET ?`,
       )
-      .all(...baseParams, limit, offset) as Array<{ job_id: string }>;
+      .all(...filterParams, limit, offset) as Array<{ job_id: string; project_id: string }>;
 
     const jobs: JobDetailView[] = [];
     for (const row of rows) {
-      const detail = this.loadJobDetail(projectId, row.job_id);
+      const detail = this.loadJobDetail(row.project_id, row.job_id);
       if (detail) {
-        jobs.push(detail);
+        jobs.push(
+          includeAllScopes && row.project_id !== projectId
+            ? this.redactCrossScopeJobDetail(detail)
+            : detail,
+        );
       }
     }
 
     const nextCursor = offset + jobs.length < totalCount ? encodeOffsetCursor(offset + jobs.length) : null;
+    const listState: TaskListState =
+      unfilteredTotalCount === 0 ? "empty" : totalCount === 0 ? "no_matches" : "loaded";
 
     return {
       projectId,
@@ -3357,8 +3455,24 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
       jobs,
       nextCursor,
       totalCount,
+      unfilteredTotalCount,
+      listState,
+      appliedFilters,
       budgetSummary,
       supervision: this.supervision.getStatus(),
+    };
+  }
+
+  // V07 (#27): Prevent leaking private workspace paths across scopes in Global Task Center
+  private redactCrossScopeJobDetail(detail: JobDetailView): JobDetailView {
+    return {
+      ...detail,
+      outputDir:
+        detail.scopeMode === "workspace_bound" ? "（其他工作区目录，已隔离）" : detail.outputDir,
+      runtimes: detail.runtimes.map((rt) => ({
+        ...rt,
+        unsavedFiles: rt.unsavedFiles.map(() => "（其他工作区文件，已隔离）"),
+      })),
     };
   }
 
@@ -3504,17 +3618,29 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
     }
 
     const validProjectId = validateProjectId(projectId);
+    const isGlobalOverview = isGlobalToolboxId(validProjectId); // V07 (#27)
     const conn = this.db.getConnection();
     const projectControl = this.control.getProjectControl(validProjectId);
 
-    const statusRows = conn
-      .prepare(
-        `SELECT status, COUNT(*) AS cnt, COALESCE(SUM(external_real_calls), 0) AS real_calls
-         FROM jobs
-         WHERE project_id = ?
-         GROUP BY status`,
-      )
-      .all(validProjectId) as Array<{ status: JobStatus; cnt: number; real_calls: number }>;
+    const allScopesRow = conn.prepare("SELECT COUNT(*) AS cnt FROM jobs").get() as { cnt: number };
+    const allScopesCount = Number(allScopesRow.cnt);
+
+    const statusRows = isGlobalOverview
+      ? (conn
+          .prepare(
+            `SELECT status, COUNT(*) AS cnt, COALESCE(SUM(external_real_calls), 0) AS real_calls
+             FROM jobs
+             GROUP BY status`,
+          )
+          .all() as Array<{ status: JobStatus; cnt: number; real_calls: number }>)
+      : (conn
+          .prepare(
+            `SELECT status, COUNT(*) AS cnt, COALESCE(SUM(external_real_calls), 0) AS real_calls
+             FROM jobs
+             WHERE project_id = ?
+             GROUP BY status`,
+          )
+          .all(validProjectId) as Array<{ status: JobStatus; cnt: number; real_calls: number }>);
 
     let activeCount = 0;
     let pausedCount = 0;
@@ -3545,37 +3671,66 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
       }
     }
 
-    const inFlightRow = conn
-      .prepare(
-        `SELECT COUNT(*) AS cnt
-         FROM job_steps js
-         JOIN jobs j ON j.job_id = js.job_id
-         WHERE j.project_id = ? AND js.status IN ('submitting', 'running')`,
-      )
-      .get(validProjectId) as { cnt: number };
+    const inFlightRow = isGlobalOverview
+      ? (conn
+          .prepare(
+            `SELECT COUNT(*) AS cnt
+             FROM job_steps js
+             JOIN jobs j ON j.job_id = js.job_id
+             WHERE js.status IN ('submitting', 'running')`,
+          )
+          .get() as { cnt: number })
+      : (conn
+          .prepare(
+            `SELECT COUNT(*) AS cnt
+             FROM job_steps js
+             JOIN jobs j ON j.job_id = js.job_id
+             WHERE j.project_id = ? AND js.status IN ('submitting', 'running')`,
+          )
+          .get(validProjectId) as { cnt: number });
     const inFlightStepCount = Number(inFlightRow.cnt);
 
-    const simStepRow = conn
-      .prepare(
-        `SELECT COUNT(*) AS cnt
-         FROM step_attempts sa
-         JOIN jobs j ON j.job_id = sa.job_id
-         WHERE j.project_id = ? AND j.execution_mode = 'simulated'
-           AND sa.status IN ('succeeded', 'failed_after_submit', 'unknown_submission')`,
-      )
-      .get(validProjectId) as { cnt: number };
+    const simStepRow = isGlobalOverview
+      ? (conn
+          .prepare(
+            `SELECT COUNT(*) AS cnt
+             FROM step_attempts sa
+             JOIN jobs j ON j.job_id = sa.job_id
+             WHERE j.execution_mode = 'simulated'
+               AND sa.status IN ('succeeded', 'failed_after_submit', 'unknown_submission')`,
+          )
+          .get() as { cnt: number })
+      : (conn
+          .prepare(
+            `SELECT COUNT(*) AS cnt
+             FROM step_attempts sa
+             JOIN jobs j ON j.job_id = sa.job_id
+             WHERE j.project_id = ? AND j.execution_mode = 'simulated'
+               AND sa.status IN ('succeeded', 'failed_after_submit', 'unknown_submission')`,
+          )
+          .get(validProjectId) as { cnt: number });
 
-    const recentJobIds = conn
-      .prepare(
-        `SELECT job_id FROM jobs WHERE project_id = ? ORDER BY created_at DESC, job_id DESC LIMIT 8`,
-      )
-      .all(validProjectId) as Array<{ job_id: string }>;
+    const recentJobIds = isGlobalOverview
+      ? (conn
+          .prepare(
+            `SELECT job_id, project_id FROM jobs ORDER BY created_at DESC, job_id DESC LIMIT 20`,
+          )
+          .all() as Array<{ job_id: string; project_id: string }>)
+      : (conn
+          .prepare(
+            `SELECT job_id, project_id FROM jobs WHERE project_id = ? ORDER BY created_at DESC, job_id DESC LIMIT 8`,
+          )
+          .all(validProjectId) as Array<{ job_id: string; project_id: string }>);
 
     const recentJobs: JobDetailView[] = [];
     for (const row of recentJobIds) {
-      const detail = this.loadJobDetail(validProjectId, row.job_id);
+      const detail = this.loadJobDetail(row.project_id, row.job_id);
       if (detail) {
-        recentJobs.push(detail);
+        recentJobs.push(
+          isGlobalOverview && row.project_id !== validProjectId
+            ? this.redactCrossScopeJobDetail(detail)
+            : detail,
+        );
       }
     }
 
@@ -3615,6 +3770,10 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
       preservedArtifacts,
       unreleasedResourceCount: protectionCounts.unreleasedResourceCount,
       idempotencyTombstoneCount: protectionCounts.idempotencyTombstoneCount,
+      // V07 (#27)
+      listState: recentJobs.length === 0 ? "empty" : "loaded",
+      unfilteredTotalCount: isGlobalOverview ? allScopesCount : recentJobs.length,
+      allScopesCount,
     };
   }
 
@@ -4921,6 +5080,97 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
       runtimes,
     });
 
+    // V07 (#27): Aggregate origin meta, platforms, per-unit usage summary, ongoing charge warning & clear nextAction
+    const originMeta = getJobOriginMeta(conn, jobRow.job_id);
+    const triggerSource: JobTriggerSource = originMeta?.triggerSource ?? "agent";
+    const scopeMode: HubScopeMode =
+      originMeta?.scopeMode ?? resolveProjectScopeMode(project, jobRow.project_id);
+    const platforms = Array.from(new Set(steps.map((s) => s.platform))) as PlatformId[];
+
+    const usageMap = new Map<
+      string,
+      {
+        platform: PlatformId;
+        unitKey: string;
+        unitLabel: string;
+        scale: number;
+        reservedMinor: number;
+        releasedMinor: number;
+        settledMinor: number;
+        outstandingMinor: number;
+        basis: string;
+      }
+    >();
+    for (const entry of ledgerEntries) {
+      const key = `${entry.platform}:${entry.unitKey}`;
+      const existing = usageMap.get(key) ?? {
+        platform: entry.platform,
+        unitKey: entry.unitKey,
+        unitLabel: entry.unitLabel,
+        scale: entry.scale,
+        reservedMinor: 0,
+        releasedMinor: 0,
+        settledMinor: 0,
+        outstandingMinor: 0,
+        basis: entry.basis,
+      };
+      if (entry.entryType === "reserve") {
+        existing.reservedMinor += entry.amountMinor;
+      } else if (entry.entryType === "release") {
+        existing.releasedMinor += entry.amountMinor;
+      } else if (entry.entryType === "settle") {
+        existing.settledMinor += entry.amountMinor;
+      }
+      existing.outstandingMinor += entry.reservedDeltaMinor;
+      existing.basis = entry.basis;
+      usageMap.set(key, existing);
+    }
+    const usageSummary: JobUsageSummaryItem[] = [...usageMap.values()].map((u) => {
+      const clampedOut = Math.max(0, u.outstandingMinor);
+      return {
+        platform: u.platform,
+        unitKey: u.unitKey,
+        unitLabel: u.unitLabel,
+        reservedMinor: u.reservedMinor,
+        releasedMinor: u.releasedMinor,
+        settledMinor: u.settledMinor,
+        outstandingMinor: clampedOut,
+        reservedDisplay: formatMinorUnits(u.reservedMinor, u.scale, u.unitLabel),
+        releasedDisplay: formatMinorUnits(u.releasedMinor, u.scale, u.unitLabel),
+        settledDisplay: formatMinorUnits(u.settledMinor, u.scale, u.unitLabel),
+        outstandingDisplay: formatMinorUnits(clampedOut, u.scale, u.unitLabel),
+        scale: u.scale,
+        basis: u.basis,
+      };
+    });
+    const ongoingChargeWarning = buildOngoingChargeWarning({
+      status: jobRow.status,
+      pauseRequested,
+      cancelRequested,
+      inFlightWarning,
+      runtimes,
+      usageSummary,
+    });
+    const preservedArtifactsCount = artifactRows.length;
+    const defaultNextAction =
+      jobRow.status === "paused"
+        ? "已暂停后续新派发；确认无阻塞后可恢复任务，或取消任务并核对在途资源。"
+        : jobRow.status === "cancelled"
+          ? preservedArtifactsCount > 0
+            ? `任务已取消，已保留 ${preservedArtifactsCount} 项完成产物；如需重新执行请发起新任务。`
+            : "任务已取消，已阻止后续步骤派发。"
+          : jobRow.status === "reconciling"
+            ? "存在待核对/待释放项；请先核对原远端任务或官方管理页，切勿重复提交。"
+            : jobRow.status === "waiting_handoff"
+              ? "等待网页接手完成并校验导入结果；下游步骤已安全排队。"
+              : jobRow.status === "completed"
+                ? preservedArtifactsCount > 0
+                  ? `任务已完成，可查看或保存 ${preservedArtifactsCount} 项产物。`
+                  : "任务已完成。"
+                : jobRow.status === "running" || jobRow.status === "queued"
+                  ? "任务受监管运行中；关闭侧栏不会取消任务，可随时暂停后续派发或取消。"
+                  : null;
+
     const enriched = enrichJobDetailWithHandoffs(
       this.reconciler.enrichJobDetailView({
         jobId: jobRow.job_id,
@@ -4947,7 +5197,7 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
         blockedCode: jobRow.blocked_code,
         blockedReason: jobRow.blocked_reason,
         blockedStepId: jobRow.blocked_step_id,
-        nextAction: jobRow.next_action,
+        nextAction: jobRow.next_action ?? defaultNextAction,
         totalSteps: Number(jobRow.total_steps),
         completedSteps: Number(jobRow.completed_steps),
         blockedSteps: Number(jobRow.blocked_steps),
@@ -4987,6 +5237,15 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
         ...(jobExecutionTruth ? { executionTruth: jobExecutionTruth } : {}),
         ...(workflowContext ? { workflowContext } : {}),
         ...(deliveryManifest ? { deliveryManifest } : {}),
+        // V07 (#27)
+        triggerSource,
+        triggerSourceLabel: JOB_TRIGGER_SOURCE_LABELS[triggerSource],
+        scopeMode,
+        scopeModeLabel: HUB_SCOPE_MODE_LABELS[scopeMode],
+        platforms,
+        usageSummary,
+        ongoingChargeWarning,
+        preservedArtifactsCount,
       };
     }
 
@@ -5031,6 +5290,15 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
       ...(flowVideoItems.length > 0 ? { flowVideoItems } : {}),
       ...(workflowContext ? { workflowContext } : {}),
       ...(deliveryManifest ? { deliveryManifest } : {}),
+      // V07 (#27)
+      triggerSource,
+      triggerSourceLabel: JOB_TRIGGER_SOURCE_LABELS[triggerSource],
+      scopeMode,
+      scopeModeLabel: HUB_SCOPE_MODE_LABELS[scopeMode],
+      platforms,
+      usageSummary,
+      ongoingChargeWarning,
+      preservedArtifactsCount,
     };
   }
 
