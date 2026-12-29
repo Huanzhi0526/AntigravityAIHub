@@ -1519,3 +1519,13 @@ details.flat-details[open] > summary {
   overflow-wrap: anywhere;
   word-break: break-all;
 }
+
+/* V19 (#39): Multi-turn Gemini chat reply wrapping */
+.chat-turn-content {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text);
+}

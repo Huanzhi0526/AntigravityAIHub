@@ -2074,6 +2074,8 @@ export interface HubSnapshot {
   workspaceStorage?: WorkspaceStorageSnapshotSummary;
   // V08 (#28)
   agentShares?: AgentShareSnapshotSummary;
+  // V19 (#39) Multi-turn Gemini chat sessions summary
+  aistudioChatSessions?: AiStudioChatSessionSummary[];
   warnings: string[];
   error?: HubErrorPayload;
 }
@@ -3090,4 +3092,145 @@ export interface AgentShareSnapshotSummary {
   receivedCount: number;
   reclaimedCount: number;
   bundles: AgentShareBundleView[];
+}
+
+// V19 (#39): Multi-Turn Gemini Chat with Authorized Attachments
+export type AiStudioChatExecutionOrigin =
+  | "direct_sidebar_chat"
+  | "web_handoff_import"
+  | "local_draft";
+
+export const AI_STUDIO_CHAT_ORIGIN_LABELS: Record<AiStudioChatExecutionOrigin, string> = {
+  direct_sidebar_chat: "侧栏对话",
+  web_handoff_import: "网页接手导入",
+  local_draft: "本地草稿",
+};
+
+export type AiStudioChatChannelMode = "direct_controlled" | "web_handoff" | "local_draft";
+
+export const AI_STUDIO_CHAT_CHANNEL_LABELS: Record<AiStudioChatChannelMode, string> = {
+  direct_controlled: "受控侧栏对话",
+  web_handoff: "网页接手",
+  local_draft: "本地草稿",
+};
+
+export type AiStudioChatTurnStatus =
+  | "draft"
+  | "submitting"
+  | "waiting_handoff"
+  | "completed"
+  | "reconciling";
+
+export const AI_STUDIO_CHAT_TURN_STATUS_LABELS: Record<AiStudioChatTurnStatus, string> = {
+  draft: "本地草稿",
+  submitting: "提交中",
+  waiting_handoff: "待网页接手导入",
+  completed: "已完成",
+  reconciling: "待对账（请勿重复提交）",
+};
+
+export interface AiStudioChatModelSpec {
+  modelId: string;
+  displayName: string;
+  allowedExtensions: string[];
+  allowedMimeTypes: string[];
+  maxAttachmentsPerTurn: number;
+  maxAttachmentBytes: number;
+  maxContextTokens: number;
+  maxOutputTokens: number;
+  supportsImages: boolean;
+  supportsDocuments: boolean;
+  description: string;
+}
+
+export interface AiStudioChatTurnView {
+  turnId: string;
+  chatSessionId: string;
+  turnIndex: number;
+  requestKey: string;
+  role: "user" | "assistant";
+  content: string;
+  attachments: AiStudioAttachmentManifestItem[];
+  executionOrigin: AiStudioChatExecutionOrigin;
+  executionOriginLabel: string;
+  status: AiStudioChatTurnStatus;
+  statusLabel: string;
+  modelId: string;
+  accountAlias: string;
+  channelMode: AiStudioChatChannelMode;
+  contextTurnCount: number;
+  contextAttachmentCount: number;
+  estimatedInputTokens: number;
+  referencedTurnIds: string[];
+  remoteMessageRef: string | null;
+  savedFileName: string | null;
+  savedSha256: string | null;
+  sharedRef: string | null;
+  errorCode: string | null;
+  errorMessage: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AiStudioChatSessionSummary {
+  chatSessionId: string;
+  projectId: string;
+  title: string;
+  modelId: string;
+  accountAlias: string;
+  systemInstruction: string;
+  channelMode: AiStudioChatChannelMode;
+  parentSessionId: string | null;
+  forkedAtTurnCount: number;
+  turnCount: number;
+  lastMessagePreview: string;
+  reconcilingTurnCount: number;
+  waitingHandoffTurnCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AiStudioChatSessionDetail extends AiStudioChatSessionSummary {
+  turns: AiStudioChatTurnView[];
+}
+
+export interface AiStudioChatPreSendDisclosure {
+  chatSessionId: string | null;
+  accountAlias: string;
+  modelId: string;
+  systemInstruction: string;
+  channelMode: AiStudioChatChannelMode;
+  channelModeLabel: string;
+  billingStateLabel: string;
+  attachedFiles: AiStudioAttachmentManifestItem[];
+  excludedUnselectedNotice: string;
+  otherSessionsExcluded: true;
+  priorTurnsIncludedCount: number;
+  estimatedInputTokens: number;
+  maxContextTokens: number;
+  withinContextLimit: boolean;
+  localCounterCurrent: number;
+  localCounterProjected: number;
+  paidApiFallbackCount: 0;
+  externalUploadCount: number;
+  canSendDirectly: boolean;
+  contextChangeRequiresFork: boolean;
+  contextChangeReason: string | null;
+  blockingReasons: string[];
+}
+
+export interface AiStudioChatSaveReplyResult {
+  turnId: string;
+  chatSessionId: string;
+  fileName: string;
+  relativePath: string;
+  sizeBytes: number;
+  sha256: string;
+  savedAt: string;
+}
+
+export interface AiStudioChatShareReplyResult {
+  turnId: string;
+  chatSessionId: string;
+  share: AgentShareBundleView;
 }

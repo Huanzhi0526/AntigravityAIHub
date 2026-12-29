@@ -1,5 +1,13 @@
 # Antigravity AI Hub 项目交接
 
+## 2026-12-29 · V19（#39）Gemini 多轮会话与授权附件分析（分支 `feat/v02-39`）
+
+已完成 **V19（#39）** 本地实现与独立验收（报告见 [`docs/tickets/V19-issue-39.md`](./docs/tickets/V19-issue-39.md)，Schema 保持 v5，未修改 `src/storage/migrations.ts`）：
+
+- 新增 `src/adapters/aistudio/gemini-chat.ts`（`aistudio_chat_sessions` / `aistudio_chat_turns` 幂等建表）：支持 `gemini-2.5-pro` / `gemini-2.5-flash` 附件白名单与上下文上限、敏感/穿越/可执行文件拦截、发送前账号/模型/附件/渠道透明预检、三渠道诚实分离（`direct_sidebar_chat` 受控注入 / `web_handoff_import` 网页接手导入 / `local_draft` 本地草稿，生产默认不调用线上接口且 `paidApiFallbackCount === 0`）、`requestKey` 幂等防重、重启 `submitting -> reconciling` 恢复、模型/账号变更保护与干净分支（`forkSession`）、原子 `.md`/`.txt` 保存与 V08 单条回答受限共享。
+- `hub_handoff`（`.strict()`）增量扩展 9 项 `chat_*` 动作，新增 `hub_app_aistudio_chat`（`visibility: ["app"]`）及 `HubSnapshot.aistudioChatSessions`；`src/panel/views/aistudio.ts` 仅升级 `chat` 工具详情视图（其余 8 项工具视图未动）。
+- 校验：`npm run typecheck` / `npm run build` / `npm run validate:plugin` 均 0 错误 0 警告；V19 + V18 + V08 单元/stdio/无头 Chromium UI 回归 **17/17 PASS**。桌面真实交互、5 用户试用与真实线上 `aistudio.google.com` 消费保持 `NOT_RUN`。
+
 ## 2026-12-29 16:00 +08:00 · Wave 3 全量合入主干（V08/#28 + V10/#30 + V13/#33 + V15/#35 + V18/#38）
 
 已完成 0.2 **Wave 3** 全部 5 张核心平台工作流工单的本地实现、独立验收与主干合入（Schema 保持 v5，零核心迁移冲突，全部扩展表幂等自举）：

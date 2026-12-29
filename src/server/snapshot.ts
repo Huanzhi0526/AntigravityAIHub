@@ -8,6 +8,8 @@ import {
   // V10 (#30)
   ColabStandaloneRuntimeDriver,
   ColabStandaloneRuntimeLedger,
+  // V19 (#39)
+  GeminiChatEngine,
   listColabHardwareOptions,
   createColabAdapter,
   createFlowAdapter,
@@ -15,6 +17,7 @@ import {
   resolveAndVerifyHandoffTarget,
   type AiStudioDiagnosticsReport,
   type AiStudioObservationInput,
+  type GeminiChatControlledResponder,
   type PlaygroundDomObservation,
   type PureUrlCheckResult,
   type StepPermitAuditEventView,
@@ -72,6 +75,14 @@ import {
   type AgentShareStatus,
   type AiStudioActionCounters,
   type AiStudioAttachmentManifestItem,
+  // V19 (#39)
+  type AiStudioChatChannelMode,
+  type AiStudioChatPreSendDisclosure,
+  type AiStudioChatSaveReplyResult,
+  type AiStudioChatSessionDetail,
+  type AiStudioChatSessionSummary,
+  type AiStudioChatShareReplyResult,
+  type AiStudioChatTurnView,
   type AiStudioDraftDetail,
   type AiStudioDraftSummary,
   type AiStudioHandoffStepStatus,
@@ -122,6 +133,7 @@ import {
   listArtifactCopyRecords,
   listTaskWorkspaceBindings,
   persistTaskWorkspaceBinding,
+  resolveDefaultSaveDir,
   revokeTaskWorkspaceBinding,
   setDefaultSaveDir,
   validateStepInputAgainstDraft,
@@ -217,7 +229,17 @@ export type AiStudioHandoffAction =
   | "list_agent_shares"
   | "receive_agent_share"
   | "reclaim_agent_share"
-  | "revoke_agent_share";
+  | "revoke_agent_share"
+  // V19 (#39) Multi-turn Gemini chat actions
+  | "chat_create_session"
+  | "chat_list_sessions"
+  | "chat_get_session"
+  | "chat_preview_turn"
+  | "chat_send_turn"
+  | "chat_import_reply"
+  | "chat_save_reply"
+  | "chat_share_reply"
+  | "chat_fork_session";
 
 export interface AiStudioHandoffInput {
   platform?: "aistudio";
@@ -295,6 +317,16 @@ export interface AiStudioHandoffInput {
   expectedSourceJobId?: string;
   shareStatus?: AgentShareStatus;
   expiresInSeconds?: number;
+  // V19 (#39) Multi-turn Gemini chat fields
+  chatSessionId?: string;
+  systemInstruction?: string;
+  requestKey?: string;
+  turnId?: string;
+  replyText?: string;
+  chatMode?: AiStudioChatChannelMode;
+  forkSession?: boolean;
+  saveFormat?: "md" | "txt";
+  remoteMessageRef?: string;
 }
 
 export interface AiStudioHandoffResult {
@@ -333,6 +365,15 @@ export interface AiStudioHandoffResult {
   agentShare?: AgentShareBundleView;
   agentShares?: AgentShareBundleView[];
   agentShareReceive?: AgentShareReceiveResult;
+  // V19 (#39) Multi-turn Gemini chat result fields
+  chatSession?: AiStudioChatSessionDetail;
+  chatSessions?: AiStudioChatSessionSummary[];
+  chatTurn?: AiStudioChatTurnView;
+  chatAssistantTurn?: AiStudioChatTurnView | null;
+  chatDisclosure?: AiStudioChatPreSendDisclosure;
+  chatSaveResult?: AiStudioChatSaveReplyResult;
+  chatShareResult?: AiStudioChatShareReplyResult;
+  chatForkedFromSessionId?: string | null;
   counters: AiStudioActionCounters;
   snapshot: HubSnapshot;
   error?: HubErrorPayload;
@@ -524,6 +565,8 @@ export class HubService {
   readonly workerEngine: WorkerEngine;
   readonly diagnosticsService: DiagnosticsService;
   readonly aiStudio: AiStudioAdapter;
+  // V19 (#39)
+  readonly geminiChat: GeminiChatEngine;
   readonly colabRuntimeLedger: ColabRuntimeLedger;
   // V10 (#30)
   private readonly colabStandaloneDriver?: ColabStandaloneRuntimeDriver;
@@ -564,6 +607,8 @@ export class HubService {
       this.ownedAiStudioStore = new AiStudioStore(storeDir);
       this.aiStudio = new AiStudioAdapter(this.ownedAiStudioStore);
     }
+    // V19 (#39): Co-located idempotent multi-turn Gemini chat engine
+    this.geminiChat = new GeminiChatEngine(this.aiStudio.store, { clock: this.clock });
 
     this.adapters =
       deps.adapters ??
@@ -628,6 +673,11 @@ export class HubService {
     if (this.ownedAiStudioStore) {
       this.ownedAiStudioStore.close();
     }
+  }
+
+  // V19 (#39): Register/clear controlled local responder (never calls live online APIs!)
+  setAiStudioChatControlledResponder(responder: GeminiChatControlledResponder | null): void {
+    this.geminiChat.setControlledResponder(responder);
   }
 
   markPanelConnected(rawSessionId?: string): string {
@@ -2185,6 +2235,447 @@ export class HubService {
     let resolvedProject: ActiveProjectSummary | null = null;
 
     try {
+      // V19 (#39) Multi-turn Gemini chat with authorized attachments
+      if (
+        input.action === "chat_create_session" ||
+        input.action === "chat_list_sessions" ||
+        input.action === "chat_get_session" ||
+        input.action === "chat_preview_turn" ||
+        input.action === "chat_send_turn" ||
+        input.action === "chat_import_reply" ||
+        input.action === "chat_save_reply" ||
+        input.action === "chat_share_reply" ||
+        input.action === "chat_fork_session"
+      ) {
+        if (callerRole === "panel") {
+          this.markPanelConnected(sessionId);
+        }
+        const activeProj = input.projectId
+          ? this.db.getProjectById(input.projectId)
+          : (existingSession?.activeProjectId
+              ? this.db.getProjectById(existingSession.activeProjectId)
+              : null) ?? this.db.ensureGlobalToolboxProject();
+        if (!activeProj) {
+          throw new HubError({
+            code: HUB_ERROR_CODES.PROJECT_NOT_FOUND,
+            message: "未找到指定的项目或全局工具箱上下文。",
+            retryable: false,
+            possibleCharge: false,
+            nextAction: "请刷新侧栏或传入有效的 projectId。",
+          });
+        }
+        resolvedProject = activeProj;
+        const overview = this.aiStudio.getOverviewDetail(activeProj.projectId);
+
+        if (input.action === "chat_create_session") {
+          const chatSession = this.geminiChat.createSession(
+            {
+              projectId: activeProj.projectId,
+              title: input.title,
+              modelId: input.targetModel ?? input.selectedModel ?? undefined,
+              accountAlias: input.accountAlias ?? input.expectedAccountAlias,
+              systemInstruction: input.systemInstruction,
+              channelMode: input.chatMode,
+            },
+            overview,
+          );
+          const chatSessions = this.geminiChat.listSessions(activeProj.projectId);
+          const snapshot = await this.buildSnapshot({
+            sessionId,
+            activeProject: activeProj,
+            reusedExistingSession,
+            refresh: false,
+            host,
+            reason: `已创建 Gemini 多轮会话「${chatSession.title}」（模型：${chatSession.modelId}）。`,
+            callerRole,
+          });
+          const result: AiStudioHandoffResult = {
+            ok: true,
+            action: input.action,
+            platform: "aistudio",
+            projectId: activeProj.projectId,
+            summary: `已创建 Gemini 会话 ${chatSession.chatSessionId}（模型：${chatSession.modelId} · 账号：${chatSession.accountAlias} · 模式：${chatSession.channelMode}）。`,
+            aistudio: overview,
+            chatSession,
+            chatSessions,
+            counters: overview.counters,
+            snapshot,
+          };
+          assertNoSensitiveLeakage(result);
+          return { result, isError: false };
+        }
+
+        if (input.action === "chat_list_sessions") {
+          const chatSessions = this.geminiChat.listSessions(activeProj.projectId);
+          const snapshot = await this.buildSnapshot({
+            sessionId,
+            activeProject: activeProj,
+            reusedExistingSession,
+            refresh: false,
+            host,
+            reason: `已读取 Gemini 多轮会话列表（${chatSessions.length} 个）。`,
+            callerRole,
+          });
+          const result: AiStudioHandoffResult = {
+            ok: true,
+            action: input.action,
+            platform: "aistudio",
+            projectId: activeProj.projectId,
+            summary: `当前共有 ${chatSessions.length} 个 Gemini 多轮会话。`,
+            aistudio: overview,
+            chatSessions,
+            counters: overview.counters,
+            snapshot,
+          };
+          assertNoSensitiveLeakage(result);
+          return { result, isError: false };
+        }
+
+        if (input.action === "chat_get_session") {
+          if (!input.chatSessionId) {
+            throw new HubError({
+              code: HUB_ERROR_CODES.INVALID_INPUT,
+              message: "请提供要读取的 chatSessionId。",
+              retryable: false,
+              possibleCharge: false,
+              nextAction: "请先调用 chat_list_sessions 获取有效会话编号。",
+            });
+          }
+          const chatSession = this.geminiChat.getSession(activeProj.projectId, input.chatSessionId);
+          const chatSessions = this.geminiChat.listSessions(activeProj.projectId);
+          const snapshot = await this.buildSnapshot({
+            sessionId,
+            activeProject: activeProj,
+            reusedExistingSession,
+            refresh: false,
+            host,
+            reason: `已载入 Gemini 会话 ${chatSession.chatSessionId}（共 ${chatSession.turnCount} 条消息）。`,
+            callerRole,
+          });
+          const result: AiStudioHandoffResult = {
+            ok: true,
+            action: input.action,
+            platform: "aistudio",
+            projectId: activeProj.projectId,
+            summary: `已载入会话 ${chatSession.chatSessionId}（模型：${chatSession.modelId} · 轮次：${chatSession.turnCount} 条）。`,
+            aistudio: overview,
+            chatSession,
+            chatSessions,
+            counters: overview.counters,
+            snapshot,
+          };
+          assertNoSensitiveLeakage(result);
+          return { result, isError: false };
+        }
+
+        if (input.action === "chat_preview_turn") {
+          const chatDisclosure = this.geminiChat.previewTurn(
+            {
+              projectId: activeProj.projectId,
+              chatSessionId: input.chatSessionId,
+              modelId: input.targetModel ?? input.selectedModel ?? undefined,
+              accountAlias: input.accountAlias ?? input.expectedAccountAlias,
+              systemInstruction: input.systemInstruction,
+              promptText: input.promptText ?? "",
+              attachmentPaths: input.attachmentPaths,
+              channelMode: input.chatMode,
+            },
+            overview,
+          );
+          const chatSessions = this.geminiChat.listSessions(activeProj.projectId);
+          const snapshot = await this.buildSnapshot({
+            sessionId,
+            activeProject: activeProj,
+            reusedExistingSession,
+            refresh: false,
+            host,
+            reason: `已完成发送前预检（零上传、零扣用，模型：${chatDisclosure.modelId}）。`,
+            callerRole,
+          });
+          const result: AiStudioHandoffResult = {
+            ok: true,
+            action: input.action,
+            platform: "aistudio",
+            projectId: activeProj.projectId,
+            summary: `发送前预检：账号=${chatDisclosure.accountAlias} · 模型=${chatDisclosure.modelId} · 附件=${chatDisclosure.attachedFiles.length} · 渠道=${chatDisclosure.channelModeLabel} · 预计 tokens=${chatDisclosure.estimatedInputTokens}/${chatDisclosure.maxContextTokens} · 付费 API 回退=0。`,
+            aistudio: overview,
+            chatDisclosure,
+            chatSessions,
+            counters: overview.counters,
+            snapshot,
+          };
+          assertNoSensitiveLeakage(result);
+          return { result, isError: false };
+        }
+
+        if (input.action === "chat_send_turn") {
+          const sent = await this.geminiChat.sendTurn(
+            {
+              projectId: activeProj.projectId,
+              chatSessionId: input.chatSessionId,
+              title: input.title,
+              modelId: input.targetModel ?? input.selectedModel ?? undefined,
+              accountAlias: input.accountAlias ?? input.expectedAccountAlias,
+              systemInstruction: input.systemInstruction,
+              promptText: input.promptText ?? "",
+              attachmentPaths: input.attachmentPaths,
+              channelMode: input.chatMode,
+              requestKey: input.requestKey,
+              forkSession: input.forkSession,
+            },
+            overview,
+          );
+          const updatedOverview = this.aiStudio.getOverviewDetail(activeProj.projectId);
+          const chatSessions = this.geminiChat.listSessions(activeProj.projectId);
+          const snapshot = await this.buildSnapshot({
+            sessionId,
+            activeProject: activeProj,
+            reusedExistingSession,
+            refresh: false,
+            host,
+            reason: sent.idempotent
+              ? `幂等复用既有对话轮次（${sent.userTurn.turnId}），未重复提交。`
+              : `已记录 Gemini 会话轮次（${sent.userTurn.executionOriginLabel} · ${sent.userTurn.statusLabel}）。`,
+            callerRole,
+          });
+          const result: AiStudioHandoffResult = {
+            ok: true,
+            action: input.action,
+            platform: "aistudio",
+            projectId: activeProj.projectId,
+            summary: sent.idempotent
+              ? `幂等复用轮次 ${sent.userTurn.turnId}（未重复提交，付费 API 回退=0）。`
+              : sent.assistantTurn
+                ? `已完成 ${sent.userTurn.executionOriginLabel} 第 ${sent.userTurn.turnIndex} 轮对话并记录回答（${sent.assistantTurn.turnId}，付费 API 回退=0）。`
+                : `已保存提问轮次 ${sent.userTurn.turnId}（状态：${sent.userTurn.statusLabel}，付费 API 回退=0）。`,
+            aistudio: updatedOverview,
+            chatSession: sent.session,
+            chatSessions,
+            chatTurn: sent.userTurn,
+            chatAssistantTurn: sent.assistantTurn,
+            chatDisclosure: sent.disclosure,
+            chatForkedFromSessionId: sent.forkedFromSessionId,
+            idempotent: sent.idempotent,
+            counters: updatedOverview.counters,
+            snapshot,
+          };
+          assertNoSensitiveLeakage(result);
+          return { result, isError: false };
+        }
+
+        if (input.action === "chat_import_reply") {
+          if (!input.chatSessionId || !input.turnId) {
+            throw new HubError({
+              code: HUB_ERROR_CODES.INVALID_INPUT,
+              message: "导入网页回答必须提供 chatSessionId 与 turnId。",
+              retryable: false,
+              possibleCharge: false,
+              nextAction: "请先选中待接手导入的提问轮次。",
+            });
+          }
+          const imported = this.geminiChat.importWebHandoffReply({
+            projectId: activeProj.projectId,
+            chatSessionId: input.chatSessionId,
+            turnId: input.turnId,
+            replyText: input.replyText ?? input.rawResultText ?? "",
+            remoteMessageRef: input.remoteMessageRef,
+          });
+          const updatedOverview = this.aiStudio.getOverviewDetail(activeProj.projectId);
+          const chatSessions = this.geminiChat.listSessions(activeProj.projectId);
+          const snapshot = await this.buildSnapshot({
+            sessionId,
+            activeProject: activeProj,
+            reusedExistingSession,
+            refresh: false,
+            host,
+            reason: imported.idempotent
+              ? `幂等复用已导入的网页回答（${imported.assistantTurn.turnId}）。`
+              : `已导入网页接手回答（${imported.assistantTurn.turnId}）。`,
+            callerRole,
+          });
+          const result: AiStudioHandoffResult = {
+            ok: true,
+            action: input.action,
+            platform: "aistudio",
+            projectId: activeProj.projectId,
+            summary: imported.idempotent
+              ? `幂等复用已导入回答 ${imported.assistantTurn.turnId}（未重复计数）。`
+              : `已导入网页接手回答 ${imported.assistantTurn.turnId}（来源：网页接手导入）。`,
+            aistudio: updatedOverview,
+            chatSession: imported.session,
+            chatSessions,
+            chatTurn: imported.userTurn,
+            chatAssistantTurn: imported.assistantTurn,
+            idempotent: imported.idempotent,
+            counters: updatedOverview.counters,
+            snapshot,
+          };
+          assertNoSensitiveLeakage(result);
+          return { result, isError: false };
+        }
+
+        if (input.action === "chat_save_reply") {
+          if (!input.chatSessionId || !input.turnId) {
+            throw new HubError({
+              code: HUB_ERROR_CODES.INVALID_INPUT,
+              message: "保存回答必须提供 chatSessionId 与 turnId。",
+              retryable: false,
+              possibleCharge: false,
+              nextAction: "请先选择一条 Gemini 回答。",
+            });
+          }
+          const defaultDir = resolveDefaultSaveDir(this.db).absolutePath;
+          const dataDir = this.db.getDataDir();
+          const baseOutputRoot = defaultDir ?? (dataDir ? path.join(dataDir, "outputs") : null);
+          if (!baseOutputRoot) {
+            throw new HubError({
+              code: HUB_ERROR_CODES.PATH_FORBIDDEN,
+              message: "未配置可写工具箱输出目录，无法保存回答文件。",
+              retryable: false,
+              possibleCharge: false,
+              nextAction: "请先在设置中配置工具箱默认保存目录。",
+            });
+          }
+          const outputDir = path.join(baseOutputRoot, "gemini-chats");
+          const savedRes = this.geminiChat.saveReply({
+            projectId: activeProj.projectId,
+            chatSessionId: input.chatSessionId,
+            turnId: input.turnId,
+            outputDir,
+            format: input.saveFormat ?? "md",
+          });
+          const chatSessions = this.geminiChat.listSessions(activeProj.projectId);
+          const snapshot = await this.buildSnapshot({
+            sessionId,
+            activeProject: activeProj,
+            reusedExistingSession,
+            refresh: false,
+            host,
+            reason: `已保存回答为 ${savedRes.saved.fileName}（SHA-256 ${savedRes.saved.sha256.slice(0, 12)}…）。`,
+            callerRole,
+          });
+          const result: AiStudioHandoffResult = {
+            ok: true,
+            action: input.action,
+            platform: "aistudio",
+            projectId: activeProj.projectId,
+            summary: `已原子保存回答文件 ${savedRes.saved.fileName}（${savedRes.saved.sizeBytes} B，SHA-256 ${savedRes.saved.sha256.slice(0, 12)}…）。`,
+            aistudio: overview,
+            chatSession: savedRes.session,
+            chatSessions,
+            chatSaveResult: savedRes.saved,
+            counters: overview.counters,
+            snapshot,
+          };
+          assertNoSensitiveLeakage(result);
+          return { result, isError: false };
+        }
+
+        if (input.action === "chat_share_reply") {
+          if (!input.chatSessionId || !input.turnId) {
+            throw new HubError({
+              code: HUB_ERROR_CODES.INVALID_INPUT,
+              message: "共享单条回答必须提供 chatSessionId 与 turnId。",
+              retryable: false,
+              possibleCharge: false,
+              nextAction: "请先选择要交给 Agent 的单个回答。",
+            });
+          }
+          const sharedRes = this.geminiChat.shareSingleReply({
+            hubDb: this.db,
+            projectId: activeProj.projectId,
+            chatSessionId: input.chatSessionId,
+            turnId: input.turnId,
+            callerRole,
+            purpose: input.purpose,
+            targetSummary: input.targetSummary,
+            clock: this.clock,
+          });
+          const chatSessions = this.geminiChat.listSessions(activeProj.projectId);
+          const agentShares = listAgentShares({
+            db: this.db,
+            projectId: activeProj.projectId,
+            callerRole,
+            clock: this.clock,
+          });
+          const snapshot = await this.buildSnapshot({
+            sessionId,
+            activeProject: activeProj,
+            reusedExistingSession,
+            refresh: false,
+            host,
+            reason: `已仅将该条回答交给 Agent（${sharedRes.shared.share.shareRef}，不含其余对话）。`,
+            callerRole,
+          });
+          const result: AiStudioHandoffResult = {
+            ok: true,
+            action: input.action,
+            platform: "aistudio",
+            projectId: activeProj.projectId,
+            summary: `已生成单条回答受限交接 ${sharedRes.shared.share.shareRef}（仅含此回答，不含其他轮次或会话；${sharedRes.shared.share.authBoundaryNotice}）。`,
+            aistudio: overview,
+            chatSession: sharedRes.session,
+            chatSessions,
+            chatShareResult: sharedRes.shared,
+            agentShare: sharedRes.shared.share,
+            agentShares,
+            counters: overview.counters,
+            snapshot,
+          };
+          assertNoSensitiveLeakage(result);
+          return { result, isError: false };
+        }
+
+        if (input.action === "chat_fork_session") {
+          if (!input.chatSessionId) {
+            throw new HubError({
+              code: HUB_ERROR_CODES.INVALID_INPUT,
+              message: "新建分支会话必须提供原 chatSessionId。",
+              retryable: false,
+              possibleCharge: false,
+              nextAction: "请先选择要分支的会话。",
+            });
+          }
+          const forked = this.geminiChat.forkSession(
+            activeProj.projectId,
+            input.chatSessionId,
+            {
+              modelId: input.targetModel ?? input.selectedModel ?? undefined,
+              accountAlias: input.accountAlias ?? input.expectedAccountAlias,
+              systemInstruction: input.systemInstruction,
+              channelMode: input.chatMode,
+              title: input.title,
+            },
+            overview,
+          );
+          const chatSessions = this.geminiChat.listSessions(activeProj.projectId);
+          const snapshot = await this.buildSnapshot({
+            sessionId,
+            activeProject: activeProj,
+            reusedExistingSession,
+            refresh: false,
+            host,
+            reason: `已创建干净分支会话 ${forked.chatSessionId}，原会话 ${input.chatSessionId} 完整保留。`,
+            callerRole,
+          });
+          const result: AiStudioHandoffResult = {
+            ok: true,
+            action: input.action,
+            platform: "aistudio",
+            projectId: activeProj.projectId,
+            summary: `已创建干净分支会话 ${forked.chatSessionId}（模型：${forked.modelId} · 账号：${forked.accountAlias}），原会话 ${input.chatSessionId} 未被改动。`,
+            aistudio: overview,
+            chatSession: forked,
+            chatSessions,
+            chatForkedFromSessionId: input.chatSessionId,
+            counters: overview.counters,
+            snapshot,
+          };
+          assertNoSensitiveLeakage(result);
+          return { result, isError: false };
+        }
+      }
+
       // V08 (#28) Selective object handoff (artifacts/messages -> Agent)
       if (
         input.action === "create_agent_share" ||
@@ -3793,6 +4284,12 @@ export class HubService {
             }),
           }
         : {}),
+      // V19 (#39) Compact Gemini multi-turn chat sessions summary
+      ...(activeProject
+        ? {
+            aistudioChatSessions: this.geminiChat.listSessions(activeProject.projectId, 20),
+          }
+        : {}),
       warnings,
       ...(params.error ? { error: params.error } : {}),
     };
@@ -4915,6 +5412,24 @@ export function formatAiStudioHandoffAsText(result: AiStudioHandoffResult): stri
         `- [${s.shareRef}] ${s.statusLabel} · ${s.items.length} 项 · ${s.purpose}（不隐含新消费授权）`,
       );
     }
+  }
+
+  // V19 (#39) Gemini multi-turn chat summary
+  if (result.chatDisclosure) {
+    const d = result.chatDisclosure;
+    lines.push(
+      `发送前预检：账号=${d.accountAlias} · 模型=${d.modelId} · 附件=${d.attachedFiles.length} 个 · 渠道=${d.channelModeLabel} · 预计 tokens=${d.estimatedInputTokens}/${d.maxContextTokens} · 本机计数=${d.localCounterCurrent}->${d.localCounterProjected} · 付费 API 回退=0`,
+    );
+  }
+  if (result.chatSession) {
+    const cs = result.chatSession;
+    lines.push(
+      `Gemini 会话 [${cs.chatSessionId}]「${cs.title}」：模型=${cs.modelId} · 账号=${cs.accountAlias} · 轮次=${cs.turnCount} · 待对账=${cs.reconcilingTurnCount}`,
+    );
+  }
+  if (result.chatSaveResult) {
+    const sr = result.chatSaveResult;
+    lines.push(`已保存回答：${sr.fileName}（${sr.sizeBytes} B · SHA-256 ${sr.sha256.slice(0, 12)}…）`);
   }
 
   lines.push(

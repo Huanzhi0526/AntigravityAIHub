@@ -462,6 +462,11 @@ export class AiStudioStore {
     this.db.close();
   }
 
+  // V19 (#39): Expose underlying SQLite connection for co-located idempotent chat tables
+  getDatabase(): DatabaseSync {
+    return this.db;
+  }
+
   getProjectState(rawProjectId: string): StoredAiStudioProjectState | null {
     const projectId = validateProjectId(rawProjectId);
     const row = this.db
