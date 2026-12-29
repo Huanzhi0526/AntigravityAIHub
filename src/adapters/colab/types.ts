@@ -1,3 +1,6 @@
+// V09 (#29): Shared official verification URL to avoid circular imports across Colab adapter modules
+export const COLAB_OFFICIAL_VERIFY_URL = "https://colab.research.google.com/";
+
 export type ColabAuthMode = "oauth2" | "adc";
 
 export type ColabCliLocateResult =

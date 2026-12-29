@@ -1,5 +1,13 @@
 # Antigravity AI Hub 项目交接
 
+## 2026-12-29 15:37 +08:00 · V09（#29）Colab 算力用量与活动实例只读核对（分支 `feat/v02-29`）
+
+已完成 [Issue #29](https://github.com/Huanzhi0526/AntigravityAIHub/issues/29)（报告见 [`docs/tickets/V09-issue-29.md`](./docs/tickets/V09-issue-29.md)），基于 `main` / `214c799`，未修改 `src/storage/migrations.ts`（保持 v5），未修改用户主配置目录，未推送或合并：
+
+- **显式数据状态与真实历史曲线**：新增 `ColabUsageDataState`（`verified | verified_zero | stale | no_data | read_error`）与 `ColabUsageSample`；`ColabReadOnlyCacheStore` 在 `colab-readonly-cache.json` 中持久化最多 48 个真实核实采样点（按 `sampledAt` 去重，兼容 0.1.0 缓存），陈旧回退仅保留原读数、原采样时间与既有历史，绝不补写假点。
+- **诚实 UI 与三态运行时归属**：`src/panel/views/colab.ts` 区分「未获取」「读取失败」「已核实为零」「陈旧数据」，常驻混合总余额说明（不猜赠额拆分）；仅 `usageHistory.length >= 2` 时渲染真实 SVG 折线图，不足 2 点明确提示不画虚假曲线；每台活动实例标注三态归属、硬件/`machineShape`/`variant`、状态与 `https://colab.research.google.com/` 官网核对入口，只读阶段强制 `stopAllowed: false`。
+- **验证**：`npm run typecheck` / `npm run build` / `npm run validate:plugin` 全 `PASS`（0 errors, 0 warnings）；新增 6/6 用例与既有 Colab 回归 13/13 用例全 `PASS`；本机只读 `verify-colab-readonly.ts` 脱敏核验 `PASS`（`connected_readonly_parity_pass`，`mutatingCommandsExecuted=0`，`sensitiveLeaksCount=0`）。真实桌面重装验收、5 用户试用及真实在线消费保持 `NOT_RUN`。
+
 ## 2026-12-29 15:22 +08:00 · Wave 1 全量合入主干（V01/#21 + V02/#22 + V03/#23）
 
 已完成 0.2 **Wave 1** 全部 3 张基础工单合入本地 `main` 与联合集成回归：

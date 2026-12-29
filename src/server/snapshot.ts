@@ -30,6 +30,7 @@ import {
 } from "../policy/index.js";
 import {
   CAPABILITY_LEVEL_LABELS,
+  COLAB_USAGE_STATE_LABELS,
   CONNECTION_STATUS_LABELS,
   GLOBAL_TOOLBOX_ALIAS,
   GLOBAL_TOOLBOX_PROJECT_ID,
@@ -2991,6 +2992,13 @@ export function formatSnapshotAsText(snapshot: HubSnapshot): string {
     lines.push(`  指标：${metricsSummary}`);
     if (platform.balanceDisclosure) {
       lines.push(`  余额说明：${platform.balanceDisclosure}`);
+    }
+    // V09 (#29): Explicit Colab usage data state & real history count for Agent parity
+    if (platform.id === "colab" && platform.colabUsageState) {
+      const historyCount = platform.usageHistory?.length ?? 0;
+      const chartNote =
+        historyCount >= 2 ? `可绘制真实曲线（${historyCount} 个采样点）` : `历史采样点不足（${historyCount} 个，不绘制曲线）`;
+      lines.push(`  用量数据状态：${COLAB_USAGE_STATE_LABELS[platform.colabUsageState]}（${chartNote}）`);
     }
     if (platform.freshness === "stale" && platform.staleReason) {
       lines.push(`  陈旧数据告警：${platform.staleReason}`);

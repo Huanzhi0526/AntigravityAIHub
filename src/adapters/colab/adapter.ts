@@ -3,6 +3,7 @@ import {
   CONNECTION_STATUS_LABELS,
   HUB_ERROR_CODES,
   sanitizeDisplayText,
+  type ColabUsageSample,
   type HubErrorPayload,
   type PlatformDependencyInfo,
   type PlatformMetric,
@@ -29,9 +30,10 @@ import type {
   ColabReadOnlyAdapterOptions,
   KnownOwnedRuntimeLookup,
 } from "./types.js";
+import { COLAB_OFFICIAL_VERIFY_URL } from "./types.js";
 import { assertReadOnlyColabArgs } from "./whitelist.js";
 
-export const COLAB_OFFICIAL_URL = "https://colab.research.google.com/";
+export const COLAB_OFFICIAL_URL = COLAB_OFFICIAL_VERIFY_URL;
 export const COLAB_BALANCE_DISCLOSURE =
   "账户混合总余额（含订阅与各类可用额度，非纯赠额）；不可假定仅扣除单一赠额池。";
 export const COLAB_CAPABILITY_DISCLAIMER =
@@ -105,7 +107,12 @@ export class ColabReadOnlyAdapter implements PlatformAdapter {
     const cached = this.cache.get(context.projectId);
 
     if (!context.refresh && cached && this.freshTtlMs > 0 && nowMs - cached.cachedAtMs < this.freshTtlMs) {
-      return cached.summary;
+      const history = cached.usageHistory ?? cached.summary.usageHistory ?? [];
+      return {
+        ...cached.summary,
+        usageHistory: history,
+        hasEnoughHistoryForChart: history.length >= 2,
+      };
     }
 
     const located = await this.runner.locate();
@@ -217,6 +224,7 @@ export class ColabReadOnlyAdapter implements PlatformAdapter {
         runtimes: [],
         degradationError: timeoutError,
         extraWarnings: ["活动实例列表查询超时，未能核实各实例归属；严禁在归属未核实前执行任何停机。"],
+        existingHistory: [],
       });
     }
 
@@ -253,6 +261,7 @@ export class ColabReadOnlyAdapter implements PlatformAdapter {
         runtimes: [],
         degradationError: sessionsErr,
         extraWarnings: ["活动实例列表查询失败，实例归属标记为未知。"],
+        existingHistory: [],
       });
     }
 
@@ -274,6 +283,7 @@ export class ColabReadOnlyAdapter implements PlatformAdapter {
         runtimes: [],
         degradationError: formatErr,
         extraWarnings: [parsedSessions.reason],
+        existingHistory: cached?.usageHistory ?? [],
       });
     }
 
@@ -328,10 +338,13 @@ export class ColabReadOnlyAdapter implements PlatformAdapter {
       runtimeListStatus: "verified",
       runtimes,
       extraWarnings,
+      existingHistory: cached?.usageHistory ?? [],
     });
 
-    // Persist verified snapshot to in-memory & optional --data-dir JSON cache for stale degradation.
-    this.cache.set(context.projectId, summary, this.now().getTime());
+    // V09 (#29): Persist verified snapshot & real CU usage sample to in-memory & optional --data-dir JSON cache.
+    const updatedHistory = this.cache.set(context.projectId, summary, this.now().getTime());
+    summary.usageHistory = updatedHistory;
+    summary.hasEnoughHistoryForChart = updatedHistory.length >= 2;
     return summary;
   }
 
@@ -412,6 +425,10 @@ export class ColabReadOnlyAdapter implements PlatformAdapter {
       ],
       nextStep: `${COLAB_INSTALL_GUIDE} 也可点击打开 Colab 官网手动查看算力余额。`,
       officialUrl: this.officialUrl,
+      // V09 (#29)
+      colabUsageState: "no_data",
+      usageHistory: [],
+      hasEnoughHistoryForChart: false,
     };
   }
 
@@ -456,6 +473,10 @@ export class ColabReadOnlyAdapter implements PlatformAdapter {
       nextStep: nextAction,
       officialUrl: this.officialUrl,
       error,
+      // V09 (#29)
+      colabUsageState: "read_error",
+      usageHistory: [],
+      hasEnoughHistoryForChart: false,
     };
   }
 
@@ -489,6 +510,10 @@ export class ColabReadOnlyAdapter implements PlatformAdapter {
       nextStep: error.nextAction,
       officialUrl: this.officialUrl,
       error,
+      // V09 (#29)
+      colabUsageState: "read_error",
+      usageHistory: [],
+      hasEnoughHistoryForChart: false,
     };
   }
 
@@ -533,6 +558,10 @@ export class ColabReadOnlyAdapter implements PlatformAdapter {
       nextStep: error.nextAction,
       officialUrl: this.officialUrl,
       error,
+      // V09 (#29)
+      colabUsageState: "read_error",
+      usageHistory: [],
+      hasEnoughHistoryForChart: false,
     };
   }
 
@@ -545,6 +574,7 @@ export class ColabReadOnlyAdapter implements PlatformAdapter {
     runtimes: PlatformRuntimeSummary[];
     degradationError?: HubErrorPayload;
     extraWarnings: string[];
+    existingHistory?: ColabUsageSample[];
   }): PlatformStatusSummary {
     const {
       dependency,
@@ -555,6 +585,7 @@ export class ColabReadOnlyAdapter implements PlatformAdapter {
       runtimes,
       degradationError,
       extraWarnings,
+      existingHistory = [],
     } = params;
 
     let accountAlias = "已通过本机 CLI 授权（身份核验暂不可用）";
@@ -652,6 +683,13 @@ export class ColabReadOnlyAdapter implements PlatformAdapter {
       nextStep,
       officialUrl: this.officialUrl,
       ...(degradationError ? { error: degradationError } : {}),
+      // V09 (#29): Explicit verified vs verified_zero state & real history
+      colabUsageState:
+        parsedUsage.totalCu === 0 && parsedUsage.burnRateCuPerHour === 0
+          ? "verified_zero"
+          : "verified",
+      usageHistory: structuredClone(existingHistory),
+      hasEnoughHistoryForChart: existingHistory.length >= 2,
     };
   }
 }
@@ -685,6 +723,10 @@ export class UnconfiguredColabAdapter implements PlatformAdapter {
       ],
       nextStep: "当前未调用任何 Colab 命令，也未创建或停止任何云端实例。",
       officialUrl: this.officialUrl,
+      // V09 (#29)
+      colabUsageState: "no_data",
+      usageHistory: [],
+      hasEnoughHistoryForChart: false,
     };
   }
 }

@@ -72,6 +72,8 @@ export interface PlatformRuntimeSummary {
   hasLocalRecord: boolean;
   stopAllowed: boolean;
   lastExecution?: string;
+  // V09 (#29)
+  officialVerifyUrl?: string;
 }
 
 export interface PlatformMetric {
@@ -360,6 +362,33 @@ export interface PlatformStatusSummary {
   flowVideoItems?: FlowVideoItemView[];
   flowVideoDisabled?: boolean;
   flowVideoDisabledReason?: string;
+  // V09 (#29)
+  colabUsageState?: ColabUsageDataState;
+  usageHistory?: ColabUsageSample[];
+  hasEnoughHistoryForChart?: boolean;
+}
+
+// V09 (#29): Explicit Colab usage data state & real read-only history samples
+export type ColabUsageDataState =
+  | "verified"
+  | "verified_zero"
+  | "stale"
+  | "no_data"
+  | "read_error";
+
+export const COLAB_USAGE_STATE_LABELS: Record<ColabUsageDataState, string> = {
+  verified: "已核实",
+  verified_zero: "已核实为零",
+  stale: "陈旧数据",
+  no_data: "未获取",
+  read_error: "读取失败",
+};
+
+export interface ColabUsageSample {
+  sampledAt: string;
+  totalCu: number;
+  burnRateCuPerHour: number;
+  activeRuntimeCount: number;
 }
 
 export type ProjectResolution = "resolved" | "selection_required";
