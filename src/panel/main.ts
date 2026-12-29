@@ -999,6 +999,11 @@ rootEl.addEventListener("click", (event) => {
   if (action === "open-aistudio-tool") {
     const toolId = target.dataset.toolId;
     if (toolId) {
+      // V04 (#24) Preserve catalog scroll offset when entering an AI Studio tool
+      const viewEl = rootEl.querySelector<HTMLElement>(".view");
+      if (state.activeTab === "aistudio" && !state.selectedAiStudioToolId && viewEl) {
+        state.aiStudioCatalogScrollTop = viewEl.scrollTop;
+      }
       state.selectedAiStudioToolId = toolId;
       state.aiStudioPreviewMessage = null;
       if (state.activeTab !== "aistudio") {
@@ -1010,10 +1015,50 @@ rootEl.addEventListener("click", (event) => {
     return;
   }
 
+  // V04 (#24) Cross-platform capability search routing (honest action gating)
+  if (action === "open-capability") {
+    const actionKind = target.dataset.capActionKind;
+    const capTab = normalizePanelTab(target.dataset.capTab);
+    const toolId = target.dataset.capToolId;
+    const flowMode = target.dataset.capFlowMode as FlowModeId | undefined;
+    const settingsSection = target.dataset.capSettingsSection as SettingsSectionId | undefined;
+
+    if (actionKind === "repair_connection") {
+      state.settingsSection = settingsSection ?? "diagnostics";
+      void selectTab("settings", "#btn-settings-back");
+      return;
+    }
+
+    if (capTab === "flow" && flowMode) {
+      state.flowMode = flowMode;
+      void selectTab("flow", "#flow-prompt-input");
+      return;
+    }
+
+    if (capTab === "aistudio" && toolId) {
+      const viewEl = rootEl.querySelector<HTMLElement>(".view");
+      if (state.activeTab === "aistudio" && !state.selectedAiStudioToolId && viewEl) {
+        state.aiStudioCatalogScrollTop = viewEl.scrollTop;
+      }
+      state.selectedAiStudioToolId = toolId;
+      state.aiStudioPreviewMessage = null;
+      void selectTab("aistudio", "#btn-aistudio-back-catalog");
+      return;
+    }
+
+    void selectTab(capTab, isMainTab(capTab) ? `#tab-${capTab}` : null);
+    return;
+  }
+
   if (action === "aistudio-back-catalog") {
     state.selectedAiStudioToolId = null;
     state.aiStudioPreviewMessage = null;
+    const restoreScroll = state.aiStudioCatalogScrollTop;
     render("#aistudio-tool-search");
+    const viewEl = rootEl.querySelector<HTMLElement>(".view");
+    if (viewEl) {
+      viewEl.scrollTop = restoreScroll;
+    }
     return;
   }
 
@@ -1535,7 +1580,12 @@ rootEl.addEventListener("keydown", (event) => {
       event.preventDefault();
       state.selectedAiStudioToolId = null;
       state.aiStudioPreviewMessage = null;
+      const restoreScroll = state.aiStudioCatalogScrollTop;
       render("#aistudio-tool-search");
+      const viewEl = rootEl.querySelector<HTMLElement>(".view");
+      if (viewEl) {
+        viewEl.scrollTop = restoreScroll;
+      }
       return;
     }
     if (!isMainTab(state.activeTab)) {
@@ -1562,6 +1612,14 @@ rootEl.addEventListener("input", (event) => {
 
   if (target.id === "aistudio-tool-search") {
     state.aiStudioSearchQuery = target.value;
+    if (!isImeComposing) {
+      render({ background: false });
+    }
+    return;
+  }
+  // V04 (#24) Cross-platform purpose search input on Overview
+  if (target.id === "overview-capability-search") {
+    state.globalSearchQuery = target.value;
     if (!isImeComposing) {
       render({ background: false });
     }

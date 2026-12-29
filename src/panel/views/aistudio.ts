@@ -1,7 +1,8 @@
-import { renderIcon } from "../icons.js";
-import { AISTUDIO_TOOLS, type PanelViewState } from "../types.js";
+import { evaluateCapabilityCatalog, searchCapabilities } from "../../capabilities/index.js";
+import { renderIcon, type IconName } from "../icons.js";
+import { AISTUDIO_TOOLS, type AiStudioToolDef, type PanelViewState } from "../types.js";
 import { escapeHtml, getPlatformSummary, safeRenderPlatformSection } from "../utils.js";
-import type { HubSnapshot } from "../../shared/types.js";
+import type { CapabilityEntryView, HubSnapshot } from "../../shared/types.js";
 
 function renderAiStudioDraftEditorForm(state: PanelViewState): string {
   const errHtml = state.aiStudioError
@@ -59,8 +60,52 @@ function renderAiStudioDraftEditorForm(state: PanelViewState): string {
   `;
 }
 
+// V04 (#24) Resolve AI Studio capability entries from live snapshot.capabilityCatalog
+function getAiStudioCapabilityEntries(snapshot: HubSnapshot): CapabilityEntryView[] {
+  const catalog =
+    snapshot.capabilityCatalog ??
+    evaluateCapabilityCatalog({
+      platforms: snapshot.platforms,
+      aistudio: snapshot.aistudio,
+      policy: snapshot.policy,
+      evaluatedAt: snapshot.generatedAt,
+    });
+  return catalog.entries.filter((entry) => entry.platform === "aistudio");
+}
+
+function getToolIdFromCapability(entry: CapabilityEntryView): string {
+  return entry.panelRoute.toolId ?? entry.id.replace(/^aistudio:/, "");
+}
+
+function getToolDefForId(toolId: string): AiStudioToolDef {
+  return AISTUDIO_TOOLS.find((t) => t.id === toolId) ?? AISTUDIO_TOOLS[0]!;
+}
+
+function getIconForCapability(entry: CapabilityEntryView): IconName {
+  if (entry.icon === "chat") return "chat";
+  if (entry.icon === "image") return "image";
+  if (entry.icon === "compare") return "compare";
+  if (entry.icon === "mic") return "mic";
+  if (entry.icon === "wave") return "wave";
+  if (entry.icon === "music") return "music";
+  if (entry.icon === "video") return "video";
+  if (entry.icon === "code") return "code";
+  if (entry.icon === "link") return "link";
+  return "doc";
+}
+
+function getCapStatusTagClass(entry: CapabilityEntryView): string {
+  if (entry.manualExecutable === "direct" && !entry.degraded) return "tag tag-ok";
+  if (entry.manualExecutable === "repair_required" || entry.manualExecutable === "unavailable") {
+    return "tag tag-warn";
+  }
+  return "tag";
+}
+
 function renderAiStudioToolEditor(state: PanelViewState, snapshot: HubSnapshot, toolId: string): string {
-  const tool = AISTUDIO_TOOLS.find((t) => t.id === toolId) ?? AISTUDIO_TOOLS[0]!;
+  const tool = getToolDefForId(toolId);
+  const aiEntries = getAiStudioCapabilityEntries(snapshot);
+  const capEntry = aiEntries.find((e) => getToolIdFromCapability(e) === tool.id);
   const ai = snapshot.aistudio;
   const draftValue = state.aiStudioToolDrafts[tool.id] ?? "";
   const paramMap = state.aiStudioToolParams[tool.id] ?? {};
@@ -90,36 +135,72 @@ function renderAiStudioToolEditor(state: PanelViewState, snapshot: HubSnapshot, 
     ? `<div class="notice" role="status">${escapeHtml(state.aiStudioPreviewMessage)}</div>`
     : "";
 
+  // V04 (#24) Live capability metadata & honest action gating (zero fake Run buttons)
+  const capMetaHtml = capEntry
+    ? `
+      <div class="cap-detail-meta" data-testid="aistudio-tool-capability-meta">
+        <div class="cap-result-meta">
+          <span class="tag">${escapeHtml(capEntry.platformLabel)}</span>
+          <span class="${getCapStatusTagClass(capEntry)}">手动：${escapeHtml(capEntry.manualExecutableLabel)}</span>
+          <span class="tag">Agent：${escapeHtml(capEntry.agentExecutableLabel)}</span>
+        </div>
+        <div><strong>单位：</strong>${escapeHtml(capEntry.unitLabel)}</div>
+        <div><strong>模型：</strong>${escapeHtml(capEntry.models.join("、"))}</div>
+        <div><strong>输入 / 输出：</strong>${escapeHtml(capEntry.inputs.join("、"))} → ${escapeHtml(capEntry.outputs.join("、"))}</div>
+        <div><strong>账号条件：</strong>${escapeHtml(capEntry.accountRequirement)}</div>
+        <div><strong>验证时间：</strong>${escapeHtml(capEntry.verifiedAt ?? "尚未核实")}</div>
+        ${
+          capEntry.channelDisclaimer
+            ? `<div class="sub-text" data-testid="aistudio-tool-channel-disclaimer">${escapeHtml(capEntry.channelDisclaimer)}</div>`
+            : ""
+        }
+        ${
+          capEntry.blockedReason
+            ? `<div class="notice notice-warn" role="status" data-testid="aistudio-tool-blocked-reason"><strong>当前限制：</strong>${escapeHtml(capEntry.blockedReason)}${capEntry.retestCondition ? `<div class="sub-text">复测条件：${escapeHtml(capEntry.retestCondition)}</div>` : ""}</div>`
+            : ""
+        }
+      </div>
+    `
+    : "";
+
+  const isRepairRequired = capEntry?.actionKind === "repair_connection";
+  const isDraftOnly = capEntry ? capEntry.manualExecutable === "draft_only" : Boolean(tool.draftOnly);
+
+  const primaryActionHtml = isRepairRequired
+    ? `<button type="button" class="btn-outline" data-action="open-settings-section" data-section="diagnostics" data-testid="aistudio-tool-repair-btn">修复连接</button>`
+    : `<button type="button" class="btn-solid" data-action="aistudio-save-tool-draft" data-tool-id="${escapeHtml(tool.id)}" data-testid="aistudio-tool-save-draft-btn" ${state.busy ? "disabled" : ""}>${renderIcon("save")}<span>保存草稿</span></button>`;
+
   return `
     <div class="section-group" data-patch-key="aistudio-tool-editor-${escapeHtml(tool.id)}">
       <button type="button" class="btn-back" data-action="aistudio-back-catalog" id="btn-aistudio-back-catalog">
         ${renderIcon("back")}<span>全部功能</span>
       </button>
       <div class="section-group">
-        <h2>${escapeHtml(tool.title)}</h2>
-        <p>${escapeHtml(tool.subtitle)}</p>
+        <h2>${escapeHtml(capEntry?.title ?? tool.title)}</h2>
+        <p>${escapeHtml(capEntry?.subtitle ?? tool.subtitle)}</p>
       </div>
+      ${capMetaHtml}
       ${tool.exampleNotice ? `<div class="notice">${escapeHtml(tool.exampleNotice)}</div>` : ""}
       ${riskNotice}
       ${previewMsg}
       <div class="composer-box">
         <textarea
           id="aistudio-tool-prompt"
-          aria-label="${escapeHtml(tool.title)} 提示词"
+          aria-label="${escapeHtml(capEntry?.title ?? tool.title)} 提示词"
           data-aistudio-tool-draft="${escapeHtml(tool.id)}"
           placeholder="${escapeHtml(tool.placeholder)}"
         >${escapeHtml(draftValue)}</textarea>
         <div class="composer-params">${selectsHtml}</div>
         <div class="row-nowrap">
           ${
-            state.canOpenLinks && ai?.purePlaygroundUrl
-              ? `<button type="button" class="btn-link" data-action="open-link" data-url="${escapeHtml(ai.purePlaygroundUrl)}">打开网页</button>`
-              : `<span class="sub-text">${tool.draftOnly ? "仅本地准备草稿" : "保留在本地草稿"}</span>`
+            state.canOpenLinks && ai?.purePlaygroundUrl && !isRepairRequired
+              ? `<button type="button" class="btn-link" data-action="open-link" data-url="${escapeHtml(ai.purePlaygroundUrl)}">去网页完成</button>`
+              : `<span class="sub-text">${isRepairRequired ? "需先修复连接" : isDraftOnly ? "仅本地准备草稿" : "保留在本地草稿"}</span>`
           }
-          <button type="button" class="btn-solid" data-action="aistudio-save-tool-draft" data-tool-id="${escapeHtml(tool.id)}" ${state.busy ? "disabled" : ""}>${renderIcon("save")}<span>保存草稿</span></button>
+          ${primaryActionHtml}
         </div>
       </div>
-      <p class="sub-text">在 AI Studio 中使用；不会自动切换到开发者付费 API。</p>
+      <p class="sub-text">在 AI Studio 中使用；不会自动切换到开发者付费 API 或 Flow 同名渠道。</p>
     </div>
   `;
 }
@@ -147,35 +228,48 @@ export function renderAiStudioView(state: PanelViewState, snapshot: HubSnapshot)
       return `${platErrorBanner}${renderAiStudioToolEditor(state, snapshot, state.selectedAiStudioToolId)}`;
     }
 
-    const query = state.aiStudioSearchQuery.trim().toLowerCase();
-    const matched = AISTUDIO_TOOLS.filter((tool) => {
-      if (!query) return true;
-      return `${tool.title} ${tool.subtitle} ${tool.keywords}`.toLowerCase().includes(query);
-    });
+    const query = state.aiStudioSearchQuery.trim();
+    const aiEntries = getAiStudioCapabilityEntries(snapshot);
+    const matched = searchCapabilities(aiEntries, query, { platform: "aistudio" }).map(
+      (m) => m.entry,
+    );
 
     const catalogHtml =
       matched.length > 0
         ? `<div class="slot-list" data-testid="aistudio-tool-catalog">${matched
-            .map(
-              (tool) => `
+            .map((entry) => {
+              const toolId = getToolIdFromCapability(entry);
+              const shortStatus =
+                entry.manualExecutable === "direct"
+                  ? "可用"
+                  : entry.manualExecutable === "web_handoff"
+                    ? "网页"
+                    : entry.manualExecutable === "draft_only"
+                      ? "草稿"
+                      : entry.manualExecutable === "repair_required"
+                        ? "修复"
+                        : "受限";
+              return `
               <button
                 type="button"
                 class="slot-btn"
                 data-action="open-aistudio-tool"
-                data-tool-id="${escapeHtml(tool.id)}"
-                data-testid="aistudio-tool-${escapeHtml(tool.id)}"
+                data-tool-id="${escapeHtml(toolId)}"
+                data-cap-id="${escapeHtml(entry.id)}"
+                data-testid="aistudio-tool-${escapeHtml(toolId)}"
               >
-                ${renderIcon(tool.icon)}
+                ${renderIcon(getIconForCapability(entry))}
                 <span class="slot-copy">
-                  <strong class="slot-title">${escapeHtml(tool.title)}</strong>
-                  <span class="slot-desc">${escapeHtml(tool.subtitle)}</span>
+                  <strong class="slot-title">${escapeHtml(entry.title)}</strong>
+                  <span class="slot-desc">${escapeHtml(entry.subtitle)} · ${escapeHtml(entry.unitLabel)}</span>
                 </span>
+                <span class="slot-tail" data-testid="aistudio-cap-status-${escapeHtml(toolId)}">${escapeHtml(shortStatus)}</span>
                 ${renderIcon("next", "slot-chevron")}
               </button>
-            `,
-            )
+            `;
+            })
             .join("")}</div>`
-        : `<p class="sub-text">没有匹配的功能，试试搜索“配音”“生图”或“推理”。</p>`;
+        : `<p class="sub-text">没有匹配的功能，试试搜索“配音”“生图”“推理”或“Nano Banana”。</p>`;
 
     const billingHeaderHtml = ai
       ? `

@@ -1,5 +1,15 @@
 # Antigravity AI Hub 项目交接
 
+## 2026-12-29 15:38 +08:00 · V04（#24）按用途搜索三平台功能并进入可用操作（分支 feat/v02-24）
+
+已在独立工作树完成 **V04（#24）** 开发与验证（验收报告见 [`docs/tickets/V04-issue-24.md`](./docs/tickets/V04-issue-24.md)）：
+
+- 新增纯 TypeScript 统一能力目录与搜索引擎 `src/capabilities/`（`catalog.ts`/`search.ts`/`index.ts`），覆盖 Colab（4）、Flow（5）、AI Studio（全部 9 类）共 **18 项**能力，并支持 `extraDescriptors` 扩展复核。
+- 按 live 状态独立降级（缺依赖、旧快照、Flow 视频禁用、AI Studio `dom_changed`、付费 Key 风险），同名模型（「生图」「Nano Banana」「Veo」）并列展示不自动切换，普通推理与 `Gemini Decision` 分开标识，不呈现虚假运行按钮。
+- 扩展 `hub_status`（`capabilityQuery`/`capabilityPlatform`/`includeCapabilities`）与 `HubSnapshot.capabilityCatalog` / `capabilitySearchResults`，Agent 与右侧栏共用同一份能力真值。
+- 总览三平台入口下方增加紧凑跨平台用途搜索（保持 `375x760` 下导航底边 `<= 125px` 与三平台首屏可见）；AI Studio 改为实时渲染能力目录与元数据/阻塞/复测说明，并保留进出工具的搜索词与滚动位置（含 `Escape` 返回）。未修改 `src/storage/migrations.ts`。
+- 校验：`npm run typecheck`、`npm run build`、`npm run validate:plugin`（0 errors / 0 warnings）及 V04 单测（5）、stdio 集成（1）、无头 Chromium UI（1）与 Wave 1 回归测试均通过。真实桌面宿主、5 用户试用与真实三平台在线消费保持 `NOT_RUN`。
+
 ## 2026-12-29 15:22 +08:00 · Wave 1 全量合入主干（V01/#21 + V02/#22 + V03/#23）
 
 已完成 0.2 **Wave 1** 全部 3 张基础工单合入本地 `main` 与联合集成回归：

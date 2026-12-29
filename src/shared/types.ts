@@ -1854,6 +1854,9 @@ export interface HubSnapshot {
   panelBridge?: PanelBridgeStatus;
   lifecycle?: LifecycleSnapshotSummary;
   autonomyVerdict?: AutonomyVerificationVerdict;
+  // V04 (#24) Unified capability catalog & search results
+  capabilityCatalog?: CapabilityCatalogView;
+  capabilitySearchResults?: CapabilityEntryView[];
   warnings: string[];
   error?: HubErrorPayload;
 }
@@ -2564,4 +2567,145 @@ export interface WorkflowDeliveryManifest {
     sensitiveLeakCount: 0;
     verifiedAt: string;
   };
+}
+
+// ============================================================================
+// V04 (#24) Unified Three-Platform Capability Registry & Purpose Search Types
+// ============================================================================
+
+export type CapabilityAvailabilityStatus = "yes" | "no" | "unknown";
+
+export type CapabilityExecutionStatus =
+  | "direct"
+  | "web_handoff"
+  | "draft_only"
+  | "repair_required"
+  | "unavailable";
+
+export const CAPABILITY_EXECUTION_STATUS_LABELS: Record<CapabilityExecutionStatus, string> = {
+  direct: "可直接执行",
+  web_handoff: "需网页接手",
+  draft_only: "仅本地草稿",
+  repair_required: "需先修复",
+  unavailable: "当前不可用",
+};
+
+export type CapabilityActionKind =
+  | "run_direct"
+  | "open_tool"
+  | "web_handoff"
+  | "save_draft"
+  | "repair_connection"
+  | "view_only";
+
+export const CAPABILITY_ACTION_KIND_LABELS: Record<CapabilityActionKind, string> = {
+  run_direct: "打开操作",
+  open_tool: "进入工具",
+  web_handoff: "去网页完成",
+  save_draft: "准备草稿",
+  repair_connection: "修复连接",
+  view_only: "查看状态",
+};
+
+export interface CapabilityPanelRoute {
+  tab: HubTabId;
+  toolId?: string;
+  flowMode?: "image" | "video" | "edit";
+  settingsSection?: "budget" | "diagnostics" | "maintenance" | "project";
+}
+
+export interface CapabilityDescriptor {
+  id: string;
+  platform: PlatformId;
+  title: string;
+  subtitle: string;
+  purposeTags: string[];
+  modelAliases: string[];
+  models: string[];
+  inputs: string[];
+  outputs: string[];
+  accountRequirement: string;
+  unitKey: string;
+  unitLabel: string;
+  verifiedAt: string | null;
+  platformOffers: boolean;
+  channelDisclaimer?: string;
+  panelRoute: CapabilityPanelRoute;
+  defaultBlockedReason: string | null;
+  defaultRetestCondition: string;
+  defaultNextAction: string;
+  icon?: string;
+}
+
+export interface CapabilityEntryView {
+  id: string;
+  platform: PlatformId;
+  platformLabel: string;
+  title: string;
+  subtitle: string;
+  purposeTags: string[];
+  modelAliases: string[];
+  models: string[];
+  inputs: string[];
+  outputs: string[];
+  accountRequirement: string;
+  unitKey: string;
+  unitLabel: string;
+  verifiedAt: string | null;
+  platformOffers: boolean;
+  accountAvailable: CapabilityAvailabilityStatus;
+  manualExecutable: CapabilityExecutionStatus;
+  manualExecutableLabel: string;
+  agentExecutable: CapabilityExecutionStatus;
+  agentExecutableLabel: string;
+  actionKind: CapabilityActionKind;
+  actionLabel: string;
+  canRunDirect: boolean;
+  blockedReason: string | null;
+  retestCondition: string | null;
+  nextAction: string;
+  channelDisclaimer?: string;
+  panelRoute: CapabilityPanelRoute;
+  degraded: boolean;
+  degradationReason?: string | null;
+  icon?: string;
+}
+
+export interface CapabilitySearchFilter {
+  platform?: PlatformId;
+  actionKind?: CapabilityActionKind;
+  onlyDirect?: boolean;
+}
+
+export interface CapabilitySearchMatch {
+  entry: CapabilityEntryView;
+  score: number;
+  matchedFields: string[];
+}
+
+export interface CapabilityCatalogSummary {
+  total: number;
+  byPlatform: Record<PlatformId, number>;
+  directManualCount: number;
+  webHandoffCount: number;
+  draftOnlyCount: number;
+  repairRequiredCount: number;
+  unavailableCount: number;
+}
+
+export interface CapabilitySameNameGroup {
+  alias: string;
+  entryIds: string[];
+  platforms: PlatformId[];
+  note: string;
+}
+
+export interface CapabilityCatalogView {
+  schemaVersion: 1;
+  evaluatedAt: string;
+  query?: string | null;
+  platformFilter?: PlatformId | null;
+  entries: CapabilityEntryView[];
+  summary: CapabilityCatalogSummary;
+  sameNameGroups: CapabilitySameNameGroup[];
 }

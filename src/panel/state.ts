@@ -147,6 +147,9 @@ export function createInitialViewState(): PanelViewState {
     globalDraftPlatform: "general",
     globalDraftShared: false,
     globalDraftError: null,
+    // V04 (#24)
+    globalSearchQuery: "",
+    aiStudioCatalogScrollTop: 0,
   };
 }
 

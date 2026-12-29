@@ -596,6 +596,10 @@ const HUB_STATUS_INPUT_SCHEMA = z
     sessionId: z.string().min(1).max(64).optional(),
     refresh: z.boolean().optional(),
     sinceVersion: z.number().int().min(0).optional(),
+    // V04 (#24) capability catalog search & filter
+    capabilityQuery: z.string().max(120).optional(),
+    capabilityPlatform: PLATFORM_ENUM.optional(),
+    includeCapabilities: z.boolean().optional(),
   })
   .strict();
 
@@ -814,7 +818,7 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
     {
       title: "查询 AI Hub 状态摘要",
       description:
-        "只读查询当前全局工具箱或显式选定项目与 Colab、Flow、AI Studio 的连接诊断、能力级别与未核实额度标记。返回与右侧栏同源的中文文字摘要与结构化快照。",
+        "只读查询当前全局工具箱或显式选定项目与 Colab、Flow、AI Studio 的连接诊断、能力级别与未核实额度标记；支持按 capabilityQuery / capabilityPlatform 查询三平台统一能力目录（同名模型按平台并列，绝不自动切换）。返回与右侧栏同源的中文文字摘要与结构化快照。",
       inputSchema: HUB_STATUS_INPUT_SCHEMA,
       annotations: {
         readOnlyHint: true,
