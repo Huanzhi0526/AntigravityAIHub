@@ -1,15 +1,22 @@
 import {
   AI_STUDIO_BILLING_LABELS,
   AI_STUDIO_PAGE_MODE_LABELS,
+  AI_STUDIO_SURFACE_STATE_LABELS,
   HUB_ERROR_CODES,
   sanitizeAccountAlias,
   sanitizeDisplayText,
   type AiStudioBillingState,
   type AiStudioPageMode,
   type AiStudioRiskBlock,
+  type AiStudioSurfaceVerificationState,
   type AiStudioWebVisibleLimit,
 } from "../../shared/index.js";
-import { classifyObservedPageUrl, sanitizeModelName } from "./sanitizer.js";
+import {
+  PURE_PLAYGROUND_URL,
+  classifyObservedPageUrl,
+  getSanitizedSpecializedToolUrl,
+  sanitizeModelName,
+} from "./sanitizer.js";
 
 export interface AiStudioObservationInput {
   expectedAccountAlias?: string;
@@ -42,6 +49,10 @@ export interface EvaluatedAiStudioObservation {
   billingStateLabel: string;
   pageMode: AiStudioPageMode;
   pageModeLabel: string;
+  // V18 (#38): 4-state page & billing surface verification + purified base entry URL
+  surfaceVerificationState: AiStudioSurfaceVerificationState;
+  surfaceVerificationLabel: string;
+  sanitizedEntryUrl: string;
   webVisibleLimit: AiStudioWebVisibleLimit;
   riskBlocks: AiStudioRiskBlock[];
   canProceedToWebSubmit: boolean;
@@ -148,6 +159,12 @@ export function evaluateAiStudioObservation(
   ) {
     pageMode = "dom_changed";
   } else if (
+    input.pageMode === "specialized_tool" ||
+    urlClassification.inferredPageMode === "specialized_tool"
+  ) {
+    // V18 (#38): Distinguish specialized tool pages (e.g. generate-speech, image, lyria) from normal Playground
+    pageMode = "specialized_tool";
+  } else if (
     input.pageMode === "playground_normal" ||
     urlClassification.inferredPageMode === "playground_normal"
   ) {
@@ -168,7 +185,7 @@ export function evaluateAiStudioObservation(
     billingState = "paid_key_detected";
   } else if (
     input.billingIndicator === "free_tier" &&
-    pageMode === "playground_normal" &&
+    (pageMode === "playground_normal" || pageMode === "specialized_tool") &&
     input.pageStructureVerified !== false &&
     input.loginChallengeDetected !== true &&
     input.sessionExpired !== true
@@ -338,8 +355,38 @@ export function evaluateAiStudioObservation(
     : "普通 Playground 网页可见信息（只读核验）";
 
   const sampledAt = normalizeIsoTimestamp(input.sampledAt);
+  // V18 (#38): Automated web submit is ONLY allowed on verified normal Playground with zero risk blocks.
+  // Specialized tool pages stay fail-closed for auto-submit (must route to manual web handoff!).
   const canProceedToWebSubmit =
-    billingState === "free_tier_verified" && riskBlocks.length === 0;
+    billingState === "free_tier_verified" &&
+    pageMode === "playground_normal" &&
+    riskBlocks.length === 0;
+
+  // V18 (#38): Explicit 4-state page & billing surface verification classification
+  let surfaceVerificationState: AiStudioSurfaceVerificationState;
+  if (billingState === "paid_key_detected" || pageMode === "api_key_page") {
+    surfaceVerificationState = "paid_risk_blocked";
+  } else if (
+    billingState === "free_tier_verified" &&
+    pageMode === "playground_normal" &&
+    riskBlocks.length === 0
+  ) {
+    surfaceVerificationState = "playground_free_verified";
+  } else if (
+    billingState === "free_tier_verified" &&
+    pageMode === "specialized_tool" &&
+    riskBlocks.length === 0
+  ) {
+    surfaceVerificationState = "specialized_tool_verified";
+  } else {
+    surfaceVerificationState = "billing_or_identity_unknown";
+  }
+
+  // V18 (#38): Purified base URL (strips prompt, query, hash, and credentials)
+  const sanitizedEntryUrl =
+    pageMode === "specialized_tool" && urlClassification.sanitizedOriginAndPath
+      ? getSanitizedSpecializedToolUrl(urlClassification.sanitizedOriginAndPath)
+      : PURE_PLAYGROUND_URL;
 
   return {
     accountAlias: observedAccountAlias ?? "未知",
@@ -351,6 +398,9 @@ export function evaluateAiStudioObservation(
     billingStateLabel: AI_STUDIO_BILLING_LABELS[billingState],
     pageMode,
     pageModeLabel: AI_STUDIO_PAGE_MODE_LABELS[pageMode],
+    surfaceVerificationState,
+    surfaceVerificationLabel: AI_STUDIO_SURFACE_STATE_LABELS[surfaceVerificationState],
+    sanitizedEntryUrl,
     webVisibleLimit,
     riskBlocks,
     canProceedToWebSubmit,

@@ -650,12 +650,17 @@ async function callGlobalDraftTool(
 
 async function callAiStudioDraftTool(
   args: Record<string, unknown>,
-  options: { liveMessage?: string; silent?: boolean; focusAfter?: string | null } = {},
+  options: { liveMessage?: string; silent?: boolean; focusAfter?: string | null; stayInToolId?: string } = {},
 ): Promise<void> {
   if (!state.canCallServerTools) return;
   if (!options.silent) {
     state.busy = true;
-    state.aiStudioError = null;
+    if (options.stayInToolId) {
+      state.aiStudioToolError = null;
+      state.aiStudioPreviewMessage = null;
+    } else {
+      state.aiStudioError = null;
+    }
     render(options.focusAfter);
   }
   try {
@@ -679,16 +684,37 @@ async function callAiStudioDraftTool(
 
     if (structured?.ok === false) {
       const errText = structured.error?.message ?? structured.summary ?? "草稿操作未通过校验。";
-      state.aiStudioError = errText;
+      if (options.stayInToolId) {
+        state.aiStudioToolError = errText;
+      } else {
+        state.aiStudioError = errText;
+      }
       state.liveMessage = errText;
     } else if (structured?.action === "save_draft" && structured.draft) {
-      applyDraftDetailToEditor(structured.draft);
+      if (options.stayInToolId) {
+        // V18 (#38): Stay inside purpose tool view after saving purpose-bound draft
+        state.activeDraftDetail = structured.draft;
+        state.editingDraftId = structured.draft.draftId;
+        state.aiStudioToolDrafts[options.stayInToolId] = structured.draft.promptText;
+        state.aiStudioToolError = null;
+        state.aiStudioPreviewMessage = `已保存用途草稿「${structured.draft.title}」（${structured.draft.attachmentCount} 个本地预检附件 · 未上传）。`;
+      } else {
+        applyDraftDetailToEditor(structured.draft);
+      }
       if (!options.silent) {
         state.liveMessage =
           options.liveMessage ?? `已保存本地草稿「${structured.draft.title}」。`;
       }
     } else if (structured?.action === "get_draft" && structured.draft) {
-      applyDraftDetailToEditor(structured.draft);
+      if (options.stayInToolId) {
+        state.activeDraftDetail = structured.draft;
+        state.editingDraftId = structured.draft.draftId;
+        state.aiStudioToolDrafts[options.stayInToolId] = structured.draft.promptText;
+        state.aiStudioToolError = null;
+        state.aiStudioPreviewMessage = `已找回草稿「${structured.draft.title}」（${structured.draft.attachmentCount} 个本地预检附件 · 未上传）。`;
+      } else {
+        applyDraftDetailToEditor(structured.draft);
+      }
       if (!options.silent) {
         state.liveMessage = options.liveMessage ?? `已找回草稿「${structured.draft.title}」。`;
       }
@@ -701,9 +727,13 @@ async function callAiStudioDraftTool(
     }
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
-    state.aiStudioError = `草稿操作失败：${msg}`;
+    if (options.stayInToolId) {
+      state.aiStudioToolError = `草稿操作失败：${msg}`;
+    } else {
+      state.aiStudioError = `草稿操作失败：${msg}`;
+    }
     if (!options.silent) {
-      state.liveMessage = state.aiStudioError;
+      state.liveMessage = `草稿操作失败：${msg}`;
     }
   } finally {
     if (!options.silent) {
@@ -713,6 +743,66 @@ async function callAiStudioDraftTool(
       render({ background: true });
     }
   }
+}
+
+// V18 (#38): Shared safe copy helper for purpose tool prompt text
+async function copyToolPromptSafe(toolId: string): Promise<boolean> {
+  const text = state.aiStudioToolDrafts[toolId] ?? "";
+  if (!text) return false;
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fallback below
+  }
+  const textarea = document.getElementById("aistudio-tool-prompt") as HTMLTextAreaElement | null;
+  if (textarea) {
+    try {
+      textarea.focus();
+      textarea.select();
+      document.execCommand("copy");
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+// V18 (#38): Shared submit handler for AI Studio draft editor (supports both type="button" & form submit)
+function submitAiStudioDraftForm(): void {
+  const title = state.draftTitleInput.trim();
+  const promptText = state.draftPromptInput.trim();
+  const targetModel = state.draftModelInput.trim() || "gemini-2.5-pro";
+  if (!title) {
+    state.aiStudioError = "请输入草稿标题。";
+    render("#aistudio-draft-title");
+    return;
+  }
+  if (!promptText) {
+    state.aiStudioError = "请输入提示词正文。";
+    render("#aistudio-draft-prompt");
+    return;
+  }
+  const attachmentLines = state.draftAttachmentsInput
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  const payload: Record<string, unknown> = {
+    action: "save_draft",
+    title,
+    targetModel,
+    promptText,
+  };
+  if (state.editingDraftId) {
+    payload.draftId = state.editingDraftId;
+  }
+  if (attachmentLines.length > 0) {
+    payload.attachmentPaths = attachmentLines;
+  }
+  void callAiStudioDraftTool(payload, { focusAfter: "#btn-aistudio-save-draft" });
 }
 
 function findHandoffPromptText(handoffRef: string): string | null {
@@ -1167,6 +1257,8 @@ rootEl.addEventListener("click", (event) => {
   if (action === "aistudio-back-catalog") {
     state.selectedAiStudioToolId = null;
     state.aiStudioPreviewMessage = null;
+    state.aiStudioToolError = null;
+    state.aiStudioToolCopiedId = null;
     const restoreScroll = state.aiStudioCatalogScrollTop;
     render("#aistudio-tool-search");
     const viewEl = rootEl.querySelector<HTMLElement>(".view");
@@ -1176,30 +1268,74 @@ rootEl.addEventListener("click", (event) => {
     return;
   }
 
+  // V18 (#38): Copy prompt text inside AI Studio purpose tool view
+  if (action === "aistudio-copy-tool-prompt") {
+    const toolId = target.dataset.toolId;
+    if (toolId) {
+      const hasText = Boolean((state.aiStudioToolDrafts[toolId] ?? "").trim());
+      if (!hasText) {
+        state.aiStudioToolError = "请先输入提示词内容再复制。";
+        render("#aistudio-tool-prompt");
+        return;
+      }
+      void copyToolPromptSafe(toolId).then((copied) => {
+        state.aiStudioToolCopiedId = toolId;
+        state.aiStudioToolError = null;
+        state.liveMessage = copied ? "已复制提示词。" : "请按 Ctrl+C 复制选中提示词。";
+        render(`[data-action="aistudio-copy-tool-prompt"][data-tool-id="${CSS.escape(toolId)}"]`);
+      });
+    }
+    return;
+  }
+
+  // V18 (#38): Reopen a purpose-bound saved draft while staying in the purpose tool view
+  if (action === "aistudio-reopen-tool-draft") {
+    const toolId = target.dataset.toolId;
+    const draftId = target.dataset.draftId;
+    if (toolId && draftId) {
+      void callAiStudioDraftTool(
+        { action: "get_draft", draftId },
+        { stayInToolId: toolId, focusAfter: "#aistudio-tool-prompt" },
+      );
+    }
+    return;
+  }
+
+  // V18 (#38): Strict-sandbox type="button" trigger for AI Studio draft editor
+  if (action === "aistudio-save-draft-btn") {
+    submitAiStudioDraftForm();
+    return;
+  }
+
   if (action === "aistudio-save-tool-draft") {
     const toolId = target.dataset.toolId;
     const tool = AISTUDIO_TOOLS.find((t) => t.id === toolId);
     if (!tool) return;
     const promptText = (state.aiStudioToolDrafts[tool.id] ?? "").trim();
     if (!promptText) {
-      state.aiStudioPreviewMessage = "请输入内容后再保存草稿。";
+      state.aiStudioToolError = "请输入内容后再保存草稿。";
+      state.aiStudioPreviewMessage = null;
       render("#aistudio-tool-prompt");
       return;
     }
-    if (!state.snapshot?.activeProject) {
-      state.aiStudioPreviewMessage = "已暂存在当前会话；如需长期归档至历史记录，请在设置→项目中关联别名。";
-      render("#aistudio-tool-prompt");
-      return;
+    const attachmentLines = (state.aiStudioToolAttachments[tool.id] ?? "")
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0);
+    const payload: Record<string, unknown> = {
+      action: "save_draft",
+      toolId: tool.id,
+      title: tool.title,
+      targetModel: tool.defaultModel,
+      promptText,
+    };
+    if (attachmentLines.length > 0) {
+      payload.attachmentPaths = attachmentLines;
     }
-    void callAiStudioDraftTool(
-      {
-        action: "save_draft",
-        title: tool.title,
-        targetModel: tool.defaultModel,
-        promptText,
-      },
-      { focusAfter: "#btn-aistudio-back-catalog" },
-    );
+    void callAiStudioDraftTool(payload, {
+      stayInToolId: tool.id,
+      focusAfter: "#btn-aistudio-back-catalog",
+    });
     return;
   }
 
@@ -1811,6 +1947,12 @@ rootEl.addEventListener("input", (event) => {
     state.aiStudioToolDrafts[toolDraftId] = target.value;
     return;
   }
+  // V18 (#38): Optional attachment paths input inside purpose tool detail view
+  const toolAttachmentsId = target.dataset.aistudioToolAttachments;
+  if (toolAttachmentsId) {
+    state.aiStudioToolAttachments[toolAttachmentsId] = target.value;
+    return;
+  }
   if (target.id === "project-alias-input") {
     state.aliasDraft = target.value;
     return;
@@ -2065,36 +2207,7 @@ rootEl.addEventListener("submit", (event) => {
 
   if (form.id === "aistudio-draft-form") {
     event.preventDefault();
-    const title = state.draftTitleInput.trim();
-    const promptText = state.draftPromptInput.trim();
-    const targetModel = state.draftModelInput.trim() || "gemini-2.5-pro";
-    if (!title) {
-      state.aiStudioError = "请输入草稿标题。";
-      render("#aistudio-draft-title");
-      return;
-    }
-    if (!promptText) {
-      state.aiStudioError = "请输入提示词正文。";
-      render("#aistudio-draft-prompt");
-      return;
-    }
-    const attachmentLines = state.draftAttachmentsInput
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .filter((line) => line.length > 0);
-    const payload: Record<string, unknown> = {
-      action: "save_draft",
-      title,
-      targetModel,
-      promptText,
-    };
-    if (state.editingDraftId) {
-      payload.draftId = state.editingDraftId;
-    }
-    if (attachmentLines.length > 0) {
-      payload.attachmentPaths = attachmentLines;
-    }
-    void callAiStudioDraftTool(payload, { focusAfter: "#btn-aistudio-save-draft" });
+    submitAiStudioDraftForm();
   }
 });
 

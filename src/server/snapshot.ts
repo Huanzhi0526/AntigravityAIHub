@@ -2343,10 +2343,12 @@ export class HubService {
           projectId: project.projectId,
           summary:
             observation.riskBlocks.length > 0
-              ? `已完成 AI Studio 会话核验并识别风险阻塞：${observation.riskBlocks
+              ? `已完成 AI Studio 会话核验（${observation.surfaceVerificationLabel}）并识别风险阻塞：${observation.riskBlocks
                   .map((b) => `${b.title}（${b.reason}）`)
                   .join("；")} 付费 API 回退次数为 0。`
-              : `已完成 AI Studio 普通非付费 Playground 核验（账号：${observation.accountAlias}，模型：${observation.selectedModelDisplay}，网页可见限额：${observation.webVisibleLimit.displayText}，本机今日计数：${overview.localDailyCountForModel.count} 次）。当前仅开放本地草稿，不自动上传或运行。`,
+              : observation.surfaceVerificationState === "specialized_tool_verified"
+                ? `已完成 AI Studio 专用工具页核验（${observation.surfaceVerificationLabel}，账号：${observation.accountAlias}，模型：${observation.selectedModelDisplay}，净化入口：${observation.sanitizedEntryUrl}）。专用工具页仅开放本地草稿与人工网页接手（自动提交 0 次、付费 API 回退 0 次）。`
+                : `已完成 AI Studio 普通非付费 Playground 核验（${observation.surfaceVerificationLabel}，账号：${observation.accountAlias}，模型：${observation.selectedModelDisplay}，网页可见限额：${observation.webVisibleLimit.displayText}，本机今日计数：${overview.localDailyCountForModel.count} 次）。当前仅开放本地草稿，不自动上传或运行。`,
           aistudio: overview,
           counters: overview.counters,
           snapshot,
@@ -2378,6 +2380,8 @@ export class HubService {
 
         const { draft, overview } = this.aiStudio.saveDraft(project.projectId, {
           draftId: input.draftId,
+          // V18 (#38): Persist purpose entry toolId binding on project/global toolbox drafts
+          toolId: input.toolId,
           title: input.title,
           targetModel: input.targetModel,
           promptText: input.promptText,

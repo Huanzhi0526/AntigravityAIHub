@@ -1326,3 +1326,21 @@ details.flat-details[open] > summary {
     grid-template-columns: 1fr;
   }
 }
+
+/* V18 (#38): AI Studio session/billing verification strip & inline field validation highlight */
+.aistudio-surface-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--hover);
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+.field-invalid {
+  border-color: var(--danger, #c62828) !important;
+  outline: 1px solid var(--danger, #c62828);
+}

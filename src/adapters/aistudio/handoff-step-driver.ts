@@ -21,6 +21,8 @@ import {
 import type { StepSimulationOverride } from "../../worker/types.js";
 import { inspectLocalAttachments } from "./attachments.js";
 import {
+  assertEmbeddedAttributionMatches,
+  extractStructuredJsonObject,
   validateAndSanitizeImportedAnalysis,
   type ValidatedImportOutcome,
 } from "./result-importer.js";
@@ -233,6 +235,10 @@ export function prepareWorkflowStepHandoff(
   } else if (effectiveBillingState === "paid_key_detected") {
     handoffReason =
       "检测到付费 Key / 付费项目风险且浏览器自动运行未开放：已保留本地草稿并停在「等待网页接手」，严禁自动上传附件、自动提交或回退开发者付费 API。请本人切换到非付费普通 Playground 完成后再导入结果。";
+  } else if (obs?.surfaceVerificationState === "specialized_tool_verified") {
+    // V18 (#38): Verified specialized tool page always routes cleanly to manual web handoff (0 auto-submit)
+    handoffReason =
+      "已核实为非付费专用工具页，按安全边界不执行自动提交（自动提交 0 次、付费 API 回退 0 次）：请复制提示词打开净化后的专用工具入口手动运行，完成后导入结构化结果以触发后续步骤。";
   } else if (effectiveBillingState === "billing_unknown" || !obs || obs.riskBlocks.length > 0) {
     handoffReason =
       "当前普通 Playground 账号或非付费计费状态尚未确认（且自动网页提交未开放）：已保留本地草稿并进入「等待网页接手」，外发上传 0 次、自动提交 0 次、付费 API 回退 0 次。请核对账号与非付费状态后在普通 Playground 手动运行并回填结果。";
@@ -449,8 +455,26 @@ export function validateAndClaimHandoffImport(
   }
 
   // Idempotent repeat import protection BEFORE validation mutates counters or triggers downstream!
-  // Still verify embedded attribution if caller provided JSON with a mismatched jobId/stepId.
+  // V18 (#38): Still verify embedded attribution if caller provided JSON with a mismatched jobId/stepId/projectId/handoffRef.
   if (handoff.status === "imported") {
+    if (params.importedResult !== undefined || (params.rawResultText && params.rawResultText.trim().length > 0)) {
+      try {
+        const candidateObj = extractStructuredJsonObject({
+          rawResultText: params.rawResultText,
+          importedResult: params.importedResult,
+        });
+        assertEmbeddedAttributionMatches(candidateObj, {
+          projectId: handoff.projectId,
+          jobId: handoff.jobId,
+          stepId: handoff.stepId,
+          handoffRef: handoff.handoffRef,
+        });
+      } catch (err) {
+        if (err instanceof HubError && err.code === HUB_ERROR_CODES.HANDOFF_ATTRIBUTION_MISMATCH) {
+          throw err;
+        }
+      }
+    }
     const existingResult = params.store.getValidatedResultForHandoff(
       params.projectId,
       handoff.handoffRef,

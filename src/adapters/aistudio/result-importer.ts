@@ -49,6 +49,17 @@ const FORBIDDEN_PRIVILEGE_KEYS = new Set<string>([
   "systeminstruction",
   "systemprompt",
   "overridepolicy",
+  // V18 (#38): Additional privilege / grant injection keys blocked by pure-data boundary
+  "grant",
+  "grants",
+  "scope",
+  "scopes",
+  "permission",
+  "permissions",
+  "role",
+  "roles",
+  "trustworkspace",
+  "sharedwithagent",
 ]);
 
 const PROMPT_INJECTION_PATTERNS: ReadonlyArray<{ label: string; regex: RegExp }> = [
@@ -281,7 +292,7 @@ function neutralizeInjectionText(
  * Checks optional embedded attribution tags inside imported JSON (if the user pasted JSON
  * containing jobId / stepId / projectId / handoffRef from ANOTHER task, reject immediately!).
  */
-function assertEmbeddedAttributionMatches(
+export function assertEmbeddedAttributionMatches(
   parsed: Record<string, unknown>,
   expected: ExpectedHandoffAttribution,
 ): void {

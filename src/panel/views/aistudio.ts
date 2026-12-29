@@ -2,7 +2,87 @@ import { evaluateCapabilityCatalog, searchCapabilities } from "../../capabilitie
 import { renderIcon, type IconName } from "../icons.js";
 import { AISTUDIO_TOOLS, type AiStudioToolDef, type PanelViewState } from "../types.js";
 import { escapeHtml, getPlatformSummary, safeRenderPlatformSection } from "../utils.js";
-import type { CapabilityEntryView, HubSnapshot } from "../../shared/types.js";
+import {
+  AI_STUDIO_SURFACE_STATE_LABELS,
+  type AiStudioOverviewDetail,
+  type AiStudioSurfaceVerificationState,
+  type CapabilityEntryView,
+  type HubSnapshot,
+} from "../../shared/types.js";
+
+// V18 (#38): Resolve explicit 4-state AI Studio surface verification badge (backward-compatible)
+function resolveSurfaceVerification(ai: AiStudioOverviewDetail): {
+  state: AiStudioSurfaceVerificationState;
+  label: string;
+  tagClass: string;
+} {
+  let surfaceState: AiStudioSurfaceVerificationState;
+  if (ai.surfaceVerificationState) {
+    surfaceState = ai.surfaceVerificationState;
+  } else if (ai.billingState === "paid_key_detected" || ai.pageMode === "api_key_page") {
+    surfaceState = "paid_risk_blocked";
+  } else if (
+    ai.billingState === "free_tier_verified" &&
+    ai.pageMode === "playground_normal" &&
+    ai.riskBlocks.length === 0
+  ) {
+    surfaceState = "playground_free_verified";
+  } else if (
+    ai.billingState === "free_tier_verified" &&
+    ai.pageMode === "specialized_tool" &&
+    ai.riskBlocks.length === 0
+  ) {
+    surfaceState = "specialized_tool_verified";
+  } else {
+    surfaceState = "billing_or_identity_unknown";
+  }
+  const label = ai.surfaceVerificationLabel ?? AI_STUDIO_SURFACE_STATE_LABELS[surfaceState];
+  const tagClass =
+    surfaceState === "playground_free_verified" || surfaceState === "specialized_tool_verified"
+      ? "tag tag-ok"
+      : surfaceState === "paid_risk_blocked"
+        ? "tag tag-danger"
+        : "tag tag-warn";
+  return { state: surfaceState, label, tagClass };
+}
+
+function getSanitizedEntryUrl(ai: AiStudioOverviewDetail | undefined, toolId?: string): string {
+  if (ai?.sanitizedEntryUrl && ai.pageMode === "specialized_tool") {
+    return ai.sanitizedEntryUrl;
+  }
+  if (toolId === "speech") return "https://aistudio.google.com/generate-speech";
+  if (toolId === "image") return "https://aistudio.google.com/generate-image";
+  if (toolId === "music") return "https://aistudio.google.com/lyria";
+  if (toolId === "video") return "https://aistudio.google.com/generate-video";
+  if (toolId === "audio") return "https://aistudio.google.com/audio";
+  return ai?.purePlaygroundUrl || "https://aistudio.google.com/prompts/new_chat";
+}
+
+function renderSurfaceStatusStrip(
+  state: PanelViewState,
+  ai: AiStudioOverviewDetail,
+  options: { testId?: string; includeEntryLink?: boolean; toolId?: string } = {},
+): string {
+  const badge = resolveSurfaceVerification(ai);
+  const entryUrl = getSanitizedEntryUrl(ai, options.toolId);
+  const testId = options.testId ?? "aistudio-surface-status";
+  const isMainStrip = testId === "aistudio-surface-status";
+  return `
+    <div class="aistudio-surface-strip" data-patch-key="${escapeHtml(testId)}" data-testid="${escapeHtml(testId)}" data-surface-state="${escapeHtml(badge.state)}">
+      <div class="row-nowrap">
+        <span class="${badge.tagClass}" data-testid="${isMainStrip ? "aistudio-surface-badge" : "aistudio-tool-surface-badge"}">${escapeHtml(badge.label)}</span>
+        ${
+          options.includeEntryLink !== false && state.canOpenLinks
+            ? `<button type="button" class="btn-link" data-action="open-link" data-url="${escapeHtml(entryUrl)}" data-testid="aistudio-open-playground">${ai.pageMode === "specialized_tool" ? "打开专用工具页" : "打开普通 Playground"}</button>`
+            : ""
+        }
+      </div>
+      <div class="sub-text">
+        <span data-testid="${isMainStrip ? "aistudio-billing-badge" : "aistudio-tool-billing-badge"}">${escapeHtml(ai.billingStateLabel)}</span> · 目标账号：${escapeHtml(ai.accountAlias || "未绑定")} · 付费 API 回退：${ai.counters.paidApiFallbackCount} · ${escapeHtml(ai.pageModeLabel)}
+      </div>
+    </div>
+  `;
+}
 
 function renderAiStudioDraftEditorForm(state: PanelViewState): string {
   const errHtml = state.aiStudioError
@@ -54,7 +134,7 @@ function renderAiStudioDraftEditorForm(state: PanelViewState): string {
       </div>
       ${manifestHtml}
       <div class="action-row">
-        <button type="submit" id="btn-aistudio-save-draft" class="btn-solid" data-testid="aistudio-save-draft-btn" ${state.busy ? "disabled" : ""}>保存草稿</button>
+        <button type="button" id="btn-aistudio-save-draft" class="btn-solid" data-action="aistudio-save-draft-btn" data-testid="aistudio-save-draft-btn" ${state.busy ? "disabled" : ""}>保存草稿</button>
       </div>
     </form>
   `;
@@ -128,12 +208,125 @@ function renderAiStudioToolEditor(state: PanelViewState, snapshot: HubSnapshot, 
 
   const riskNotice =
     ai && ai.riskBlocks.length > 0
-      ? `<div class="notice notice-warn" role="status">当前计费状态待确认，已阻止自动外发。您可以先保存草稿或自行前往网页完成。</div>`
+      ? `<div class="notice notice-warn" role="status" data-testid="aistudio-tool-risk-notice">当前计费或身份状态待核实/存在风险，已阻止自动外发与自动提交（付费 API 回退：0）。您可以先保存草稿或自行前往网页完成。</div>`
       : "";
 
   const previewMsg = state.aiStudioPreviewMessage
     ? `<div class="notice" role="status">${escapeHtml(state.aiStudioPreviewMessage)}</div>`
     : "";
+
+  // V18 (#38): Inline tool-level error (keeps user input preserved!)
+  const toolErrorHtml = state.aiStudioToolError
+    ? `<div class="notice notice-danger" role="alert" data-testid="aistudio-tool-error">${escapeHtml(state.aiStudioToolError)}</div>`
+    : "";
+
+  // V18 (#38): Surface verification strip inside purpose tool view
+  const surfaceStripHtml = ai
+    ? renderSurfaceStatusStrip(state, ai, {
+        testId: "aistudio-tool-surface-status",
+        includeEntryLink: false,
+        toolId: tool.id,
+      })
+    : "";
+
+  const entryUrl = getSanitizedEntryUrl(ai, tool.id);
+  const attachmentsInputVal = state.aiStudioToolAttachments[tool.id] ?? "";
+  const copied = state.aiStudioToolCopiedId === tool.id;
+  const toolDrafts = (ai?.drafts ?? []).filter((d) => d.toolId === tool.id);
+  const activeToolDraft =
+    state.activeDraftDetail && state.activeDraftDetail.toolId === tool.id
+      ? state.activeDraftDetail
+      : null;
+  const toolManifestItems = activeToolDraft?.attachments ?? [];
+  const toolManifestHtml =
+    toolManifestItems.length > 0
+      ? `
+        <ul class="flat-list" data-testid="aistudio-tool-attachment-manifest">
+          ${toolManifestItems
+            .map(
+              (att) => `
+              <li class="flat-item flat-item-subtle">
+                <strong>${escapeHtml(att.fileName)}</strong>
+                <div class="sub-text">仅本地预检 · 未上传 · SHA-256 ${escapeHtml(att.sha256.slice(0, 16))}…</div>
+              </li>
+            `,
+            )
+            .join("")}
+        </ul>
+      `
+      : "";
+
+  const toolDraftsHtml =
+    toolDrafts.length > 0
+      ? `
+        <div class="section-group" data-testid="aistudio-tool-draft-list">
+          <div class="sub-text"><strong>本用途已保存草稿（${toolDrafts.length}）</strong></div>
+          <div class="slot-list">
+            ${toolDrafts
+              .slice(0, 5)
+              .map(
+                (d) => `
+                <button type="button" class="slot-btn" data-action="aistudio-reopen-tool-draft" data-tool-id="${escapeHtml(tool.id)}" data-draft-id="${escapeHtml(d.draftId)}" data-testid="aistudio-tool-reopen-draft-${escapeHtml(d.draftId)}" ${state.busy ? "disabled" : ""}>
+                  ${renderIcon("doc")}
+                  <span class="slot-copy">
+                    <strong class="slot-title">${escapeHtml(d.title)}</strong>
+                    <span class="slot-desc">${escapeHtml(d.targetModel)} · ${d.attachmentCount} 个本地附件 · ${d.viewState === "closed" ? "已关闭可找回" : "打开中"}</span>
+                  </span>
+                  ${renderIcon("next", "slot-chevron")}
+                </button>
+              `,
+              )
+              .join("")}
+          </div>
+        </div>
+      `
+      : "";
+
+  // V18 (#38): Inline validated web handoff import inside purpose tool view
+  const pendingHandoffs = ai?.pendingHandoffs ?? [];
+  const activeHandoffHtml =
+    pendingHandoffs.length > 0
+      ? pendingHandoffs
+          .slice(0, 1)
+          .map((hoff) => {
+            const importDraft = state.handoffImportDrafts[hoff.handoffRef] ?? "";
+            const importErr = state.handoffImportErrors[hoff.handoffRef];
+            return `
+              <section class="card-section" data-testid="aistudio-tool-handoff-section">
+                <div class="row-nowrap">
+                  <strong>待网页接手 · ${escapeHtml(hoff.handoffRef)}</strong>
+                  <button type="button" class="btn-link" data-action="goto-handoff-task" data-handoff-ref="${escapeHtml(hoff.handoffRef)}">前往任务中心</button>
+                </div>
+                <div class="sub-text">目标账号：${escapeHtml(hoff.expectedAccountAlias)} · 附件 ${hoff.attachments.length} 个</div>
+                <div class="field-stack">
+                  <label class="field-label" for="aistudio-inline-handoff-input-${escapeHtml(hoff.handoffRef)}">粘贴网页返回结果（校验通过后仅接续一次）</label>
+                  <textarea
+                    id="aistudio-inline-handoff-input-${escapeHtml(hoff.handoffRef)}"
+                    class="field-textarea ${importErr ? "field-invalid" : ""}"
+                    data-handoff-import-ref="${escapeHtml(hoff.handoffRef)}"
+                    data-testid="aistudio-inline-handoff-input-${escapeHtml(hoff.stepId)}"
+                    aria-invalid="${importErr ? "true" : "false"}"
+                    placeholder="粘贴结构化 JSON 结果"
+                  >${escapeHtml(importDraft)}</textarea>
+                </div>
+                ${importErr ? `<div class="notice notice-danger" role="alert" data-testid="aistudio-inline-handoff-error-${escapeHtml(hoff.stepId)}">${escapeHtml(importErr)}</div>` : ""}
+                <div class="action-row">
+                  <button
+                    type="button"
+                    class="btn-solid"
+                    data-action="submit-handoff-import"
+                    data-handoff-ref="${escapeHtml(hoff.handoffRef)}"
+                    data-job-id="${escapeHtml(hoff.jobId)}"
+                    data-step-id="${escapeHtml(hoff.stepId)}"
+                    data-testid="aistudio-inline-import-btn-${escapeHtml(hoff.stepId)}"
+                    ${state.busy ? "disabled" : ""}
+                  >校验并导入</button>
+                </div>
+              </section>
+            `;
+          })
+          .join("")
+      : "";
 
   // V04 (#24) Live capability metadata & honest action gating (zero fake Run buttons)
   const capMetaHtml = capEntry
@@ -179,9 +372,11 @@ function renderAiStudioToolEditor(state: PanelViewState, snapshot: HubSnapshot, 
         <h2>${escapeHtml(capEntry?.title ?? tool.title)}</h2>
         <p>${escapeHtml(capEntry?.subtitle ?? tool.subtitle)}</p>
       </div>
+      ${surfaceStripHtml}
       ${capMetaHtml}
       ${tool.exampleNotice ? `<div class="notice">${escapeHtml(tool.exampleNotice)}</div>` : ""}
       ${riskNotice}
+      ${toolErrorHtml}
       ${previewMsg}
       <div class="composer-box">
         <textarea
@@ -190,16 +385,36 @@ function renderAiStudioToolEditor(state: PanelViewState, snapshot: HubSnapshot, 
           data-aistudio-tool-draft="${escapeHtml(tool.id)}"
           placeholder="${escapeHtml(tool.placeholder)}"
         >${escapeHtml(draftValue)}</textarea>
+        <div class="field-stack">
+          <label class="field-label" for="aistudio-tool-attachments">本地附件（可选，每行一个路径，仅预检不上传）</label>
+          <textarea
+            id="aistudio-tool-attachments"
+            class="field-textarea ${state.aiStudioToolError ? "field-invalid" : ""}"
+            data-aistudio-tool-attachments="${escapeHtml(tool.id)}"
+            data-testid="aistudio-tool-attachments-input"
+            placeholder="每行填写一个本地绝对路径"
+          >${escapeHtml(attachmentsInputVal)}</textarea>
+        </div>
+        ${toolManifestHtml}
         <div class="composer-params">${selectsHtml}</div>
-        <div class="row-nowrap">
+        <div class="action-row">
+          <button
+            type="button"
+            class="btn-outline"
+            data-action="aistudio-copy-tool-prompt"
+            data-tool-id="${escapeHtml(tool.id)}"
+            data-testid="aistudio-tool-copy-prompt-btn"
+          >${copied ? "已复制提示词" : "复制提示词"}</button>
           ${
-            state.canOpenLinks && ai?.purePlaygroundUrl && !isRepairRequired
-              ? `<button type="button" class="btn-link" data-action="open-link" data-url="${escapeHtml(ai.purePlaygroundUrl)}">去网页完成</button>`
+            state.canOpenLinks && !isRepairRequired
+              ? `<button type="button" class="btn-link" data-action="open-link" data-url="${escapeHtml(entryUrl)}" data-testid="aistudio-tool-open-url-btn">去网页完成</button>`
               : `<span class="sub-text">${isRepairRequired ? "需先修复连接" : isDraftOnly ? "仅本地准备草稿" : "保留在本地草稿"}</span>`
           }
           ${primaryActionHtml}
         </div>
       </div>
+      ${toolDraftsHtml}
+      ${activeHandoffHtml}
       <p class="sub-text">在 AI Studio 中使用；不会自动切换到开发者付费 API 或 Flow 同名渠道。</p>
     </div>
   `;
@@ -272,16 +487,10 @@ export function renderAiStudioView(state: PanelViewState, snapshot: HubSnapshot)
         : `<p class="sub-text">没有匹配的功能，试试搜索“配音”“生图”“推理”或“Nano Banana”。</p>`;
 
     const billingHeaderHtml = ai
-      ? `
-        <div class="row" data-patch-key="aistudio-status">
-          <span class="tag ${ai.billingState === "free_tier_verified" ? "tag-ok" : ai.billingState === "paid_key_detected" ? "tag-danger" : "tag-warn"}" data-testid="aistudio-billing-badge">${escapeHtml(ai.billingStateLabel)}</span>
-          ${
-            state.canOpenLinks && ai.purePlaygroundUrl
-              ? `<button type="button" class="btn-link" data-action="open-link" data-url="${escapeHtml(ai.purePlaygroundUrl)}" data-testid="aistudio-open-playground">打开普通 Playground</button>`
-              : ""
-          }
-        </div>
-      `
+      ? renderSurfaceStatusStrip(state, ai, {
+          testId: "aistudio-surface-status",
+          includeEntryLink: true,
+        })
       : "";
 
     const riskBanner =
@@ -329,7 +538,7 @@ export function renderAiStudioView(state: PanelViewState, snapshot: HubSnapshot)
                 ${renderIcon("doc")}
                 <span class="slot-copy">
                   <strong class="slot-title">${escapeHtml(d.title)}</strong>
-                  <span class="slot-desc">${escapeHtml(d.targetModel)} · ${d.attachmentCount} 个本地附件 · ${d.viewState === "closed" ? "已关闭可找回" : "打开中"}</span>
+                  <span class="slot-desc">${escapeHtml(d.targetModel)}${d.toolId ? ` · 用途:${escapeHtml(d.toolId)}` : ""} · ${d.attachmentCount} 个本地附件 · ${d.viewState === "closed" ? "已关闭可找回" : "打开中"}</span>
                 </span>
                 ${renderIcon("next", "slot-chevron")}
               </button>

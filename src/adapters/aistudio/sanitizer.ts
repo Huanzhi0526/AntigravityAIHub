@@ -16,6 +16,90 @@ const ALLOWED_PLAYGROUND_PATHS = new Set<string>([
   "/app/prompts/new_chat",
 ]);
 
+// V18 (#38): Known AI Studio specialized tool routes (purified without query/hash/credentials)
+const SPECIALIZED_TOOL_PATH_PATTERNS: readonly RegExp[] = [
+  /^\/(?:app\/)?generate-speech(?:\/|$)/i,
+  /^\/(?:app\/)?generate-image(?:\/|$)/i,
+  /^\/(?:app\/)?image(?:\/|$)/i,
+  /^\/(?:app\/)?lyria(?:\/|$)/i,
+  /^\/(?:app\/)?generate-music(?:\/|$)/i,
+  /^\/(?:app\/)?music(?:\/|$)/i,
+  /^\/(?:app\/)?generate-video(?:\/|$)/i,
+  /^\/(?:app\/)?video(?:\/|$)/i,
+  /^\/(?:app\/)?speech(?:\/|$)/i,
+  /^\/(?:app\/)?audio(?:\/|$)/i,
+  /^\/(?:app\/)?tts(?:\/|$)/i,
+];
+
+// V18 (#38): Canonical AI Studio purpose entry toolIds
+export const AI_STUDIO_PURPOSE_TOOL_IDS = new Set<string>([
+  "chat",
+  "image",
+  "reasoning",
+  "speech",
+  "audio",
+  "music",
+  "video",
+  "tools",
+  "experiments",
+]);
+
+// V18 (#38): Default purified entry URLs for known specialized tools (no prompt/credentials)
+export const SPECIALIZED_TOOL_DEFAULT_URLS: Readonly<Record<string, string>> = {
+  speech: "https://aistudio.google.com/generate-speech",
+  image: "https://aistudio.google.com/generate-image",
+  music: "https://aistudio.google.com/lyria",
+  video: "https://aistudio.google.com/generate-video",
+  audio: "https://aistudio.google.com/audio",
+};
+
+export function sanitizeAiStudioToolId(rawToolId?: string | null): string | null {
+  if (!rawToolId || !rawToolId.trim()) {
+    return null;
+  }
+  const normalized = rawToolId.trim().toLowerCase();
+  if (AI_STUDIO_PURPOSE_TOOL_IDS.has(normalized)) {
+    return normalized;
+  }
+  return null;
+}
+
+export function isSpecializedToolPath(pathname: string): boolean {
+  const normalized = pathname.toLowerCase();
+  return SPECIALIZED_TOOL_PATH_PATTERNS.some((re) => re.test(normalized));
+}
+
+export function getSanitizedSpecializedToolUrl(rawCandidate?: string | null): string {
+  if (!rawCandidate || !rawCandidate.trim()) {
+    return PURE_PLAYGROUND_URL;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(rawCandidate.trim());
+  } catch {
+    return PURE_PLAYGROUND_URL;
+  }
+  if (parsed.protocol !== "https:" || parsed.hostname.toLowerCase() !== ALLOWED_PLAYGROUND_HOST) {
+    return PURE_PLAYGROUND_URL;
+  }
+  if (!isSpecializedToolPath(parsed.pathname)) {
+    return PURE_PLAYGROUND_URL;
+  }
+  const purified = `${parsed.protocol}//${ALLOWED_PLAYGROUND_HOST}${parsed.pathname}`;
+  if (detectSensitivePatterns(purified).length > 0) {
+    return PURE_PLAYGROUND_URL;
+  }
+  return purified;
+}
+
+export function getSanitizedEntryUrlForTool(toolId?: string | null): string {
+  const safeTool = sanitizeAiStudioToolId(toolId);
+  if (safeTool && SPECIALIZED_TOOL_DEFAULT_URLS[safeTool]) {
+    return SPECIALIZED_TOOL_DEFAULT_URLS[safeTool]!;
+  }
+  return PURE_PLAYGROUND_URL;
+}
+
 export interface PureUrlCheckResult {
   url: string;
   sanitized: boolean;
@@ -199,6 +283,17 @@ export function classifyObservedPageUrl(rawUrl?: string): ObservedUrlClassificat
   ) {
     return {
       inferredPageMode: "agents_mode",
+      containedQueryOrHash,
+      containedSuspiciousParams,
+      sanitizedOriginAndPath,
+    };
+  }
+
+  // V18 (#38): Classify specialized tool pages (e.g., generate-speech, image, lyria) distinctly
+  // from normal Playground and unknown/dom_changed routes; sanitizedOriginAndPath strips query/hash/credentials.
+  if (isSpecializedToolPath(pathname)) {
+    return {
+      inferredPageMode: "specialized_tool",
       containedQueryOrHash,
       containedSuspiciousParams,
       sanitizedOriginAndPath,
