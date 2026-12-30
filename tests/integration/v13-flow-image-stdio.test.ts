@@ -64,6 +64,11 @@ function makePng(w, h, seed) {
   return Buffer.concat([sig, chunk("IHDR", ihdr), chunk("IDAT", zlib.deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]);
 }
 
+if (argv.includes("--help") || argv.includes("--version")) {
+  process.stderr.write("Unsupported fake CLI probe");
+  process.exit(1);
+}
+
 const cmd = argv[0] + " " + argv[1];
 if (cmd === "image quote") {
   state.quoteCalls = (state.quoteCalls || 0) + 1;

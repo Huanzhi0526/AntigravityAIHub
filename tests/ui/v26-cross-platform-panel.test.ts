@@ -277,6 +277,7 @@ describe("V26 (#46) Headless Chromium UI: 4-choose-2 selective handoff & 4-tier 
     env.LOCALAPPDATA = homeDir;
     env.APPDATA = homeDir;
     env.AI_HUB_FLOW_IMAGE_CLI_SCRIPT = fakeCli;
+    env.AI_HUB_FLOW_LEGACY_COMPAT_MODE = "legacy_0_2";
 
     const client = new Client(
       { name: "v26-ui-test", version: "2.43.1" },

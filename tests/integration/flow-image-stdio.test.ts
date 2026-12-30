@@ -125,6 +125,11 @@ function loadState() {
   return JSON.parse(fs.readFileSync(stateFile, "utf-8"));
 }
 
+if (argv.includes("--help") || argv.includes("--version")) {
+  process.stderr.write("Unsupported fake CLI probe");
+  process.exit(1);
+}
+
 if (traceFile) {
   fs.appendFileSync(traceFile, JSON.stringify({
     argv,

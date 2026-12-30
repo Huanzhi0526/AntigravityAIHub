@@ -22,12 +22,14 @@ import {
   ColabShortJobDriver,
   ColabStandaloneRuntimeDriver,
   ColabStandaloneRuntimeLedger,
+  ColabStartEligibilityEvaluator,
   FlowImageStepDriver,
   GeminiChatEngine,
   ProcessColabExecRunner,
   derivePolicyBindableAccountAlias,
   encodeValidPng,
   inspectFlowImageBytes,
+  recordControlledVerificationEvidenceForTest,
   type FlowImageCommandExecutor,
   type FlowImageCommandRequest,
   type PlaygroundAutomationBridge,
@@ -429,12 +431,28 @@ function setupHarness(opts?: {
   const policyAccountAlias = derivePolicyBindableAccountAlias(
     `v2***@e***（#${whoamiHash} · oauth2）`,
   );
+  recordControlledVerificationEvidenceForTest(db, {
+    projectId: project.projectId,
+    accountAlias: policyAccountAlias,
+    executablePath: fakeColabCliPath,
+    cliVersion: "0.8.1",
+    verificationMode: "controlled_fake_cli",
+    verifiedAt: clock().toISOString(),
+  });
+  const colabEligibilityEvaluator = new ColabStartEligibilityEvaluator({
+    db,
+    policyEngine,
+    runner: colabRunner,
+    allowControlledTestEvidence: true,
+    clock,
+  });
 
   const colabShortDriver = new ColabShortJobDriver({
     db,
     policyEngine,
     runtimeLedger: colabRuntimeLedger,
     runner: colabRunner,
+    eligibilityEvaluator: colabEligibilityEvaluator,
     stagingRootDir: path.join(dataDir, "colab-staging"),
     targetPlatform: "win32",
     controlTimeoutMs: 5000,
@@ -451,6 +469,7 @@ function setupHarness(opts?: {
     runtimeLedger: colabRuntimeLedger,
     standaloneLedger: colabStandaloneLedger,
     runner: colabRunner,
+    eligibilityEvaluator: colabEligibilityEvaluator,
     targetPlatform: "win32",
     controlTimeoutMs: 5000,
     provisionTimeoutMs: 5000,
@@ -463,6 +482,7 @@ function setupHarness(opts?: {
     policyEngine,
     runtimeLedger: colabRuntimeLedger,
     runner: colabRunner,
+    eligibilityEvaluator: colabEligibilityEvaluator,
     stagingRootDir: path.join(dataDir, "colab-long-staging"),
     targetPlatform: "win32",
     controlTimeoutMs: 5000,
@@ -513,6 +533,7 @@ function setupHarness(opts?: {
     db,
     policyEngine,
     executor: flowMock,
+    contractMode: "legacy_0_2",
     mode: "real",
   });
 
@@ -1178,11 +1199,19 @@ describe("V26 (#46) Cross-platform end-to-end integration tests", () => {
         readOnlyStrict: false,
         env: { ...process.env, FAKE_COLAB_STATE_FILE: h.stateFilePath },
       });
+      const reopenedEligibilityEvaluator = new ColabStartEligibilityEvaluator({
+        db: reopenedDb,
+        policyEngine: reopenedPolicy,
+        runner: reopenedRunner,
+        allowControlledTestEvidence: true,
+        clock: h.clock,
+      });
       const reopenedColabDriver = new ColabShortJobDriver({
         db: reopenedDb,
         policyEngine: reopenedPolicy,
         runtimeLedger: reopenedLedger,
         runner: reopenedRunner,
+        eligibilityEvaluator: reopenedEligibilityEvaluator,
         stagingRootDir: path.join(h.dataDir, "colab-staging"),
         targetPlatform: "win32",
         controlTimeoutMs: 5000,
@@ -1196,6 +1225,7 @@ describe("V26 (#46) Cross-platform end-to-end integration tests", () => {
         db: reopenedDb,
         policyEngine: reopenedPolicy,
         executor: h.flowMock,
+        contractMode: "legacy_0_2",
         mode: "real",
       });
       const reopenedWorker = new WorkerEngine({
