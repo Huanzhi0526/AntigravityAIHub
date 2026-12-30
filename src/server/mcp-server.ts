@@ -779,6 +779,13 @@ const AISTUDIO_HANDOFF_ACTION_ENUM = z.enum([
   "reasoning_run",
   "reasoning_export",
   "reasoning_list_runs",
+  // R23 (#71) Member-channel multi-option reasoning & dedicated decision actions
+  "reasoning_decision_eligibility",
+  "reasoning_compare_member",
+  "reasoning_member_reconcile",
+  "reasoning_member_save_artifact",
+  "reasoning_member_handoff",
+  "reasoning_member_list_runs",
   // V12 (#32) Manual Colab runtime -> Agent reuse handoff actions
   "colab_reuse_runtime",
   "colab_list_handoffs",
@@ -865,6 +872,20 @@ const AISTUDIO_REASONING_BILLING_OVERRIDE_ENUM = z.enum([
   "paid_key_detected",
   "billing_unknown",
 ]);
+
+// R23 (#71) Member-channel multi-option reasoning & dedicated decision schemas
+const AISTUDIO_REASONING_MEMBER_MODE_ENUM = z.enum([
+  "standard_reasoning",
+  "dedicated_decision",
+]);
+
+const AISTUDIO_REASONING_OPTION_SCHEMA = z
+  .object({
+    optionId: z.string().min(1).max(64),
+    label: z.string().min(1).max(120),
+    summary: z.string().max(400).optional(),
+  })
+  .strict();
 
 // V22 (#42) Audio segment input schema
 const AISTUDIO_AUDIO_FORMAT_ENUM = z.enum(["wav", "mp3", "m4a", "ogg", "flac"]);
@@ -1066,6 +1087,15 @@ const HUB_HANDOFF_INPUT_SCHEMA = z
     reasoningRawOutput: z.union([z.string().max(200_000), z.record(z.string(), z.unknown())]).nullable().optional(),
     reasoningBillingStateOverride: AISTUDIO_REASONING_BILLING_OVERRIDE_ENUM.optional(),
     reasoningExportDir: z.string().min(1).max(512).optional(),
+    // R23 (#71) Member-channel multi-option reasoning & dedicated decision fields
+    reasoningMemberMode: AISTUDIO_REASONING_MEMBER_MODE_ENUM.optional(),
+    reasoningMemberRunId: z.string().min(1).max(64).optional(),
+    reasoningOptions: z.array(AISTUDIO_REASONING_OPTION_SCHEMA).max(12).optional(),
+    reasoningCriteria: z.array(AISTUDIO_REASONING_CRITERION_SCHEMA).max(20).optional(),
+    reasoningRequestKey: z.string().min(1).max(96).optional(),
+    reasoningFallbackModelId: z.string().min(1).max(120).nullable().optional(),
+    reasoningSubstituteModelId: z.string().min(1).max(120).nullable().optional(),
+    reasoningSelectedFields: z.array(z.string().min(1).max(64)).max(10).optional(),
     // V12 (#32) Manual Colab runtime reuse handoff fields
     reuseRuntimeId: z.string().min(1).max(64).optional(),
     scriptId: z.string().min(1).max(64).optional(),
@@ -1330,6 +1360,13 @@ const HUB_APP_AISTUDIO_REASONING_INPUT_SCHEMA = z
       "reasoning_run",
       "reasoning_export",
       "reasoning_list_runs",
+      // R23 (#71) Member-channel multi-option reasoning & dedicated decision actions
+      "reasoning_decision_eligibility",
+      "reasoning_compare_member",
+      "reasoning_member_reconcile",
+      "reasoning_member_save_artifact",
+      "reasoning_member_handoff",
+      "reasoning_member_list_runs",
     ]),
     projectId: z.string().min(1).max(64).optional(),
     sessionId: z.string().min(1).max(64).optional(),
@@ -1351,6 +1388,16 @@ const HUB_APP_AISTUDIO_REASONING_INPUT_SCHEMA = z
     reasoningRawOutput: z.union([z.string().max(200_000), z.record(z.string(), z.unknown())]).nullable().optional(),
     reasoningBillingStateOverride: AISTUDIO_REASONING_BILLING_OVERRIDE_ENUM.optional(),
     reasoningExportDir: z.string().min(1).max(512).optional(),
+    // R23 (#71) Member-channel multi-option reasoning & dedicated decision fields
+    expectedAccountAlias: z.string().min(1).max(120).optional(),
+    reasoningMemberMode: AISTUDIO_REASONING_MEMBER_MODE_ENUM.optional(),
+    reasoningMemberRunId: z.string().min(1).max(64).optional(),
+    reasoningOptions: z.array(AISTUDIO_REASONING_OPTION_SCHEMA).max(12).optional(),
+    reasoningCriteria: z.array(AISTUDIO_REASONING_CRITERION_SCHEMA).max(20).optional(),
+    reasoningRequestKey: z.string().min(1).max(96).optional(),
+    reasoningFallbackModelId: z.string().min(1).max(120).nullable().optional(),
+    reasoningSubstituteModelId: z.string().min(1).max(120).nullable().optional(),
+    reasoningSelectedFields: z.array(z.string().min(1).max(64)).max(10).optional(),
   })
   .strict();
 

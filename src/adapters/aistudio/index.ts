@@ -58,6 +58,8 @@ export * from "./speech-studio.js";
 export * from "./nano-banana-studio.js";
 // V23 (#43): Model-based reasoning, scoring & developer tools engine
 export * from "./reasoning-tools.js";
+// R23 (#71): Member-channel multi-option reasoning & dedicated decision engine
+export * from "./reasoning-member-channel.js";
 export * from "./handoff-step-driver.js";
 export * from "./loopback-http-bridge.js";
 // V24 (#44): Music (Lyria), Video, Live & Experiments availability matrix

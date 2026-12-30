@@ -22,6 +22,10 @@ import type {
   AiStudioReasoningRunDetail,
   AiStudioReasoningToolId,
   AiStudioReconciledToolConfig,
+  // R23 (#71)
+  AiStudioDedicatedDecisionEligibilityResult,
+  AiStudioReasoningHandoffPayload,
+  AiStudioReasoningMemberRunRecord,
   CleanupExecuteResult,
   CleanupPreviewResult,
   ComponentMaintenanceResult,
@@ -214,6 +218,11 @@ export interface PanelViewState {
   aiStudioReasoningActiveRun: AiStudioReasoningRunDetail | null;
   aiStudioReasoningFeedback: string | null;
   aiStudioReasoningError: string | null;
+  // R23 (#71): Multi-option comparison & dedicated decision verification state
+  aiStudioReasoningOptionsDraft: string;
+  aiStudioReasoningEligibility: AiStudioDedicatedDecisionEligibilityResult | null;
+  aiStudioReasoningMemberActiveRun: AiStudioReasoningMemberRunRecord | null;
+  aiStudioReasoningMemberHandoff: AiStudioReasoningHandoffPayload | null;
   panelConnected: boolean;
   showProjectSwitcher: boolean;
   showPolicyForm: boolean;

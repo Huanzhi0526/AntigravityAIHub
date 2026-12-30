@@ -48,6 +48,13 @@ export type NativeMessageType =
   | "session_recover_result"
   | "attachment_chunk"
   | "attachment_chunk_ack"
+  // R23 (#71): 受控推理与专用决策模型核验/执行/只读对账消息
+  | "reasoning_probe_model"
+  | "reasoning_probe_model_result"
+  | "reasoning_execute"
+  | "reasoning_execute_result"
+  | "reasoning_reconcile"
+  | "reasoning_reconcile_result"
   | "error";
 
 export interface NativeMessageEnvelope<TPayload extends Record<string, unknown> = Record<string, unknown>> {
@@ -77,6 +84,12 @@ const VALID_MESSAGE_TYPES = new Set<string>([
   "session_recover_result",
   "attachment_chunk",
   "attachment_chunk_ack",
+  "reasoning_probe_model",
+  "reasoning_probe_model_result",
+  "reasoning_execute",
+  "reasoning_execute_result",
+  "reasoning_reconcile",
+  "reasoning_reconcile_result",
   "error",
 ]);
 

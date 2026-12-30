@@ -23,6 +23,8 @@ import {
   type AiStudioImageControlledDriver,
   // V23 (#43)
   AiStudioReasoningEngine,
+  // R23 (#71)
+  AiStudioReasoningMemberChannel,
   // V22 (#42)
   AudioTranscriberEngine,
   // V24 (#44)
@@ -180,10 +182,16 @@ import {
   type AiStudioImageVersionView,
   // V23 (#43)
   type AiStudioBillingState,
+  type AiStudioDedicatedDecisionEligibilityResult,
+  type AiStudioReasoningCandidateOption,
   type AiStudioReasoningCitation,
   type AiStudioReasoningConfigInput,
   type AiStudioReasoningCriterion,
   type AiStudioReasoningExportResult,
+  type AiStudioReasoningHandoffPayload,
+  type AiStudioReasoningMemberArtifactResult,
+  type AiStudioReasoningMemberMode,
+  type AiStudioReasoningMemberRunRecord,
   type AiStudioReasoningMode,
   type AiStudioReasoningModelSpec,
   type AiStudioReasoningRunDetail,
@@ -399,6 +407,13 @@ export type AiStudioHandoffAction =
   | "reasoning_run"
   | "reasoning_export"
   | "reasoning_list_runs"
+  // R23 (#71) Member-channel multi-option reasoning & dedicated decision actions
+  | "reasoning_decision_eligibility"
+  | "reasoning_compare_member"
+  | "reasoning_member_reconcile"
+  | "reasoning_member_save_artifact"
+  | "reasoning_member_handoff"
+  | "reasoning_member_list_runs"
   // V12 (#32) Manual Colab runtime -> Agent reuse handoff actions
   | "colab_reuse_runtime"
   | "colab_list_handoffs"
@@ -557,6 +572,15 @@ export interface AiStudioHandoffInput {
   reasoningRawOutput?: string | Record<string, unknown> | null;
   reasoningBillingStateOverride?: AiStudioBillingState;
   reasoningExportDir?: string;
+  // R23 (#71) Member-channel multi-option reasoning & dedicated decision fields
+  reasoningMemberMode?: AiStudioReasoningMemberMode;
+  reasoningMemberRunId?: string;
+  reasoningOptions?: Partial<AiStudioReasoningCandidateOption>[];
+  reasoningCriteria?: Partial<AiStudioReasoningCriterion>[];
+  reasoningRequestKey?: string;
+  reasoningFallbackModelId?: string | null;
+  reasoningSubstituteModelId?: string | null;
+  reasoningSelectedFields?: string[];
   // V12 (#32) Manual Colab runtime reuse handoff fields
   reuseRuntimeId?: string;
   scriptId?: string;
@@ -659,6 +683,12 @@ export interface AiStudioHandoffResult {
   reasoningRun?: AiStudioReasoningRunDetail;
   reasoningRuns?: AiStudioReasoningRunSummary[];
   reasoningExport?: AiStudioReasoningExportResult;
+  // R23 (#71) Member-channel multi-option reasoning & dedicated decision result fields
+  decisionEligibility?: AiStudioDedicatedDecisionEligibilityResult;
+  reasoningMemberRun?: AiStudioReasoningMemberRunRecord;
+  reasoningMemberRuns?: AiStudioReasoningMemberRunRecord[];
+  reasoningMemberArtifact?: AiStudioReasoningMemberArtifactResult;
+  reasoningMemberHandoff?: AiStudioReasoningHandoffPayload;
   // V12 (#32) Manual Colab runtime reuse handoff results
   colabHandoff?: import("../shared/index.js").ColabRuntimeHandoffView;
   colabHandoffs?: import("../shared/index.js").ColabRuntimeHandoffView[];
@@ -989,6 +1019,7 @@ export class HubService {
   readonly nanoBananaStudio: AiStudioNanoBananaStudio;
   // V23 (#43)
   readonly aiStudioReasoning: AiStudioReasoningEngine;
+  readonly aiStudioReasoningMember: AiStudioReasoningMemberChannel;
   // V22 (#42)
   readonly audioTranscriber: AudioTranscriberEngine;
   // V24 (#44)
@@ -1115,6 +1146,13 @@ export class HubService {
         : path.join(path.dirname(deps.db.dbPath), "reasoning-exports");
     this.aiStudioReasoning = new AiStudioReasoningEngine(this.aiStudio.store, {
       defaultExportDir: defaultReasoningExportDir,
+    });
+    // R23 (#71): Member-channel multi-option reasoning & dedicated decision engine (strict R04/R20/R06 gating)
+    this.aiStudioReasoningMember = new AiStudioReasoningMemberChannel({
+      store: this.aiStudio.store,
+      memberConnector: this.aiStudio.memberConnector,
+      defaultExportDir: defaultReasoningExportDir,
+      clock: this.clock,
     });
     // V22 (#42): Co-located idempotent audio transcription & timestamp engine
     this.audioTranscriber = new AudioTranscriberEngine(this.aiStudio.store, { clock: this.clock });
@@ -4340,6 +4378,277 @@ export class HubService {
         }
       }
 
+      // R23 (#71) Member-channel multi-option reasoning & dedicated decision actions
+      if (
+        input.action === "reasoning_decision_eligibility" ||
+        input.action === "reasoning_compare_member" ||
+        input.action === "reasoning_member_reconcile" ||
+        input.action === "reasoning_member_save_artifact" ||
+        input.action === "reasoning_member_handoff" ||
+        input.action === "reasoning_member_list_runs"
+      ) {
+        if (callerRole === "panel") {
+          this.markPanelConnected(sessionId);
+        }
+        const activeProj = input.projectId
+          ? this.db.getProjectById(input.projectId)
+          : (existingSession?.activeProjectId
+              ? this.db.getProjectById(existingSession.activeProjectId)
+              : null) ?? this.db.ensureGlobalToolboxProject();
+        if (!activeProj) {
+          throw new HubError({
+            code: HUB_ERROR_CODES.PROJECT_NOT_FOUND,
+            message: "未找到指定的项目或全局工具箱上下文。",
+            retryable: false,
+            possibleCharge: false,
+            nextAction: "请刷新侧栏或传入有效的 projectId。",
+          });
+        }
+        resolvedProject = activeProj;
+        const overview = this.aiStudio.getOverviewDetail(activeProj.projectId);
+
+        if (input.action === "reasoning_member_list_runs") {
+          const reasoningMemberRuns = this.aiStudioReasoningMember.listRuns(activeProj.projectId);
+          const snapshot = await this.buildSnapshot({
+            sessionId,
+            activeProject: activeProj,
+            reusedExistingSession,
+            refresh: false,
+            host,
+            reason: `已读取 ${reasoningMemberRuns.length} 条多方案推理/专用决策运行记录。`,
+            callerRole,
+          });
+          const result: AiStudioHandoffResult = {
+            ok: true,
+            action: input.action,
+            platform: "aistudio",
+            projectId: activeProj.projectId,
+            summary: `共 ${reasoningMemberRuns.length} 条多方案推理/专用决策记录。`,
+            aistudio: overview,
+            reasoningMemberRuns,
+            counters: overview.counters,
+            snapshot,
+          };
+          assertNoSensitiveLeakage(result);
+          return { result, isError: false };
+        }
+
+        if (input.action === "reasoning_decision_eligibility") {
+          const decisionEligibility = await this.aiStudioReasoningMember.verifyEligibility({
+            projectId: activeProj.projectId,
+            requestedModelId: input.targetModel ?? input.selectedModel ?? undefined,
+            substituteModelId: input.reasoningSubstituteModelId ?? null,
+            fallbackModelId: input.reasoningFallbackModelId ?? null,
+            expectedAccountAlias: input.expectedAccountAlias ?? undefined,
+          });
+          const snapshot = await this.buildSnapshot({
+            sessionId,
+            activeProject: activeProj,
+            reusedExistingSession,
+            refresh: false,
+            host,
+            reason: decisionEligibility.reason,
+            callerRole,
+          });
+          const result: AiStudioHandoffResult = {
+            ok: decisionEligibility.allowed,
+            action: input.action,
+            platform: "aistudio",
+            projectId: activeProj.projectId,
+            summary: decisionEligibility.allowed
+              ? `专用决策模型 ${decisionEligibility.requestedModelId} 已核实可用（非付费会员会话，禁止回退付费 API）。`
+              : `专用决策模型 ${decisionEligibility.requestedModelId} 受阻（${decisionEligibility.status}）：${decisionEligibility.reason}`,
+            aistudio: overview,
+            decisionEligibility,
+            counters: overview.counters,
+            snapshot,
+          };
+          assertNoSensitiveLeakage(result);
+          return { result, isError: !decisionEligibility.allowed };
+        }
+
+        if (input.action === "reasoning_compare_member") {
+          const mode = input.reasoningMemberMode ?? "standard_reasoning";
+          const reasoningMemberRun = await this.aiStudioReasoningMember.runComparison({
+            projectId: activeProj.projectId,
+            requestKey: input.reasoningRequestKey,
+            mode,
+            requestedModelId: input.targetModel ?? input.selectedModel ?? undefined,
+            fallbackModelId: input.reasoningFallbackModelId ?? null,
+            substituteModelId: input.reasoningSubstituteModelId ?? null,
+            expectedAccountAlias: input.expectedAccountAlias ?? undefined,
+            options: input.reasoningOptions ?? [],
+            criteria: input.reasoningCriteria ?? input.reasoningScoringRubric ?? [],
+          });
+          const reasoningMemberRuns = this.aiStudioReasoningMember.listRuns(activeProj.projectId);
+          const snapshot = await this.buildSnapshot({
+            sessionId,
+            activeProject: activeProj,
+            reusedExistingSession,
+            refresh: false,
+            host,
+            reason:
+              reasoningMemberRun.status === "succeeded"
+                ? `已完成多方案比较（实际模型：${reasoningMemberRun.actualModelId}）。`
+                : `多方案推理/决策未完成（${reasoningMemberRun.status}）：${reasoningMemberRun.errorReason ?? ""}`,
+            callerRole,
+          });
+          const ok = reasoningMemberRun.status === "succeeded";
+          const result: AiStudioHandoffResult = {
+            ok,
+            action: input.action,
+            platform: "aistudio",
+            projectId: activeProj.projectId,
+            summary: ok
+              ? `已完成多方案比较 [${reasoningMemberRun.runId}]（实际模型=${reasoningMemberRun.actualModelId} · 首选=${reasoningMemberRun.winnerOptionId ?? "无"} · 付费 API 回退=0）。`
+              : `多方案推理/决策 [${reasoningMemberRun.runId}] 状态=${reasoningMemberRun.status}${reasoningMemberRun.errorCode ? ` · 错误码=${reasoningMemberRun.errorCode}` : ""}：${reasoningMemberRun.errorReason ?? "受阻或结果未明"}`,
+            aistudio: overview,
+            reasoningMemberRun,
+            reasoningMemberRuns,
+            decisionEligibility: reasoningMemberRun.eligibility ?? undefined,
+            counters: overview.counters,
+            snapshot,
+          };
+          assertNoSensitiveLeakage(result);
+          return { result, isError: !ok };
+        }
+
+        if (input.action === "reasoning_member_reconcile") {
+          const runId = input.reasoningMemberRunId ?? input.reasoningRunId;
+          if (!runId) {
+            throw new HubError({
+              code: HUB_ERROR_CODES.INVALID_INPUT,
+              message: "缺少 reasoningMemberRunId。",
+              retryable: false,
+              possibleCharge: false,
+              nextAction: "请传入要只读对账的 runId。",
+            });
+          }
+          const reasoningMemberRun = await this.aiStudioReasoningMember.reconcileRun(
+            activeProj.projectId,
+            runId,
+          );
+          const reasoningMemberRuns = this.aiStudioReasoningMember.listRuns(activeProj.projectId);
+          const snapshot = await this.buildSnapshot({
+            sessionId,
+            activeProject: activeProj,
+            reusedExistingSession,
+            refresh: false,
+            host,
+            reason: `已完成只读对账 ${reasoningMemberRun.runId}（零重新提交）。`,
+            callerRole,
+          });
+          const result: AiStudioHandoffResult = {
+            ok: true,
+            action: input.action,
+            platform: "aistudio",
+            projectId: activeProj.projectId,
+            summary: `已完成只读对账 [${reasoningMemberRun.runId}]（状态=${reasoningMemberRun.status} · 提交阶段=${reasoningMemberRun.submissionPhase} · 零重投）。`,
+            aistudio: overview,
+            reasoningMemberRun,
+            reasoningMemberRuns,
+            counters: overview.counters,
+            snapshot,
+          };
+          assertNoSensitiveLeakage(result);
+          return { result, isError: false };
+        }
+
+        if (input.action === "reasoning_member_save_artifact") {
+          const runId = input.reasoningMemberRunId ?? input.reasoningRunId;
+          if (!runId) {
+            throw new HubError({
+              code: HUB_ERROR_CODES.INVALID_INPUT,
+              message: "缺少 reasoningMemberRunId。",
+              retryable: false,
+              possibleCharge: false,
+              nextAction: "请传入要保存的 runId。",
+            });
+          }
+          const reasoningMemberArtifact = this.aiStudioReasoningMember.saveArtifact(
+            activeProj.projectId,
+            runId,
+            input.reasoningExportDir,
+          );
+          const reasoningMemberRun = this.aiStudioReasoningMember.getRun(
+            activeProj.projectId,
+            runId,
+          );
+          const reasoningMemberRuns = this.aiStudioReasoningMember.listRuns(activeProj.projectId);
+          const snapshot = await this.buildSnapshot({
+            sessionId,
+            activeProject: activeProj,
+            reusedExistingSession,
+            refresh: false,
+            host,
+            reason: `已保存结构化决策成果 ${reasoningMemberArtifact.fileName}。`,
+            callerRole,
+          });
+          const result: AiStudioHandoffResult = {
+            ok: true,
+            action: input.action,
+            platform: "aistudio",
+            projectId: activeProj.projectId,
+            summary: `已保存决策成果 ${reasoningMemberArtifact.fileName}（实际模型=${reasoningMemberArtifact.actualModelId} · SHA-256 ${reasoningMemberArtifact.sha256.slice(0, 12)}…）。`,
+            aistudio: overview,
+            reasoningMemberArtifact,
+            reasoningMemberRun,
+            reasoningMemberRuns,
+            counters: overview.counters,
+            snapshot,
+          };
+          assertNoSensitiveLeakage(result);
+          return { result, isError: false };
+        }
+
+        if (input.action === "reasoning_member_handoff") {
+          const runId = input.reasoningMemberRunId ?? input.reasoningRunId;
+          if (!runId) {
+            throw new HubError({
+              code: HUB_ERROR_CODES.INVALID_INPUT,
+              message: "缺少 reasoningMemberRunId。",
+              retryable: false,
+              possibleCharge: false,
+              nextAction: "请传入要交接给 Agent 的 runId。",
+            });
+          }
+          const reasoningMemberHandoff = this.aiStudioReasoningMember.createHandoff(
+            activeProj.projectId,
+            runId,
+            input.reasoningSelectedFields,
+          );
+          const reasoningMemberRun = this.aiStudioReasoningMember.getRun(
+            activeProj.projectId,
+            runId,
+          );
+          const reasoningMemberRuns = this.aiStudioReasoningMember.listRuns(activeProj.projectId);
+          const snapshot = await this.buildSnapshot({
+            sessionId,
+            activeProject: activeProj,
+            reusedExistingSession,
+            refresh: false,
+            host,
+            reason: `已生成选择性交接 ${reasoningMemberHandoff.handoffId}（不新增消费授权）。`,
+            callerRole,
+          });
+          const result: AiStudioHandoffResult = {
+            ok: true,
+            action: input.action,
+            platform: "aistudio",
+            projectId: activeProj.projectId,
+            summary: `已选择性交接结构化结果 [${reasoningMemberHandoff.handoffId}]（实际模型=${reasoningMemberHandoff.actualModelId} · grantsNewSpendAuth=false · 付费 API 回退=0）。`,
+            aistudio: overview,
+            reasoningMemberHandoff,
+            reasoningMemberRun,
+            reasoningMemberRuns,
+            counters: overview.counters,
+            snapshot,
+          };
+          assertNoSensitiveLeakage(result);
+          return { result, isError: false };
+        }
+      }
+
       // V20 (#40) AI Studio Nano Banana image generation & iterative editing
       if (
         input.action === "image_inspect" ||
@@ -7349,6 +7658,11 @@ export class HubService {
             aistudioChatSessions: this.geminiChat.listSessions(activeProject.projectId, 20),
             // V23 (#43) Compact reasoning, scoring & developer tools runs summary
             aistudioReasoningRuns: this.aiStudioReasoning.listRuns(activeProject.projectId, 20),
+            // R23 (#71) Member-channel multi-option reasoning & dedicated decision runs
+            aistudioReasoningMemberRuns: this.aiStudioReasoningMember.listRuns(
+              activeProject.projectId,
+              20,
+            ),
           }
         : {}),
       // V22 (#42) Compact audio transcription & timestamped summaries
@@ -8922,6 +9236,35 @@ export function formatAiStudioHandoffAsText(result: AiStudioHandoffResult): stri
   if (result.reasoningExport) {
     const ex = result.reasoningExport;
     lines.push(`已导出推理结果：${ex.fileName}（${ex.sizeBytes} B · SHA-256 ${ex.sha256.slice(0, 12)}…）`);
+  }
+  // R23 (#71) Member-channel multi-option reasoning & dedicated decision summary
+  if (result.decisionEligibility) {
+    const el = result.decisionEligibility;
+    lines.push(
+      `专用决策模型核验 [${el.requestedModelId}]：status=${el.status} · allowed=${el.allowed} · availability=${el.availability} · billing=${el.billingStatus} · 禁止普通对话冒充=true · 付费API回退=0 · liveOnline=${el.liveOnlineStatus}${el.errorCode ? ` · 错误码=${el.errorCode}` : ""}`,
+    );
+    lines.push(`  说明：${el.reason}`);
+  }
+  if (result.reasoningMemberRun) {
+    const mr = result.reasoningMemberRun;
+    lines.push(
+      `多方案推理/决策 [${mr.runId}]：模式=${mr.mode} · 请求模型=${mr.requestedModelId} · 实际模型=${mr.actualModelId ?? "未执行"} · 状态=${mr.status} · 提交阶段=${mr.submissionPhase} · 扩权=false · 付费API回退=0 · 普通模型冒充=false${mr.errorCode ? ` · 错误码=${mr.errorCode}` : ""}`,
+    );
+    if (mr.status === "succeeded" && mr.winnerOptionId) {
+      lines.push(`  首选方案：${mr.winnerOptionId} · 依据：${mr.comparisonRationale}`);
+    } else if (mr.errorReason) {
+      lines.push(`  原因：${mr.errorReason}`);
+    }
+  }
+  if (result.reasoningMemberArtifact) {
+    const art = result.reasoningMemberArtifact;
+    lines.push(`已保存决策成果：${art.fileName}（实际模型=${art.actualModelId} · SHA-256 ${art.sha256.slice(0, 12)}…）`);
+  }
+  if (result.reasoningMemberHandoff) {
+    const hd = result.reasoningMemberHandoff;
+    lines.push(
+      `已生成选择性交接 [${hd.handoffId}]：实际模型=${hd.actualModelId} · 首选=${hd.winnerOptionId ?? "未选"} · 字段=[${hd.selectedFields.join(",")}] · grantsNewSpendAuth=false · 付费API回退=0`,
+    );
   }
 
   // R04 (#52) AI Studio member web access feasibility & 7-check matrix
