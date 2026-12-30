@@ -4463,6 +4463,20 @@ rootEl.addEventListener("click", (event) => {
     );
     return;
   }
+  // R22 (#70): Reconcile-only lookup by original remoteSessionRef (never blind resubmit)
+  if (action === "aistudio-image-reconcile") {
+    const turnId = target.dataset.turnId ?? "";
+    const remoteSessionRef = target.dataset.remoteSessionRef || undefined;
+    void callAiStudioImageTool(
+      {
+        action: "image_reconcile_turn",
+        turnId,
+        ...(remoteSessionRef ? { remoteSessionRef } : {}),
+      },
+      { focusAfter: `[data-testid="aistudio-image-reconcile-${turnId}"]` },
+    );
+    return;
+  }
 
   if (action === "aistudio-chat-preview") {
     const attachmentPaths = state.aiStudioChatAttachmentsInput

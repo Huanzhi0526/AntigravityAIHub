@@ -2714,6 +2714,8 @@ export interface AiStudioOverviewDetail {
   feasibility?: AiStudioFeasibilityAssessment;
   // R20 (#68): Zero-server Native Messaging + per-user IPC member connection status
   memberConnection?: AiStudioMemberConnectionStatus;
+  // R22 (#70): AI Studio Nano Banana image member channel & lineage status
+  imageMemberChannel?: AiStudioImageMemberChannelStatus;
   counters: AiStudioActionCounters;
 }
 
@@ -5251,6 +5253,8 @@ export interface AiStudioImageInspectResult {
   blockingReasons: string[];
   flowFallbackCount: 0;
   paidApiFallbackCount: 0;
+  // R22 (#70): Exclusive AI Studio image member channel status
+  imageMemberChannel?: AiStudioImageMemberChannelStatus;
 }
 
 export interface AiStudioImagePreviewResult {
@@ -5266,6 +5270,136 @@ export interface AiStudioImagePreviewResult {
   originalSha256: string | null;
   executionOrigin: AiStudioImageExecutionOrigin;
   dataUrl: string;
+}
+
+// ============================================================
+// R22 (#70): AI Studio Nano Banana Member Channel, Lineage & R06 Reconcile Types
+// ============================================================
+
+export type AiStudioImageMemberTurnState =
+  | "unsubmitted"
+  | "outcome_unknown"
+  | "accepted"
+  | "saved"
+  | "failed"
+  | "cancelled";
+
+export const AI_STUDIO_IMAGE_MEMBER_TURN_STATE_LABELS: Record<
+  AiStudioImageMemberTurnState,
+  string
+> = {
+  unsubmitted: "明确未提交（可安全重试）",
+  outcome_unknown: "结果未明（仅允许按原会话核对，禁止盲目重投）",
+  accepted: "已受理（等待回传结果，禁止重投）",
+  saved: "已核验并保存原图",
+  failed: "执行失败（前序版本已保留）",
+  cancelled: "已取消（前序版本已保留）",
+};
+
+export const AI_STUDIO_IMAGE_CHANNEL_ISOLATION_BADGE =
+  "AI Studio 独立渠道（不混用 Flow）" as const;
+
+export interface AiStudioImageModelUsageRecord {
+  modelId: AiStudioImageModelId;
+  displayName: string;
+  platform: "aistudio";
+  channelLocked: AiStudioImageProviderLock;
+  flowCrossChargeCount: 0;
+  verifiedCount: number;
+  draftCount: number;
+  failedOrCancelledCount: number;
+  outcomeUnknownCount: number;
+  lastUsedAt: string | null;
+}
+
+export interface AiStudioImageLineageNode {
+  versionId: string;
+  chainId: string;
+  parentVersionId: string | null;
+  revisionIndex: number;
+  modelId: AiStudioImageModelId;
+  accountAlias: string;
+  provenance: AiStudioImageProviderLock;
+  isVerifiedReal: boolean;
+  originalSha256: string | null;
+  sha256: string | null;
+  executionOrigin: AiStudioImageExecutionOrigin;
+  createdAt: string;
+}
+
+export interface AiStudioImageLineageChain {
+  chainId: string;
+  rootVersionId: string;
+  originalSha256: string | null;
+  latestRevisionIndex: number;
+  nodeCount: number;
+  nodes: AiStudioImageLineageNode[];
+}
+
+export interface AiStudioImageMemberTurnView {
+  turnId: string;
+  projectId: string;
+  jobId: string;
+  stepId: string;
+  requestKey: string;
+  operation: "generate" | "edit";
+  chainId: string;
+  parentVersionId: string | null;
+  versionId: string | null;
+  modelId: AiStudioImageModelId;
+  accountAlias: string;
+  remoteSessionRef: string | null;
+  remoteTaskRef: string | null;
+  submissionPhase: SubmissionPhase;
+  submissionPhaseLabel: string;
+  status: AiStudioImageMemberTurnState;
+  statusLabel: string;
+  platform: "aistudio";
+  channelLocked: AiStudioImageProviderLock;
+  flowCrossChargeCount: 0;
+  errorCode: string | null;
+  errorMessage: string | null;
+  evidenceSummary: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AiStudioImageMemberChannelStatus {
+  ticketId: "R22-issue-70";
+  platform: "aistudio";
+  channelLocked: AiStudioImageProviderLock;
+  providerLocked: AiStudioImageProviderLock;
+  channelIsolationBadge: string;
+  memberGateState: AiStudioMemberConnectionState;
+  memberGateLabel: string;
+  productionUnlocked: boolean;
+  r04Verdict: "adoptable" | "blocked";
+  executionMode: "production" | "isolated_protocol_harness";
+  canSubmitMemberOnline: boolean;
+  flowCrossChargeCount: 0;
+  flowFallbackCount: 0;
+  paidApiFallbackCount: 0;
+  blockingReasons: string[];
+  modelUsageByModel: AiStudioImageModelUsageRecord[];
+  lineageChains: AiStudioImageLineageChain[];
+  pendingOutcomeUnknownTurns: AiStudioImageMemberTurnView[];
+  totalVerifiedVersions: number;
+  updatedAt: string;
+}
+
+export interface AiStudioImageReconcileResult {
+  ok: boolean;
+  reconciled: boolean;
+  canRetry: boolean;
+  outcome: "saved" | "unsubmitted" | "still_unknown" | "accepted" | "blocked";
+  turn: AiStudioImageMemberTurnView | null;
+  version: AiStudioImageVersionView | null;
+  platform: "aistudio";
+  channelLocked: AiStudioImageProviderLock;
+  flowCrossChargeCount: 0;
+  blindResubmitPrevented: true;
+  originalUntouchedVerified: boolean;
+  message: string;
 }
 
 // V23 (#43): Model-Based Reasoning, Scoring & Developer Tools

@@ -775,6 +775,9 @@ const AISTUDIO_HANDOFF_ACTION_ENUM = z.enum([
   "image_list_versions",
   "image_select_version",
   "image_preview",
+  // R22 (#70) AI Studio Nano Banana member channel & R06 reconcile actions
+  "image_member_status",
+  "image_reconcile_turn",
   // V23 (#43) Model-based reasoning, scoring & developer tools actions
   "reasoning_models",
   "reasoning_reconcile_config",
@@ -1054,6 +1057,8 @@ const HUB_HANDOFF_INPUT_SCHEMA = z
     imageBytesBase64: z.string().max(24_000_000).optional(),
     localImagePath: z.string().min(1).max(512).optional(),
     verifyAspectRatio: z.boolean().optional(),
+    // R22 (#70) Reconcile-only lookup fields
+    remoteTaskRef: z.string().min(1).max(128).optional(),
     // V23 (#43) Model-based reasoning, scoring & developer tools fields
     reasoningRunId: z.string().min(1).max(64).optional(),
     reasoningMode: AISTUDIO_REASONING_MODE_ENUM.optional(),
@@ -1303,6 +1308,8 @@ const HUB_APP_AISTUDIO_IMAGE_INPUT_SCHEMA = z
       "image_list_versions",
       "image_select_version",
       "image_preview",
+      "image_member_status",
+      "image_reconcile_turn",
     ]),
     projectId: z.string().min(1).max(64).optional(),
     sessionId: z.string().min(1).max(64).optional(),
@@ -1322,6 +1329,11 @@ const HUB_APP_AISTUDIO_IMAGE_INPUT_SCHEMA = z
     imageBytesBase64: z.string().max(24_000_000).optional(),
     localImagePath: z.string().min(1).max(512).optional(),
     verifyAspectRatio: z.boolean().optional(),
+    // R22 (#70) Reconcile-only lookup fields
+    turnId: z.string().min(1).max(64).optional(),
+    requestKey: z.string().min(1).max(128).optional(),
+    remoteSessionRef: z.string().min(1).max(128).optional(),
+    remoteTaskRef: z.string().min(1).max(128).optional(),
   })
   .strict();
 
