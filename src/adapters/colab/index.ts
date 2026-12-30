@@ -13,6 +13,8 @@ export * from "./native-recognition.js";
 export * from "./managed-installer.js";
 // R08 (#56)
 export * from "./supervised-verify.js";
+// R09 (#57)
+export * from "./daily-runtime.js";
 export * from "./adapter.js";
 export * from "./checkpoint-inspector.js";
 export * from "./short-job-driver.js";

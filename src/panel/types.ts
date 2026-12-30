@@ -392,6 +392,13 @@ export interface PanelViewState {
   colabVerifyCuCap: string;
   colabVerifyAckChecked: boolean;
   colabVerifyFeedback: { ok: boolean; text: string } | null;
+  // R09 (#57) daily Colab runtime launch, recovery & verified release UI state
+  colabDailyHardware: string;
+  colabDailyMemoryTier: "standard" | "high_mem";
+  colabDailyDurationMinutes: string;
+  colabDailyEarlyReleaseId: string | null;
+  colabDailyUnsavedAckChecked: boolean;
+  colabDailyFeedback: { ok: boolean; text: string } | null;
 }
 
 export interface AiStudioToolDef {

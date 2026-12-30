@@ -14,6 +14,8 @@ import {
   ColabShortJobDriver,
   // R08 (#56)
   ColabSupervisedVerifyService,
+  // R09 (#57)
+  ColabDailyRuntimeManager,
   // V10 (#30)
   ColabStandaloneRuntimeDriver,
   // V11 (#31)
@@ -299,6 +301,18 @@ async function main(): Promise<void> {
       process.env.AI_HUB_COLAB_VERIFY_MODE?.trim().toLowerCase() === "controlled_fake_cli"
         ? "controlled_fake_cli"
         : "real_live_verified",
+    controlTimeoutMs: parseOptionalPositiveIntEnv("AI_HUB_COLAB_CONTROL_TIMEOUT_MS"),
+    provisionTimeoutMs: parseOptionalPositiveIntEnv("AI_HUB_COLAB_PROVISION_TIMEOUT_MS"),
+    stopTimeoutMs: parseOptionalPositiveIntEnv("AI_HUB_COLAB_STOP_TIMEOUT_MS"),
+    clock,
+  });
+
+  // R09 (#57): Daily Colab runtime manager sharing unified locator runner, R08 evidence gate & R06 ledger.
+  const colabDailyRuntimeManager = new ColabDailyRuntimeManager({
+    db,
+    runner: colabExecRunner,
+    supervisedVerifyService: colabSupervisedVerifyService,
+    runtimeLedger: colabRuntimeLedger,
     controlTimeoutMs: parseOptionalPositiveIntEnv("AI_HUB_COLAB_CONTROL_TIMEOUT_MS"),
     provisionTimeoutMs: parseOptionalPositiveIntEnv("AI_HUB_COLAB_PROVISION_TIMEOUT_MS"),
     stopTimeoutMs: parseOptionalPositiveIntEnv("AI_HUB_COLAB_STOP_TIMEOUT_MS"),
@@ -767,6 +781,8 @@ async function main(): Promise<void> {
     colabManagedInstaller,
     // R08 (#56)
     colabSupervisedVerifyService,
+    // R09 (#57)
+    colabDailyRuntimeManager,
     clock,
     trustedWorkspaceEnv: process.env.AI_HUB_TRUSTED_WORKSPACE,
     getFlowVideoDisabledState: () => ({

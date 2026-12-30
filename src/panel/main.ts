@@ -3466,6 +3466,128 @@ rootEl.addEventListener("click", (event) => {
     return;
   }
 
+  // R09 (#57): Daily Colab runtime launch, recovery & verified release handlers
+  const invokeColabDaily = async (
+    payload: Record<string, unknown>,
+    focusSelector: string | null = null,
+  ): Promise<void> => {
+    if (state.busy || !state.canCallServerTools) return;
+    state.busy = true;
+    state.colabDailyFeedback = null;
+    render(focusSelector);
+    try {
+      const result = await app.callServerTool({
+        name: "hub_app_colab_daily_runtime",
+        arguments: payload,
+      });
+      const structured = result.structuredContent as
+        | { result?: { ok?: boolean; message?: string; requiresUnsavedAck?: boolean }; snapshot?: unknown }
+        | undefined;
+      if (structured?.snapshot) {
+        ingestSnapshotFromStructuredContent(structured.snapshot);
+      }
+      const ok = Boolean(structured?.result?.ok && !result.isError);
+      const msg =
+        structured?.result?.message ?? (ok ? "操作完成。" : "操作未完成，请核对当前状态。");
+      state.colabDailyFeedback = { ok, text: msg };
+      state.liveMessage = msg;
+      if (ok && (payload.action === "release" || payload.action === "launch")) {
+        state.colabDailyEarlyReleaseId = null;
+        state.colabDailyUnsavedAckChecked = false;
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "调用日常开机与回收接口失败。";
+      state.colabDailyFeedback = { ok: false, text: msg };
+      state.liveMessage = msg;
+    } finally {
+      state.busy = false;
+      render(focusSelector);
+    }
+  };
+
+  if (action === "colab-daily-precheck") {
+    const parsedDur = Number.parseInt(state.colabDailyDurationMinutes.trim(), 10);
+    void invokeColabDaily({
+      action: "precheck",
+      hardware: state.colabDailyHardware || "t4",
+      memoryTier: state.colabDailyMemoryTier,
+      ...(Number.isFinite(parsedDur) && parsedDur > 0 ? { durationMinutes: parsedDur } : {}),
+    });
+    return;
+  }
+
+  if (action === "colab-daily-launch") {
+    const parsedDur = Number.parseInt(state.colabDailyDurationMinutes.trim(), 10);
+    void invokeColabDaily({
+      action: "launch",
+      hardware: state.colabDailyHardware || "t4",
+      memoryTier: state.colabDailyMemoryTier,
+      ...(Number.isFinite(parsedDur) && parsedDur > 0 ? { durationMinutes: parsedDur } : {}),
+    });
+    return;
+  }
+
+  if (action === "colab-daily-reconcile-all") {
+    void invokeColabDaily({ action: "reconcile", reason: "manual_reconcile" });
+    return;
+  }
+
+  if (action === "colab-daily-reconcile") {
+    const runtimeId = target.dataset.runtimeId ?? "";
+    void invokeColabDaily({ action: "reconcile", runtimeId, reason: "manual_reconcile" });
+    return;
+  }
+
+  if (action === "colab-daily-open-early-release") {
+    state.colabDailyEarlyReleaseId = target.dataset.runtimeId ?? null;
+    state.colabDailyUnsavedAckChecked = false;
+    state.colabDailyFeedback = null;
+    render(
+      state.colabDailyEarlyReleaseId
+        ? `#ack-colab-daily-unsaved-${state.colabDailyEarlyReleaseId}`
+        : null,
+    );
+    return;
+  }
+
+  if (action === "colab-daily-cancel-early-release") {
+    state.colabDailyEarlyReleaseId = null;
+    state.colabDailyUnsavedAckChecked = false;
+    render(null);
+    return;
+  }
+
+  if (action === "colab-daily-confirm-early-release") {
+    const runtimeId = target.dataset.runtimeId ?? "";
+    void invokeColabDaily({
+      action: "release",
+      runtimeId,
+      trigger: "early",
+      acknowledgeUnsavedFiles: state.colabDailyUnsavedAckChecked,
+    });
+    return;
+  }
+
+  if (action === "colab-daily-due-release") {
+    const runtimeId = target.dataset.runtimeId ?? "";
+    void invokeColabDaily({
+      action: "release",
+      runtimeId,
+      trigger: "due",
+    });
+    return;
+  }
+
+  if (action === "colab-daily-verify-release") {
+    const runtimeId = target.dataset.runtimeId ?? "";
+    void invokeColabDaily({
+      action: "release",
+      runtimeId,
+      trigger: "verify_only",
+    });
+    return;
+  }
+
   // V10 (#30): Standalone Colab runtime preview, launch, early-stop, and verify_release handlers
   if (action === "colab-preview-runtime") {
     if (state.busy || !state.canCallServerTools) return;
@@ -5870,6 +5992,11 @@ rootEl.addEventListener("input", (event) => {
     state.colabVerifyCuCap = target.value;
     return;
   }
+  // R09 (#57): Daily runtime duration input update without losing focus
+  if (target.dataset.field === "colab-daily-duration") {
+    state.colabDailyDurationMinutes = target.value;
+    return;
+  }
   if (target.dataset.field === "colab-launch-duration") {
     state.colabLaunchDurationMinutes = target.value;
     const rateEl = rootEl.querySelector<HTMLElement>('[data-testid="colab-launch-rate"]');
@@ -6478,6 +6605,20 @@ rootEl.addEventListener("change", (event) => {
       render("#colab-verify-hardware");
       return;
     }
+    // R09 (#57): Daily runtime hardware & memory selectors (auto-coerce L4/TPU to standard)
+    if (target.dataset.field === "colab-daily-hardware") {
+      state.colabDailyHardware = target.value;
+      if (target.value === "l4" || target.value === "tpu") {
+        state.colabDailyMemoryTier = "standard";
+      }
+      render("#colab-daily-hardware");
+      return;
+    }
+    if (target.dataset.field === "colab-daily-memory") {
+      state.colabDailyMemoryTier = target.value === "high_mem" ? "high_mem" : "standard";
+      render("#colab-daily-memory");
+      return;
+    }
     if (target.dataset.field === "colab-reuse-runtime") {
       state.colabReuseRuntimeId = target.value;
       state.colabReuseFeedback = null;
@@ -6541,6 +6682,16 @@ rootEl.addEventListener("change", (event) => {
   if (target.dataset.field === "colab-verify-ack") {
     state.colabVerifyAckChecked = target.checked;
     render("#ack-colab-verify-once");
+    return;
+  }
+  // R09 (#57): Unsaved-files acknowledgment checkbox before early stop
+  if (target.dataset.field === "colab-daily-unsaved-ack") {
+    state.colabDailyUnsavedAckChecked = target.checked;
+    render(
+      state.colabDailyEarlyReleaseId
+        ? `#ack-colab-daily-unsaved-${state.colabDailyEarlyReleaseId}`
+        : null,
+    );
     return;
   }
   // R25 (#73): Audio single-file upload consent toggle

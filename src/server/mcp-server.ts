@@ -1596,6 +1596,26 @@ const HUB_STATUS_INPUT_SCHEMA = z
       })
       .strict()
       .optional(),
+    // R09 (#57) Daily Colab runtime launch, recovery & verified release (shared Agent & panel capability)
+    colabDailyAction: z
+      .enum(["status", "precheck", "launch", "reconcile", "release", "tick_due"])
+      .optional(),
+    colabDailyInput: z
+      .object({
+        hardware: COLAB_HARDWARE_ENUM.optional(),
+        memoryTier: z.enum(["standard", "high_mem"]).optional(),
+        durationMinutes: z.number().int().min(1).max(720).optional(),
+        requestKey: z.string().min(1).max(128).optional(),
+        runtimeId: z.string().min(1).max(64).optional(),
+        trigger: z.enum(["early", "due", "verify_only"]).optional(),
+        acknowledgeUnsavedFiles: z.boolean().optional(),
+        allowUnattended: z.boolean().optional(),
+        reason: z
+          .enum(["timeout", "host_exit", "sleep_jump", "disconnect", "reopen", "manual_reconcile"])
+          .optional(),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 
@@ -1906,6 +1926,28 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
           structuredContent: {
             ...modelSafe,
             colabVerifyResult: safeResult,
+          } as unknown as Record<string, unknown>,
+        };
+      }
+      if (args.colabDailyAction) {
+        const dailyOutcome = await service.handleColabDailyRuntime(
+          {
+            action: args.colabDailyAction,
+            ...(args.colabDailyInput ?? {}),
+            sessionId: args.sessionId,
+            projectId: args.projectId,
+          },
+          host,
+          "agent",
+        );
+        const modelSafe = redactSnapshotForModel(dailyOutcome.snapshot);
+        const text = `${dailyOutcome.result.message}\n\n${formatSnapshotAsText(modelSafe)}`;
+        return {
+          isError: dailyOutcome.isError,
+          content: [{ type: "text", text }],
+          structuredContent: {
+            ...modelSafe,
+            colabDailyResult: dailyOutcome.result,
           } as unknown as Record<string, unknown>,
         };
       }
@@ -3045,6 +3087,60 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
       const host = extractHostDiagnostics(server, ctx);
       service.markPanelConnected(args.sessionId);
       const outcome = await service.handleColabVerify(args, host, "panel");
+      return {
+        isError: outcome.isError,
+        content: [{ type: "text", text: outcome.result.message }],
+        structuredContent: {
+          result: outcome.result,
+          snapshot: outcome.snapshot,
+        },
+      };
+    },
+  );
+
+  // R09 (#57): App-only daily Colab runtime launch, recovery & verified release management
+  const HUB_APP_COLAB_DAILY_RUNTIME_INPUT_SCHEMA = z
+    .object({
+      action: z.enum(["status", "precheck", "launch", "reconcile", "release", "tick_due"]),
+      hardware: COLAB_HARDWARE_ENUM.optional(),
+      memoryTier: z.enum(["standard", "high_mem"]).optional(),
+      durationMinutes: z.number().int().min(1).max(720).optional(),
+      requestKey: z.string().min(1).max(128).optional(),
+      runtimeId: z.string().min(1).max(64).optional(),
+      trigger: z.enum(["early", "due", "verify_only"]).optional(),
+      acknowledgeUnsavedFiles: z.boolean().optional(),
+      allowUnattended: z.boolean().optional(),
+      reason: z
+        .enum(["timeout", "host_exit", "sleep_jump", "disconnect", "reopen", "manual_reconcile"])
+        .optional(),
+      sessionId: z.string().min(1).max(64).optional(),
+      projectId: z.string().min(1).max(64).optional(),
+    })
+    .strict();
+
+  registerAppTool(
+    server,
+    "hub_app_colab_daily_runtime",
+    {
+      title: "面板 Colab 日常开机与回收",
+      description:
+        "仅限右侧栏界面调用：免脚本选硬件/内存/时长启动日常 Colab 实例（L4/TPU 自动禁高内存，校验首次受监督验证证据，开机后核对硬件与费率，超时/睡眠/断网/重开先查会话对账不重复开机，提前释放提示未保存文件风险并经服务端确认后才更新为已释放）。",
+      inputSchema: HUB_APP_COLAB_DAILY_RUNTIME_INPUT_SCHEMA,
+      annotations: {
+        readOnlyHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: {
+          visibility: ["app"],
+        },
+      },
+    },
+    async (args, ctx): Promise<CallToolResult> => {
+      const host = extractHostDiagnostics(server, ctx);
+      service.markPanelConnected(args.sessionId);
+      const outcome = await service.handleColabDailyRuntime(args, host, "panel");
       return {
         isError: outcome.isError,
         content: [{ type: "text", text: outcome.result.message }],
