@@ -1,5 +1,6 @@
 import { renderIcon } from "../icons.js";
 import { renderAiStudioVideoMemberCards } from "./aistudio-video-member.js";
+import { renderAiStudioExperimentsMemberSection } from "./aistudio-experiments-member.js";
 import type { PanelViewState } from "../types.js";
 import { escapeHtml, formatBytes } from "../utils.js";
 import {
@@ -391,6 +392,7 @@ export function renderAiStudioExperimentsView(
       <div class="exp-entry-list" data-patch-key="aistudio-exp-matrix-${escapeHtml(tab)}" data-testid="aistudio-exp-matrix-${escapeHtml(tab)}">
         ${allEntries.map((entry) => renderEntryCard(state, entry)).join("")}
       </div>
+      ${tab === "experiments" ? renderAiStudioExperimentsMemberSection(state, snapshot) : ""}
 
       ${feedbackHtml}
       ${errorHtml}

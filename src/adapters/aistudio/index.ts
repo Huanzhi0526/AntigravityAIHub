@@ -74,6 +74,8 @@ export * from "./loopback-http-bridge.js";
 export * from "./media-experiments.js";
 // R27 (#75): AI Studio dual video understanding & creation member channel (strictly Flow-isolated)
 export * from "./video-member-channel.js";
+// R29 (#77): Live, Build & Agents independent subitem eligibility & safety gates
+export * from "./experiments-member-channel.js";
 export * from "./result-importer.js";
 export * from "./risk-evaluator.js";
 export * from "./sanitizer.js";

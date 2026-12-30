@@ -26,6 +26,7 @@ import {
   HUB_VERSION,
   HubService,
   PANEL_RESOURCE_URI,
+  formatAiStudioExperimentsR29AsText,
   formatAiStudioHandoffAsText,
   formatArtifactsOperationAsText,
   formatConfirmPolicyResultAsText,
@@ -3214,6 +3215,124 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
       return {
         isError: outcome.isError,
         content: [{ type: "text", text: formatFlowVideoT2vAsText(outcome.result) }],
+        structuredContent: {
+          ...outcome.result,
+          snapshot: redactSnapshotForModel(outcome.snapshot),
+        } as unknown as Record<string, unknown>,
+      };
+    },
+  );
+
+  // R29 (#77): Shared Live, Build & Agents independent subitem eligibility & safety gates
+  const AISTUDIO_EXPERIMENTS_R29_INPUT_SCHEMA = z
+    .object({
+      action: z.enum([
+        "status",
+        "live_start",
+        "live_stop",
+        "live_disconnect",
+        "live_recover",
+        "build_bundle",
+        "agents_run",
+        "agents_reconcile",
+        "agents_retry",
+      ]),
+      projectId: z.string().min(1).max(64).optional(),
+      sessionId: z.string().min(1).max(64).optional(),
+      chatVerifiedReady: z.boolean().optional(),
+      liveSessionId: z.string().min(1).max(80).optional(),
+      microphoneGranted: z.boolean().optional(),
+      cameraGranted: z.boolean().optional(),
+      disconnectReason: z.string().max(180).optional(),
+      bundleId: z.string().min(1).max(80).optional(),
+      title: z.string().max(96).optional(),
+      entryFile: z.string().max(120).optional(),
+      files: z
+        .array(
+          z
+            .object({
+              relativePath: z.string().min(1).max(160),
+              content: z.string().max(65536),
+            })
+            .strict(),
+        )
+        .max(20)
+        .optional(),
+      publishRequested: z.boolean().optional(),
+      deployRequested: z.boolean().optional(),
+      provisionExtraServiceRequested: z.boolean().optional(),
+      bindBillingProjectRequested: z.boolean().optional(),
+      runId: z.string().min(1).max(80).optional(),
+      requestKey: z.string().min(1).max(96).optional(),
+      taskTitle: z.string().max(96).optional(),
+      privilegeEscalationRequested: z.boolean().optional(),
+      simulateOutcomeUnknown: z.boolean().optional(),
+      remoteOutcome: z
+        .enum(["still_unknown", "confirmed_completed", "confirmed_unsubmitted"])
+        .optional(),
+    })
+    .strict();
+
+  registerAppTool(
+    server,
+    "hub_app_aistudio_experiments_r29",
+    {
+      title: "面板 AI Studio Live、Build 与 Agents 独立核验",
+      description:
+        "仅限右侧栏界面调用：独立核验 Live（设备授权拒绝采集为0、断线即停）、Build（本地可运行原型与 SHA-256、严禁默认发布部署开通额外服务）与 Agents（执行轨迹与终态回执、R06防重、严禁扩权与默认外发）。严格禁止由普通 Gemini 对话推断子项可用。",
+      inputSchema: AISTUDIO_EXPERIMENTS_R29_INPUT_SCHEMA,
+      annotations: {
+        readOnlyHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: {
+          visibility: ["app"],
+        },
+      },
+    },
+    async (args, ctx): Promise<CallToolResult> => {
+      const host = extractHostDiagnostics(server, ctx);
+      service.markPanelConnected(args.sessionId);
+      const outcome = await service.handleAiStudioExperimentsR29(args, host, "panel");
+      return {
+        isError: outcome.isError,
+        content: [{ type: "text", text: formatAiStudioExperimentsR29AsText(outcome.result) }],
+        structuredContent: {
+          ...outcome.result,
+          snapshot: outcome.snapshot,
+        } as unknown as Record<string, unknown>,
+      };
+    },
+  );
+
+  registerAppTool(
+    server,
+    "hub_aistudio_experiments_r29",
+    {
+      title: "AI Studio Live、Build 与 Agents 独立核验（Agent 入口）",
+      description:
+        "与右侧栏共用同一 Hub 能力：独立核验 Live / Build / Agents 各自会员资格、权限、用量与回执（缺任一项即 blocked，严禁由普通 Gemini 对话推断可用）；默认严格受 R04/R20 阻断，并硬阻断未授权发布、部署、扩权与额外服务开通。",
+      inputSchema: AISTUDIO_EXPERIMENTS_R29_INPUT_SCHEMA,
+      annotations: {
+        readOnlyHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: {
+          resourceUri: PANEL_RESOURCE_URI,
+          visibility: ["model", "app"],
+        },
+      },
+    },
+    async (args, ctx): Promise<CallToolResult> => {
+      const host = extractHostDiagnostics(server, ctx);
+      const outcome = await service.handleAiStudioExperimentsR29(args, host, "agent");
+      return {
+        isError: outcome.isError,
+        content: [{ type: "text", text: formatAiStudioExperimentsR29AsText(outcome.result) }],
         structuredContent: {
           ...outcome.result,
           snapshot: redactSnapshotForModel(outcome.snapshot),

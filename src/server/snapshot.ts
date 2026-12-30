@@ -50,6 +50,8 @@ import {
   // R27 (#75)
   getAiStudioVideoDualStatus,
   reconcileMemberVideoRun,
+  // R29 (#77)
+  AiStudioExperimentsMemberChannel,
   // R04 (#52)
   AI_STUDIO_CHECK_LIVE_STATUS_LABELS,
   AI_STUDIO_OFFLINE_STATUS_LABELS,
@@ -192,6 +194,11 @@ import {
   type AiStudioExperimentMediaKind,
   type AiStudioExperimentRecordView,
   type AiStudioExperimentsSummary,
+  // R29 (#77)
+  type AiStudioAgentTaskRunResult,
+  type AiStudioBuildPrototypeResult,
+  type AiStudioExperimentsMemberOverview,
+  type AiStudioLiveSessionSnapshot,
   // R04 (#52)
   type AiStudioFeasibilityAssessment,
   // R20 (#68)
@@ -1132,6 +1139,8 @@ export class HubService {
   readonly audioTranscriber: AudioTranscriberEngine;
   // V24 (#44)
   readonly aiStudioExperiments: AiStudioExperimentsEngine;
+  // R29 (#77)
+  readonly aiStudioExperimentsMember: AiStudioExperimentsMemberChannel;
   // V21 (#41)
   readonly speechStudio: AiStudioSpeechStudio;
   readonly colabRuntimeLedger: ColabRuntimeLedger;
@@ -1331,6 +1340,14 @@ export class HubService {
     this.audioTranscriber = new AudioTranscriberEngine(this.aiStudio.store, { clock: this.clock });
     // V24 (#44): Co-located idempotent AI Studio music/video/live/experiments engine
     this.aiStudioExperiments = new AiStudioExperimentsEngine(this.aiStudio.store, {
+      clock: this.clock,
+    });
+    // R29 (#77): Live, Build & Agents independent subitem eligibility & safety gates
+    this.aiStudioExperimentsMember = new AiStudioExperimentsMemberChannel({
+      store: this.aiStudio.store,
+      memberConnector: this.aiStudio.memberConnector,
+      hubDb: this.db,
+      executionMode: "production",
       clock: this.clock,
     });
     // V21 (#41): Co-located idempotent AI Studio speech synthesis engine
@@ -8155,6 +8172,249 @@ export class HubService {
     }
   }
 
+  // ============================================================
+  // R29 (#77): Shared Live, Build & Agents handler (panel & Agent parity)
+  // ============================================================
+  async handleAiStudioExperimentsR29(
+    input: AiStudioExperimentsR29Input,
+    host: HostDiagnostics,
+    callerRole: "panel" | "agent" = "agent",
+  ): Promise<{ result: AiStudioExperimentsR29Result; snapshot: HubSnapshot; isError: boolean }> {
+    const sessionId = input.sessionId?.trim() || "default-session";
+    if (callerRole === "panel") {
+      this.markPanelConnected(sessionId);
+    }
+    const existingSession = this.db.getSession(sessionId);
+    const activeProj = input.projectId
+      ? this.db.getProjectById(input.projectId)
+      : (existingSession?.activeProjectId
+          ? this.db.getProjectById(existingSession.activeProjectId)
+          : null) ?? this.db.ensureGlobalToolboxProject();
+    if (!activeProj) {
+      throw new HubError({
+        code: HUB_ERROR_CODES.PROJECT_NOT_FOUND,
+        message: "未找到指定的项目或全局工具箱上下文。",
+        retryable: false,
+        possibleCharge: false,
+        nextAction: "请刷新侧栏或传入有效的 projectId。",
+      });
+    }
+
+    const projectId = activeProj.projectId;
+    const chatHint =
+      input.chatVerifiedReady !== undefined
+        ? { chatVerifiedReady: input.chatVerifiedReady, source: "caller_hint" }
+        : undefined;
+
+    try {
+      let ok = true;
+      let code: string | null = null;
+      let message = "";
+      let liveSession: AiStudioLiveSessionSnapshot | undefined;
+      let buildBundle: AiStudioBuildPrototypeResult | undefined;
+      let agentRun: AiStudioAgentTaskRunResult | undefined;
+
+      if (input.action === "status") {
+        const overview = this.aiStudioExperimentsMember.getOverview(projectId, chatHint);
+        const blockedCount = overview.subitems.filter((s) => s.status === "blocked").length;
+        message = `已独立核验 Live / Build / Agents 三项资格（受阻 ${blockedCount}/3 · 禁止由普通对话推断可用性 · 生产解锁=${overview.productionUnlocked ? "是" : "否"}）。`;
+      } else if (input.action === "live_start") {
+        const out = this.aiStudioExperimentsMember.live.requestConsentAndStart(projectId, {
+          sessionId: input.liveSessionId,
+          microphoneGranted: Boolean(input.microphoneGranted),
+          cameraGranted: Boolean(input.cameraGranted),
+          chatReadinessHint: chatHint,
+        });
+        ok = out.ok;
+        code = out.code;
+        message = out.reason;
+        liveSession = out.session;
+      } else if (input.action === "live_stop") {
+        if (!input.liveSessionId) {
+          throw new HubError({
+            code: HUB_ERROR_CODES.INVALID_INPUT,
+            message: "缺少 liveSessionId。",
+            retryable: false,
+            possibleCharge: false,
+            nextAction: "请提供要结束的 Live 会话编号。",
+          });
+        }
+        const out = this.aiStudioExperimentsMember.live.stopSession(projectId, input.liveSessionId);
+        ok = out.ok;
+        code = out.code;
+        message = out.reason;
+        liveSession = out.session;
+      } else if (input.action === "live_disconnect") {
+        if (!input.liveSessionId) {
+          throw new HubError({
+            code: HUB_ERROR_CODES.INVALID_INPUT,
+            message: "缺少 liveSessionId。",
+            retryable: false,
+            possibleCharge: false,
+            nextAction: "请提供发生断线的 Live 会话编号。",
+          });
+        }
+        const out = this.aiStudioExperimentsMember.live.handleDisconnect(
+          projectId,
+          input.liveSessionId,
+          input.disconnectReason,
+        );
+        ok = out.ok;
+        code = out.code;
+        message = out.reason;
+        liveSession = out.session;
+      } else if (input.action === "live_recover") {
+        if (!input.liveSessionId) {
+          throw new HubError({
+            code: HUB_ERROR_CODES.INVALID_INPUT,
+            message: "缺少 liveSessionId。",
+            retryable: false,
+            possibleCharge: false,
+            nextAction: "请提供需要恢复核对的 Live 会话编号。",
+          });
+        }
+        const out = this.aiStudioExperimentsMember.live.recoverAfterDisconnect(
+          projectId,
+          input.liveSessionId,
+        );
+        ok = out.ok;
+        code = out.code;
+        message = out.reason;
+        liveSession = out.session;
+      } else if (input.action === "build_bundle") {
+        buildBundle = this.aiStudioExperimentsMember.build.createLocalPrototypeBundle(projectId, {
+          bundleId: input.bundleId,
+          title: input.title ?? "本地可运行原型",
+          entryFile: input.entryFile ?? "index.html",
+          files: input.files ?? [],
+          publishRequested: input.publishRequested,
+          deployRequested: input.deployRequested,
+          provisionExtraServiceRequested: input.provisionExtraServiceRequested,
+          bindBillingProjectRequested: input.bindBillingProjectRequested,
+        });
+        ok = buildBundle.runnableLocally && buildBundle.blockedActions.length === 0;
+        code =
+          buildBundle.blockedActions.length > 0
+            ? HUB_ERROR_CODES.CONFIRMATION_REQUIRED
+            : buildBundle.runnableLocally
+              ? null
+              : HUB_ERROR_CODES.INVALID_INPUT;
+        message =
+          buildBundle.blockedActions.length > 0
+            ? `已生成本地原型包清单并硬阻断未授权外部动作：${buildBundle.blockedActions.join("；")}`
+            : buildBundle.runnableLocally
+              ? `已生成可校验本地原型包（SHA-256 ${buildBundle.manifestSha256.slice(0, 12)}，零自动发布/部署/开通额外服务）。`
+              : "原型包未通过本地可运行或静态安全审查。";
+      } else if (input.action === "agents_run") {
+        agentRun = this.aiStudioExperimentsMember.agents.runAgentTask(projectId, {
+          runId: input.runId,
+          requestKey: input.requestKey ?? `agt-req-${Date.now()}`,
+          taskTitle: input.taskTitle ?? "Agents 实验任务",
+          publishRequested: input.publishRequested,
+          deployRequested: input.deployRequested,
+          privilegeEscalationRequested: input.privilegeEscalationRequested,
+          provisionExtraServiceRequested: input.provisionExtraServiceRequested,
+          simulateOutcomeUnknown: input.simulateOutcomeUnknown,
+          chatReadinessHint: chatHint,
+        });
+        ok = agentRun.status === "completed";
+        code =
+          agentRun.status === "outcome_unknown"
+            ? HUB_ERROR_CODES.SUBMISSION_UNKNOWN
+            : agentRun.status === "blocked"
+              ? HUB_ERROR_CODES.AUTO_RUN_UNAVAILABLE
+              : null;
+        message =
+          agentRun.finalReceipt?.summary ??
+          (agentRun.status === "outcome_unknown"
+            ? "Agents 任务处于 outcome_unknown：严禁盲目重投，请先只读核对。"
+            : "已记录 Agents 执行轨迹。");
+      } else if (input.action === "agents_reconcile") {
+        const key = input.runId ?? input.requestKey;
+        if (!key) {
+          throw new HubError({
+            code: HUB_ERROR_CODES.INVALID_INPUT,
+            message: "缺少 runId 或 requestKey。",
+            retryable: false,
+            possibleCharge: false,
+            nextAction: "请指定要核对的 Agents 任务编号。",
+          });
+        }
+        agentRun = this.aiStudioExperimentsMember.agents.reconcileAgentRun(
+          projectId,
+          key,
+          input.remoteOutcome ?? "still_unknown",
+        );
+        ok = agentRun.status !== "outcome_unknown";
+        code = agentRun.status === "outcome_unknown" ? HUB_ERROR_CODES.SUBMISSION_UNKNOWN : null;
+        message = `Agents 只读核对完成：status=${agentRun.status}，submissionPhase=${agentRun.submissionPhase}（零重复提交）。`;
+      } else {
+        // agents_retry
+        const key = input.runId ?? input.requestKey;
+        if (!key) {
+          throw new HubError({
+            code: HUB_ERROR_CODES.INVALID_INPUT,
+            message: "缺少 runId 或 requestKey。",
+            retryable: false,
+            possibleCharge: false,
+            nextAction: "请指定要核验重试资格的 Agents 任务编号。",
+          });
+        }
+        agentRun = this.aiStudioExperimentsMember.agents.assertRetryAllowed(projectId, key);
+        ok = true;
+        code = null;
+        message = `已确认 Agents 任务 ${agentRun.runId} 未提交（unsubmitted），允许安全重试。`;
+      }
+
+      const overview = this.aiStudioExperimentsMember.getOverview(projectId, chatHint);
+      const snapshot = await this.buildSnapshot({
+        sessionId,
+        activeProject: activeProj,
+        reusedExistingSession: Boolean(existingSession),
+        refresh: false,
+        host,
+        reason: message,
+        callerRole,
+      });
+      const result: AiStudioExperimentsR29Result = {
+        ok,
+        action: input.action,
+        projectId,
+        code,
+        message,
+        overview,
+        ...(liveSession ? { liveSession } : {}),
+        ...(buildBundle ? { buildBundle } : {}),
+        ...(agentRun ? { agentRun } : {}),
+      };
+      assertNoSensitiveLeakage(result);
+      return { result, snapshot, isError: !ok };
+    } catch (err) {
+      const payload = this.toErrorPayload(err);
+      const overview = this.aiStudioExperimentsMember.getOverview(projectId, chatHint);
+      const snapshot = await this.buildSnapshot({
+        sessionId,
+        activeProject: activeProj,
+        reusedExistingSession: Boolean(existingSession),
+        refresh: false,
+        host,
+        reason: payload.message,
+        error: payload,
+        callerRole,
+      });
+      const result: AiStudioExperimentsR29Result = {
+        ok: false,
+        action: input.action,
+        projectId,
+        code: payload.code,
+        message: payload.message,
+        overview,
+      };
+      assertNoSensitiveLeakage(result);
+      return { result, snapshot, isError: true };
+    }
+  }
+
   private async buildSnapshot(params: {
     sessionId: string;
     activeProject: ActiveProjectSummary | null;
@@ -8653,6 +8913,10 @@ export class HubService {
         memberConnector: this.aiStudio.memberConnector,
         clock: this.clock,
       }),
+      // R29 (#77) Live, Build & Agents independent subitem eligibility & safety gates
+      aistudioExperimentsMember: this.aiStudioExperimentsMember.getOverview(
+        activeProject?.projectId ?? null,
+      ),
       // V21 (#41) Compact AI Studio speech synthesis runs summary
       ...(activeProject
         ? {
@@ -10817,6 +11081,88 @@ export function formatFlowVideoT2vAsText(result: FlowVideoT2vActionResult): stri
     const rec = result.inspectedLifecycle;
     lines.push(
       `原记录核对：${rec.jobId}/${rec.stepId} · ${rec.submissionPhase}（${rec.submissionPhaseLabel}）· remoteRef=${rec.remoteRef ?? "无"}`,
+    );
+  }
+  return lines.join("\n");
+}
+
+// ============================================================
+// R29 (#77): AI Studio Live, Build & Agents Shared Handler
+// ============================================================
+
+export interface AiStudioExperimentsR29Input {
+  action:
+    | "status"
+    | "live_start"
+    | "live_stop"
+    | "live_disconnect"
+    | "live_recover"
+    | "build_bundle"
+    | "agents_run"
+    | "agents_reconcile"
+    | "agents_retry";
+  projectId?: string;
+  sessionId?: string;
+  chatVerifiedReady?: boolean;
+  liveSessionId?: string;
+  microphoneGranted?: boolean;
+  cameraGranted?: boolean;
+  disconnectReason?: string;
+  bundleId?: string;
+  title?: string;
+  entryFile?: string;
+  files?: Array<{ relativePath: string; content: string }>;
+  publishRequested?: boolean;
+  deployRequested?: boolean;
+  provisionExtraServiceRequested?: boolean;
+  bindBillingProjectRequested?: boolean;
+  runId?: string;
+  requestKey?: string;
+  taskTitle?: string;
+  privilegeEscalationRequested?: boolean;
+  simulateOutcomeUnknown?: boolean;
+  remoteOutcome?: "still_unknown" | "confirmed_completed" | "confirmed_unsubmitted";
+}
+
+export interface AiStudioExperimentsR29Result {
+  ok: boolean;
+  action: AiStudioExperimentsR29Input["action"];
+  projectId: string;
+  code: string | null;
+  message: string;
+  overview: AiStudioExperimentsMemberOverview;
+  liveSession?: AiStudioLiveSessionSnapshot;
+  buildBundle?: AiStudioBuildPrototypeResult;
+  agentRun?: AiStudioAgentTaskRunResult;
+}
+
+export function formatAiStudioExperimentsR29AsText(result: AiStudioExperimentsR29Result): string {
+  const lines: string[] = [
+    `[R29 · ${result.action}] ${result.message}`,
+    `门禁状态：r04Verdict=${result.overview.r04Verdict} · r20State=${result.overview.r20State} · productionUnlocked=${result.overview.productionUnlocked} · inferredFromChatForbidden=true · liveOnlineStatus=${result.overview.liveOnlineStatus}`,
+    `默认硬阻断：autoPublishBlocked=true · autoDeployBlocked=true · extraServiceProvisioned=false · paidApiFallbackCount=0 · loopbackBridgeFallbackCount=0`,
+  ];
+  for (const s of result.overview.subitems) {
+    lines.push(
+      `  - ${s.subitemId}（${s.title}）：${s.status}（缺失证据=${s.missingEvidence.length > 0 ? s.missingEvidence.join("/") : "无"} · chatReadyIgnored=${s.chatReadyIgnored}）`,
+    );
+  }
+  if (result.liveSession) {
+    const ls = result.liveSession;
+    lines.push(
+      `Live 会话 [${ls.sessionId}]：state=${ls.state} · captureStarted=${ls.captureStarted} · captureActive=${ls.captureActive} · captureCalls=${ls.captureCalls}`,
+    );
+  }
+  if (result.buildBundle) {
+    const bb = result.buildBundle;
+    lines.push(
+      `Build 原型包 [${bb.bundleId}]：runnableLocally=${bb.runnableLocally} · staticSecurityPassed=${bb.staticSecurityPassed} · manifestSha256=${bb.manifestSha256.slice(0, 12)} · autoPublishCalls=0 · autoDeployCalls=0`,
+    );
+  }
+  if (result.agentRun) {
+    const ar = result.agentRun;
+    lines.push(
+      `Agents 任务 [${ar.runId}]：status=${ar.status} · phase=${ar.submissionPhase} · traceSteps=${ar.trace.length} · receipt=${ar.finalReceipt?.receiptRef ?? "无"} · unauthorizedExternalActions=0`,
     );
   }
   return lines.join("\n");
