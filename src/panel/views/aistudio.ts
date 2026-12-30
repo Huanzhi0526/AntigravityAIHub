@@ -13,6 +13,8 @@ import { renderAiStudioImageView } from "./aistudio-image.js";
 import { renderAiStudioFeasibilityCard } from "./aistudio-feasibility.js";
 // R20 (#68): Minimal hook for zero-server Native Messaging member connection card
 import { renderAiStudioConnectionCard } from "./aistudio-connection.js";
+// R21 (#69): Minimal hook for Gemini continuous chat dual-stage gates, stop & reconcile controls
+import { renderAiStudioChatMemberControls } from "./aistudio-chat-controls.js";
 import { escapeHtml, getPlatformSummary, safeRenderPlatformSection } from "../utils.js";
 import {
   AI_STUDIO_CHAT_CHANNEL_LABELS,
@@ -381,6 +383,11 @@ function renderAiStudioChatView(state: PanelViewState, snapshot: HubSnapshot): s
         <p>Gemini · 选择模型与系统指令，添加授权图文/文档并连续追问。</p>
       </div>
       ${ai ? renderSurfaceStatusStrip(state, ai, { testId: "aistudio-tool-surface-status", includeEntryLink: true, toolId: "chat" }) : ""}
+      ${renderAiStudioChatMemberControls({
+        memberStatus: snapshot.aistudioMemberChatStatus,
+        activeSession,
+        busy: state.busy,
+      })}
       <div class="row-nowrap">
         <select id="aistudio-chat-session-select" aria-label="切换 Gemini 会话" data-testid="aistudio-chat-session-select">${sessionOptionsHtml}</select>
         <button type="button" class="btn-outline" data-action="aistudio-chat-new-session" data-testid="aistudio-chat-new-session-btn" ${state.busy ? "disabled" : ""}>新建会话</button>

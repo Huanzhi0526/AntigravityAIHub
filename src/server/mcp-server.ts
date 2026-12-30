@@ -731,6 +731,11 @@ const AISTUDIO_HANDOFF_ACTION_ENUM = z.enum([
   "chat_save_reply",
   "chat_share_reply",
   "chat_fork_session",
+  // R21 (#69) Member-channel continuous Gemini chat actions
+  "chat_member_status",
+  "chat_member_send_turn",
+  "chat_member_stop_turn",
+  "chat_member_reconcile_turn",
   // V22 (#42) Audio transcription & timestamped summary actions
   "audio_inspect",
   "audio_transcribe",
@@ -986,6 +991,9 @@ const HUB_HANDOFF_INPUT_SCHEMA = z
     forkSession: z.boolean().optional(),
     saveFormat: z.enum(["md", "txt"]).optional(),
     remoteMessageRef: z.string().min(1).max(120).optional(),
+    // R21 (#69) Member-channel continuous Gemini chat fields
+    stopReason: z.string().max(240).optional(),
+    executionChannel: z.string().max(64).optional(),
     // V22 (#42) Audio transcription fields
     audioPath: z.string().min(1).max(512).optional(),
     authorizedAudioDirs: z.array(z.string().min(1).max(512)).max(10).optional(),
@@ -1217,6 +1225,11 @@ const HUB_APP_AISTUDIO_CHAT_INPUT_SCHEMA = z
       "chat_save_reply",
       "chat_share_reply",
       "chat_fork_session",
+      // R21 (#69) Member-channel continuous Gemini chat actions
+      "chat_member_status",
+      "chat_member_send_turn",
+      "chat_member_stop_turn",
+      "chat_member_reconcile_turn",
     ]),
     projectId: z.string().min(1).max(64).optional(),
     sessionId: z.string().min(1).max(64).optional(),
@@ -1234,6 +1247,9 @@ const HUB_APP_AISTUDIO_CHAT_INPUT_SCHEMA = z
     replyText: z.string().max(120_000).optional(),
     remoteMessageRef: z.string().min(1).max(120).optional(),
     saveFormat: z.enum(["md", "txt"]).optional(),
+    // R21 (#69) Member-channel continuous Gemini chat fields
+    stopReason: z.string().max(240).optional(),
+    executionChannel: z.string().max(64).optional(),
     purpose: z.string().min(1).max(240).optional(),
     targetSummary: z.string().min(1).max(160).optional(),
   })

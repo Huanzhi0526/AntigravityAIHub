@@ -4697,6 +4697,51 @@ rootEl.addEventListener("click", (event) => {
     return;
   }
 
+  // R21 (#69): Member-channel continuous chat status / stop / reconcile actions
+  if (action === "aistudio-chat-member-status") {
+    void callAiStudioChatTool(
+      {
+        action: "chat_member_status",
+        chatSessionId: state.aiStudioChatSession?.chatSessionId,
+      },
+      { focusAfter: `[data-testid="aistudio-chat-r21-refresh-btn"]` },
+    );
+    return;
+  }
+
+  if (action === "aistudio-chat-member-stop") {
+    const turnId = target.dataset.turnId;
+    const chatSessionId = target.dataset.sessionId || state.aiStudioChatSession?.chatSessionId;
+    if (turnId && chatSessionId) {
+      void callAiStudioChatTool(
+        {
+          action: "chat_member_stop_turn",
+          chatSessionId,
+          turnId,
+          stopReason: "用户在右栏请求停止生成",
+        },
+        { focusAfter: `[data-testid="aistudio-chat-r21-refresh-btn"]` },
+      );
+    }
+    return;
+  }
+
+  if (action === "aistudio-chat-member-reconcile") {
+    const turnId = target.dataset.turnId;
+    const chatSessionId = target.dataset.sessionId || state.aiStudioChatSession?.chatSessionId;
+    if (turnId && chatSessionId) {
+      void callAiStudioChatTool(
+        {
+          action: "chat_member_reconcile_turn",
+          chatSessionId,
+          turnId,
+        },
+        { focusAfter: `[data-testid="aistudio-chat-r21-refresh-btn"]` },
+      );
+    }
+    return;
+  }
+
   // V24 (#44): AI Studio music (Lyria), video, live & experiments actions
   if (action === "aistudio-exp-select-entry") {
     const entryId = target.dataset.entryId;

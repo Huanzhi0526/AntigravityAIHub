@@ -48,6 +48,13 @@ export type NativeMessageType =
   | "session_recover_result"
   | "attachment_chunk"
   | "attachment_chunk_ack"
+  // R21 (#69): Gemini continuous chat over per-user Named Pipe / Unix socket IPC
+  | "chat_turn_send"
+  | "chat_turn_result"
+  | "chat_turn_stop"
+  | "chat_turn_stop_result"
+  | "chat_turn_reconcile"
+  | "chat_turn_reconcile_result"
   | "error";
 
 export interface NativeMessageEnvelope<TPayload extends Record<string, unknown> = Record<string, unknown>> {
@@ -77,6 +84,12 @@ const VALID_MESSAGE_TYPES = new Set<string>([
   "session_recover_result",
   "attachment_chunk",
   "attachment_chunk_ack",
+  "chat_turn_send",
+  "chat_turn_result",
+  "chat_turn_stop",
+  "chat_turn_stop_result",
+  "chat_turn_reconcile",
+  "chat_turn_reconcile_result",
   "error",
 ]);
 

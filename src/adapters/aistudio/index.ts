@@ -50,6 +50,8 @@ export * from "./extension-manifest-spec.js";
 export * from "./member-connector.js";
 // V19 (#39): Multi-turn Gemini chat engine with authorized attachments
 export * from "./gemini-chat.js";
+// R21 (#69): Member-channel continuous Gemini chat with dual-stage gates, stop & reconcile
+export * from "./chat-member-channel.js";
 // V22 (#42): Audio transcription & timestamped summary engine
 export * from "./audio-transcriber.js";
 // V21 (#41): Single & multi-speaker AI Studio speech synthesis engine

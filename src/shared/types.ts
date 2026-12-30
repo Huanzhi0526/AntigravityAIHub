@@ -2823,6 +2823,8 @@ export interface HubSnapshot {
   flowImageVersions?: FlowImageVersionView[];
   // V19 (#39) Multi-turn Gemini chat sessions summary
   aistudioChatSessions?: AiStudioChatSessionSummary[];
+  // R21 (#69): Member-channel continuous chat status (R04/R20 gate + dual-stage prechecks)
+  aistudioMemberChatStatus?: AiStudioChatMemberOverviewStatus;
   // V22 (#42) Audio transcription & timestamped summaries
   aistudioAudioTranscripts?: AiStudioAudioTranscriptView[];
   // V21 (#41) AI Studio speech synthesis runs summary
@@ -4229,6 +4231,171 @@ export interface AiStudioChatSessionSummary {
 
 export interface AiStudioChatSessionDetail extends AiStudioChatSessionSummary {
   turns: AiStudioChatTurnView[];
+  // R21 (#69): Optional member-channel binding & dual-stage execution metadata
+  remoteSessionRef?: string | null;
+  memberTurns?: AiStudioChatMemberTurnRecord[];
+  memberChatStatus?: AiStudioChatMemberOverviewStatus;
+}
+
+// ============================================================
+// R21 (#69): AI Studio Gemini Continuous Chat (Member Channel)
+// ============================================================
+
+export type AiStudioChatGateStage = "pre_upload" | "pre_submit";
+
+export interface AiStudioChatGateCheckView {
+  stage: AiStudioChatGateStage;
+  passed: boolean;
+  checkedAt: string;
+  code: string | null;
+  reason: string;
+  accountAlias: string | null;
+  modelId: string | null;
+  billingConfirmed: AiStudioMemberBillingConfirmation | "unknown";
+  attachmentCount: number;
+  attachmentDigests: string[];
+  remoteSessionRef: string | null;
+}
+
+export type AiStudioChatMemberTurnState =
+  | "unsubmitted"
+  | "pre_upload_verified"
+  | "uploading"
+  | "pre_submit_verified"
+  | "submitting"
+  | "outcome_unknown"
+  | "completed"
+  | "stopped"
+  | "reconciled_completed"
+  | "reconciled_unsubmitted"
+  | "failed_before_submit";
+
+export const AI_STUDIO_CHAT_MEMBER_STATE_LABELS: Readonly<
+  Record<AiStudioChatMemberTurnState, string>
+> = {
+  unsubmitted: "未提交（已固化请求）",
+  pre_upload_verified: "上传前复查通过",
+  uploading: "附件分块传输中",
+  pre_submit_verified: "提交前复查通过",
+  submitting: "已提交等待本轮新回复",
+  outcome_unknown: "结果未明（禁止重投，请先回查）",
+  completed: "已完成（本轮新回复已核验）",
+  stopped: "已停止（需核对可能消耗）",
+  reconciled_completed: "回查确认已完成",
+  reconciled_unsubmitted: "回查确认未提交（可安全重试）",
+  failed_before_submit: "提交前拦截（零外部发送）",
+};
+
+export interface AiStudioChatMemberTurnRecord {
+  turnId: string;
+  chatSessionId: string;
+  projectId: string;
+  requestKey: string;
+  remoteSessionRef: string | null;
+  remoteMessageRef: string | null;
+  boundTabId: string | null;
+  priorTurnSeq: number;
+  turnSeq: number | null;
+  modelId: string;
+  accountAlias: string;
+  systemInstruction: string;
+  promptText: string;
+  state: AiStudioChatMemberTurnState;
+  stateLabel: string;
+  submissionPhase: SubmissionPhase;
+  preUploadCheck: AiStudioChatGateCheckView | null;
+  preSubmitCheck: AiStudioChatGateCheckView | null;
+  attachmentManifest: AiStudioAttachmentManifestItem[];
+  uploadedAttachmentDigests: string[];
+  replyText: string | null;
+  partialReplyText: string | null;
+  staleReplyRejectedCount: number;
+  possibleConsumption: boolean;
+  stopRequestedAt: string | null;
+  stopReason: string | null;
+  consumptionCheckRequired: boolean;
+  consumptionCheckNote: string | null;
+  errorCode: string | null;
+  errorMessage: string | null;
+  evidenceSummary: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AiStudioChatMemberOverviewStatus {
+  ticketId: "R21-issue-69";
+  projectId: string | null;
+  chatSessionId: string | null;
+  executionMode: "production" | "isolated_protocol_harness";
+  productionUnlocked: boolean;
+  r04Verdict: "adoptable" | "blocked";
+  r20State: AiStudioMemberConnectionState;
+  r20StateLabel: string;
+  canExecuteLive: boolean;
+  remoteSessionRef: string | null;
+  boundTabId: string | null;
+  lastTurnSeq: number;
+  preUploadGateReady: boolean;
+  preSubmitGateReady: boolean;
+  activeUnsettledCount: number;
+  stoppedPendingCheckCount: number;
+  blockingReasons: string[];
+  paidApiFallbackCount: 0;
+  loopbackBridgeFallbackCount: 0;
+  memberTurns: AiStudioChatMemberTurnRecord[];
+}
+
+export interface AiStudioChatMemberExecuteResult {
+  ok: boolean;
+  idempotent: boolean;
+  sentToRemote: boolean;
+  blockedByGate: boolean;
+  code: string | null;
+  reason: string;
+  state: AiStudioChatMemberTurnState;
+  submissionPhase: SubmissionPhase;
+  turn: AiStudioChatMemberTurnRecord | null;
+  session: AiStudioChatSessionDetail | null;
+  userTurn: AiStudioChatTurnView | null;
+  assistantTurn: AiStudioChatTurnView | null;
+  forkedFromSessionId: string | null;
+  externalUploadCount: number;
+  staleReplyRejectedCount: number;
+  paidApiFallbackCount: 0;
+  loopbackBridgeFallbackCount: 0;
+}
+
+export interface AiStudioChatMemberStopResult {
+  ok: boolean;
+  turnId: string;
+  chatSessionId: string;
+  state: AiStudioChatMemberTurnState;
+  submissionPhase: SubmissionPhase;
+  possibleConsumption: true;
+  consumptionCheckRequired: true;
+  consumptionCheckNote: string;
+  remoteStopConfirmed: boolean;
+  turn: AiStudioChatMemberTurnRecord;
+  paidApiFallbackCount: 0;
+}
+
+export interface AiStudioChatMemberReconcileResult {
+  ok: boolean;
+  turnId: string;
+  chatSessionId: string;
+  remoteSessionRef: string | null;
+  outcome: "completed" | "unsubmitted" | "unknown" | "stopped";
+  state: AiStudioChatMemberTurnState;
+  submissionPhase: SubmissionPhase;
+  canRetrySafely: boolean;
+  possibleConsumption: boolean;
+  staleReplyRejectedCount: number;
+  duplicateResendBlocked: boolean;
+  reason: string;
+  turn: AiStudioChatMemberTurnRecord;
+  session: AiStudioChatSessionDetail | null;
+  assistantTurn: AiStudioChatTurnView | null;
+  paidApiFallbackCount: 0;
 }
 
 export interface AiStudioChatPreSendDisclosure {

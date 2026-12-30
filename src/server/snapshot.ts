@@ -18,6 +18,8 @@ import {
   type FlowSetupTransport,
   // V19 (#39)
   GeminiChatEngine,
+  // R21 (#69): Member-channel continuous Gemini chat
+  GeminiChatMemberChannel,
   // V20 (#40)
   AiStudioNanoBananaStudio,
   type AiStudioImageControlledDriver,
@@ -135,6 +137,11 @@ import {
   type AiStudioAttachmentManifestItem,
   // V19 (#39)
   type AiStudioChatChannelMode,
+  type AiStudioChatMemberExecuteResult,
+  type AiStudioChatMemberOverviewStatus,
+  type AiStudioChatMemberReconcileResult,
+  type AiStudioChatMemberStopResult,
+  type AiStudioChatMemberTurnRecord,
   type AiStudioChatPreSendDisclosure,
   type AiStudioChatSaveReplyResult,
   type AiStudioChatSessionDetail,
@@ -366,6 +373,11 @@ export type AiStudioHandoffAction =
   | "chat_save_reply"
   | "chat_share_reply"
   | "chat_fork_session"
+  // R21 (#69) Member-channel continuous Gemini chat actions
+  | "chat_member_status"
+  | "chat_member_send_turn"
+  | "chat_member_stop_turn"
+  | "chat_member_reconcile_turn"
   // V22 (#42) Audio transcription & timestamped summary actions
   | "audio_inspect"
   | "audio_transcribe"
@@ -492,6 +504,9 @@ export interface AiStudioHandoffInput {
   forkSession?: boolean;
   saveFormat?: "md" | "txt";
   remoteMessageRef?: string;
+  // R21 (#69) Member-channel continuous Gemini chat fields
+  stopReason?: string;
+  executionChannel?: string;
   // V22 (#42) Audio transcription fields
   audioPath?: string;
   authorizedAudioDirs?: string[];
@@ -624,6 +639,13 @@ export interface AiStudioHandoffResult {
   chatSaveResult?: AiStudioChatSaveReplyResult;
   chatShareResult?: AiStudioChatShareReplyResult;
   chatForkedFromSessionId?: string | null;
+  // R21 (#69) Member-channel continuous Gemini chat result fields
+  memberChatStatus?: AiStudioChatMemberOverviewStatus;
+  memberChatTurn?: AiStudioChatMemberTurnRecord | null;
+  memberChatTurns?: AiStudioChatMemberTurnRecord[];
+  memberChatExecuteResult?: AiStudioChatMemberExecuteResult;
+  memberChatStopResult?: AiStudioChatMemberStopResult;
+  memberChatReconcileResult?: AiStudioChatMemberReconcileResult;
   // V22 (#42) Audio transcription result fields
   audioInspection?: AiStudioAudioInspectionResult;
   audioTranscript?: AiStudioAudioTranscriptView;
@@ -974,6 +996,8 @@ export class HubService {
   readonly aiStudio: AiStudioAdapter;
   // V19 (#39)
   readonly geminiChat: GeminiChatEngine;
+  // R21 (#69): Member-channel continuous Gemini chat (R04/R20 fail-closed in production)
+  readonly geminiChatMember: GeminiChatMemberChannel;
   // V20 (#40)
   readonly nanoBananaStudio: AiStudioNanoBananaStudio;
   // V23 (#43)
@@ -1093,6 +1117,14 @@ export class HubService {
     }
     // V19 (#39): Co-located idempotent multi-turn Gemini chat engine
     this.geminiChat = new GeminiChatEngine(this.aiStudio.store, { clock: this.clock });
+    // R21 (#69): Member-channel continuous Gemini chat (strict R04/R20 gate + R06 guard)
+    this.geminiChatMember = new GeminiChatMemberChannel({
+      store: this.aiStudio.store,
+      geminiChat: this.geminiChat,
+      memberConnector: this.aiStudio.memberConnector,
+      hubDb: deps.db,
+      clock: this.clock,
+    });
     // V20 (#40): Co-located idempotent AI Studio Nano Banana image engine
     this.nanoBananaStudio = new AiStudioNanoBananaStudio(this.aiStudio.store, {
       clock: this.clock,
@@ -4543,7 +4575,11 @@ export class HubService {
         input.action === "chat_import_reply" ||
         input.action === "chat_save_reply" ||
         input.action === "chat_share_reply" ||
-        input.action === "chat_fork_session"
+        input.action === "chat_fork_session" ||
+        input.action === "chat_member_status" ||
+        input.action === "chat_member_send_turn" ||
+        input.action === "chat_member_stop_turn" ||
+        input.action === "chat_member_reconcile_turn"
       ) {
         if (callerRole === "panel") {
           this.markPanelConnected(sessionId);
@@ -4971,6 +5007,200 @@ export class HubService {
           };
           assertNoSensitiveLeakage(result);
           return { result, isError: false };
+        }
+
+        // R21 (#69): Member-channel continuous chat status / send / stop / reconcile
+        if (input.action === "chat_member_status") {
+          const memberChatStatus = this.geminiChatMember.getMemberChatStatus(
+            activeProj.projectId,
+            input.chatSessionId ?? null,
+          );
+          const chatSessions = this.geminiChat.listSessions(activeProj.projectId);
+          const snapshot = await this.buildSnapshot({
+            sessionId,
+            activeProject: activeProj,
+            reusedExistingSession,
+            refresh: false,
+            host,
+            reason: "已返回 R21 会员通道连续对话状态与双阶段复查就绪情况。",
+            callerRole,
+          });
+          const result: AiStudioHandoffResult = {
+            ok: true,
+            action: input.action,
+            platform: "aistudio",
+            projectId: activeProj.projectId,
+            summary: `R21 会员对话状态：productionUnlocked=${memberChatStatus.productionUnlocked} · r04Verdict=${memberChatStatus.r04Verdict} · r20State=${memberChatStatus.r20State} · preUploadReady=${memberChatStatus.preUploadGateReady} · preSubmitReady=${memberChatStatus.preSubmitGateReady} · 未决=${memberChatStatus.activeUnsettledCount} · 付费 API 回退=0 · 回环桥回退=0。`,
+            aistudio: overview,
+            chatSessions,
+            memberChatStatus,
+            memberChatTurns: memberChatStatus.memberTurns,
+            counters: overview.counters,
+            snapshot,
+          };
+          assertNoSensitiveLeakage(result);
+          return { result, isError: false };
+        }
+
+        if (input.action === "chat_member_send_turn") {
+          const execRes = await this.geminiChatMember.executeMemberChatTurn({
+            projectId: activeProj.projectId,
+            chatSessionId: input.chatSessionId,
+            title: input.title,
+            modelId: input.targetModel ?? input.selectedModel ?? undefined,
+            accountAlias: input.accountAlias ?? input.expectedAccountAlias,
+            systemInstruction: input.systemInstruction,
+            promptText: input.promptText ?? "",
+            attachmentPaths: input.attachmentPaths,
+            requestKey: input.requestKey,
+            forkSession: input.forkSession,
+            executionChannel: input.executionChannel,
+            hubDb: this.db,
+          });
+          const memberChatStatus = this.geminiChatMember.getMemberChatStatus(
+            activeProj.projectId,
+            execRes.session?.chatSessionId ?? input.chatSessionId ?? null,
+          );
+          const chatSessions = this.geminiChat.listSessions(activeProj.projectId);
+          const snapshot = await this.buildSnapshot({
+            sessionId,
+            activeProject: activeProj,
+            reusedExistingSession,
+            refresh: false,
+            host,
+            reason: execRes.reason,
+            callerRole,
+          });
+          const result: AiStudioHandoffResult = {
+            ok: execRes.ok,
+            action: input.action,
+            platform: "aistudio",
+            projectId: activeProj.projectId,
+            summary: execRes.reason,
+            aistudio: this.aiStudio.getOverviewDetail(activeProj.projectId),
+            chatSession: execRes.session ?? undefined,
+            chatSessions,
+            chatTurn: execRes.userTurn ?? undefined,
+            chatAssistantTurn: execRes.assistantTurn,
+            chatForkedFromSessionId: execRes.forkedFromSessionId,
+            idempotent: execRes.idempotent,
+            memberChatStatus,
+            memberChatTurn: execRes.turn,
+            memberChatTurns: memberChatStatus.memberTurns,
+            memberChatExecuteResult: execRes,
+            counters: overview.counters,
+            snapshot,
+          };
+          assertNoSensitiveLeakage(result);
+          return { result, isError: !execRes.ok };
+        }
+
+        if (input.action === "chat_member_stop_turn") {
+          if (!input.chatSessionId || !input.turnId) {
+            throw new HubError({
+              code: HUB_ERROR_CODES.INVALID_INPUT,
+              message: "停止会员对话轮次必须提供 chatSessionId 与 turnId。",
+              retryable: false,
+              possibleCharge: false,
+              nextAction: "请先选择要停止的轮次。",
+            });
+          }
+          const stopRes = await this.geminiChatMember.stopMemberChatTurn({
+            projectId: activeProj.projectId,
+            chatSessionId: input.chatSessionId,
+            turnId: input.turnId,
+            reason: input.stopReason,
+            hubDb: this.db,
+          });
+          const memberChatStatus = this.geminiChatMember.getMemberChatStatus(
+            activeProj.projectId,
+            input.chatSessionId,
+          );
+          const chatSession = this.geminiChat.getSession(activeProj.projectId, input.chatSessionId);
+          const chatSessions = this.geminiChat.listSessions(activeProj.projectId);
+          const snapshot = await this.buildSnapshot({
+            sessionId,
+            activeProject: activeProj,
+            reusedExistingSession,
+            refresh: false,
+            host,
+            reason: stopRes.consumptionCheckNote,
+            callerRole,
+          });
+          const result: AiStudioHandoffResult = {
+            ok: stopRes.ok,
+            action: input.action,
+            platform: "aistudio",
+            projectId: activeProj.projectId,
+            summary: stopRes.consumptionCheckNote,
+            aistudio: overview,
+            chatSession: {
+              ...chatSession,
+              remoteSessionRef: memberChatStatus.remoteSessionRef,
+              memberTurns: memberChatStatus.memberTurns,
+              memberChatStatus,
+            },
+            chatSessions,
+            memberChatStatus,
+            memberChatTurn: stopRes.turn,
+            memberChatTurns: memberChatStatus.memberTurns,
+            memberChatStopResult: stopRes,
+            counters: overview.counters,
+            snapshot,
+          };
+          assertNoSensitiveLeakage(result);
+          return { result, isError: false };
+        }
+
+        if (input.action === "chat_member_reconcile_turn") {
+          if (!input.chatSessionId || !input.turnId) {
+            throw new HubError({
+              code: HUB_ERROR_CODES.INVALID_INPUT,
+              message: "回查会员对话轮次必须提供 chatSessionId 与 turnId。",
+              retryable: false,
+              possibleCharge: false,
+              nextAction: "请先选择要按 remoteSessionRef 回查的轮次。",
+            });
+          }
+          const recRes = await this.geminiChatMember.reconcileMemberChatTurn({
+            projectId: activeProj.projectId,
+            chatSessionId: input.chatSessionId,
+            turnId: input.turnId,
+            hubDb: this.db,
+          });
+          const memberChatStatus = this.geminiChatMember.getMemberChatStatus(
+            activeProj.projectId,
+            input.chatSessionId,
+          );
+          const chatSessions = this.geminiChat.listSessions(activeProj.projectId);
+          const snapshot = await this.buildSnapshot({
+            sessionId,
+            activeProject: activeProj,
+            reusedExistingSession,
+            refresh: false,
+            host,
+            reason: recRes.reason,
+            callerRole,
+          });
+          const result: AiStudioHandoffResult = {
+            ok: recRes.ok,
+            action: input.action,
+            platform: "aistudio",
+            projectId: activeProj.projectId,
+            summary: recRes.reason,
+            aistudio: overview,
+            chatSession: recRes.session ?? undefined,
+            chatSessions,
+            chatAssistantTurn: recRes.assistantTurn,
+            memberChatStatus,
+            memberChatTurn: recRes.turn,
+            memberChatTurns: memberChatStatus.memberTurns,
+            memberChatReconcileResult: recRes,
+            counters: overview.counters,
+            snapshot,
+          };
+          assertNoSensitiveLeakage(result);
+          return { result, isError: !recRes.ok };
         }
       }
 
@@ -7208,6 +7438,7 @@ export class HubService {
       ...(activeProject
         ? {
             aistudioChatSessions: this.geminiChat.listSessions(activeProject.projectId, 20),
+            aistudioMemberChatStatus: this.geminiChatMember.getMemberChatStatus(activeProject.projectId),
             // V23 (#43) Compact reasoning, scoring & developer tools runs summary
             aistudioReasoningRuns: this.aiStudioReasoning.listRuns(activeProject.projectId, 20),
           }
@@ -8723,6 +8954,24 @@ export function formatAiStudioHandoffAsText(result: AiStudioHandoffResult): stri
   if (result.chatSaveResult) {
     const sr = result.chatSaveResult;
     lines.push(`已保存回答：${sr.fileName}（${sr.sizeBytes} B · SHA-256 ${sr.sha256.slice(0, 12)}…）`);
+  }
+  if (result.memberChatStatus) {
+    const ms = result.memberChatStatus;
+    lines.push(
+      `R21 会员连续对话：productionUnlocked=${ms.productionUnlocked} · r04Verdict=${ms.r04Verdict} · r20State=${ms.r20State} · preUpload=${ms.preUploadGateReady} · preSubmit=${ms.preSubmitGateReady} · 未决=${ms.activeUnsettledCount} · 付费 API 回退=0 · 回环桥回退=0`,
+    );
+  }
+  if (result.memberChatStopResult) {
+    const st = result.memberChatStopResult;
+    lines.push(
+      `R21 停止回执 [${st.turnId}]：state=${st.state} · possibleConsumption=true · consumptionCheckRequired=true`,
+    );
+  }
+  if (result.memberChatReconcileResult) {
+    const rc = result.memberChatReconcileResult;
+    lines.push(
+      `R21 回查回执 [${rc.turnId}]：outcome=${rc.outcome} · canRetrySafely=${rc.canRetrySafely} · duplicateResendBlocked=${rc.duplicateResendBlocked}`,
+    );
   }
 
   // V22 (#42) Audio transcription summary

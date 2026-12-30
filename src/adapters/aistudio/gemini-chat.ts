@@ -1662,6 +1662,183 @@ export class GeminiChatEngine {
     };
   }
 
+  /**
+   * R21 (#69): Persist a verified user + assistant turn pair returned from the
+   * member-channel IPC transport (with strict idempotency on requestKey and
+   * zero paid API fallback).
+   */
+  recordVerifiedMemberTurnPair(input: {
+    projectId: string;
+    chatSessionId: string;
+    userTurnId: string;
+    requestKey: string;
+    promptText: string;
+    replyText: string;
+    attachments: AiStudioAttachmentManifestItem[];
+    remoteMessageRef: string;
+    modelId: string;
+    accountAlias: string;
+    systemInstruction?: string;
+  }): {
+    session: AiStudioChatSessionDetail;
+    userTurn: AiStudioChatTurnView;
+    assistantTurn: AiStudioChatTurnView;
+    idempotent: boolean;
+  } {
+    const projectId = validateProjectId(input.projectId);
+    const chatSessionId = validateChatSessionId(input.chatSessionId);
+    const userTurnId = validateChatTurnId(input.userTurnId);
+    const requestKey = sanitizeRequestKey(input.requestKey);
+    const promptText = sanitizeChatPrompt(input.promptText);
+    const replyText = sanitizeMultilineText(input.replyText, MAX_REPLY_CHARS);
+    if (!replyText) {
+      throw new HubError({
+        code: HUB_ERROR_CODES.INVALID_INPUT,
+        message: "远端本轮新回复为空，已拒绝写入会话记录。",
+        retryable: false,
+        possibleCharge: true,
+        nextAction: "请先通过 remoteSessionRef 回查该轮实际回复。",
+      });
+    }
+    if (detectSensitivePatterns(replyText).length > 0) {
+      throw new HubError({
+        code: HUB_ERROR_CODES.SENSITIVE_ATTACHMENT_BLOCKED,
+        message: "远端回复命中敏感模式，已拦截入库。",
+        retryable: false,
+        possibleCharge: true,
+        nextAction: "请核查远端会话输出是否包含敏感凭据。",
+      });
+    }
+
+    const existingUser = this.db
+      .prepare(
+        `SELECT * FROM aistudio_chat_turns
+         WHERE chat_session_id = ? AND request_key = ? AND role = 'user'`,
+      )
+      .get(chatSessionId, requestKey) as ChatTurnRow | undefined;
+    const existingAssistant = this.db
+      .prepare(
+        `SELECT * FROM aistudio_chat_turns
+         WHERE chat_session_id = ? AND request_key = ? AND role = 'assistant'`,
+      )
+      .get(chatSessionId, requestKey) as ChatTurnRow | undefined;
+    if (existingUser && existingAssistant) {
+      return {
+        session: this.getSession(projectId, chatSessionId),
+        userTurn: mapTurnRow(existingUser),
+        assistantTurn: mapTurnRow(existingAssistant),
+        idempotent: true,
+      };
+    }
+
+    const session = this.getSession(projectId, chatSessionId);
+    const priorTurns = session.turns;
+    const referencedTurnIds = priorTurns.map((t) => t.turnId);
+    const contextAttachmentCount = priorTurns.reduce((sum, t) => sum + t.attachments.length, 0);
+    const estimatedInputTokens =
+      priorTurns.reduce(
+        (sum, t) =>
+          sum +
+          estimateTextTokens(t.content) +
+          t.attachments.reduce((asum, a) => asum + estimateAttachmentTokens(a), 0),
+        0,
+      ) +
+      estimateTextTokens(input.systemInstruction ?? session.systemInstruction) +
+      estimateTextTokens(promptText) +
+      input.attachments.reduce((sum, a) => sum + estimateAttachmentTokens(a), 0);
+
+    const nextTurnIndex =
+      existingUser?.turn_index ??
+      (priorTurns.length > 0 ? Math.max(...priorTurns.map((t) => t.turnIndex)) + 1 : 1);
+    const now = this.clock().toISOString();
+    const safeRemoteRef = sanitizeDisplayText(input.remoteMessageRef, 128);
+    const assistantTurnId = `turn_${crypto.randomBytes(6).toString("hex")}`;
+
+    this.db.exec("BEGIN IMMEDIATE;");
+    try {
+      if (existingUser) {
+        this.db
+          .prepare(
+            `UPDATE aistudio_chat_turns
+             SET status = 'completed', remote_message_ref = ?, error_code = NULL, error_message = NULL, updated_at = ?
+             WHERE turn_id = ?`,
+          )
+          .run(safeRemoteRef, now, existingUser.turn_id);
+      } else {
+        this.db
+          .prepare(
+            `INSERT INTO aistudio_chat_turns (
+              turn_id, chat_session_id, project_id, turn_index, request_key, role, content,
+              attachments_json, execution_origin, status, model_id, account_alias, channel_mode,
+              context_turn_count, context_attachment_count, estimated_input_tokens,
+              referenced_turn_ids_json, remote_message_ref, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, 'user', ?, ?, 'direct_sidebar_chat', 'completed', ?, ?, 'direct_controlled', ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(
+            userTurnId,
+            chatSessionId,
+            projectId,
+            nextTurnIndex,
+            requestKey,
+            promptText,
+            JSON.stringify(input.attachments),
+            input.modelId,
+            input.accountAlias,
+            priorTurns.length,
+            contextAttachmentCount,
+            estimatedInputTokens,
+            JSON.stringify(referencedTurnIds),
+            safeRemoteRef,
+            now,
+            now,
+          );
+      }
+
+      const effectiveUserId = existingUser?.turn_id ?? userTurnId;
+      this.db
+        .prepare(
+          `INSERT INTO aistudio_chat_turns (
+            turn_id, chat_session_id, project_id, turn_index, request_key, role, content,
+            attachments_json, execution_origin, status, model_id, account_alias, channel_mode,
+            context_turn_count, context_attachment_count, estimated_input_tokens,
+            referenced_turn_ids_json, remote_message_ref, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, 'assistant', ?, '[]', 'direct_sidebar_chat', 'completed', ?, ?, 'direct_controlled', ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          assistantTurnId,
+          chatSessionId,
+          projectId,
+          nextTurnIndex + 1,
+          requestKey,
+          replyText,
+          input.modelId,
+          input.accountAlias,
+          priorTurns.length + 1,
+          contextAttachmentCount + input.attachments.length,
+          estimatedInputTokens,
+          JSON.stringify([...referencedTurnIds, effectiveUserId]),
+          safeRemoteRef,
+          now,
+          now,
+        );
+      this.touchSession(chatSessionId, "direct_controlled", now);
+      this.db.exec("COMMIT;");
+    } catch (err) {
+      this.db.exec("ROLLBACK;");
+      throw err;
+    }
+
+    this.store.incrementLocalCounter(projectId, input.modelId, 1);
+    const updatedSession = this.getSession(projectId, chatSessionId);
+    const effectiveUserId = existingUser?.turn_id ?? userTurnId;
+    return {
+      session: updatedSession,
+      userTurn: updatedSession.turns.find((t) => t.turnId === effectiveUserId)!,
+      assistantTurn: updatedSession.turns.find((t) => t.turnId === assistantTurnId)!,
+      idempotent: false,
+    };
+  }
+
   private touchSession(chatSessionId: string, channelMode: AiStudioChatChannelMode, nowIso: string): void {
     this.db
       .prepare(
