@@ -254,6 +254,10 @@ export function createInitialViewState(): PanelViewState {
     lastCleanupResult: null,
     lifecyclePreflight: null,
     diagnosticsError: null,
+    componentInventory: null,
+    componentMaintenanceResult: null,
+    componentMaintenanceError: null,
+    componentConfirmRemovePlatform: null,
     globalDraftFormOpen: false,
     globalDraftId: null,
     globalDraftTitle: "",
@@ -372,6 +376,10 @@ export function resetDiagnosticsUiState(state: PanelViewState): void {
   state.lastCleanupResult = null;
   state.lifecyclePreflight = null;
   state.diagnosticsError = null;
+  state.componentInventory = null;
+  state.componentMaintenanceResult = null;
+  state.componentMaintenanceError = null;
+  state.componentConfirmRemovePlatform = null;
 }
 
 export function resetAiStudioDraftEditor(

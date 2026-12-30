@@ -2845,7 +2845,11 @@ export type HubDiagnosticsAction =
   | "export_diagnostics"
   | "preview_cleanup"
   | "execute_cleanup"
-  | "lifecycle_preflight";
+  | "lifecycle_preflight"
+  | "component_inventory"
+  | "repair_component"
+  | "account_switch_recheck"
+  | "remove_managed_component";
 
 // R06 (#54): Six-state durable submission lifecycle & priority alert types
 export type SubmissionPhase =
@@ -3372,6 +3376,7 @@ export interface LifecycleSnapshotSummary {
   autonomyVerdict: AutonomyVerificationVerdict;
   upgradeReadiness: LifecycleUpgradeReadiness;
   uninstallReadiness: LifecycleUninstallReadiness;
+  componentInventory?: UnifiedComponentInventorySummary;
   checkedAt: string;
 }
 
@@ -5663,4 +5668,113 @@ export interface FlowManagedSetupActionResult {
   restoredDraft: FlowManagedDraftRef | null;
   requiresUserAction: boolean;
   nextStepLabel: string;
+}
+
+// ============================================================
+// R30 (#78): 统一三平台受管组件维护、隔离清理与回退安全守卫类型
+// ============================================================
+
+export type ComponentSourceKind = "managed" | "user_installed" | "not_installed";
+
+export const COMPONENT_SOURCE_LABELS: Record<ComponentSourceKind, string> = {
+  managed: "受管组件",
+  user_installed: "用户自装",
+  not_installed: "未安装",
+};
+
+export interface ComponentIsolationBoundary {
+  managedRootLabel: string;
+  touchesMainConfig: false;
+  preservesUserInstalls: true;
+  preservesAuthHistory: true;
+  preservesArtifacts: true;
+  notes: string[];
+}
+
+export interface ManagedComponentInventoryItem {
+  platform: PlatformId;
+  displayName: string;
+  source: ComponentSourceKind;
+  sourceLabel: string;
+  pinnedVersion: string;
+  detectedVersion: string | null;
+  status: string;
+  statusLabel: string;
+  accountAlias: string | null;
+  hasActiveManagedInstall: boolean;
+  userInstallDetected: boolean;
+  userInstallPreserved: boolean;
+  r04Blocked: boolean;
+  canRepair: boolean;
+  canRecheckAccountSwitch: boolean;
+  canRemoveManaged: boolean;
+  isolationBoundary: ComponentIsolationBoundary;
+  lastCheckedAt: string;
+  nextAction: string;
+}
+
+export interface ResourceSettlementGuardItem {
+  kind:
+    | "active_runtime"
+    | "unreleased_runtime"
+    | "unsettled_reservation"
+    | "pending_job"
+    | "reconciling_job"
+    | "waiting_handoff";
+  id: string;
+  projectId: string;
+  platform: PlatformId | "unknown";
+  label: string;
+  detail: string;
+  blocking: boolean;
+}
+
+export interface ResourceSettlementGuardReport {
+  checkedAt: string;
+  blocked: boolean;
+  blockingCode: "RESOURCE_OR_SETTLEMENT_IN_USE" | null;
+  blockingReason: string | null;
+  blockingItems: ResourceSettlementGuardItem[];
+  activeOrPendingRuntimesCount: number;
+  unsettledReservationsCount: number;
+  pendingOrReconcilingJobsCount: number;
+  waitingHandoffsCount: number;
+  userArtifactsCount: number;
+  userArtifactsGuarantee: string;
+  authHistoryPreservedCount: number;
+}
+
+export interface UnifiedComponentInventorySummary {
+  checkedAt: string;
+  components: ManagedComponentInventoryItem[];
+  guard: ResourceSettlementGuardReport;
+  summary: string;
+  mainConfigUntouched: true;
+  userInstallsPreserved: true;
+  sensitiveHits: 0;
+  verificationTier: {
+    automatedOffline: string;
+    localReadOnly: string;
+    liveOnlineAndDesktop: "NOT_RUN";
+  };
+}
+
+export interface ComponentMaintenanceResult {
+  action:
+    | "component_inventory"
+    | "repair_component"
+    | "account_switch_recheck"
+    | "remove_managed_component";
+  ok: boolean;
+  platform?: PlatformId;
+  message: string;
+  errorCode?: string | null;
+  inventory: UnifiedComponentInventorySummary;
+  removedManagedPaths?: string[];
+  preservedUserArtifactsCount: number;
+  preservedAuthHistoryCount: number;
+  preservedPendingJobsCount: number;
+  userInstallsUntouched: true;
+  mainConfigUntouched: true;
+  executionUnlocked: false;
 }
