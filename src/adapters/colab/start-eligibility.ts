@@ -91,6 +91,7 @@ export interface ColabStartEligibilityInput {
   locatedCli?: {
     found: boolean;
     executablePath?: string | null;
+    pathFingerprint?: string | null;
     version?: string | null;
     source?: string | null;
     /** False only during synchronous planning when no version probe has run yet. */
@@ -470,9 +471,12 @@ export class ColabStartEligibilityEvaluator {
     const cliAvailable = input.locatedCli ? input.locatedCli.found : true;
     const cliSource = input.locatedCli?.source ?? null;
     const cliPath = input.locatedCli?.executablePath ?? null;
-    const cliPathFingerprint = cliPath ? computeColabCliPathFingerprint(cliPath) : null;
+    const cliPathFingerprint =
+      input.locatedCli?.pathFingerprint?.trim() ||
+      (cliPath ? computeColabCliPathFingerprint(cliPath) : null);
     const cliVersion = input.locatedCli?.version ?? null;
     const isFakeTestBinary = isColabFakeTestExecutable(cliPath, cliSource);
+    const hasVerifiableBinaryKind = Boolean(cliPath) || cliSource === "injected";
     const loggedIn = input.loggedIn !== undefined ? input.loggedIn : true;
     const effectiveAccountAlias =
       input.liveAccountAlias?.trim() || policyState?.accountAlias?.trim() || null;
@@ -495,6 +499,7 @@ export class ColabStartEligibilityEvaluator {
       legacyWindowsBooleanFlag,
       allowTestEvidence,
       isFakeTestBinary,
+      hasVerifiableBinaryKind,
       hasLocatedCli: Boolean(input.locatedCli?.found),
       cliVersion,
       versionProbeAttempted: input.locatedCli?.versionProbeAttempted,
@@ -637,6 +642,7 @@ export class ColabStartEligibilityEvaluator {
     legacyWindowsBooleanFlag: boolean;
     allowTestEvidence: boolean;
     isFakeTestBinary: boolean;
+    hasVerifiableBinaryKind: boolean;
     hasLocatedCli: boolean;
     cliVersion: string | null;
     versionProbeAttempted?: boolean;
@@ -714,7 +720,7 @@ export class ColabStartEligibilityEvaluator {
     // HARD RULE: Isolated test evidence NEVER unlocks real startup or default production mode!
     if (completeRow.verification_mode === "controlled_fake_cli") {
       const realBinaryDetected =
-        params.hasLocatedCli && params.cliPathFingerprint !== null && !params.isFakeTestBinary;
+        params.hasLocatedCli && params.hasVerifiableBinaryKind && !params.isFakeTestBinary;
       if (!params.allowTestEvidence || realBinaryDetected) {
         return {
           valid: false,
@@ -731,19 +737,34 @@ export class ColabStartEligibilityEvaluator {
       }
     }
 
-    // Account applicability check (skip generic placeholder labels only)
+    // Account applicability check (reject missing/placeholder evidence account, and check mismatch)
     const PLACEHOLDER_ACCOUNTS = new Set([
       "已绑定账号",
       "已绑定账号（未公开）",
+      "已绑定账号（待核对）",
       "未核实",
+      "未核实账号",
       "未绑定",
     ]);
+    const storedAccountAlias = completeRow.account_alias?.trim() || null;
+    if (!storedAccountAlias || PLACEHOLDER_ACCOUNTS.has(storedAccountAlias)) {
+      return {
+        valid: false,
+        evidenceId: completeRow.evidence_id,
+        verificationMode: completeRow.verification_mode,
+        applicability: "incomplete_fields",
+        legacyWindowsBooleanFlag: params.legacyWindowsBooleanFlag,
+        manualBooleanBypassDetected: false,
+        cliVersion: completeRow.cli_version,
+        cliPathFingerprint: completeRow.cli_path_fingerprint,
+        accountAlias: completeRow.account_alias,
+        reason: "历史验证证据缺少已核实的账号归属记录，请重新完成首次受监督开停验证。",
+      };
+    }
     if (
       params.currentAccountAlias &&
-      completeRow.account_alias &&
       !PLACEHOLDER_ACCOUNTS.has(params.currentAccountAlias.trim()) &&
-      !PLACEHOLDER_ACCOUNTS.has(completeRow.account_alias.trim()) &&
-      !isColabAccountAliasConsistent(params.currentAccountAlias, completeRow.account_alias)
+      !isColabAccountAliasConsistent(params.currentAccountAlias, storedAccountAlias)
     ) {
       return {
         valid: false,
@@ -798,10 +819,25 @@ export class ColabStartEligibilityEvaluator {
           "历史验证证据缺少 Colab CLI 版本记录（cli_version 为空），无法确定当前执行环境是否一致，已阻止普通开机，请重新完成首次受监督开停验证（仍可核对与释放自建实例）。",
       };
     }
+    const storedPathFingerprint = completeRow.cli_path_fingerprint?.trim() || null;
+    if (!storedPathFingerprint) {
+      return {
+        valid: false,
+        evidenceId: completeRow.evidence_id,
+        verificationMode: completeRow.verification_mode,
+        applicability: "env_drifted",
+        legacyWindowsBooleanFlag: params.legacyWindowsBooleanFlag,
+        manualBooleanBypassDetected: false,
+        cliVersion: storedCliVersion,
+        cliPathFingerprint: null,
+        accountAlias: completeRow.account_alias,
+        reason:
+          "历史验证证据缺少 Colab CLI 路径指纹记录（cli_path_fingerprint 为空），无法确认当前执行环境是否一致，已阻止普通开机，请重新完成首次受监督开停验证。",
+      };
+    }
     if (
       params.cliPathFingerprint &&
-      completeRow.cli_path_fingerprint &&
-      params.cliPathFingerprint !== completeRow.cli_path_fingerprint
+      params.cliPathFingerprint !== storedPathFingerprint
     ) {
       return {
         valid: false,
@@ -1054,8 +1090,9 @@ export function recordControlledVerificationEvidenceForTest(
           verification_id, project_id, session_name, status, disclosure_json,
           challenge_token, created_at, expires_at, approved_at, approved_by_role,
           pre_launch_baseline_json, hardware_matched, rate_within_cap, ownership_verified,
-          release_confirmed, evidence_id, next_action, updated_at
-        ) VALUES (?, ?, ?, 'verified_released', '{}', 'seed_tok', ?, ?, ?, 'panel', '[]', 1, 1, 1, 1, ?, 'ok', ?)`,
+          release_confirmed, evidence_id, next_action, updated_at,
+          launch_cli_version, launch_cli_path_fingerprint, launch_account_alias, launch_verification_mode
+        ) VALUES (?, ?, ?, 'verified_released', '{}', 'seed_tok', ?, ?, ?, 'panel', '[]', 1, 1, 1, 1, ?, 'ok', ?, ?, ?, ?, ?)`,
       )
       .run(
         verificationId,
@@ -1066,6 +1103,10 @@ export function recordControlledVerificationEvidenceForTest(
         nowIso,
         evidenceId,
         nowIso,
+        params.cliVersion ?? null,
+        fp,
+        params.accountAlias,
+        mode,
       );
 
     conn

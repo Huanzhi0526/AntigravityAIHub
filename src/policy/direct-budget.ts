@@ -57,6 +57,9 @@ const DIRECT_BUDGET_SCHEMA_SQL = `
 
   CREATE INDEX IF NOT EXISTS idx_direct_budget_res_project_status
     ON direct_budget_reservations (project_id, status, updated_at DESC);
+
+  CREATE INDEX IF NOT EXISTS idx_direct_budget_res_acct_status
+    ON direct_budget_reservations (account_alias, status, updated_at DESC);
 `;
 
 export interface DirectBudgetUnitRequest {
@@ -66,6 +69,7 @@ export interface DirectBudgetUnitRequest {
   scale: number;
   requiredMinor: number;
   platformVerifiedAvailableMinor?: number | null;
+  platformSampledAt?: string | null;
 }
 
 export type DirectBudgetReserveOutcome =
@@ -110,6 +114,7 @@ interface StoredReservedUnit {
   unitLabel: string;
   scale: number;
   requiredMinor: number;
+  settledMinor?: number;
 }
 
 export interface DirectBudgetCoordinatorOptions {
@@ -237,6 +242,16 @@ export class DirectBudgetCoordinator {
           ? Math.max(0, Math.floor(unit.platformVerifiedAvailableMinor))
           : null;
 
+      const platformUnreflectedSettledMinor =
+        platformVerifiedAvailableMinor !== null && unit.platformSampledAt
+          ? this.computeSettledAfterSampleInTx(conn, {
+              accountAlias: policy.accountAlias,
+              platform: unit.platform,
+              unitKey: unit.unitKey,
+              sampledAt: unit.platformSampledAt,
+            })
+          : 0;
+
       const avail = computeUnitBudgetAvailability({
         tier,
         accountUsedMinor,
@@ -244,6 +259,7 @@ export class DirectBudgetCoordinator {
         projectUsedMinor,
         projectReservedMinor,
         platformVerifiedAvailableMinor,
+        platformUnreflectedSettledMinor,
       });
 
       if (!avail.configured) {
@@ -371,8 +387,83 @@ export class DirectBudgetCoordinator {
   }
 
   /**
-   * Idempotently settles a reserved budget entry using verified actuals (falling back
-   * conservatively to the reserved amount if actual is missing/invalid).
+   * Idempotently settles a `reserved` or `pending_reconcile` budget entry inside an
+   * existing transaction using verified actuals (falling back conservatively to the
+   * reserved amount if actual is missing/invalid).
+   */
+  settleReservationInTx(
+    conn: DatabaseSync,
+    reservationId: string,
+    actualByUnit: Record<string, number>,
+    note?: string,
+  ): boolean {
+    const trimmedId = reservationId.trim();
+    if (!trimmedId) return false;
+    ensureDirectBudgetSchema(conn);
+    const now = this.clock();
+    const nowIso = now.toISOString();
+
+    const row = conn
+      .prepare(
+        `SELECT reservation_id, project_id, account_alias, platform, action_source,
+                request_key, cycle_type, cycle_key, units_json, status
+         FROM direct_budget_reservations
+         WHERE reservation_id = ?`,
+      )
+      .get(trimmedId) as StoredDirectBudgetReservationRow | undefined;
+
+    if (!row || (row.status !== "reserved" && row.status !== "pending_reconcile")) {
+      return false;
+    }
+
+    const units = this.parseStoredUnits(row.units_json);
+    const policy = this.policyEngine.getStoredPolicyState(row.project_id, now);
+    const currentCycleKey = policy
+      ? computeBudgetCycleKey(policy.timeZone, policy.cycleType, now)
+      : row.cycle_key;
+
+    const settledUnits: StoredReservedUnit[] = [];
+    for (const unit of units) {
+      const rawActual = actualByUnit[unit.unitKey];
+      const actualMinor =
+        typeof rawActual === "number" && Number.isFinite(rawActual) && rawActual >= 0
+          ? Math.ceil(rawActual)
+          : unit.requiredMinor;
+      settledUnits.push({ ...unit, settledMinor: actualMinor });
+      this.applyBudgetCounterDeltasInTx(conn, {
+        accountAlias: row.account_alias,
+        projectId: row.project_id,
+        platform: unit.platform,
+        unitKey: unit.unitKey,
+        scale: unit.scale,
+        cycleType: policy?.cycleType ?? row.cycle_type,
+        currentCycleKey,
+        reservedDeltaMinor: -unit.requiredMinor,
+        usedDeltaMinor: actualMinor,
+        nowIso,
+      });
+    }
+
+    conn
+      .prepare(
+        `UPDATE direct_budget_reservations
+         SET status = 'settled', units_json = ?, settlement_note = ?, updated_at = ?
+         WHERE reservation_id = ?`,
+      )
+      .run(
+        JSON.stringify(settledUnits),
+        note ? sanitizeDisplayText(note, 240) : "settled",
+        nowIso,
+        trimmedId,
+      );
+
+    this.db.bumpStateVersionInTx();
+    return true;
+  }
+
+  /**
+   * Idempotently settles a reserved or pending_reconcile budget entry using verified actuals
+   * (falling back conservatively to the reserved amount if actual is missing/invalid).
    */
   settleReservation(
     reservationId: string,
@@ -381,118 +472,103 @@ export class DirectBudgetCoordinator {
   ): void {
     const trimmedId = reservationId.trim();
     if (!trimmedId) return;
-    const now = this.clock();
-    const nowIso = now.toISOString();
-
     this.db.runInTransaction((conn) => {
-      ensureDirectBudgetSchema(conn);
-      const row = conn
-        .prepare(
-          `SELECT reservation_id, project_id, account_alias, platform, action_source,
-                  request_key, cycle_type, cycle_key, units_json, status
-           FROM direct_budget_reservations
-           WHERE reservation_id = ?`,
-        )
-        .get(trimmedId) as StoredDirectBudgetReservationRow | undefined;
-
-      if (!row || row.status !== "reserved") {
-        return;
-      }
-
-      const units = this.parseStoredUnits(row.units_json);
-      const policy = this.policyEngine.getStoredPolicyState(row.project_id, now);
-      const currentCycleKey = policy
-        ? computeBudgetCycleKey(policy.timeZone, policy.cycleType, now)
-        : row.cycle_key;
-
-      for (const unit of units) {
-        const rawActual = actualByUnit[unit.unitKey];
-        const actualMinor =
-          typeof rawActual === "number" && Number.isFinite(rawActual) && rawActual >= 0
-            ? Math.ceil(rawActual)
-            : unit.requiredMinor;
-        this.applyBudgetCounterDeltasInTx(conn, {
-          accountAlias: row.account_alias,
-          projectId: row.project_id,
-          platform: unit.platform,
-          unitKey: unit.unitKey,
-          scale: unit.scale,
-          cycleType: policy?.cycleType ?? row.cycle_type,
-          currentCycleKey,
-          reservedDeltaMinor: -unit.requiredMinor,
-          usedDeltaMinor: actualMinor,
-          nowIso,
-        });
-      }
-
-      conn
-        .prepare(
-          `UPDATE direct_budget_reservations
-           SET status = 'settled', settlement_note = ?, updated_at = ?
-           WHERE reservation_id = ?`,
-        )
-        .run(note ? sanitizeDisplayText(note, 240) : "settled", nowIso, trimmedId);
-
-      this.db.bumpStateVersionInTx();
+      this.settleReservationInTx(conn, trimmedId, actualByUnit, note);
     });
   }
 
   /**
+   * Idempotently releases a `reserved` or `pending_reconcile` entry inside an existing
+   * transaction when definitively confirmed unsubmitted / rejected before external charge.
+   */
+  releaseReservationInTx(conn: DatabaseSync, reservationId: string, note?: string): boolean {
+    const trimmedId = reservationId.trim();
+    if (!trimmedId) return false;
+    ensureDirectBudgetSchema(conn);
+    const now = this.clock();
+    const nowIso = now.toISOString();
+
+    const row = conn
+      .prepare(
+        `SELECT reservation_id, project_id, account_alias, platform, action_source,
+                request_key, cycle_type, cycle_key, units_json, status
+         FROM direct_budget_reservations
+         WHERE reservation_id = ?`,
+      )
+      .get(trimmedId) as StoredDirectBudgetReservationRow | undefined;
+
+    if (!row || (row.status !== "reserved" && row.status !== "pending_reconcile")) {
+      return false;
+    }
+
+    const units = this.parseStoredUnits(row.units_json);
+    const policy = this.policyEngine.getStoredPolicyState(row.project_id, now);
+    const currentCycleKey = policy
+      ? computeBudgetCycleKey(policy.timeZone, policy.cycleType, now)
+      : row.cycle_key;
+
+    for (const unit of units) {
+      this.applyBudgetCounterDeltasInTx(conn, {
+        accountAlias: row.account_alias,
+        projectId: row.project_id,
+        platform: unit.platform,
+        unitKey: unit.unitKey,
+        scale: unit.scale,
+        cycleType: policy?.cycleType ?? row.cycle_type,
+        currentCycleKey,
+        reservedDeltaMinor: -unit.requiredMinor,
+        usedDeltaMinor: 0,
+        nowIso,
+      });
+    }
+
+    conn
+      .prepare(
+        `UPDATE direct_budget_reservations
+         SET status = 'released', settlement_note = ?, updated_at = ?
+         WHERE reservation_id = ?`,
+      )
+      .run(note ? sanitizeDisplayText(note, 240) : "released_unsubmitted", nowIso, trimmedId);
+
+    this.db.bumpStateVersionInTx();
+    return true;
+  }
+
+  /**
    * Idempotently releases a reservation when the request was definitively rejected
-   * or failed BEFORE submission (zero external charge).
+   * or confirmed unsubmitted (zero external charge).
    */
   releaseReservation(reservationId: string, note?: string): void {
     const trimmedId = reservationId.trim();
     if (!trimmedId) return;
-    const now = this.clock();
-    const nowIso = now.toISOString();
-
     this.db.runInTransaction((conn) => {
-      ensureDirectBudgetSchema(conn);
-      const row = conn
-        .prepare(
-          `SELECT reservation_id, project_id, account_alias, platform, action_source,
-                  request_key, cycle_type, cycle_key, units_json, status
-           FROM direct_budget_reservations
-           WHERE reservation_id = ?`,
-        )
-        .get(trimmedId) as StoredDirectBudgetReservationRow | undefined;
-
-      if (!row || row.status !== "reserved") {
-        return;
-      }
-
-      const units = this.parseStoredUnits(row.units_json);
-      const policy = this.policyEngine.getStoredPolicyState(row.project_id, now);
-      const currentCycleKey = policy
-        ? computeBudgetCycleKey(policy.timeZone, policy.cycleType, now)
-        : row.cycle_key;
-
-      for (const unit of units) {
-        this.applyBudgetCounterDeltasInTx(conn, {
-          accountAlias: row.account_alias,
-          projectId: row.project_id,
-          platform: unit.platform,
-          unitKey: unit.unitKey,
-          scale: unit.scale,
-          cycleType: policy?.cycleType ?? row.cycle_type,
-          currentCycleKey,
-          reservedDeltaMinor: -unit.requiredMinor,
-          usedDeltaMinor: 0,
-          nowIso,
-        });
-      }
-
-      conn
-        .prepare(
-          `UPDATE direct_budget_reservations
-           SET status = 'released', settlement_note = ?, updated_at = ?
-           WHERE reservation_id = ?`,
-        )
-        .run(note ? sanitizeDisplayText(note, 240) : "released_unsubmitted", nowIso, trimmedId);
-
-      this.db.bumpStateVersionInTx();
+      this.releaseReservationInTx(conn, trimmedId, note);
     });
+  }
+
+  /**
+   * Finds the latest unsettled (`pending_reconcile` or `reserved`) reservation ID
+   * matching a stable `(projectId, requestKey)` or `(projectId, requestKey:att_*)` correlation key.
+   */
+  findUnsettledReservationIdInTx(
+    conn: DatabaseSync,
+    params: { projectId: string; requestKeyPrefix: string },
+  ): string | null {
+    ensureDirectBudgetSchema(conn);
+    const exactKey = sanitizeDisplayText(params.requestKeyPrefix, 96);
+    const rows = conn
+      .prepare(
+        `SELECT reservation_id, request_key
+         FROM direct_budget_reservations
+         WHERE project_id = ?
+           AND status IN ('pending_reconcile', 'reserved')
+         ORDER BY updated_at DESC, rowid DESC`,
+      )
+      .all(params.projectId) as Array<{ reservation_id: string; request_key: string }>;
+    const hit = rows.find(
+      (r) => r.request_key === exactKey || r.request_key.startsWith(`${exactKey}:att_`),
+    );
+    return hit ? hit.reservation_id : null;
   }
 
   /**
@@ -518,6 +594,72 @@ export class DirectBudgetCoordinator {
         this.db.bumpStateVersionInTx();
       }
     });
+  }
+
+  private computeSettledAfterSampleInTx(
+    conn: DatabaseSync,
+    params: {
+      accountAlias: string;
+      platform: PlatformId;
+      unitKey: string;
+      sampledAt: string;
+    },
+  ): number {
+    const trimmedSample = params.sampledAt.trim();
+    if (!trimmedSample) return 0;
+    let total = 0;
+
+    const settledDirectRows = conn
+      .prepare(
+        `SELECT units_json
+         FROM direct_budget_reservations
+         WHERE account_alias = ?
+           AND status = 'settled'
+           AND updated_at > ?`,
+      )
+      .all(params.accountAlias, trimmedSample) as Array<{ units_json: string }>;
+
+    for (const row of settledDirectRows) {
+      for (const u of this.parseStoredUnits(row.units_json)) {
+        if (u.platform === params.platform && u.unitKey === params.unitKey) {
+          const settled =
+            typeof u.settledMinor === "number" && Number.isFinite(u.settledMinor) && u.settledMinor >= 0
+              ? u.settledMinor
+              : u.requiredMinor;
+          total += Math.max(0, settled);
+        }
+      }
+    }
+
+    try {
+      const ledgerTable = conn
+        .prepare(
+          "SELECT 1 AS found FROM sqlite_master WHERE type = 'table' AND name = 'budget_ledger_entries' LIMIT 1",
+        )
+        .get() as { found: number } | undefined;
+      if (ledgerTable) {
+        const ledgerSum = conn
+          .prepare(
+            `SELECT COALESCE(SUM(used_delta_minor), 0) AS settled_sum
+             FROM budget_ledger_entries
+             WHERE account_alias = ?
+               AND platform = ?
+               AND unit_key = ?
+               AND used_delta_minor > 0
+               AND created_at > ?`,
+          )
+          .get(params.accountAlias, params.platform, params.unitKey, trimmedSample) as
+          | { settled_sum: number }
+          | undefined;
+        if (ledgerSum) {
+          total += Math.max(0, Number(ledgerSum.settled_sum));
+        }
+      }
+    } catch {
+      // Ignore optional worker ledger table lookup errors
+    }
+
+    return total;
   }
 
   private parseStoredUnits(raw: string): StoredReservedUnit[] {

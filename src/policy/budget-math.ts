@@ -141,6 +141,12 @@ export interface UnitAvailabilityInput {
   projectUsedMinor: number;
   projectReservedMinor: number;
   platformVerifiedAvailableMinor: number | null;
+  /**
+   * Optional usage on the same `(accountAlias, platform, unitKey)` that settled strictly
+   * AFTER `platformVerifiedAvailableMinor` was sampled (so it is neither in
+   * `accountReservedMinor` nor reflected in the sampled balance reading).
+   */
+  platformUnreflectedSettledMinor?: number;
 }
 
 export interface UnitAvailabilityResult {
@@ -192,9 +198,13 @@ export function computeUnitBudgetAvailability(
   const taskLimitMinor =
     input.tier.taskLimitMinor !== null ? Math.max(0, input.tier.taskLimitMinor) : null;
 
+  const unreflectedPlatformCommittedMinor =
+    Math.max(0, input.accountReservedMinor) +
+    Math.max(0, input.platformUnreflectedSettledMinor ?? 0);
+
   const platformVerifiedAvailableMinor =
     input.platformVerifiedAvailableMinor !== null
-      ? Math.max(0, input.platformVerifiedAvailableMinor)
+      ? Math.max(0, input.platformVerifiedAvailableMinor - unreflectedPlatformCommittedMinor)
       : null;
 
   if (!configured) {

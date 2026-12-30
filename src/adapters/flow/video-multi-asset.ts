@@ -761,6 +761,7 @@ export interface FlowMultiAssetVideoRunInput extends FlowMultiAssetVideoPreviewR
   executionApproved?: boolean;
   requireBoundPreview?: boolean;
   platformVerifiedAvailableCredits?: number | null;
+  platformSampledAt?: string | null;
 }
 
 export const DEFAULT_FLOW_VIDEO_PREVIEW_TTL_MS = 15 * 60 * 1000;
@@ -1298,6 +1299,11 @@ export class FlowMultiAssetVideoRunner {
       .filter((v): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0);
     const resolvedPlatformCredits =
       availableCandidates.length > 0 ? Math.min(...availableCandidates) : null;
+    const resolvedPlatformSampledAt =
+      typeof input.platformVerifiedAvailableCredits === "number" &&
+      Number.isFinite(input.platformVerifiedAvailableCredits)
+        ? (input.platformSampledAt ?? null)
+        : null;
 
     let reservationId: string | null = null;
     let txOutcome:
@@ -1367,6 +1373,7 @@ export class FlowMultiAssetVideoRunner {
                 scale: 1,
                 requiredMinor: preview.limitCheck.effectiveCliMaxCredits!,
                 platformVerifiedAvailableMinor: resolvedPlatformCredits,
+                platformSampledAt: resolvedPlatformSampledAt,
               },
               {
                 platform: "flow",

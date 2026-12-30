@@ -267,6 +267,7 @@ export class FlowReadOnlyAdapter implements PlatformAdapter {
     }
 
     // 7. Strictly whitelisted read-only command #3: credits user --json
+    const creditsSampledAt = this.now().toISOString();
     const creditsRes = await this.runReadOnlyAction("credits_user", probe.executablePath);
     const parsedCredits = parseFlowCreditsOutput(creditsRes);
 
@@ -345,7 +346,7 @@ export class FlowReadOnlyAdapter implements PlatformAdapter {
       capabilityLevel: "readonly",
       capabilityLevelLabel: CAPABILITY_LEVEL_LABELS.readonly,
       accountAlias,
-      sampledAt: nowIso,
+      sampledAt: creditsSampledAt,
       dataSourceLabel: `隔离版 ${GFLOW_TOOL_NAME} ${versionTag}（只读查询 · 仅 Flow 渠道）`,
       metrics: parsedCredits.metrics,
       missingPreconditions,

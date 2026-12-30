@@ -2287,12 +2287,18 @@ export class HubService {
   private async evaluateFlowVideoExecutionGates(params: {
     projectId: string;
     requiredSubcommand: "t2v" | "i2v" | "r2v" | "extend" | "edit";
+    additionalSubcommands?: readonly ("t2v" | "i2v" | "r2v" | "extend" | "edit")[];
     authorizedMaxCredits?: number | null;
     assetPaths?: readonly string[];
     costConfirmed?: boolean;
     executionApproved?: boolean;
   }): Promise<
-    | { ok: true; platformVerifiedAvailableCredits: number | null; accountAlias: string | null }
+    | {
+        ok: true;
+        platformVerifiedAvailableCredits: number | null;
+        platformSampledAt: string | null;
+        accountAlias: string | null;
+      }
     | { ok: false; code: string; message: string }
   > {
     // Issue #81 Round 2 (Finding B): Explicit refusal ALWAYS takes precedence and
@@ -2354,16 +2360,22 @@ export class HubService {
           message: `Flow 命令契约尚未核实（当前：${contract.status}），已阻止视频派发（未锁定幂等键、上传=0、生成=0）。`,
         };
       }
-      const subCmdPath = `video ${params.requiredSubcommand}`;
-      const subCheck = contract.actions.find(
-        (a) => a.commandPath === subCmdPath || a.commandPath === `gflow ${subCmdPath}`,
-      );
-      if (subCheck && subCheck.status !== "supported") {
-        return {
-          ok: false,
-          code: "CONTRACT_DRIFTED",
-          message: `当前 CLI 契约不支持命令「${subCmdPath}」（状态：${subCheck.status}），已阻止派发（未锁定幂等键、上传=0、生成=0）。`,
-        };
+      const subcommandsToVerify = [
+        params.requiredSubcommand,
+        ...(params.additionalSubcommands ?? []),
+      ];
+      for (const subCmd of subcommandsToVerify) {
+        const subCmdPath = `video ${subCmd}`;
+        const subCheck = contract.actions.find(
+          (a) => a.commandPath === subCmdPath || a.commandPath === `gflow ${subCmdPath}`,
+        );
+        if (subCheck && subCheck.status !== "supported") {
+          return {
+            ok: false,
+            code: "CONTRACT_DRIFTED",
+            message: `当前 CLI 契约不支持命令「${subCmdPath}」（状态：${subCheck.status}），已阻止派发（未锁定幂等键、上传=0、生成=0）。`,
+          };
+        }
       }
     } else {
       return {
@@ -2476,6 +2488,7 @@ export class HubService {
     return {
       ok: true,
       platformVerifiedAvailableCredits,
+      platformSampledAt: flowPlat.sampledAt ?? null,
       accountAlias: policy.accountAlias,
     };
   }
@@ -2613,6 +2626,7 @@ export class HubService {
           poolIsolationProven: input.poolIsolationProven,
           availableTotalCredits: input.availableTotalCredits,
           platformVerifiedAvailableCredits: gate.platformVerifiedAvailableCredits,
+          platformSampledAt: gate.platformSampledAt,
           lastCheckedSpecFingerprint: input.lastCheckedSpecFingerprint,
           costConfirmed: input.costConfirmed,
           executionApproved: input.executionApproved,
@@ -3124,6 +3138,7 @@ export class HubService {
           executionApproved: input.executionApproved,
           requireBoundPreview: true,
           platformVerifiedAvailableCredits: gate.platformVerifiedAvailableCredits,
+          platformSampledAt: gate.platformSampledAt,
           jobId: input.jobId,
           stepId: input.stepId,
           requestKey: input.requestKey,
@@ -3348,9 +3363,13 @@ export class HubService {
           };
         } else {
           const existingPipe = this.flowVideoEditPipeline.getPipeline(input.pipelineId, projectId);
-          const pendingCloudStep = existingPipe?.steps.find(
-            (s) => s.status !== "completed" && (s.kind === "video_extend" || s.kind === "video_edit"),
+          const runnableCloudSteps = (existingPipe?.steps ?? []).filter(
+            (s) =>
+              s.status !== "completed" &&
+              s.status !== "outcome_unknown" &&
+              (s.kind === "video_extend" || s.kind === "video_edit"),
           );
+          const pendingCloudStep = runnableCloudSteps[0];
           if (pendingCloudStep) {
             // Explicit refusal always wins BEFORE touching any cloud executor!
             if (input.costConfirmed === false || input.executionApproved === false) {
@@ -3367,9 +3386,17 @@ export class HubService {
                 liveOnlineVerified: false,
               };
             } else if (this.flowVideoEditPipeline.hasCloudExecutor()) {
+              const distinctSubcommands = Array.from(
+                new Set(
+                  runnableCloudSteps.map((s): "extend" | "edit" =>
+                    s.kind === "video_extend" ? "extend" : "edit",
+                  ),
+                ),
+              );
               const gate = await this.evaluateFlowVideoExecutionGates({
                 projectId,
-                requiredSubcommand: pendingCloudStep.kind === "video_extend" ? "extend" : "edit",
+                requiredSubcommand: distinctSubcommands[0]!,
+                additionalSubcommands: distinctSubcommands.slice(1),
                 authorizedMaxCredits: pendingCloudStep.estimatedCredits ?? 0,
                 costConfirmed: input.costConfirmed,
                 executionApproved: input.executionApproved,
@@ -3388,6 +3415,10 @@ export class HubService {
                 const run = await this.flowVideoEditPipeline.resumeVideoEditPipeline(
                   input.pipelineId,
                   projectId,
+                  {
+                    platformVerifiedAvailableCredits: gate.platformVerifiedAvailableCredits,
+                    platformSampledAt: gate.platformSampledAt,
+                  },
                 );
                 const blockedStep = run.pipeline.steps.find((s) => s.status !== "completed");
                 result = {
@@ -3471,16 +3502,16 @@ export class HubService {
           };
         }
       } else if (input.action === "reconcile_step") {
-        if (!input.pipelineId || !input.stepId || input.reconcileOutcome !== "confirm_unsubmitted") {
+        if (!input.pipelineId || !input.stepId || !input.reconcileOutcome) {
           result = {
             ok: false,
             action: "reconcile_step",
             regeneratedExistingClips: 0,
             errorCode: "INVALID_INPUT",
-            message: "核对恢复需要 pipelineId、stepId；补下载字节请通过受控下载恢复通道挂载。",
+            message: "核对恢复需要提供 pipelineId、stepId 与 reconcileOutcome。",
             liveOnlineVerified: false,
           };
-        } else {
+        } else if (input.reconcileOutcome === "confirm_unsubmitted") {
           const pipeline = this.flowVideoEditPipeline.reconcileUnknownStep(
             input.pipelineId,
             input.stepId,
@@ -3492,9 +3523,93 @@ export class HubService {
             action: "reconcile_step",
             pipeline,
             regeneratedExistingClips: 0,
-            message: `步骤 ${input.stepId} 已核对确认未提交，可从该步骤安全断点续接。`,
+            message: `步骤 ${input.stepId} 已核对确认未提交并释放未决预留，可从该步骤安全断点续接。`,
             liveOnlineVerified: false,
           };
+        } else {
+          const targetPipe = this.flowVideoEditPipeline.getPipeline(input.pipelineId, projectId);
+          const targetStep = targetPipe?.steps.find((s) => s.stepId === input.stepId);
+          if (!targetPipe || !targetStep) {
+            result = {
+              ok: false,
+              action: "reconcile_step",
+              regeneratedExistingClips: 0,
+              errorCode: HUB_ERROR_CODES.INVALID_INPUT,
+              message: "未找到待核对的视频编辑流水线或步骤。",
+              liveOnlineVerified: false,
+            };
+          } else if (targetStep.status !== "outcome_unknown") {
+            result = {
+              ok: false,
+              action: "reconcile_step",
+              pipeline: targetPipe,
+              regeneratedExistingClips: 0,
+              errorCode: HUB_ERROR_CODES.POLICY_CONFLICT,
+              message: `步骤「${input.stepId}」当前状态为 ${targetStep.status}，仅 outcome_unknown 步骤需要核对恢复。`,
+              liveOnlineVerified: false,
+            };
+          } else {
+            const mediaId = input.reconcileRemoteRef?.trim() || targetStep.remoteRef?.trim() || "";
+            if (!mediaId) {
+              result = {
+                ok: false,
+                action: "reconcile_step",
+                pipeline: targetPipe,
+                regeneratedExistingClips: 0,
+                errorCode: HUB_ERROR_CODES.SUBMISSION_UNKNOWN,
+                message:
+                  "缺少可核实的远端媒体编号（reconcileRemoteRef），无法补回已消费产物；未决预算预留继续保留且禁止盲目重投。",
+                liveOnlineVerified: false,
+              };
+            } else {
+              const recovery = await this.flowAssetRecovery.recoverMediaByOriginalId({
+                accountId: this.resolveFlowR19AccountId(),
+                mediaId,
+                jobId: input.pipelineId,
+                assetKind: "video",
+              });
+              if (!recovery.ok || !recovery.savedPath) {
+                result = {
+                  ok: false,
+                  action: "reconcile_step",
+                  pipeline: targetPipe,
+                  regeneratedExistingClips: 0,
+                  errorCode:
+                    recovery.outcome === "cross_account_blocked"
+                      ? HUB_ERROR_CODES.POLICY_CONFLICT
+                      : HUB_ERROR_CODES.SUBMISSION_UNKNOWN,
+                  message: `${recovery.reason}（未决预算预留继续保留，禁止盲目重投。）`,
+                  liveOnlineVerified: false,
+                };
+              } else {
+                const fullRecoveredPath = path.resolve(
+                  this.flowAssetRecovery.getArtifactsRootDir(),
+                  recovery.savedPath,
+                );
+                const outputBytes = fs.readFileSync(fullRecoveredPath);
+                const pipeline = this.flowVideoEditPipeline.reconcileUnknownStep(
+                  input.pipelineId,
+                  input.stepId,
+                  {
+                    outcome: "attach_verified_download",
+                    outputBytes,
+                    remoteRef: mediaId,
+                    creditsUsed: input.reconcileCreditsUsed,
+                    note: input.reconcileNote,
+                  },
+                  projectId,
+                );
+                result = {
+                  ok: true,
+                  action: "reconcile_step",
+                  pipeline,
+                  regeneratedExistingClips: 0,
+                  message: `步骤 ${input.stepId} 已按原媒体编号 ${mediaId} 校验补回视频并完成预算结算（零重新生成）。`,
+                  liveOnlineVerified: pipeline.liveOnlineVerified,
+                };
+              }
+            }
+          }
         }
       } else {
         result = {
@@ -10063,6 +10178,7 @@ export class HubService {
       const colabStartEligibilityEval = this.colabEligibilityEvaluator.evaluateSync({
         projectId,
         requiredAction: snapshotColabAction,
+        liveAccountAlias: plat.accountAlias,
         legacyWindowsBooleanFlag: winVerified,
         extraReleasePendingAlerts: releasePendingAlerts,
         locatedCli: plat.colabRecognition
@@ -10071,6 +10187,7 @@ export class HubService {
                 plat.colabRecognition.status !== "not_found" &&
                 plat.colabRecognition.status !== "log_not_writable",
               executablePath: null,
+              pathFingerprint: plat.colabRecognition.fingerprint?.pathFingerprint ?? null,
               source: plat.colabRecognition.fingerprint?.source ?? null,
               version: plat.colabRecognition.detectedVersion ?? null,
             }

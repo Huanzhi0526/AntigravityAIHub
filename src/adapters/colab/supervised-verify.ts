@@ -41,6 +41,7 @@ import {
   stripAnsi,
 } from "./parser.js";
 import { ColabRuntimeLedger, buildDefaultManualVerifySteps } from "./runtime-ledger.js";
+import { isColabAccountAliasConsistent } from "./short-job-driver.js";
 import { collectColabReleasePendingAcrossAllTables } from "./start-eligibility.js";
 import { getDefaultColabCuRateUpperBound } from "./standalone-runtime.js";
 import type { ColabCliExecResult, ColabCliRunner } from "./types.js";
@@ -52,6 +53,15 @@ const DEFAULT_PROPOSAL_TTL_MS = 10 * 60 * 1000;
 const DEFAULT_MAX_DURATION_MINUTES = 10;
 const RATE_TOLERANCE_MULTIPLIER = 1.15;
 const ENDPOINT_RE = /\b(m-s-[A-Za-z0-9_-]{3,64})\b/;
+
+const PLACEHOLDER_VERIFY_ACCOUNTS = new Set([
+  "已绑定账号",
+  "已绑定账号（未公开）",
+  "已绑定账号（待核对）",
+  "未核实",
+  "未核实账号",
+  "未绑定",
+]);
 
 const HARDWARE_ALIAS_MAP: Record<ColabHardware, readonly string[]> = {
   cpu: ["cpu", "none"],
@@ -203,6 +213,10 @@ interface StoredVerificationRow {
   last_error: string | null;
   next_action: string;
   updated_at: string;
+  launch_cli_version?: string | null;
+  launch_cli_path_fingerprint?: string | null;
+  launch_account_alias?: string | null;
+  launch_verification_mode?: ColabVerificationEvidenceMode | null;
 }
 
 interface StoredEvidenceRow {
@@ -269,7 +283,11 @@ export function ensureColabSupervisedVerifySchema(db: HubDatabase): void {
       evidence_id TEXT NULL,
       last_error TEXT NULL,
       next_action TEXT NOT NULL DEFAULT '',
-      updated_at TEXT NOT NULL
+      updated_at TEXT NOT NULL,
+      launch_cli_version TEXT NULL,
+      launch_cli_path_fingerprint TEXT NULL,
+      launch_account_alias TEXT NULL,
+      launch_verification_mode TEXT NULL
     );
 
     CREATE INDEX IF NOT EXISTS idx_colab_sv_project_updated
@@ -310,6 +328,21 @@ export function ensureColabSupervisedVerifySchema(db: HubDatabase): void {
     CREATE INDEX IF NOT EXISTS idx_colab_ve_project_verified
       ON colab_verification_evidence (project_id, verified_at DESC);
   `);
+
+  const svCols = conn
+    .prepare("PRAGMA table_info(colab_supervised_verifications)")
+    .all() as Array<{ name: string }>;
+  const existingSvColNames = new Set(svCols.map((c) => c.name));
+  for (const colName of [
+    "launch_cli_version",
+    "launch_cli_path_fingerprint",
+    "launch_account_alias",
+    "launch_verification_mode",
+  ]) {
+    if (!existingSvColNames.has(colName)) {
+      conn.exec(`ALTER TABLE colab_supervised_verifications ADD COLUMN ${colName} TEXT NULL`);
+    }
+  }
 }
 
 function mapVerificationRow(row: StoredVerificationRow): ColabSupervisedVerifyProposalView {
@@ -671,9 +704,13 @@ export class ColabSupervisedVerifyService {
     } else if (status === "verified_released" && latestEvidence) {
       nextAction = `已完成首次受监督开停并取得验证证据（${latestEvidence.verificationModeLabel}）。`;
     } else if (status === "failed_mismatch") {
-      nextAction = "检测到硬件规格/费率/归属不符，自建实例已回收，未解锁正常执行；可核查配置后重新发起。";
+      nextAction =
+        activeVerification?.nextAction?.trim() ||
+        "检测到硬件规格/费率/归属或环境一致性核验未通过，自建实例已回收，未解锁正常执行；可核查配置后重新发起。";
     } else if (status === "failed_not_created") {
-      nextAction = "服务端确认本次未创建测试实例，零遗留资源；可检查网络或配额后重新发起。";
+      nextAction =
+        activeVerification?.nextAction?.trim() ||
+        "服务端确认本次未创建测试实例，零遗留资源；可检查网络或配额后重新发起。";
     } else if (manualBooleanBypassRejected) {
       nextAction =
         "检测到手工布尔标志（windowsExecutionVerified=true），但缺少独立释放成功证据；请完成一次受监督开停验证。";
@@ -1099,6 +1136,69 @@ export class ColabSupervisedVerifyService {
       };
     }
 
+    // Mandatory read-only `whoami` probe BEFORE launching a verification VM so launch account
+    // identity is verified and durably bound to this run!
+    let launchAccountAlias: string | null = null;
+    try {
+      const whoamiRes = await this.execSafe(executablePath, ["whoami"], this.controlTimeoutMs);
+      const whoamiAuthErr = detectColabAuthFailure(
+        whoamiRes.stdout,
+        whoamiRes.stderr,
+        whoamiRes.exitCode,
+      );
+      if (whoamiAuthErr.isAuthError) {
+        return {
+          action: "approve_and_run",
+          ok: false,
+          summary: this.getSummary(input.projectId, { legacyWindowsBooleanFlag: legacyFlag }),
+          verification: mapVerificationRow(row),
+          executionUnlocked: this.hasVerifiedExecutionEvidence(input.projectId),
+          errorCode: HUB_ERROR_CODES.AUTH_REQUIRED,
+          message: whoamiAuthErr.reason,
+        };
+      }
+      if (!whoamiRes.timedOut && whoamiRes.exitCode === 0) {
+        const parsedWhoami = parseColabWhoamiOutput(whoamiRes.stdout);
+        if (parsedWhoami.ok) {
+          const cleanedAlias = sanitizeAlias(parsedWhoami.data.maskedAccountAlias, "");
+          if (cleanedAlias && !PLACEHOLDER_VERIFY_ACCOUNTS.has(cleanedAlias)) {
+            launchAccountAlias = cleanedAlias;
+          }
+        }
+      }
+    } catch {
+      launchAccountAlias = null;
+    }
+    if (!launchAccountAlias) {
+      return {
+        action: "approve_and_run",
+        ok: false,
+        summary: this.getSummary(input.projectId, { legacyWindowsBooleanFlag: legacyFlag }),
+        verification: mapVerificationRow(row),
+        executionUnlocked: this.hasVerifiedExecutionEvidence(input.projectId),
+        errorCode: HUB_ERROR_CODES.ADAPTER_UNAVAILABLE,
+        message:
+          "开机前无法核实当前 Colab 登录账号（colab whoami 超时、失败或输出不可解析），已中止首次受监督验证（零开机）。",
+      };
+    }
+    const disclosedAlias = disclosure.accountAlias?.trim() || "";
+    if (
+      disclosedAlias &&
+      !PLACEHOLDER_VERIFY_ACCOUNTS.has(disclosedAlias) &&
+      !isColabAccountAliasConsistent(launchAccountAlias, disclosedAlias)
+    ) {
+      return {
+        action: "approve_and_run",
+        ok: false,
+        summary: this.getSummary(input.projectId, { legacyWindowsBooleanFlag: legacyFlag }),
+        verification: mapVerificationRow(row),
+        executionUnlocked: this.hasVerifiedExecutionEvidence(input.projectId),
+        errorCode: HUB_ERROR_CODES.ACCOUNT_MISMATCH,
+        message:
+          "批准执行前检测到当前 Colab 登录账号与生成验证披露时的账号不一致，已中止首次验证（零开机），请重新生成验证提案。",
+      };
+    }
+
     // 3. Snapshot pre-launch `sessions` baseline (ALL pre-existing sessions become permanently protected `external_owned`)
     const baselineRes = await this.execSafe(executablePath, ["sessions"], this.controlTimeoutMs);
     if (baselineRes.timedOut || baselineRes.exitCode !== 0) {
@@ -1188,6 +1288,10 @@ export class ColabSupervisedVerifyService {
                usage_before_cu = ?,
                burn_rate_before = ?,
                new_command_count = 1,
+               launch_cli_version = ?,
+               launch_cli_path_fingerprint = ?,
+               launch_account_alias = ?,
+               launch_verification_mode = ?,
                next_action = '正在创建专属测试实例并等待服务端确认。',
                updated_at = ?
            WHERE verification_id = ?`,
@@ -1197,6 +1301,10 @@ export class ColabSupervisedVerifyService {
           JSON.stringify(preLaunchBaseline),
           usageBeforeCu,
           burnRateBefore,
+          cliVersion,
+          cliPathFingerprint,
+          launchAccountAlias,
+          verificationMode,
           nowIso,
           row.verification_id,
         );
@@ -1629,7 +1737,7 @@ export class ColabSupervisedVerifyService {
           evidenceId,
           row.verification_id,
           input.projectId,
-          disclosure.accountAlias,
+          launchAccountAlias,
           sessionName,
           boundEndpoint,
           disclosure.hardware,
@@ -1975,7 +2083,8 @@ export class ColabSupervisedVerifyService {
     }
 
     // Confirmed absent from backend `sessions`!
-    // Probe `version` only AFTER confirming release so releasing an owned instance is NEVER blocked.
+    // Probe `version` and `whoami` only AFTER confirming release so releasing an owned instance
+    // is NEVER blocked by CLI version, executable path, mode, or account drift!
     let reconciledCliVersion: string | null = null;
     try {
       const verRes = await this.execSafe(located.executablePath, ["version"], this.controlTimeoutMs);
@@ -1986,28 +2095,98 @@ export class ColabSupervisedVerifyService {
       reconciledCliVersion = null;
     }
 
+    let reconciledAccountAlias: string | null = null;
+    try {
+      const whoamiRes = await this.execSafe(located.executablePath, ["whoami"], this.controlTimeoutMs);
+      const whoamiAuthErr = detectColabAuthFailure(
+        whoamiRes.stdout,
+        whoamiRes.stderr,
+        whoamiRes.exitCode,
+      );
+      if (!whoamiAuthErr.isAuthError && !whoamiRes.timedOut && whoamiRes.exitCode === 0) {
+        const parsedWhoami = parseColabWhoamiOutput(whoamiRes.stdout);
+        if (parsedWhoami.ok) {
+          const cleaned = sanitizeAlias(parsedWhoami.data.maskedAccountAlias, "");
+          if (cleaned && !PLACEHOLDER_VERIFY_ACCOUNTS.has(cleaned)) {
+            reconciledAccountAlias = cleaned;
+          }
+        }
+      }
+    } catch {
+      reconciledAccountAlias = null;
+    }
+
+    const reconciledPathFingerprint = computePathFingerprint(located.executablePath);
+    const reconciledVerificationMode = this.resolveEffectiveVerificationMode(
+      located.executablePath,
+      located.source,
+    );
+
+    const origCliVersion = row.launch_cli_version?.trim() || null;
+    const origPathFingerprint = row.launch_cli_path_fingerprint?.trim() || null;
+    const origAccountAlias = row.launch_account_alias?.trim() || null;
+    const origVerificationMode: ColabVerificationEvidenceMode | null =
+      row.launch_verification_mode === "controlled_fake_cli" ||
+      row.launch_verification_mode === "real_live_verified"
+        ? row.launch_verification_mode
+        : null;
+
+    const hasOriginalLaunchRecord = Boolean(
+      origCliVersion &&
+        origPathFingerprint &&
+        origAccountAlias &&
+        !PLACEHOLDER_VERIFY_ACCOUNTS.has(origAccountAlias) &&
+        origVerificationMode,
+    );
+
+    let envDriftBlockReason: string | null = null;
+    if (!hasOriginalLaunchRecord) {
+      envDriftBlockReason =
+        "缺少开机前持久化的原始执行环境或账号归属记录，无法确认旧验证适用于当前环境，普通开机保持锁定，请在当前环境重新执行首次受监督开停验证。";
+    } else if (!reconciledCliVersion) {
+      envDriftBlockReason =
+        "当前无法核实 Colab CLI 版本，未写入缺版本解锁证据，普通开机保持锁定直至重新验证。";
+    } else if (reconciledCliVersion !== origCliVersion) {
+      envDriftBlockReason = `当前 Colab CLI 版本（${reconciledCliVersion}）与开机时版本（${origCliVersion}）不一致，禁止把旧开机的证据记到新版本环境，普通开机保持锁定，请在当前环境重新执行首次受监督开停验证。`;
+    } else if (reconciledPathFingerprint !== origPathFingerprint) {
+      envDriftBlockReason = `当前 Colab CLI 执行路径指纹（${reconciledPathFingerprint}）与开机时（${origPathFingerprint}）不一致，禁止把旧开机的证据记到新路径环境，普通开机保持锁定，请在当前环境重新执行首次受监督开停验证。`;
+    } else if (
+      !reconciledAccountAlias ||
+      !isColabAccountAliasConsistent(reconciledAccountAlias, origAccountAlias!)
+    ) {
+      envDriftBlockReason =
+        "当前 Colab 登录账号与开机时核实的账号不一致或无法核实，禁止跨账号补发验证证据，普通开机保持锁定，请重新执行首次受监督开停验证。";
+    } else if (reconciledVerificationMode !== origVerificationMode) {
+      envDriftBlockReason = `当前验证模式（${reconciledVerificationMode}）与开机时模式（${origVerificationMode}）不一致，严禁跨隔离测试与真实环境混用验证证据，请重新执行首次受监督开停验证。`;
+    }
+
     const doneIso = this.clock().toISOString();
     const allChecksPreviouslyPassed =
       row.hardware_matched === 1 && row.rate_within_cap === 1 && row.ownership_verified === 1;
-    const canRecordEvidence = allChecksPreviouslyPassed && Boolean(reconciledCliVersion);
+    const canRecordEvidence = allChecksPreviouslyPassed && envDriftBlockReason === null;
     const finalStatus: ColabSupervisedVerifyStatus = canRecordEvidence
       ? "verified_released"
-      : "failed_not_created";
+      : allChecksPreviouslyPassed || row.server_endpoint !== null
+        ? "failed_mismatch"
+        : "failed_not_created";
     const summaryText = canRecordEvidence
-      ? `复查服务端 sessions 已确认 [${sessionName}] 彻底释放，先前通过的硬件/费率/归属核验已补全独立验证证据（CLI ${reconciledCliVersion}）。`
+      ? `复查服务端 sessions 已确认 [${sessionName}] 彻底释放，且当前环境与开机时完全一致，已补全独立验证证据（CLI ${origCliVersion}）。`
       : allChecksPreviouslyPassed
-        ? `复查服务端 sessions 已确认测试实例 [${sessionName}] 不再活动（已解除 RELEASE_PENDING），但当前无法核实 Colab CLI 版本，未写入缺版本解锁证据，普通开机保持锁定直至重新验证。`
+        ? `复查服务端 sessions 已确认测试实例 [${sessionName}] 不再活动（已解除 RELEASE_PENDING），但${envDriftBlockReason}`
         : `复查服务端 sessions 已确认测试实例 [${sessionName}] 不再活动（已解除 RELEASE_PENDING），但因此前硬件/费率/归属核验未完整通过，未产出解锁证据。`;
 
     let evidence: ColabVerificationEvidenceView | null = null;
     this.db.runInTransaction((conn) => {
       let evidenceId = row.evidence_id;
-      if (canRecordEvidence && reconciledCliVersion && !evidenceId) {
+      if (
+        canRecordEvidence &&
+        origCliVersion &&
+        origPathFingerprint &&
+        origAccountAlias &&
+        origVerificationMode &&
+        !evidenceId
+      ) {
         evidenceId = `cve_${randomBytes(6).toString("hex")}`;
-        const verificationMode = this.resolveEffectiveVerificationMode(
-          located.executablePath,
-          located.source,
-        );
         conn
           .prepare(
             `INSERT INTO colab_verification_evidence (
@@ -2023,7 +2202,7 @@ export class ColabSupervisedVerifyService {
             evidenceId,
             row.verification_id,
             input.projectId,
-            disclosure.accountAlias,
+            origAccountAlias,
             sessionName,
             row.server_endpoint,
             disclosure.hardware,
@@ -2036,9 +2215,9 @@ export class ColabSupervisedVerifyService {
             row.usage_after_cu,
             baseline.length,
             baseline.length,
-            verificationMode,
-            reconciledCliVersion,
-            computePathFingerprint(located.executablePath),
+            origVerificationMode,
+            origCliVersion,
+            origPathFingerprint,
             doneIso,
             summaryText,
           );
@@ -2091,14 +2270,22 @@ export class ColabSupervisedVerifyService {
       nowIso: doneIso,
     });
 
-    if (allChecksPreviouslyPassed) {
+    if (canRecordEvidence) {
       evidence = this.getLatestVerifiedEvidence(input.projectId);
     }
 
     const updated = mapVerificationRow(
       this.getVerificationRowById(input.projectId, row.verification_id)!,
     );
-    const summary = this.getSummary(input.projectId, { legacyWindowsBooleanFlag: legacyFlag });
+    const rawSummary = this.getSummary(input.projectId, { legacyWindowsBooleanFlag: legacyFlag });
+    const summary: ColabSupervisedVerifySummary = canRecordEvidence
+      ? rawSummary
+      : {
+          ...rawSummary,
+          evidenceSatisfiedForExecution: false,
+          normalExecutionUnlocked: false,
+          nextAction: summaryText,
+        };
 
     return {
       action: "reconcile_and_stop",
@@ -2106,7 +2293,7 @@ export class ColabSupervisedVerifyService {
       summary,
       verification: updated,
       evidence,
-      executionUnlocked: summary.normalExecutionUnlocked,
+      executionUnlocked: canRecordEvidence ? summary.normalExecutionUnlocked : false,
       message: summaryText,
     };
   }

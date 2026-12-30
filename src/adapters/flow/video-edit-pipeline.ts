@@ -24,7 +24,10 @@ import {
 } from "../../shared/index.js";
 import type { HubDatabase } from "../../storage/index.js";
 import type { DirectBudgetCoordinator } from "../../policy/index.js";
-import { SubmissionGuardLedger } from "../../worker/submission-guard.js";
+import {
+  SubmissionGuardLedger,
+  transitionSubmissionLifecycleInTx,
+} from "../../worker/submission-guard.js";
 import { assertFlowArgsMatchRealContract } from "./command-contract.js";
 import { GFLOW_BASELINE_VERSION } from "./constants.js";
 import { encodeValidPng, inspectFlowImageBytes } from "./image-inspector.js";
@@ -735,6 +738,15 @@ export type FlowVideoEditCloudExecutor = (
   req: FlowVideoEditCloudExecRequest,
 ) => Promise<FlowVideoEditCloudExecResult>;
 
+export interface FlowVideoEditRunOptions {
+  /**
+   * Verified platform-reported Flow credits passed by Hub execution gates.
+   * Caller-supplied `plan.availableTotalCredits` can NEVER inflate this ceiling.
+   */
+  platformVerifiedAvailableCredits?: number | null;
+  platformSampledAt?: string | null;
+}
+
 export interface FlowVideoEditPipelineEngineOptions {
   db: HubDatabase;
   storageRootDir?: string;
@@ -806,6 +818,7 @@ interface StoredR18StepRow {
   output_sha256: string | null;
   remote_ref: string | null;
   submission_phase: SubmissionPhase | null;
+  budget_reservation_id: string | null;
   attempt_count: number;
   error_code: string | null;
   error_message: string | null;
@@ -890,6 +903,7 @@ export function ensureFlowVideoEditPipelineSchema(dbOrConn: HubDatabase | Databa
       output_sha256 TEXT NULL,
       remote_ref TEXT NULL,
       submission_phase TEXT NULL,
+      budget_reservation_id TEXT NULL,
       attempt_count INTEGER NOT NULL DEFAULT 0,
       error_code TEXT NULL,
       error_message TEXT NULL,
@@ -901,6 +915,13 @@ export function ensureFlowVideoEditPipelineSchema(dbOrConn: HubDatabase | Databa
     CREATE INDEX IF NOT EXISTS idx_flow_r18_steps_pipeline
       ON flow_r18_edit_steps (pipeline_id, step_index ASC);
   `);
+
+  const stepCols = conn
+    .prepare("PRAGMA table_info(flow_r18_edit_steps)")
+    .all() as Array<{ name: string }>;
+  if (!stepCols.some((c) => c.name === "budget_reservation_id")) {
+    conn.exec("ALTER TABLE flow_r18_edit_steps ADD COLUMN budget_reservation_id TEXT NULL");
+  }
 }
 
 function mapVersionRow(row: StoredR18VersionRow): FlowVideoEditLineageNode {
@@ -1546,33 +1567,87 @@ export class FlowVideoEditPipelineEngine {
     const nowIso = this.now().toISOString();
 
     if (input.outcome === "confirm_unsubmitted") {
-      conn
-        .prepare(
-          `UPDATE flow_r18_edit_steps
-           SET status = 'pending', submission_phase = 'unsubmitted', error_code = NULL,
-               error_message = ?, updated_at = ?
-           WHERE pipeline_id = ? AND step_id = ?`,
-        )
-        .run(
-          sanitizeDisplayText(input.note ?? "已核对远端确认未提交，允许安全续接。", 200),
-          nowIso,
-          pipelineId,
+      this.db.runInTransaction((txConn) => {
+        const freshStep = txConn
+          .prepare("SELECT * FROM flow_r18_edit_steps WHERE pipeline_id = ? AND step_id = ?")
+          .get(pipelineId, stepId) as StoredR18StepRow | undefined;
+        if (!freshStep || freshStep.status !== "outcome_unknown") {
+          throw new HubError({
+            code: HUB_ERROR_CODES.POLICY_CONFLICT,
+            message: `步骤「${stepId}」当前状态为 ${freshStep?.status ?? "missing"}，仅 outcome_unknown 步骤需要核对恢复。`,
+            retryable: false,
+            possibleCharge: false,
+            nextAction: "请直接调用断点续接。",
+          });
+        }
+
+        const reservationId =
+          freshStep.budget_reservation_id ??
+          (this.budgetCoordinator
+            ? this.budgetCoordinator.findUnsettledReservationIdInTx(txConn, {
+                projectId: pipeRow.project_id,
+                requestKeyPrefix: `${pipelineId}:${stepId}`,
+              })
+            : null);
+
+        if (reservationId && this.budgetCoordinator) {
+          this.budgetCoordinator.releaseReservationInTx(
+            txConn,
+            reservationId,
+            input.note ?? `reconciled confirm_unsubmitted (${pipelineId}:${stepId})`,
+          );
+        }
+
+        txConn
+          .prepare(
+            `UPDATE flow_r18_edit_steps
+             SET status = 'pending', submission_phase = 'unsubmitted', budget_reservation_id = NULL,
+                 error_code = NULL, error_message = ?, updated_at = ?
+             WHERE pipeline_id = ? AND step_id = ?`,
+          )
+          .run(
+            sanitizeDisplayText(input.note ?? "已核对远端确认未提交，允许安全续接。", 200),
+            nowIso,
+            pipelineId,
+            stepId,
+          );
+
+        transitionSubmissionLifecycleInTx(txConn, {
+          jobId: pipelineId,
           stepId,
-        );
-      this.guardLedger.transitionLifecycle({
-        jobId: pipelineId,
-        stepId,
-        submissionPhase: "unsubmitted",
-        evidenceSummary: "已核对远端确认未提交，允许安全续接。",
-        updatedAt: nowIso,
+          submissionPhase: "unsubmitted",
+          evidenceSummary: "已核对远端确认未提交，允许安全续接。",
+          updatedAt: nowIso,
+        });
+
+        const remainingUnknown = txConn
+          .prepare(
+            "SELECT 1 AS found FROM flow_r18_edit_steps WHERE pipeline_id = ? AND status = 'outcome_unknown' LIMIT 1",
+          )
+          .get(pipelineId) as { found: number } | undefined;
+        const nextPipeStatus: FlowVideoEditPipelineStatus = remainingUnknown
+          ? "outcome_unknown"
+          : "failed";
+        txConn
+          .prepare("UPDATE flow_r18_edit_pipelines SET status = ?, updated_at = ? WHERE pipeline_id = ?")
+          .run(nextPipeStatus, nowIso, pipelineId);
       });
-      conn
-        .prepare("UPDATE flow_r18_edit_pipelines SET status = 'failed', updated_at = ? WHERE pipeline_id = ?")
-        .run(nowIso, pipelineId);
       return this.getPipeline(pipelineId)!;
     }
 
-    // attach_verified_download: strictly verify playable container & record new immutable version
+    // attach_verified_download: strictly verify playable container & credits BEFORE touching reservation!
+    if (
+      input.creditsUsed !== undefined &&
+      (!Number.isFinite(input.creditsUsed) || input.creditsUsed < 0)
+    ) {
+      throw new HubError({
+        code: HUB_ERROR_CODES.INVALID_INPUT,
+        message: "补回核实的实际积分消耗必须为非负有限数值，未释放或结算预留。",
+        retryable: false,
+        possibleCharge: true,
+        nextAction: "请提供合法的实际消耗积分后重新核对。",
+      });
+    }
     const vidCheck = inspectFlowVideoBytes(input.outputBytes);
     if (!vidCheck.openable) {
       throw new HubError({
@@ -1595,74 +1670,125 @@ export class FlowVideoEditPipelineEngine {
 
     this.writeAtomicNoOverwrite(pipelineId, relPath, input.outputBytes);
 
-    conn
-      .prepare(
-        `INSERT INTO flow_r18_edit_versions (
-          version_id, pipeline_id, project_id, label, parent_version_id, root_version_id,
-          operation, immutable, relative_path, mime_type, size_bytes, sha256,
-          duration_seconds, resolution, format, remote_ref, credits_used, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        versionId,
-        pipelineId,
-        pipeRow.project_id,
-        label,
-        lastVideo.versionId,
-        pipeRow.original_version_id,
-        stepRow.kind,
-        relPath,
-        vidCheck.mimeType,
-        input.outputBytes.byteLength,
-        digest,
-        input.durationSeconds ?? lastVideo.durationSeconds ?? 5,
-        input.resolution ?? lastVideo.resolution ?? "1280x720",
-        vidCheck.format,
-        input.remoteRef ?? stepRow.remote_ref ?? null,
-        Math.max(0, Math.round(input.creditsUsed ?? 0)),
-        nowIso,
-      );
+    this.db.runInTransaction((txConn) => {
+      const freshStep = txConn
+        .prepare("SELECT * FROM flow_r18_edit_steps WHERE pipeline_id = ? AND step_id = ?")
+        .get(pipelineId, stepId) as StoredR18StepRow | undefined;
+      if (!freshStep || freshStep.status !== "outcome_unknown") {
+        throw new HubError({
+          code: HUB_ERROR_CODES.POLICY_CONFLICT,
+          message: `步骤「${stepId}」当前状态为 ${freshStep?.status ?? "missing"}，仅 outcome_unknown 步骤需要核对恢复。`,
+          retryable: false,
+          possibleCharge: false,
+          nextAction: "请直接调用断点续接。",
+        });
+      }
 
-    // Append new video shot into timeline
-    this.appendShotToTimeline(pipelineId, {
-      shotId: `shot_${versionId}`,
-      versionId,
-      title: `${stepRow.title}（${label}）`,
-      durationSeconds: input.durationSeconds ?? lastVideo.durationSeconds ?? 5,
-    });
+      const settledCredits =
+        typeof input.creditsUsed === "number" && Number.isFinite(input.creditsUsed) && input.creditsUsed >= 0
+          ? Math.max(0, Math.round(input.creditsUsed))
+          : freshStep.estimated_credits !== null
+            ? Math.max(0, Math.round(Number(freshStep.estimated_credits)))
+            : undefined;
 
-    conn
-      .prepare(
-        `UPDATE flow_r18_edit_steps
-         SET status = 'completed', actual_credits = ?, output_version_id = ?, output_relative_path = ?,
-             output_sha256 = ?, remote_ref = ?, submission_phase = 'saved',
-             error_code = NULL, error_message = NULL, completed_at = ?, updated_at = ?
-         WHERE pipeline_id = ? AND step_id = ?`,
-      )
-      .run(
-        Math.max(0, Math.round(input.creditsUsed ?? 0)),
+      const reservationId =
+        freshStep.budget_reservation_id ??
+        (this.budgetCoordinator
+          ? this.budgetCoordinator.findUnsettledReservationIdInTx(txConn, {
+              projectId: pipeRow.project_id,
+              requestKeyPrefix: `${pipelineId}:${stepId}`,
+            })
+          : null);
+
+      if (reservationId && this.budgetCoordinator) {
+        this.budgetCoordinator.settleReservationInTx(
+          txConn,
+          reservationId,
+          settledCredits !== undefined ? { flow_credits: settledCredits } : {},
+          input.note ?? `reconciled attach_verified_download (${pipelineId}:${stepId} -> ${label})`,
+        );
+      }
+
+      const recordedCredits = settledCredits ?? 0;
+
+      txConn
+        .prepare(
+          `INSERT INTO flow_r18_edit_versions (
+            version_id, pipeline_id, project_id, label, parent_version_id, root_version_id,
+            operation, immutable, relative_path, mime_type, size_bytes, sha256,
+            duration_seconds, resolution, format, remote_ref, credits_used, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          versionId,
+          pipelineId,
+          pipeRow.project_id,
+          label,
+          lastVideo.versionId,
+          pipeRow.original_version_id,
+          stepRow.kind,
+          relPath,
+          vidCheck.mimeType,
+          input.outputBytes.byteLength,
+          digest,
+          input.durationSeconds ?? lastVideo.durationSeconds ?? 5,
+          input.resolution ?? lastVideo.resolution ?? "1280x720",
+          vidCheck.format,
+          input.remoteRef ?? stepRow.remote_ref ?? null,
+          recordedCredits,
+          nowIso,
+        );
+
+      this.appendShotToTimeline(pipelineId, {
+        shotId: `shot_${versionId}`,
         versionId,
-        relPath,
-        digest,
-        input.remoteRef ?? stepRow.remote_ref ?? null,
-        nowIso,
-        nowIso,
-        pipelineId,
+        title: `${stepRow.title}（${label}）`,
+        durationSeconds: input.durationSeconds ?? lastVideo.durationSeconds ?? 5,
+      });
+
+      txConn
+        .prepare(
+          `UPDATE flow_r18_edit_steps
+           SET status = 'completed', actual_credits = ?, output_version_id = ?, output_relative_path = ?,
+               output_sha256 = ?, remote_ref = ?, submission_phase = 'saved',
+               error_code = NULL, error_message = NULL, completed_at = ?, updated_at = ?
+           WHERE pipeline_id = ? AND step_id = ?`,
+        )
+        .run(
+          recordedCredits,
+          versionId,
+          relPath,
+          digest,
+          input.remoteRef ?? stepRow.remote_ref ?? null,
+          nowIso,
+          nowIso,
+          pipelineId,
+          stepId,
+        );
+
+      transitionSubmissionLifecycleInTx(txConn, {
+        jobId: pipelineId,
         stepId,
-      );
+        submissionPhase: "saved",
+        remoteRef: input.remoteRef ?? stepRow.remote_ref ?? null,
+        evidenceSummary: `已补下载原远端产物（${label}），零重新生成。`,
+        updatedAt: nowIso,
+      });
 
-    this.guardLedger.transitionLifecycle({
-      jobId: pipelineId,
-      stepId,
-      submissionPhase: "saved",
-      remoteRef: input.remoteRef ?? stepRow.remote_ref ?? null,
-      evidenceSummary: `已补下载原远端产物（${label}），零重新生成。`,
-      updatedAt: nowIso,
+      const allSteps = txConn
+        .prepare("SELECT status FROM flow_r18_edit_steps WHERE pipeline_id = ?")
+        .all(pipelineId) as Array<{ status: FlowVideoEditStepStatus }>;
+      const hasUnknown = allSteps.some((s) => s.status === "outcome_unknown");
+      const allCompleted = allSteps.length > 0 && allSteps.every((s) => s.status === "completed");
+      const nextPipeStatus: FlowVideoEditPipelineStatus = hasUnknown
+        ? "outcome_unknown"
+        : allCompleted
+          ? "completed"
+          : "failed";
+      txConn
+        .prepare("UPDATE flow_r18_edit_pipelines SET status = ?, updated_at = ? WHERE pipeline_id = ?")
+        .run(nextPipeStatus, nowIso, pipelineId);
     });
-
-    conn
-      .prepare("UPDATE flow_r18_edit_pipelines SET status = 'failed', updated_at = ? WHERE pipeline_id = ?")
-      .run(nowIso, pipelineId);
 
     return this.getPipeline(pipelineId)!;
   }
@@ -1718,12 +1844,15 @@ export class FlowVideoEditPipelineEngine {
   /**
    * 首次运行流水线（内部复用 `resumeVideoEditPipeline`，严格跳过已完成步骤）。
    */
-  async runPipeline(pipelineId: string): Promise<{
+  async runPipeline(
+    pipelineId: string,
+    options?: FlowVideoEditRunOptions,
+  ): Promise<{
     pipeline: FlowVideoEditPipelineView;
     skippedCompletedSteps: number;
     regeneratedExistingClips: number;
   }> {
-    return this.resumeVideoEditPipeline(pipelineId);
+    return this.resumeVideoEditPipeline(pipelineId, undefined, options);
   }
 
   /**
@@ -1731,7 +1860,11 @@ export class FlowVideoEditPipelineEngine {
    * - 已完成步骤（尤其是已生成的视频片段）100% 跳过，**绝不重新生成**（`regeneratedExistingClips === 0`）。
    * - 若某步骤为 `outcome_unknown`（失联），硬性停止续接，禁止盲目重投！
    */
-  async resumeVideoEditPipeline(pipelineId: string, expectedProjectId?: string): Promise<{
+  async resumeVideoEditPipeline(
+    pipelineId: string,
+    expectedProjectId?: string,
+    options?: FlowVideoEditRunOptions,
+  ): Promise<{
     pipeline: FlowVideoEditPipelineView;
     skippedCompletedSteps: number;
     regeneratedExistingClips: number;
@@ -1818,7 +1951,7 @@ export class FlowVideoEditPipelineEngine {
             )
             .run(nowIso, nowIso, pipelineId, stepRow.step_id);
         } else if (stepRow.kind === "video_extend" || stepRow.kind === "video_edit") {
-          const cloudOutcome = await this.execCloudEditOrExtend(pipeRow, stepRow, plan);
+          const cloudOutcome = await this.execCloudEditOrExtend(pipeRow, stepRow, plan, options);
           if (!cloudOutcome.ok) {
             return {
               pipeline: this.getPipeline(pipelineId)!,
@@ -2228,6 +2361,7 @@ export class FlowVideoEditPipelineEngine {
     pipeRow: StoredR18PipelineRow,
     stepRow: StoredR18StepRow,
     plan: FlowVideoEditStepPlanInput,
+    options?: FlowVideoEditRunOptions,
   ): Promise<{ ok: boolean }> {
     const conn = this.getConn();
     const kind = stepRow.kind as "video_extend" | "video_edit";
@@ -2254,6 +2388,24 @@ export class FlowVideoEditPipelineEngine {
     }
     const sourceNode = mapVersionRow(srcRow);
 
+    const verifiedPlatformCredits =
+      typeof options?.platformVerifiedAvailableCredits === "number" &&
+      Number.isFinite(options.platformVerifiedAvailableCredits) &&
+      options.platformVerifiedAvailableCredits >= 0
+        ? Math.floor(options.platformVerifiedAvailableCredits)
+        : null;
+    const planCredits =
+      typeof plan.availableTotalCredits === "number" &&
+      Number.isFinite(plan.availableTotalCredits) &&
+      plan.availableTotalCredits >= 0
+        ? Math.floor(plan.availableTotalCredits)
+        : null;
+    // Verified platform balance ALWAYS caps caller-supplied plan.availableTotalCredits!
+    const effectiveAvailableCredits =
+      verifiedPlatformCredits !== null && planCredits !== null
+        ? Math.min(verifiedPlatformCredits, planCredits)
+        : verifiedPlatformCredits ?? planCredits;
+
     // 1. Validate independent quote BEFORE any external call!
     const quoteSourceId =
       plan.quote?.sourceVersionId === sourceNode.label
@@ -2276,7 +2428,7 @@ export class FlowVideoEditPipelineEngine {
       quote: plan.quote,
       originalCreationQuoteId: plan.originalCreationQuoteId ?? pipeRow.original_creation_quote_id,
       authorizedMaxCredits: plan.authorizedMaxCredits,
-      availableTotalCredits: plan.availableTotalCredits,
+      availableTotalCredits: effectiveAvailableCredits ?? undefined,
       onlyPool: plan.onlyPool,
       poolIsolationProven: plan.poolIsolationProven,
       now: this.now(),
@@ -2352,14 +2504,19 @@ export class FlowVideoEditPipelineEngine {
     }
 
     // 4. R06 SubmissionGuardLedger + atomic shared project/account budget reservation!
-    const requestKey = `${pipeRow.pipeline_id}:${stepRow.step_id}`;
+    const attemptRow = conn
+      .prepare("SELECT attempt_count FROM flow_r18_edit_steps WHERE pipeline_id = ? AND step_id = ?")
+      .get(pipeRow.pipeline_id, stepRow.step_id) as { attempt_count: number } | undefined;
+    const attemptNo = Math.max(1, Number(attemptRow?.attempt_count ?? stepRow.attempt_count + 1));
+    const guardRequestKey = `${pipeRow.pipeline_id}:${stepRow.step_id}`;
+    const reservationCorrelationKey = `${guardRequestKey}:att_${attemptNo}`;
     const nowIso = this.now().toISOString();
     let reservationId: string | null = null;
     if (this.budgetCoordinator) {
       const reserve = this.budgetCoordinator.reserveOrReject({
         projectId: pipeRow.project_id,
         actionSource: `flow_r18_${kind}`,
-        requestKey,
+        requestKey: reservationCorrelationKey,
         units: [
           {
             platform: "flow",
@@ -2367,7 +2524,9 @@ export class FlowVideoEditPipelineEngine {
             unitLabel: "积分",
             scale: 1,
             requiredMinor: quoteCheck.effectiveMaxCredits,
-            platformVerifiedAvailableMinor: plan.availableTotalCredits ?? null,
+            platformVerifiedAvailableMinor: effectiveAvailableCredits,
+            platformSampledAt:
+              verifiedPlatformCredits !== null ? (options?.platformSampledAt ?? null) : null,
           },
         ],
         now: this.now(),
@@ -2376,7 +2535,8 @@ export class FlowVideoEditPipelineEngine {
         conn
           .prepare(
             `UPDATE flow_r18_edit_steps
-             SET status = 'failed', submission_phase = 'unsubmitted', error_code = ?, error_message = ?, updated_at = ?
+             SET status = 'failed', submission_phase = 'unsubmitted', budget_reservation_id = NULL,
+                 error_code = ?, error_message = ?, updated_at = ?
              WHERE pipeline_id = ? AND step_id = ?`,
           )
           .run(reserve.code, sanitizeDisplayText(reserve.message, 240), nowIso, pipeRow.pipeline_id, stepRow.step_id);
@@ -2386,13 +2546,18 @@ export class FlowVideoEditPipelineEngine {
         return { ok: false };
       }
       reservationId = reserve.reservationId;
+      conn
+        .prepare(
+          "UPDATE flow_r18_edit_steps SET budget_reservation_id = ?, updated_at = ? WHERE pipeline_id = ? AND step_id = ?",
+        )
+        .run(reservationId, nowIso, pipeRow.pipeline_id, stepRow.step_id);
     }
 
     this.guardLedger.recordPreSubmitCommitment({
       jobId: pipeRow.pipeline_id,
       stepId: stepRow.step_id,
       projectId: pipeRow.project_id,
-      requestKey,
+      requestKey: guardRequestKey,
       platform: "flow",
       submissionPhase: "unsubmitted",
       resourceState: "none",
@@ -2409,7 +2574,7 @@ export class FlowVideoEditPipelineEngine {
         sourceVersion: sourceNode,
         argv,
         maxCredits: quoteCheck.effectiveMaxCredits,
-        idempotencyToken: sha256Hex(requestKey).slice(0, 16),
+        idempotencyToken: sha256Hex(reservationCorrelationKey).slice(0, 16),
       });
     } catch (err) {
       const msg = sanitizeDisplayText(err instanceof Error ? err.message : String(err), 240);

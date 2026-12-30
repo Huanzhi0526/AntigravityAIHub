@@ -144,4 +144,34 @@
 - **R12 窄栏稳定性**：`tests/ui/r12-colab-reuse-long-job-panel.test.ts` 连续单跑 **3/3 PASS**（2.59 s / 2.81 s / 2.71 s）。
 - **隔离临时目录生命周期演练**：`$env:TEMP` 下执行 `verify-package` → `install` → `prepare-upgrade` → `rollback` → `preflight-uninstall` → `uninstall` 全部 PASS，已清理临时目录，未触碰 `%USERPROFILE%\.gemini\config*`。
 - **双换行设置确定性重建校验**：提交后于 `$env:TEMP` 双克隆（`core.autocrlf=true` 与 `false`）复测并核对与上述 `zipSha256` 一致。
+- **诚实边界保留**：真实线上云端登录、上传、开机、生成、扣量、释放，真实桌面完整交互走查，主观试听与 5 人试用仍为 `NOT_RUN`；AI Studio R04/R20 保持 `BLOCKED`。
+
+---
+
+## 七、Codex 第三轮独立验收反例修复（余额在途核算、编辑对账与 Colab 原始证据归属）
+
+针对[第三轮独立验收报告](./ISSUE_81_INDEPENDENT_REVIEW_3.md)与本机 `tmp/issue81-round3/` 复现材料（全程未改动任何评审报告或复现脚本），逐项完成架构级收口并加入正式回归测试（SQLite Schema 严格保持 `v5`，仅通过幂等列补齐扩展既有辅助表）：
+
+| 编号 | 原反例与风险 | 架构级修复（单一真相源） | 同类路径排查与正式回归测试 |
+| :--- | :--- | :--- | :--- |
+| **1（高）** | 并发请求下 `computeUnitBudgetAvailability` 未从平台已核实余额中扣减在途占用；`HubService` 未将核实余额传入 R18 付费编辑/延长步骤，低余额下仍派发 `video extend` | `src/policy/budget-math.ts` 在 `computeUnitBudgetAvailability` 中按 `(accountAlias, platform, unitKey)` 从 `platformVerifiedAvailableMinor` 扣减在途未决预留（`accountReservedMinor`）及采样时刻后新结算的占用（`platformUnreflectedSettledMinor`），绝不重复扣除采样前已反映的历史结算；`src/adapters/flow/index.ts` 以 `credits_user` 采样前时刻记录 `sampledAt`；`src/policy/direct-budget.ts` 在 `BEGIN IMMEDIATE` 预留事务中统一核算采样后已结算增量；`src/server/snapshot.ts` 与 `src/adapters/flow/video-edit-pipeline.ts` 将已核实余额与采样时间传入每一个付费 `video_extend` / `video_edit` 步骤（调用方 `plan.availableTotalCredits` 不可虚增上限，0 积分本地步骤保持不受影响） | 同步贯通 R16（`video-contract-driver.ts`）、R17（`video-multi-asset.ts`）、R18（`video-edit-pipeline.ts` `video_extend` + `video_edit`）及 `WorkerEngine`/`PolicyEngine`。`tmp/issue81-round3/concurrent.ps1` 全部 7 档对照（`project` / `account` / `replay` / `low` / `platform` / `short` / `exact`）与 `edit-balance.ps1`（`low` / `normal`）全部 **PASS**；纳入 `tests/integration/issue81-round3-budget-reconcile-verify.test.ts`（含跨项目共享账号、采样后并发结算拦截与有状态平台结算后不重复扣减校验） |
+| **2（高）** | 视频编辑步骤进入 `OUTCOME_UNKNOWN` 后，执行 `confirm_unsubmitted` 或 `attach_verified_download` 仅更新步骤状态，未释放或结算 `pending_reconcile` 预算预留 | `src/policy/direct-budget.ts` 新增事务级 `settleReservationInTx`、`releaseReservationInTx`（均支持 `reserved` 与 `pending_reconcile` 并在终态 `settled`/`released` 上严格幂等）与 `findUnsettledReservationIdInTx`；`src/adapters/flow/video-edit-pipeline.ts` 在 `flow_r18_edit_steps` 幂等持久化 `budget_reservation_id` 与尝试级关联键，`reconcileUnknownStep` 在同一 SQLite 事务内完成状态核对与预算释放/结算（损坏视频字节或缺失可信远端证据时提前拒绝并保持预留锁定）；`src/server/snapshot.ts` 公开 `reconcile_step` 同步支持经 R19 校验原编号补回后的安全挂载与无证据拦截 | `tmp/issue81-round3/edit-recovery.ps1`（`unsubmitted` 与 `download` 双分支）全部 **PASS**；正式回归覆盖 `confirm_unsubmitted` 后释放为 `0/0` 并按原授权续跑一次成功、`attach_verified_download` 后结算为 `24/0`（0 重生成）、损坏字节/缺远端引用保持预留、跨进程重开恢复及重复核对零重复扣减 |
+| **3（高）** | Colab 首次受监督验证在 `release_pending` 期间发生 CLI 版本或路径变更后，回收阶段按新环境补发解锁证据（如将 `0.8.1` 的开机记到未开过机的 `0.8.2`） | `src/adapters/colab/supervised-verify.ts` 在 `colab new` 前强制核实并持久化 `launch_cli_version`、`launch_cli_path_fingerprint`、`launch_account_alias`、`launch_verification_mode`；`reconcileAndStopVerification` 始终优先无阻碍完成自建实例核对与停机释放（解除 `RELEASE_PENDING`），随后比对当前实时探测的版本、路径指纹、登录账号与验证模式——仅在原始记录完整且四项全部一致时才写入解锁证据并解锁，否则不写证据、保持 `executionUnlocked=false` 并提示重新验证；`src/adapters/colab/start-eligibility.ts` 与 `src/server/snapshot.ts` 同步收紧缺路径指纹/占位账号失败关闭与快照路径指纹透传 | `tmp/issue81-round3/verify-recovery.ps1`（`none` / `version` / `path`）**PASS**；正式回归覆盖进程重开后 `none` / `version` / `path` / `account` / `mode` / `missing_launch_record` 全部 6 组回收对照，并验证 `controlled_fake_cli` 测试证据与生产真实执行的严格隔离 |
+
+### 第四轮复核前验证结果（提交待 Codex 独立复核）
+
+- **三轮全部独立复现探针**：
+  - 第一轮 `tmp/issue81-review/01-scope.ps1`..`05-draft.ps1`：**5/5 PASS**
+  - 第二轮 `tmp/issue81-round2/*`（`valid`、`task`、`project`、`cumulative`、`deny`、`colab`、`draft`）：**7/7 PASS**
+  - 第三轮 `tmp/issue81-round3/*`（`concurrent` 7 档、`edit-balance` 2 档、`edit-recovery` 2 档、`verify-recovery`）：**12/12 PASS**
+  - 合计 **24/24 EXIT=0 PASS**（未改动任何探针文件）。
+- **类型检查与构建**：`npm run typecheck`、`npm run build` 均通过；`build/plugin/bin/panel.html` 检查 `node:*` 导入 **0 命中**。
+- **包严格校验与脱敏核验**：`npm run validate:plugin` PASS（目录与 ZIP 均 `errors=0, warnings=0, notes=0`，清单 7 文件逐项一致）；`node scripts/lifecycle-cli.mjs verify-package --zip dist/ai-hub-0.3.0.zip` PASS（`valid: true`，`sensitiveHits: 0`，`fileCount: 7`，`zipSizeBytes: 1556372`）：
+  - `zipSha256`: `acee3575c6b8959dc02f4d654fbaabac321150aba6c4b4244e3a50ccfc523f58`
+  - `bin/ai-hub-server.mjs`: `7ed88843a3ccae652baf67e34df9ec1c30a40edd557025f08e54eccf53a57d4b`
+  - `bin/panel.html`: `024962500f810649e5d542ee2402d8b9c66387d3fe3517c41a96cc189c403471`
+- **全量自动化测试**：`npm test` PASS（`tests: 591` · `suites: 250` · `pass: 591` · `fail: 0` · `cancelled: 0` · `skipped: 0` · `todo: 0` · `duration_ms: 542889.4221`）。
+- **本机只读核对**：`node --import tsx scripts/verify-colab-readonly.ts` PASS（`cliVersion: 0.8.1`，`mutatingCommandsExecuted: 0`，`sensitiveLeaksCount: 0`）。
+- **隔离临时目录生命周期演练**：`$env:TEMP` 下从 `backups/packages/0.3.0/` 旧包安装 → `prepare-upgrade` → 安装新包 → `rollback`（双文件 SHA-256 精确还原）→ `preflight-uninstall` → `uninstall` 全部 PASS，未触碰 `%USERPROFILE%\.gemini\config*`。
+- **双换行设置确定性重建校验**：在 `$env:TEMP` 两个独立克隆（`core.autocrlf=true` 与 `core.autocrlf=false`，复制 `node_modules`）重建 `node scripts/build.mjs`，核对三份 ZIP SHA-256 完全一致（`acee3575c6b8959dc02f4d654fbaabac321150aba6c4b4244e3a50ccfc523f58`）。
 - **诚实边界保留**：真实线上云端登录、上传、开机、生成、扣量、释放，真实桌面完整交互走查，主观试听与 5 人试用仍为 `NOT_RUN`；AI Studio R04/R20 生产门禁保持 `BLOCKED`。

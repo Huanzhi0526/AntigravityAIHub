@@ -963,6 +963,7 @@ export interface FlowRealTextToVideoRunInput {
   poolIsolationProven?: boolean;
   availableTotalCredits?: number | null;
   platformVerifiedAvailableCredits?: number | null;
+  platformSampledAt?: string | null;
   lastCheckedSpecFingerprint?: string | null;
   costConfirmed?: boolean;
   executionApproved?: boolean;
@@ -1180,6 +1181,11 @@ export class FlowRealTextToVideoRunner {
       .filter((v): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0);
     const resolvedPlatformCredits =
       availableCandidates.length > 0 ? Math.min(...availableCandidates) : null;
+    const resolvedPlatformSampledAt =
+      typeof input.platformVerifiedAvailableCredits === "number" &&
+      Number.isFinite(input.platformVerifiedAvailableCredits)
+        ? (input.platformSampledAt ?? null)
+        : null;
 
     let reservationId: string | null = null;
     let txOutcome:
@@ -1249,6 +1255,7 @@ export class FlowRealTextToVideoRunner {
                 scale: 1,
                 requiredMinor: limitCheck.effectiveCliMaxCredits!,
                 platformVerifiedAvailableMinor: resolvedPlatformCredits,
+                platformSampledAt: resolvedPlatformSampledAt,
               },
               {
                 platform: "flow",

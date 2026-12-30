@@ -12,8 +12,10 @@
   - `2d81644`（05）：新增浏览器安全 `flow-video-draft.ts`、`flow_video_draft_previews` 与 `previewId` 校验，消除迟到预览覆盖与跨项目污染。
   - `5100a03`（06）：拆分统一 `audio-service.ts`、共享 `AISTUDIO_AUDIO_SHARED_FIELDS` 与 `writeAudioArtifactNoOverwrite`（`-v2`/`fail`），收窄 Agent 自断言授权并统一回填纪要元数据。
   - `ecf9258` / `fd420b6`：修复旧假 CLI 探针计数、V26 显式 `legacy_0_2` 声明及受控 Colab 测试证据种子。
-  - `04c135b`（Codex 首轮独立验收修复）：隔离错误概览中的 Flow/Colab/全局草稿数据（01）；在版本探测超时或输出不可解析时失败关闭并接入 `hub_plan` 已观测版本（02）；补齐 Flow 视频 6 项共享执行前门禁、阻塞通用 `flow:generate_video` 旧报价与 Windows `.mjs` `spawn EFTYPE`（03/05）；收口 Flow/Colab 离线能力缺失时的安装/重试/登录按钮（04）；按 `(project, account, draftId)` 隔离多素材视频表单并显式传 `projectId`、在作用域切换时禁用聚焦输入框保护（05）；修复 R12 窄栏测试初始快照注入竞态。
-- 验证结果：首轮全量 `npm test` 576/576 通过；复核修复 `04c135b` 后 `tmp/issue81-review/` 五份探针 5/5 通过、R12 窄栏连续 3/3 通过、全量 `npm test` **580/580 通过**（248 套件，0 失败 / 0 取消 / 0 跳过，375.2 s），严格插件校验与敏感扫描 0 命中，双 `core.autocrlf` 克隆复制 `node_modules` 构建 ZIP SHA-256 一致（`3e4e4a1a5b07e333...`），隔离生命周期升级与回退演练通过。详见 [重构验收报告 #81](./REFACTOR_ACCEPTANCE_ISSUE_81.md)。真实线上消费、完整桌面走查、人工试听与 5 人试用仍为 `NOT_RUN`，AI Studio R04/R20 保持 `BLOCKED`。
+  - `04c135b` / `e57354a`（Codex 首轮独立验收修复）：隔离错误概览中的 Flow/Colab/全局草稿数据（01）；在版本探测超时或输出不可解析时失败关闭并接入 `hub_plan` 已观测版本（02）；补齐 Flow 视频 6 项共享执行前门禁、阻塞通用 `flow:generate_video` 旧报价与 Windows `.mjs` `spawn EFTYPE`（03/05）；收口 Flow/Colab 离线能力缺失时的安装/重试/登录按钮（04）；按 `(project, account, draftId)` 隔离多素材视频表单并显式传 `projectId`、在作用域切换时禁用聚焦输入框保护（05）；修复 R12 窄栏测试初始快照注入竞态。
+  - `013a188`（Codex 第二轮独立验收修复）：新增 `DirectBudgetCoordinator` 统一接入 R16/R17/R18 共享预算账本；在文生/多素材/编辑视频全路径优先拦截显式 `costConfirmed=false` / `executionApproved=false`；历史 `cli_version=NULL` 或探测超时统一失败关闭；面板可编辑视频草稿与预算上限按 `(projectId, accountAlias, draftId)` 完整隔离。
+  - Codex 第三轮独立验收修复：在 `computeUnitBudgetAvailability` 与 `DirectBudgetCoordinator` 预留事务中按 `(accountAlias, platform, unitKey)` 扣减平台余额尚未反映的在途预留与采样后结算（不重复扣除已反映历史结算），将核实余额传入 R18 全部付费 `video_extend` / `video_edit` 步骤；持久化 `flow_r18_edit_steps.budget_reservation_id` 并同事务打通 `confirm_unsubmitted` / `attach_verified_download` 对 `pending_reconcile` 预留的幂等释放与结算；在 `colab new` 前持久化验证环境、账号与模式，确保回收自建实例不受环境变更阻碍且仅在当前环境与开机记录完全一致时写入解锁证据。
+- 验证结果：三轮共 **24/24 份独立复现探针通过**，全量 `npm test` **591/591 通过**（250 套件，0 失败 / 0 取消 / 0 跳过），严格插件校验与敏感扫描 0 命中，双 `core.autocrlf` 克隆复制 `node_modules` 构建 ZIP SHA-256 一致（`acee3575c6b8959d...`），隔离生命周期升级与回退演练通过。详见 [重构验收报告 #81](./REFACTOR_ACCEPTANCE_ISSUE_81.md)。真实线上消费、完整桌面走查、人工试听与 5 人试用仍为 `NOT_RUN`，AI Studio R04/R20 保持 `BLOCKED`。
 
 ## 0.3.0 · 2026-12-30
 
