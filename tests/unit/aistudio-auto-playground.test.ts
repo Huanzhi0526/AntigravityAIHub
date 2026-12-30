@@ -721,7 +721,9 @@ describe("T14 AI Studio Verified Playground Auto-Analysis: One-Time Permits, Dua
           },
         });
 
-        const fixedCompletedAt = "2026-12-29T09:15:30.000Z";
+        const localNow = new Date();
+        const localDateKey = `${localNow.getFullYear()}-${String(localNow.getMonth() + 1).padStart(2, "0")}-${String(localNow.getDate()).padStart(2, "0")}`;
+        const fixedCompletedAt = `${localDateKey}T09:15:30.000Z`;
         const okBridge = new ControllableMockPlaygroundBridge({
           completedAt: fixedCompletedAt,
           rawOutputText: buildValidPlaygroundOutputJson({
@@ -913,12 +915,14 @@ describe("T14 AI Studio Verified Playground Auto-Analysis: One-Time Permits, Dua
       try {
         const policy2 = new PolicyEngine({ db: db2 });
         const proj = db2.listSelectableProjects()[0]!;
+        const recoveryNow = new Date();
+        const recoveryDateKey = `${recoveryNow.getFullYear()}-${String(recoveryNow.getMonth() + 1).padStart(2, "0")}-${String(recoveryNow.getDate()).padStart(2, "0")}`;
         const recoveryBridge = new ControllableMockPlaygroundBridge({
           lookupResult: {
             state: "found_output",
             remoteSessionRef: "pg_sess_mock_01",
             rawOutputText: buildValidPlaygroundOutputJson(),
-            completedAt: "2026-12-29T09:20:00.000Z",
+            completedAt: `${recoveryDateKey}T09:20:00.000Z`,
           },
         });
         const autoDriver2 = new AiStudioAutoPlaygroundDriver({
