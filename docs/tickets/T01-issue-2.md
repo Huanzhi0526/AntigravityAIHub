@@ -1,7 +1,7 @@
 # T01（GitHub Issue #2）验收与交付记录：打开原生右侧栏并核对当前项目
 
 - **对应工单**：[Issue #2 — [T01] 打开原生右侧栏并核对当前项目](https://github.com/Huanzhi0526/AntigravityAIHub/issues/2)（隶属总规格 [Issue #1](https://github.com/Huanzhi0526/AntigravityAIHub/issues/1)，核心基座与右侧栏入口）
-- **主干落地**：首个原生插件骨架提交于本地 `main`（历史完整记录见根目录 [`HANDOFF.md`](../../HANDOFF.md) `2026-12-28 21:45 +08:00` 节）
+- **主干落地**：首个原生插件骨架提交于本地 `main`（历史交接 `2026-12-28 21:45 +08:00` 节可按[版本记录](../HISTORY.md)找回）
 - **安全与脱敏红线声明**：
   - 全程未修改用户日常主配置目录（`%USERPROFILE%\.gemini\config\plugins` 或 `config.json`）；
   - 未登录任何真实 Google / Colab / Flow / AI Studio 账号，未外发任何本地素材，未触发任何云端实例或生成扣费，对外提交次数为 `0`；

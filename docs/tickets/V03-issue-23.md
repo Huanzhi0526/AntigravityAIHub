@@ -26,7 +26,7 @@
 
 ### 1.2 原生风格四页侧栏前端模块化（`src/panel/`）
 
-遵循 [`AI-Hub-0.2-迭代方案.md`](../../AI-Hub-0.2-迭代方案.md) 第 3 节与离线体验稿 [`方案附件/AI-Hub-0.2-原生风格体验稿.html`](../../方案附件/AI-Hub-0.2-原生风格体验稿.html)，将原 `src/panel/state.ts`（4756 行单体文件）拆分为模块化结构：
+遵循 [0.2 迭代方案](https://github.com/Huanzhi0526/AntigravityAIHub/blob/438eb5812cacee01dd0df7372a284f70eb071506/AI-Hub-0.2-迭代方案.md) 第 3 节与[离线体验稿](https://github.com/Huanzhi0526/AntigravityAIHub/blob/438eb5812cacee01dd0df7372a284f70eb071506/方案附件/AI-Hub-0.2-原生风格体验稿.html)，将原 `src/panel/state.ts`（4756 行单体文件）拆分为模块化结构：
 
 - `src/panel/index.html`、`src/panel/styles.css`：适配 `viewport-fit=cover`、宿主样式变量（`applyHostStyleVariables` / `applyDocumentTheme`）、`safeAreaInsets` 安全区变量（`--safe-top`/`--safe-right`/`--safe-bottom`/`--safe-left`）、浅/深双主题高对比度、系统字体、`tabular-nums`、1px 细线与触控高度（主按钮 >= 40px，常规交互 >= 36px）。
 - `src/panel/icons.ts`、`src/panel/types.ts`、`src/panel/utils.ts`：单色线性 SVG 图标、视图状态与 AI Studio 9 类工具目录、页签归一化、安全渲染错误边界（`safeRenderPlatformSection`）与总览最高优先级告警选择（`selectTopPriorityItem`）。

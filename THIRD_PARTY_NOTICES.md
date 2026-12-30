@@ -49,7 +49,9 @@
 
 ## 外部本机 CLI 适配器复用说明（不随插件包分发）
 
-以下外部 CLI 工具由用户在本机环境按需安装与登录，插件仅通过严格只读白名单子进程调用，**不打包进 `build/plugin/` 或 `dist/*.zip`**，亦不复制其源码：
+以下外部 CLI 工具由用户在本机环境按需安装与登录，插件分开管理只读查询与受控执行，**不打包进 `build/plugin/` 或 `dist/*.zip`**，亦不复制其源码。
+
+**2026-12-29 兼容性补充**。下表记录 Hub 侧设计与受控测试范围。[Colab CLI 0.8.1](https://github.com/googlecolab/google-colab-cli/blob/v0.8.1/README.md) 上游没有列出 Windows 支持，本机 Windows 已通过版本、用量与会话只读实测，执行和开停仍待验。[gflow-cli 0.124.0](https://github.com/ffroliva/gflow-cli/blob/v0.124.0/docs/USAGE.md) 图片命令不接受 `--max-credits`，图片及视频独立报价命令也未在该版注册代码中找到。实际兼容性待验证。详见[首次使用方案](./AI-Hub-0.3-首次使用与连接方案.md)，其中提议的 uv 安装管理、Chrome 扩展与原生消息组件、Google Auth Library 备选路线均未加入发行包。Gemini API CLI、JS SDK 和 FlowPilot 仅作比较，未接入。
 
 | 工具名 | 评估/固定版本 | SPDX 许可证 | 复用范围与边界 |
 |---|---:|---|---|

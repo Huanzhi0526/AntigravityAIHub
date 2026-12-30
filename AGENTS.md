@@ -1,15 +1,16 @@
 # Antigravity AI Hub 协作约定
 
-目标是让用户与 Antigravity Agent 在同一原生全局工具箱内共同管理 Google Colab、Flow 与 AI Studio 的会员权益，按需关联工作区并共享任务、预算、资源与成果。当前本地 `main` 已完成 **0.2.0 全部 27 / 27 张工单（V01–V27 / Issues #21–#47，承接 0.1 全部 T01–T18 / Issues #2–#19）** 的研发、主干合入、确定性打包、宿主严格校验与全量自动化测试闭环：Wave 1（V01/#21 全局工具箱与 Schema v5、V02/#22 执行渠道真值、V03/#23 原生四页侧栏与宿主桥接）、Wave 2（V04/#24 三平台 18 项能力用途目录、V05/#25 默认保存/单次复制/按任务关联工作区、V06/#26 统一双入口预算与零消费预估、V07/#27 全局任务中心、V09/#29 Colab 用量与真实曲线、V25/#45 集中设置维护与 v4→v5 升级回退）、Wave 3（V08/#28 选择性交接、V10/#30 Colab 独立开停、V13/#33 Flow 生图、V15/#35 Flow 四维报价视频、V18/#38 AI Studio 四态核验与网页接手）、Wave 4A（V11/#31 Colab 文件传输、V12/#32 Colab 手动实例复用、V14/#34 Flow 原图编辑谱系、V16/#36 Flow 视频场景分层、V17/#37 Flow 失联补下载、V19/#39 Gemini 多轮对话）、Wave 4B（V20/#40 AI Studio Nano Banana、V21/#41 语音合成、V22/#42 录音转写与时间点、V23/#43 推理/决策与开发工具、V24/#44 音乐/视频/实验矩阵）、Wave 5（V26/#46 跨平台接续与四层防伪裁决）以及 Wave 6（**V27/#47 0.2.0 发布集成、55 故事与 11 场景证据映射及发布门禁**）。**诚实边界**：0.2.0 已通过全量自动化、无头 Chromium 桥接、本机 Colab 只读对照、`agy plugin validate --strict --json`（0 错误 0 警告）与确定性脱敏包校验；**真实 Antigravity 桌面宿主交互验收（冷启动/连续唤起/重开/账号与工作区切换/输入中刷新/320–1000px/明暗/125%–150% 缩放）、5 位陌生用户试用（10/30/90s 指标）、V21 主观语音试听，以及真实外部三平台（Colab 真实云端 / Flow 真实 `gflow-cli` / AI Studio 真实在线 9 类工具）独立小额预算在线消费实测**仍严格保持 **`NOT_RUN`**（待用户进一步操作与单独授权，详见 [docs/RELEASE_ACCEPTANCE_0.2.md](./docs/RELEASE_ACCEPTANCE_0.2.md)）。
+先读 [HANDOFF.md](./HANDOFF.md) 核对接手点，再读 [0.3 方案](./AI-Hub-0.3-首次使用与连接方案.md) 和目标 Issue 的全文、评论与原生依赖。中文、UTF-8。项目以 GitHub Issue 为工单来源，`ready-for-agent` 只表示任务描述可接手。开工前核实前置已完成并合入所用分支。并行任务用各自工作树。
 
-- 先读根目录 [HANDOFF.md](./HANDOFF.md)，再读 [docs/RELEASE_ACCEPTANCE_0.2.md](./docs/RELEASE_ACCEPTANCE_0.2.md)、[AI Hub 0.2 迭代方案](./AI-Hub-0.2-迭代方案.md) 与 [README.md](./README.md)。[反重力三平台插件制造方案](./反重力三平台插件制造方案.md) 记录 0.1 初始目标。最新原生风格离线参考稿可用 `Invoke-Item -LiteralPath .\方案附件\AI-Hub-0.2-原生风格体验稿.html` 查看，`方案附件/` 仅作调研依据与离线设计稿，不参与打包。正式插件源码位于 `plugin/`、`src/`、`scripts/` 与 `tests/`，逐票脱敏验收报告位于 `docs/tickets/T01-issue-2.md` 至 `T18-issue-19.md` 与 `V01-issue-21.md` 至 `V27-issue-47.md`（共 45 份），操作手册位于 `docs/INSTALL_UPGRADE_ROLLBACK.md`，构建产物输出至 `build/plugin/` 与 `dist/`（均已忽略，不入库）。
-- GitHub 0.2 规格与验收入口为 [Issue #20](https://github.com/Huanzhi0526/AntigravityAIHub/issues/20)（子票 `V01–V27` 对应 `#21–#47`），0.1 历史规格为 [Issue #1](https://github.com/Huanzhi0526/AntigravityAIHub/issues/1)。公开内容、源码、测试与交接记录严禁包含个人路径、账号数据、凭据和真实余额。
-- 0.2 派工规范见 [多 Agent 派工指南](./AI-Hub-0.2-多Agent派工指南.md)（[Gemini 派工指南](./Gemini派工指南.md)为 0.1 历史资料）。所有验证报告严格区分自动化/受控验证、本机只读/严格校验实测与待授权实测（`NOT_RUN`），严禁以模拟结果代替实测。
-- 用中文和 UTF-8 维护文档。按阶段更新交接，区分历史证据、当前验证和待试验的功能。未经单独授权，严禁修改用户日常主配置目录（`%USERPROFILE%\.gemini\config\plugins` 或 `config.json`）。
-- 在项目根目录运行 `Get-ChildItem -Force` 和 `Get-Content -Encoding UTF8 -LiteralPath .\HANDOFF.md` 核对现状。常用开发与验证命令：
-  - 类型检查：`npm run typecheck`
-  - 确定性构建插件目录、ZIP 与 SHA-256 清单：`npm run build`
-  - 宿主严格校验与清单核对：`npm run validate:plugin`（内部对 `build/plugin` 和 `dist/ai-hub-0.2.0.zip` 执行 `agy plugin validate <路径> --strict --json` 并核对 `dist/ai-hub-0.2.0.manifest.json`）
-  - 生命周期包完整性与脱敏核验：`node scripts/lifecycle-cli.mjs verify-package --zip dist/ai-hub-0.2.0.zip`
-  - 全量自动化测试：`npm test`（含单元测试、独立打包服务端 stdio MCP 与本地 `127.0.0.1` 离线 Chromium 集成测试、本机无头 Chrome/Edge 的 SEP-1865 桥接 UI 测试与确定性插件包/V27 发布门禁校验）
-- 重要选型先查上游仓库、实现、许可与宿主文档，并同步维护 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)。独立核验三个平台的权益来源和实际扣用，不将开发者 API 额度等同于网页会员权益。
+## 产品和安全边界
+
+- Windows 桌面全局工具箱，按需关联工作区。首次使用按需准备，先复用本机兼容工具。Colab、Flow、AI Studio 全部用途保留，右栏可直接完成，Agent 在已有授权内独立执行。除必要登录、验证和授权外，不让用户去网页代操作。
+- 账号、渠道、工作区、资源归属与预算分别核实。网页会员、Flow、开发者 API 不互换。关联和交接不扩权。未决提交先核对，不能盲目重投或释放非自建资源。
+- 未获单独授权不改日常主配置（含 `%USERPROFILE%\.gemini\config\plugins` 和 `config.json`），不登录、上传、开机或消费。提交、报告和 Issue 禁止个人路径、账号、密钥、Cookie 与真实余额。
+- 重要选型先核对上游实现、许可和宿主文档，更新 [第三方说明](./THIRD_PARTY_NOTICES.md)。保留验收事实，区分离线、只读、真实执行和未测。未运行写 `NOT_RUN`，不将模拟、安装或打开网页当作实测。
+
+## 代码与验证
+
+- `plugin/` 为打包输入，`src/` 含面板、MCP 服务、适配器、策略与存储，`scripts/` 构建和维护，`tests/` 含单元、集成、UI 与插件测试。离线稿不参与打包，`build/`、`dist/` 不入库。
+- Node.js 24+，按需 `npm ci`。验证用 `npm run typecheck`、`npm run build`、`npm run validate:plugin`、`npm test`。包核验及安装回退见[手册](./docs/INSTALL_UPGRADE_ROLLBACK.md)。
+- 优先测两入口共用的 Hub 公开行为，再验真实桌面与各平台结果。每阶段更新交接中的当前状态、验证与下一步，替换过时状态。详细过程归工单或验收报告，历史索引见 [HISTORY](./docs/HISTORY.md)。

@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';script-src 'unsafe-inline'">
+<title>AI Hub 0.3 · 三平台操作体验</title>
+<style>
+*{box-sizing:border-box}
+:root{--page:#f4f4f3;--bg:white;--ink:#202120;--muted:#646764;--line:#e5e6e3;--soft:#f6f7f5;--ok:#137357;--accent:#245e51;--warn:#996018;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--page:#161716;--bg:#232423;--ink:#f4f4f3;--muted:#b7b9b6;--line:#3b3d3c;--soft:#303230;--ok:#82dfbe;--accent:#a1ddca;--warn:#ffcc80;color-scheme:dark}}
+body{margin:0;background:var(--page);color:var(--ink);font:14px/1.6 "Segoe UI Variable","Microsoft YaHei UI",sans-serif}
+button,textarea,select,input{font:inherit;color:inherit;max-width:100%;accent-color:var(--ok)}
+button,summary,select{cursor:pointer}
+button{padding:8px 12px;background:transparent;border:1px solid var(--line);border-radius:8px;line-height:1.45}
+button:hover{background:var(--soft)}
+button:focus-visible,textarea:focus-visible,select:focus-visible{outline:2px solid #4385d7;outline-offset:2px}
+button.main{background:var(--ink);color:var(--bg);border-color:transparent}
+button.main:hover{opacity:.84}
+button:disabled{opacity:.45;cursor:default}
+button.link{border:none;padding:6px 0;color:var(--muted)}
+.layout{max-width:978px;margin:clamp(18px,7vh,90px) auto;padding:0 26px;display:grid;grid-template-columns:minmax(250px,328px) minmax(374px,482px);gap:clamp(32px,7vw,100px);align-items:start}
+aside{padding-top:34px}
+small,p,.muted{color:var(--muted);font-size:13px}
+p{margin:5px 0 15px;line-height:1.75}
+h1,h2,h3{margin:0;line-height:1.4;font-weight:600;letter-spacing:-.02em}
+h1{font-size:29px;margin:16px 0 12px}h2{font-size:19px;margin:0 0 12px}h3{font-size:14px}
+.kicker{letter-spacing:.06em;color:var(--accent);font-size:12px;font-weight:600}
+aside section{margin:26px 0 18px;padding:18px 0;border-block:1px solid var(--line)}
+aside label{display:flex;gap:8px;margin-top:12px;cursor:pointer;align-items:flex-start}
+aside input{margin:5px 0}
+article{background:var(--bg);border:1px solid var(--line);border-radius:16px;box-shadow:0 12px 37px #151d1809;overflow:hidden;min-height:min(724px,89vh);display:flex;flex-direction:column}
+header,footer,.spread,.row,.controls,nav{display:flex;align-items:center;gap:10px}
+header,footer,.spread{justify-content:space-between}
+header{padding:14px 18px 4px}
+header b{display:flex;gap:8px;align-items:center;font-size:15px}
+header small{background:var(--soft);border-radius:5px;padding:2px 7px;font-size:12px}
+nav{padding:0 18px;gap:20px;border-bottom:1px solid var(--line)}
+nav button{border:0;border-radius:0;border-bottom:2px solid transparent;color:var(--muted);padding:10px 0 9px}
+nav button[aria-current=true]{font-weight:600;color:var(--ink);border-bottom-color:currentColor}
+main{padding:20px 18px 24px;flex:1;overflow-wrap:anywhere}
+footer{padding:10px 18px;border-top:1px solid var(--line);color:var(--muted);font-size:12px}
+.row{width:100%;text-align:left;border:none;border-bottom:1px solid var(--line);border-radius:0;padding:17px 0;gap:12px}
+.row svg{flex-shrink:0}.row span{flex:1;min-width:0}.row small{display:block;margin-top:3px}.row em{font-style:normal;font-size:13px;color:var(--accent);max-width:33%}
+.group{background:var(--soft);border-radius:10px;padding:14px;margin:14px 0}
+.group p:last-child{margin-bottom:0}
+.group .spread+.spread{margin-top:8px}
+.controls{flex-wrap:wrap;margin:16px 0}
+.ok{color:var(--ok)}.warn{color:var(--warn)}
+textarea,select{width:100%;padding:9px 11px;border-radius:8px;border:1px solid var(--line);background:var(--bg);margin-top:6px;display:block}
+textarea{resize:vertical;min-height:94px}
+main label{display:block;margin-top:14px;font-weight:500}
+details{margin-top:18px;font-size:13px;color:var(--muted)}summary{padding:5px 0}
+.tag{color:var(--ok);font-size:12px;margin-bottom:6px}
+.art{display:block;width:100%;border-radius:9px;margin:14px 0 6px}
+.peek{margin:24px 0 8px}
+.message{padding:10px 13px;border-left:2px solid var(--ok);background:var(--soft);margin:14px 0;white-space:pre-wrap}
+@media(max-width:760px){.layout{display:flex;flex-direction:column;gap:12px;margin:0 auto;padding:12px;max-width:520px}aside,article{width:100%}aside{padding:0}aside h1,aside>p,aside .hint{display:none}aside section{margin:6px 0;padding:0;border:0}aside label{margin-top:4px;font-size:12px}aside small,aside section p{font-size:12px}aside section p{margin:0}aside section small{display:none}aside button.link{position:absolute;right:14px;top:4px}article{min-height:560px}nav{gap:14px}main{padding:16px 14px}.row{gap:7px}.row em{font-size:12px}}
+</style>
+<div class="layout">
+<aside>
+ <div class="kicker">AI HUB　/　0.3 讨论稿</div>
+ <h1>在右栏完成，<br>也能交给 Agent。</h1>
+ <p>打开平台看完整工具。每项都可以自己做，也可以交给 Agent，沿用同一份输入和用量限制。</p>
+ <section><b>目标体验 · 18 项工具</b><p>演示假设所选能力已通过验证。安装、登录、开机、报价与结果均为模拟，不读取文件，不发送数据。</p><small>首次准备一次，之后直接使用。切换平台保留任务。</small></section>
+ <div class="hint"><b id="point"></b><p id="note"></p></div>
+ <button class="link" data-go="reset">↺　重新体验</button>
+</aside>
+<article>
+ <header><b><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="4" width="16" height="12" rx="1.5"/><path d="M12 4v12"/></svg>AI Hub</b><small>离线演示</small></header>
+ <nav aria-label="平台"></nav>
+ <main aria-live="polite"></main>
+ <footer><span>全局工具箱</span><span id="foot"></span></footer>
+</article>
+</div>
+<script>
+const $=s=>document.querySelector(s), tabs=['总览','Colab','Flow','AI Studio']
+const paths=['M4 4h16v16H4z M8 8h8v8H8z M8 1v3m8-3v3M8 20v3m8-3v3M1 8h3m-3 8h3m16-8h3m-3 8h3','M3 4h18v16H3z M3 16l5-5 4 4 4-4 5 5 M15 8h2','M3 4h18v13H9l-5 4v-4H3z M7 9h10m-10 4h6']
+const icon=n=>'<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="'+paths[n-1]+'"/></svg>'
+const esc=s=>s.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
+const b=(go,caption,cls='main')=>'<button data-go="'+go+'" class="'+cls+'">'+caption+'</button>'
+const actions=(...list)=>'<div class="controls">'+list.join('')+'</div>'
+const panel=(...list)=>'<div class="group">'+list.join('')+'</div>'
+const pair=(key,val)=>'<div class="spread"><span class="muted">'+key+'</span><b>'+val+'</b></div>'
+const row=(i,title,desc,action)=>'<button class="row" data-go="tab'+i+'">'+icon(i)+'<span><b>'+title+'</b><small>'+desc+'</small></span><em>'+action+' ›</em></button>'
+const title=(name,sub)=>'<h2>'+name+'</h2><p>'+sub+'</p>'
+const catalog=[
+ [1,'usage','算力与会话','查余额、消耗速度和运行中的机器','刷新用量|查看会话','', '用量和会话已更新'],
+ [1,'runtime','启动和释放机器','选择显卡、时长，支持单独开机','T4|L4|A100|CPU','', '机器已启动'],
+ [1,'script','运行脚本或 Notebook','上传程序、查看日志、取回结果','运行 Python 脚本|运行 Notebook','示例程序 · 统计销量并导出表格','运行完成 · 结果表.csv'],
+ [1,'files','浏览和传输文件','查看目录、上传、下载、归档','浏览目录|上传文件|下载文件|归档到 Drive','示例文件 · 数据集.csv','文件操作完成 · 数据集.csv'],
+ [2,'image','生成图片','文字描述或参考图，支持批量生成','文字生图|参考图生图','黄昏的海面，一艘帆船驶向远山','海上日落 · 示例图片'],
+ [2,'image_edit','编辑图片','改图、局部修改、放大、分层与导出','参考图改图|局部修改|放大|提取图层|导出 SVG','把帆船的船帆改成米白色','已保存新版本 · 原图已保留'],
+ [2,'video','生成视频','文字、图片、首尾帧或角色参考','文字生视频|图片生视频|首尾帧|角色与素材参考','帆船向远处驶去，镜头慢慢拉远','海上日落 · 示例视频'],
+ [2,'video_edit','剪辑和场景','延长、修改、提取帧、排列与导出','延长视频|修改视频|提取帧|排列场景|导出成片','让片尾的帆船驶出画面','已保存剪辑版本'],
+ [2,'assets','管理素材','查看记录、复用角色、找回原文件','查看记录|复用角色|补下载原文件','海上日落 · 示例素材','已取回原记录 · 未重新生成'],
+ [3,'chat','对话与分析','Gemini 多轮对话、看图、读文档','文字对话|分析图片|阅读文档','给海上日落的照片取一个简短的名字。','《晚风归帆》'],
+ [3,'image','生成和编辑图片','Nano Banana 生图、改图与多版本','生成图片|连续修改|查看版本','夕阳里的一艘帆船，水彩风格','帆船水彩 · 示例图片'],
+ [3,'reasoning','推理与决策','比较方案，或使用专用决策模型','比较方案|Gemini Decision','比较两套封面设计的可读性','方案 A 的标题在小尺寸下更清晰。'],
+ [3,'speech','语音合成','旁白、多人对话、音色和语气','单人旁白|多人对白','傍晚，最后一艘船回到了港湾。','已生成配音 · 旁白.wav'],
+ [3,'audio','录音转写与字幕','导入录音，生成时间点或纪要','转写|带时间点的字幕|摘要','示例录音 · 访谈.wav','00:00–00:04　欢迎来到今天的访谈。'],
+ [3,'music','音乐创作','Lyria 原创配乐与多版本试听','原创配乐|创作变体','为日落镜头创作一段安静的原创器乐配乐','已生成配乐 · 演示不含音频'],
+ [3,'video','视频创作与理解','理解现有视频、分析分镜、创作视频','分析已有视频|提取分镜|生成视频','分析片段中的镜头运动','已完成示例视频任务'],
+ [3,'tools','开发与工具','搜索、结构化输出、函数与代码','搜索|JSON 输出|函数调用|执行代码','提取标题和三个标签','已返回结构化结果'],
+ [3,'experiments','实时交互与开发实验','Live、Build、Agents','Live 实时交互|Build 应用原型|Agents 实验','创建一个行程整理助手','实验任务已返回示例结果']
+].map(([tab,key,name,desc,options,prompt,result])=>({tab,key,id:['','colab','flow','aistudio'][tab]+':'+key,name,desc,options:options.split('|'),prompt,result}))
+const tool=id=>catalog.find(x=>x.id===id)
+let s
+function init(){s={tab:0,id:'',drafts:{},connected:[false,true,false,false],installed:[false,true,false,false],running:null,results:[],filter:'',grants:{}};render()}
+function current(){return s.drafts[s.id]}
+function hint(t,p){$('#point').textContent=t;$('#note').textContent=p}
+function openTool(id){
+ let t=tool(id);s.tab=t.tab;s.id=id
+ s.drafts[id]??={step:'form',value:t.prompt,opt:0,minutes:15,count:1,agent:false,round:0}
+}
+function goTab(n){s.tab=n;s.id='';s.filter=''}
+function entry(t){
+ let d=s.drafts[t.id]
+ let status=d&&d.step!=='form'?(d.step==='done'?'看结果':'继续'):t.id==='colab:runtime'&&s.running?'管理':'打开'
+ return '<button class="row" data-open="'+t.id+'">'+icon(t.tab)+'<span><b>'+t.name+'</b><small>'+t.desc+'</small></span><em>'+status+' ›</em></button>'
+}
+function runningNotice(){
+ return s.running?panel('<b class="ok">'+s.running.hw+' 正在运行</b><p>关闭右栏不会关机。计划在 '+s.running.m+' 分钟内释放。</p>',b('manage','管理或释放')):''
+}
+function home(){
+ hint('18 项能力，两种操作方式','切换顶部平台可看全部工具。试试用 Flow 做一段视频，或交给 Agent 合成旁白。首次需要的安装和登录在任务里完成。')
+ let waiting=catalog.filter(t=>s.drafts[t.id]&&!['form','done'].includes(s.drafts[t.id].step))
+ return runningNotice()+(waiting.length?'<h3>等你继续</h3>'+waiting.map(entry).join('')+'<br>':'')+
+ title('想做什么？','选一个工具自己做，或直接委托 Agent。')+
+ row(1,'使用云端电脑','Colab · 已发现本机工具，免重装','4 项')+
+ row(2,'创作图片和视频','Flow · 图片、视频、剪辑与素材','5 项')+
+ row(3,'使用 AI Studio','对话、推理、配音、转写等','9 项')+
+ '<h3 class="peek">常用操作</h3>'+actions(b('quick1','启动机器',''),b('quick2','画一张图',''),b('quick3','合成旁白',''))+
+ (Object.keys(s.grants).length?actions(b('revoke','撤销 Agent 剩余授权','')):'')+(s.results.length?'<h3>最近结果</h3>'+s.results.slice(0,4).map(r=>panel('<small>'+r.by+' · '+r.label+'</small><div>'+esc(r.text)+'</div>')).join(''):'')+
+ b('sample','让 Agent 帮我做一段视频','link')
+}
+function list(){
+ let tab=s.tab
+ hint(['','本机已有 CLI 就直接复用','图片次数和视频积分分开','全部在右栏操作'][tab],['','本机已验证用量和会话。开机与文件操作是目标演示，未在真实云端实测。','首次安装和登录一次，连接状态供各项工具复用。再进编辑或视频时不重复安装。','演示假设连接组件已能使用会员会话。每个模型、工具和输出类型都需要单独验收。'][tab])
+ return (tab===1?runningNotice():'')+'<div class="spread"><h2>'+tabs[tab]+'</h2><small class="ok">'+(tab===1?'本机已检测到 CLI':s.connected[tab]?'示例账号已连接':'首次使用时连接')+'</small></div>'+catalog.filter(t=>t.tab===tab).map(entry).join('')
+}
+function select(key,label,items,value){
+ return '<label>'+label+'<select id="'+key+'">'+items.map((opt,i)=>'<option value="'+i+'" '+(value===i?'selected':'')+'>'+opt+'</option>').join('')+'</select></label>'
+}
+function cost(t,d){
+ if(t.tab===1){
+   if(t.key==='usage')return '仅读取，不开机'
+   if(s.running)return '复用当前机器 · 不另开机'
+   return '最长 '+d.minutes+' 分钟 · 预计 '+(Math.ceil(d.minutes*200/60)/100).toFixed(2)+' CU'
+ }
+ if(t.tab===2){
+   if(t.key==='assets'||(t.key==='video_edit'&&d.opt>=2))return '不生成新素材'
+   if(t.key==='video'||t.key==='video_edit')return '1 段 · 本次上限 10 Flow 积分'
+   return d.count+' 张 · 按模型限次，不用视频积分'
+ }
+ return '会员会话 · 仅这一次 · 不调用付费 API'
+}
+function screen(){
+ let t=tool(s.id),d=current(),n=t.tab
+ let h=b('back','‹　'+tabs[n]+' 全部工具','link')+'<h2 style="margin-top:10px">'+t.name+'</h2>'
+ hint('下一步始终留在原任务',n===1?'不修改你的 Colab 配置。演示中可以开机、复用同一台机器和确认释放。':n===2?'安装可以取消或重试。图片示例按张数，视频有独立的积分上限。': '一次登录后，选模型、上传内容、发送、查看结果都留在右栏。演示切换付费项目时会暂停。')
+ let task=t.options[d.opt]
+ let summary=panel(pair('平台',tabs[n]),pair('操作',task),pair('执行者',d.agent?'Agent':'我自己'),'<p>'+esc(d.value)+'</p><b>'+cost(t,d)+'</b>')
+ let hardware=t.key==='runtime'
+ if(hardware&&s.running){
+   return h+panel('<b class="ok">'+s.running.hw+' 正在运行</b><p>已绑定本次实例，计划在 '+s.running.m+' 分钟内释放。</p>')+
+   (d.step==='stop'?panel('<b>释放后会丢失未保存的云端文件</b>',actions(b('release','确认释放'),b('cancel','继续运行',''))):actions(b('stop','释放机器'),b('script','运行脚本',''),b('files','管理文件','')))
+ }
+ if(d.step==='install')return h+panel('<b>'+(n===2?'安装 Flow 连接工具':'连接 AI Studio 会员账号')+'</b><p>'+(n===2?'将按需下载第三方 gflow-cli、Python 和浏览器组件到独立目录。非官方工具存在账号风险。':'将准备本地连接组件。浏览器可能请求确认扩展和站点权限，之后由你登录。')+'</p><small>不会提交任务或开通付费 API。</small>')+actions(b('install','确认准备'),b('cancel','稍后再说',''))+b('fail','演示下载中断','link')
+ if(d.step==='fail')return h+panel('下载中断，已经保留你的输入。')+actions(b('install','重试下载'),b('cancel','返回',''))
+ if(d.step==='login')return h+panel('<b>工具已就绪</b><p>请在登录窗口选择有 '+tabs[n]+' 使用权限的账号。登录完成会自动回来，任务还没有提交。</p>')+actions(b('login','模拟登录成功'),b('cancel','取消',''))
+ if(d.step==='blocked')return h+panel('<b class="warn">已暂停，尚未提交</b><p>'+(n===3?'检测到付费项目。仅允许会员会话，未使用 API。':n===2?'暂时无法确认本次用量，已保留输入。':'尚无可靠的释放保障。已拦截开机。')+'</p>')+actions(b('retry','模拟重新检查通过'),b('cancel','返回修改',''))
+ if(d.step==='confirm')return h+summary+(d.agent?'<label><input type="checkbox" id="grant"> 同一账号、操作和用量内，允许 Agent 再执行一次</label><small>本次演示内有效，不含新文件或扩大权限。</small>':'')+'<small>仅本任务，示例用量。完成后在右栏显示结果。</small>'+actions(b('run',d.agent?'授权 Agent 执行这次':hardware?'启动 '+task:t.key==='chat'?'发送给 Gemini':'确认执行'),b('cancel','返回修改',''))+b('block',n===3?'演示误选付费项目':n===2?'演示用量不明':'演示无法回收','link')
+ if(d.step==='done'){
+   return h+'<div class="tag">'+(d.agent?'Agent 已完成':'已完成')+' · 模拟结果</div>'+panel('<b>'+esc(d.out)+'</b>',d.last?'<p>'+esc(d.last)+'</p>':'')+
+   actions(b('again',t.key==='chat'?'继续追问':'再做一次'),b('back','返回平台',''))+(s.running&&n===1?runningNotice():'')
+ }
+ let needsMachine=n===1&&!hardware&&t.key!=='usage'&&!s.running
+ let label=t.key==='chat'&&d.round?'继续追问':t.key==='speech'?'朗读内容':t.key==='files'||t.key==='assets'?'示例素材':'任务内容'
+ let input=d.value!==undefined&&t.prompt?'<label>'+label+'<textarea id="value">'+esc(d.value)+'</textarea></label>':''
+ let upload=(n===3&&['audio','video'].includes(t.key))||t.key==='image_edit'||t.key==='video_edit'||t.key==='script'||t.key==='files'||t.key==='image'&&d.opt>0||t.key==='video'&&d.opt>0||t.key==='chat'&&d.opt>0
+ let units=hardware?select('minutes','最长使用时间',['10 分钟','15 分钟','30 分钟'],[10,15,30].indexOf(d.minutes)):s.id==='flow:image'?select('count','生成张数',['1 张','2 张','4 张'],[1,2,4].indexOf(d.count)):''
+ return h+(t.key==='chat'&&d.round?'<div class="message">'+esc(d.out)+'</div>':'')+select('opt',hardware?'硬件':'用途',t.options,d.opt)+input+
+ (upload?'<small>演示使用示例素材，不读取本机文件。</small>':'')+units+
+ (needsMachine?panel('先启动一台机器，完成后可在这里复用。',b('machine','选择机器')):panel('<b>'+cost(t,d)+'</b><p>'+(s.connected[n]?'本次操作使用同一账号的共享预算。':'首次将准备连接工具，已输入的内容会保留。')+'</p>')+actions(b('self',s.connected[n]?'查看本次用量':s.installed[n]?'登录并继续':'准备并继续'),b('agent',s.grants[scope(t,d)]?'Agent 直接执行 · 剩 1 次':'交给 Agent','')))
+}
+function render(){
+ $('nav').innerHTML=tabs.map((n,i)=>'<button data-go="tab'+i+'" aria-current="'+(i===s.tab)+'">'+n+'</button>').join('')
+ $('main').innerHTML=s.id?screen():s.tab?list():home()
+ $('#foot').textContent=s.running?'机器运行中 · 见 Colab':'全程模拟 · 不产生消费'
+ check()
+}
+function check(){let empty=$('#value')&&!$('#value').value.trim();document.querySelectorAll('[data-go=self],[data-go=agent]').forEach(x=>x.disabled=!!empty)}
+document.addEventListener('input',e=>{if(e.target.id==='value'){current().value=e.target.value;check()}})
+document.addEventListener('change',e=>{
+ let k=e.target.id,i=+e.target.value
+ if(['opt','minutes','count'].includes(k)){current()[k]=k==='count'?[1,2,4][i]:k==='minutes'?[10,15,30][i]:i;render()}
+})
+function scope(t,d){return JSON.stringify([t.id,d.opt,d.count,d.minutes,d.value,s.running?.serial])}
+function start(agent){
+ let d=current();d.agent=agent;d.step=s.connected[s.tab]?'confirm':s.installed[s.tab]?'login':'install'
+ let k=scope(tool(s.id),d)
+ if(agent&&s.grants[k]&&d.step==='confirm'){delete s.grants[k];render();$('[data-go=run]').click()}
+}
+function record(t,d){s.results.unshift({label:t.name,by:d.agent?'Agent':'我',text:d.out})}
+document.addEventListener('click',e=>{
+ let btn=e.target.closest('button');if(!btn)return
+ let g=btn.dataset.go||'',d=current(),t=tool(s.id)
+ if(btn.dataset.open)openTool(btn.dataset.open)
+ else if(g==='reset')return init()
+ else if(g.startsWith('tab'))goTab(+g.slice(3))
+ else if(g==='revoke')s.grants={}
+ else if(g==='back')goTab(s.tab)
+ else if(['machine','manage','quick1'].includes(g))openTool('colab:runtime')
+ else if(g==='quick2')openTool('flow:image')
+ else if(g==='quick3')openTool('aistudio:speech')
+ else if(g==='sample'){openTool('flow:video');start(true)}
+ else if(g==='script'||g==='files')openTool('colab:'+g)
+ else if(g==='agent'||g==='self')start(g==='agent')
+ else if(g==='install'){s.installed[s.tab]=true;d.step='login'}
+ else if(g==='login'){s.connected[s.tab]=true;d.step='confirm'}
+ else if(g==='cancel'||g==='again'){d.step='form';if(g==='again'&&t.key==='chat')d.value='再给我一个更轻快的名字。'}
+ else if(g==='fail')d.step='fail'
+ else if(g==='block'){s.grants={};d.step='blocked'}
+ else if(g==='retry')d.step='confirm'
+ else if(g==='stop')d.step='stop'
+ else if(g==='release'){s.running=null;s.grants={};d.step='done';d.out='已确认释放，算力用量待结算';d.last='';record(t,d)}
+ else if(g==='run'){
+   if(t.tab===1&&['script','files'].includes(t.key)&&!s.running){d.step='form';render();return}
+   if(d.agent&&$('#grant')?.checked)s.grants[scope(t,d)]=true
+   d.last=cost(t,d);d.step='done';d.round++;d.out=t.result
+   if(d.opt>0&&t.key!=='chat'&&t.key!=='runtime')d.out=t.options[d.opt]+' · 已返回示例结果'
+   if(t.id==='flow:image')d.out='已保存 '+d.count+' 张示例图片'
+   if(t.id==='aistudio:chat'&&d.opt>0)d.out='已完成'+t.options[d.opt]+' · 示例回复'
+   if(t.key==='runtime'){s.running={serial:Date.now(),hw:t.options[d.opt],m:d.minutes};d.step='form'}
+   else{if(t.key==='chat'&&d.opt===0&&d.round>1)d.out='沿用刚才的日落主题，可以叫《追着晚霞回家》。';record(t,d)}
+ }
+ render()
+})
+init()
+</script>
+</html>
