@@ -152,6 +152,103 @@ export function detectColabAuthFailure(
   };
 }
 
+export interface LogWriteFailureDetection {
+  isLogNotWritable: boolean;
+  reason: string;
+  nextAction: string;
+}
+
+/**
+ * Detects permission / read-only filesystem / log-directory write failures from Colab CLI.
+ * MUST NOT be confused with `not_found` (missing CLI binary) or `not_logged_in` (HTTP 401/403).
+ */
+export function detectColabLogNotWritable(
+  stdout: string,
+  stderr: string,
+  exitCode: number | null,
+  spawnErrorCode?: string,
+): LogWriteFailureDetection {
+  if (spawnErrorCode === "EACCES" || spawnErrorCode === "EPERM" || spawnErrorCode === "EROFS") {
+    return {
+      isLogNotWritable: true,
+      reason: `本机 Colab CLI 已找到，但受权限或只读环境限制无法启动（${spawnErrorCode}）；请勿将其误判为未安装。`,
+      nextAction:
+        "请在正常用户权限下启动宿主或检查 CLI 与日志目录写入权限后重新检查；AI Hub 不会覆盖或重置您现有的 CLI 配置。",
+    };
+  }
+
+  const combined = stripAnsi(`${stdout}\n${stderr}`);
+  if (!combined.trim() || exitCode === 0) {
+    return { isLogNotWritable: false, reason: "", nextAction: "" };
+  }
+
+  // Exclude pure HTTP auth errors so 401/403 always map to `not_logged_in`.
+  if (
+    /\b(?:401|403)\b/.test(combined) &&
+    /(?:Unauthorized|Forbidden|HTTP\s*(?:401|403)|invalid_grant|invalid_token)/i.test(combined) &&
+    !/PermissionError|Read-only file system|\[Errno\s*(?:13|30)\]|\[WinError\s*5\]/i.test(combined)
+  ) {
+    return { isLogNotWritable: false, reason: "", nextAction: "" };
+  }
+
+  const hasPermissionFailure =
+    /PermissionError|\[Errno\s*(?:13|30)\]|\[WinError\s*5\]|Read-only file system|Access is denied|Permission denied|unable to open log|failed to initialize log|cannot write(?:\s+to)?\s+(?:log|history|state|config)/i.test(
+      combined,
+    );
+  const hasLogOrDirContext =
+    /(?:\.log\b|logging|FileHandler|RotatingFileHandler|colab[_-]cli|history|makedirs|mkdir|\.config|\.local|AppData|LocalAppData|state[_-]?dir|log[_-]?dir|cache[_-]?dir|TEMP|TMP)/i.test(
+      combined,
+    );
+  const explicitLogWriteFailure =
+    /failed to (?:open|create|write).*log|log directory.*not writable|cannot create log/i.test(
+      combined,
+    );
+
+  if (explicitLogWriteFailure || (hasPermissionFailure && hasLogOrDirContext) || /Read-only file system/i.test(combined)) {
+    return {
+      isLogNotWritable: true,
+      reason:
+        "本机 Colab CLI 已找到，但日志或本地状态目录不可写（权限受阻/只读沙箱），已单独归类为「日志目录不可写」，绝非未安装。",
+      nextAction:
+        "请确认当前用户对 Colab CLI 日志/状态目录具有写入权限（或退出只读沙箱环境），再点击「重新检查」；AI Hub 不会重装或覆盖您的配置。",
+    };
+  }
+
+  return { isLogNotWritable: false, reason: "", nextAction: "" };
+}
+
+export interface VersionIncompatibilityDetection {
+  isCommandIncompatible: boolean;
+  reason: string;
+}
+
+/**
+ * Detects CLI parameter/subcommand mismatches (e.g., CLI rejecting `colab version` or missing expected commands).
+ * Note: official `google-colab-cli 0.8.1` uses `colab version` and rejects top-level `--version`.
+ */
+export function detectColabVersionCommandIncompatibility(
+  stdout: string,
+  stderr: string,
+  exitCode: number | null,
+): VersionIncompatibilityDetection {
+  if (exitCode === 0) {
+    return { isCommandIncompatible: false, reason: "" };
+  }
+  const combined = stripAnsi(`${stdout}\n${stderr}`);
+  const hit =
+    /No such command\s+['"]?version['"]?|No such option|unrecognized arguments?|unexpected extra argument|unknown command\s+['"]?version['"]?|Try\s+['"]colab\s+-h['"]\s+for help/i.test(
+      combined,
+    );
+  if (hit || exitCode === 2) {
+    return {
+      isCommandIncompatible: true,
+      reason:
+        "本机 Colab CLI 不支持 `colab version` 子命令或命令行参数格式与预期（0.8.1）不兼容。",
+      };
+  }
+  return { isCommandIncompatible: false, reason: "" };
+}
+
 export function parseColabVersionOutput(stdout: string, stderr: string): string | null {
   const combined = stripAnsi(`${stdout}\n${stderr}`);
   const exact = VERSION_LINE_RE.exec(combined);

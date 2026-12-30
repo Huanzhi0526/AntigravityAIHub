@@ -110,5 +110,8 @@ export interface ColabReadOnlyAdapterOptions {
   commandTimeoutMs?: number;
   freshTtlMs?: number;
   authMode?: ColabAuthMode;
+  expectedVersion?: string;
+  platform?: NodeJS.Platform;
+  readFileBytes?: (filePath: string) => Buffer;
   now?: () => Date;
 }

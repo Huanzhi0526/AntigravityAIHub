@@ -6894,6 +6894,27 @@ export function formatSnapshotAsText(snapshot: HubSnapshot): string {
         historyCount >= 2 ? `可绘制真实曲线（${historyCount} 个采样点）` : `历史采样点不足（${historyCount} 个，不绘制曲线）`;
       lines.push(`  用量数据状态：${COLAB_USAGE_STATE_LABELS[platform.colabUsageState]}（${chartNote}）`);
     }
+    // R02 (#50): Unified 5-way diagnostic state, fingerprint, permission scope & tri-state usage parity
+    if (platform.id === "colab" && platform.colabRecognition) {
+      const rec = platform.colabRecognition;
+      lines.push(
+        `  Colab 本机识别：${rec.statusLabel}（${rec.status}） · 用量三态：${rec.usageTriStateLabel}（${rec.usageTriState}） · 执行已解锁：${rec.executionUnlocked ? "是" : "否"}`,
+      );
+      const verText = rec.detectedVersion ? `v${rec.detectedVersion}` : "未知";
+      const fpText = rec.fingerprint
+        ? `路径指纹 ${rec.fingerprint.pathFingerprint}${rec.fingerprint.binarySha256Prefix ? ` / 文件指纹 ${rec.fingerprint.binarySha256Prefix}` : ""}`
+        : "无";
+      lines.push(
+        `  识别绑定：目标基线 v${rec.expectedVersion} / 实测 ${verText}（探测命令：colab ${rec.versionProbeCommand} · 兼容性：${rec.versionCompatibility}） · ${fpText}`,
+      );
+      if (rec.permissionScope) {
+        const ps = rec.permissionScope;
+        lines.push(
+          `  权限范围：${ps.authProvider ?? "未知"} · colaboratory=${ps.hasColaboratoryScope ? "已含" : "未含"} · email=${ps.hasEmailScope ? "已含" : "未含"} · 保留原配置：${rec.existingConfigPreserved ? "是" : "否"}`,
+        );
+      }
+      lines.push(`  诊断说明：${rec.diagnosticReason}`);
+    }
     if (platform.freshness === "stale" && platform.staleReason) {
       lines.push(`  陈旧数据告警：${platform.staleReason}`);
     }

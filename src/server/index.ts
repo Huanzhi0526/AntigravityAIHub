@@ -24,6 +24,8 @@ import {
   createColabAdapter,
   createFlowAdapter,
   createLoopbackPlaygroundBridgeFromEnv,
+  locateColabCli,
+  resolveColabLocatorOptions,
 } from "../adapters/index.js";
 import { syncLifecycleStateFromDiskToDb } from "../lifecycle/lockdown.js";
 import { PolicyEngine, isColabLongJobStep } from "../policy/index.js";
@@ -145,23 +147,38 @@ async function main(): Promise<void> {
   const aiStudioAdapter = new AiStudioAdapter(aiStudioStore);
 
   const explicitColabCliPath = process.env.AI_HUB_COLAB_CLI_PATH?.trim() || undefined;
-  const colabReadOnlyRunner = explicitColabCliPath
-    ? new ProcessColabExecRunner({
-        locateOptions: { explicitExecutablePath: explicitColabCliPath },
-        readOnlyStrict: true,
-      })
-    : undefined;
+  const rawTargetPlatform = process.env.AI_HUB_COLAB_TARGET_PLATFORM?.trim();
+  const targetPlatform =
+    rawTargetPlatform === "win32" || rawTargetPlatform === "linux" || rawTargetPlatform === "darwin"
+      ? rawTargetPlatform
+      : process.platform;
+
+  // R02 (#50): Single unified Colab locator used by server startup, read-only adapter, and runners.
+  // Does NOT require AI_HUB_COLAB_CLI_PATH; auto-discovers trusted local CLI via PATH / user-local / uv tools.
+  const sharedColabLocateOptions = resolveColabLocatorOptions({
+    env: process.env,
+    platform: targetPlatform,
+    explicitExecutablePath: explicitColabCliPath,
+  });
+  // Perform initial non-mutating discovery check with the unified locator (never unlocks exec!).
+  locateColabCli(sharedColabLocateOptions);
+
+  const colabReadOnlyRunner = new ProcessColabExecRunner({
+    locateOptions: sharedColabLocateOptions,
+    readOnlyStrict: true,
+  });
   const colabExecRunner = new ProcessColabExecRunner({
-    locateOptions: explicitColabCliPath ? { explicitExecutablePath: explicitColabCliPath } : undefined,
+    locateOptions: sharedColabLocateOptions,
     readOnlyStrict: false,
   });
 
   const adapters = new AdapterRegistry([
     createColabAdapter({
-      ...(colabReadOnlyRunner ? { runner: colabReadOnlyRunner } : {}),
+      runner: colabReadOnlyRunner,
       ownedRuntimeLookup: colabRuntimeLedger.asOwnedRuntimeLookup(),
       cacheFilePath: path.join(config.dataDir, "colab-readonly-cache.json"),
       freshTtlMs: explicitColabCliPath ? 0 : undefined,
+      platform: targetPlatform,
     }),
     createFlowAdapter(),
     aiStudioAdapter,
@@ -170,15 +187,10 @@ async function main(): Promise<void> {
     remoteStorePath: path.join(config.dataDir, "simulated-remote-ledger.json"),
   });
 
+  // Read-only auto-discovery MUST NEVER unlock execution/start/stop automatically (pending R08 verification).
   const forceColabCliDriver =
     process.env.AI_HUB_COLAB_EXEC_DRIVER?.trim().toLowerCase() === "cli" ||
     Boolean(explicitColabCliPath);
-
-  const rawTargetPlatform = process.env.AI_HUB_COLAB_TARGET_PLATFORM?.trim();
-  const targetPlatform =
-    rawTargetPlatform === "win32" || rawTargetPlatform === "linux" || rawTargetPlatform === "darwin"
-      ? rawTargetPlatform
-      : process.platform;
 
   const colabShortJobDriver = new ColabShortJobDriver({
     db,

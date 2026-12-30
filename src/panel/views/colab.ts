@@ -11,6 +11,8 @@ import type {
   // V12 (#32)
   ColabApprovedScriptSummary,
   ColabHardwareAvailabilityOption,
+  ColabMetricTriState,
+  ColabNativeRecognitionSummary,
   ColabRuntimeControlCapability,
   ColabRuntimeHandoffView,
   ColabStandaloneRuntimeView,
@@ -22,6 +24,8 @@ import type {
 } from "../../shared/types.js";
 import {
   COLAB_FILE_TRANSFER_STATUS_LABELS,
+  COLAB_METRIC_TRI_STATE_LABELS,
+  COLAB_RECOGNITION_STATUS_LABELS,
   COLAB_RUNTIME_HANDOFF_STATUS_LABELS,
   COLAB_RUNTIME_RELEASE_STATUS_LABELS,
   COLAB_STANDALONE_STATUS_LABELS,
@@ -297,24 +301,28 @@ function splitMetricValue(
   sourceLabel: string;
   isStale: boolean;
   isVerifiedZero: boolean;
+  triState: ColabMetricTriState | null;
 } {
+  const triState = metric?.triState ?? null;
   if (!metric || metric.value === null) {
-    if (usageState === "no_data") {
+    if (triState === "no_record" || (!triState && usageState === "no_data")) {
       return {
         numText: "未获取",
         unitText: "",
-        sourceLabel: "未核实 · 未知",
+        sourceLabel: "未核实 · 未知（无记录）",
         isStale: false,
         isVerifiedZero: false,
+        triState: triState ?? "no_record",
       };
     }
-    if (usageState === "read_error") {
+    if (triState === "query_failed" || (!triState && usageState === "read_error")) {
       return {
         numText: "读取失败",
         unitText: "",
-        sourceLabel: "未核实 · 未知",
+        sourceLabel: "未核实 · 未知（查询失败）",
         isStale: false,
         isVerifiedZero: false,
+        triState: triState ?? "query_failed",
       };
     }
     return {
@@ -323,6 +331,7 @@ function splitMetricValue(
       sourceLabel: metric ? METRIC_SOURCE_LABELS[metric.source] : "未核实",
       isStale: metric?.freshness === "stale",
       isVerifiedZero: false,
+      triState,
     };
   }
   const unitText = metric.unit ? metric.unit : "";
@@ -334,8 +343,62 @@ function splitMetricValue(
     unitText,
     sourceLabel: METRIC_SOURCE_LABELS[metric.source],
     isStale: metric.freshness === "stale",
-    isVerifiedZero: metric.value === 0 && metric.source === "platform_verified" && metric.freshness === "verified",
+    isVerifiedZero:
+      triState === "zero" ||
+      (metric.value === 0 && metric.source === "platform_verified" && metric.freshness === "verified"),
+    triState: triState ?? (metric.value === 0 ? "zero" : "present"),
   };
+}
+
+function renderRecognitionSection(
+  recognition: ColabNativeRecognitionSummary | undefined,
+): string {
+  if (!recognition) {
+    return "";
+  }
+  const badgeClass =
+    recognition.status === "readonly_only" || recognition.status === "verified_executable"
+      ? "tag tag-ok"
+      : recognition.status === "not_found"
+        ? "tag"
+        : "tag tag-warn";
+  const fpText = recognition.fingerprint
+    ? `路径指纹 ${recognition.fingerprint.pathFingerprint}${
+        recognition.fingerprint.binarySha256Prefix
+          ? ` · 文件 SHA-256 ${recognition.fingerprint.binarySha256Prefix}`
+          : ""
+      } · ${recognition.fingerprint.locationLabel}`
+    : "未定位到本机 CLI 可执行文件";
+  const versionText = recognition.detectedVersion
+    ? `v${recognition.detectedVersion}（基线 v${recognition.expectedVersion} · ${recognition.versionCompatibility}）`
+    : `未获取（基线 v${recognition.expectedVersion}）`;
+  const scopeText = recognition.permissionScope
+    ? `${recognition.permissionScope.authProvider ?? "未知"} · colaboratory=${
+        recognition.permissionScope.hasColaboratoryScope ? "已含" : "未含"
+      } · email=${recognition.permissionScope.hasEmailScope ? "已含" : "未含"}`
+    : "未获取授权范围（未触发登录）";
+
+  const isOpen =
+    recognition.status === "log_not_writable" ||
+    recognition.status === "not_logged_in" ||
+    recognition.status === "version_incompatible";
+
+  return `
+    <details class="flat-details" data-patch-key="colab-recognition" data-testid="colab-recognition-panel"${isOpen ? " open" : ""}>
+      <summary>
+        <span>本机 CLI 识别诊断</span>
+        <span class="${badgeClass}" data-testid="colab-recognition-badge" data-recognition-status="${escapeHtml(recognition.status)}">${escapeHtml(COLAB_RECOGNITION_STATUS_LABELS[recognition.status] ?? recognition.statusLabel)}</span>
+      </summary>
+      <div class="flat-item flat-item-subtle">
+        <div class="sub-text" data-testid="colab-recognition-reason">${escapeHtml(recognition.diagnosticReason)}</div>
+        <div class="sub-text" data-testid="colab-recognition-version">版本：${escapeHtml(versionText)}（探测命令：<code>colab ${escapeHtml(recognition.versionProbeCommand)}</code>）</div>
+        <div class="sub-text" data-testid="colab-recognition-fingerprint">指纹：${escapeHtml(fpText)}</div>
+        <div class="sub-text" data-testid="colab-recognition-scope">权限：${escapeHtml(scopeText)}</div>
+        <div class="sub-text" data-testid="colab-recognition-tristate">用量三态：<span data-testid="colab-usage-tristate-badge" data-usage-tristate="${escapeHtml(recognition.usageTriState)}">${escapeHtml(COLAB_METRIC_TRI_STATE_LABELS[recognition.usageTriState] ?? recognition.usageTriStateLabel)}</span> · 原配置已保留：${recognition.existingConfigPreserved ? "是" : "否"} · 执行已解锁：${recognition.executionUnlocked ? "是" : "否（仅只读不解锁开停）"}</div>
+        <div class="sub-text" data-testid="colab-recognition-platform">${escapeHtml(recognition.platformEvidence.note)}</div>
+      </div>
+    </details>
+  `;
 }
 
 // V09 (#29): Render SVG sparkline ONLY when >= 2 real observed usage samples exist
@@ -899,6 +962,17 @@ export function renderColabView(state: PanelViewState, snapshot: HubSnapshot): s
           `
           : "";
 
+    const recognition = plat.colabRecognition;
+    const recognitionStatusBadgeHtml = recognition
+      ? `<span class="tag${
+          recognition.status === "readonly_only" || recognition.status === "verified_executable"
+            ? " tag-ok"
+            : recognition.status === "not_found"
+              ? ""
+              : " tag-warn"
+        }" data-testid="colab-recognition-status-chip" data-recognition-status="${escapeHtml(recognition.status)}">${escapeHtml(COLAB_RECOGNITION_STATUS_LABELS[recognition.status] ?? recognition.statusLabel)}</span>`
+      : "";
+
     return `
       ${releaseBanner}
       ${errorBanner}
@@ -907,17 +981,17 @@ export function renderColabView(state: PanelViewState, snapshot: HubSnapshot): s
           <h2>算力用量</h2>
           <button type="button" class="icon-btn" data-action="refresh" data-testid="btn-colab-refresh" aria-label="刷新算力用量" title="刷新算力用量" ${state.busy ? "disabled" : ""}>${renderIcon("refresh")}</button>
         </div>
-        <div class="inline-group">${usageStateBadgeHtml}${staleBadgeHtml}${guardBadgeHtml}<span class="tag">${escapeHtml(plat.connectionStatusLabel)} · ${escapeHtml(plat.capabilityLevelLabel)}</span><span class="sub-text">${escapeHtml(sampledMeta)}</span></div>
+        <div class="inline-group">${usageStateBadgeHtml}${recognitionStatusBadgeHtml}${staleBadgeHtml}${guardBadgeHtml}<span class="tag">${escapeHtml(plat.connectionStatusLabel)} · ${escapeHtml(plat.capabilityLevelLabel)}</span><span class="sub-text">${escapeHtml(sampledMeta)}</span></div>
         <div class="metrics-pair">
           <div class="metric-col">
             <span class="metric-label">账号总余额</span>
-            <b class="metric-big" data-testid="metric-colab-total_cu">${escapeHtml(bal.numText)}${bal.unitText ? `<span class="metric-unit">${escapeHtml(bal.unitText)}</span>` : ""}</b>
+            <b class="metric-big" data-testid="metric-colab-total_cu"${bal.triState ? ` data-tri-state="${escapeHtml(bal.triState)}"` : ""}>${escapeHtml(bal.numText)}${bal.unitText ? `<span class="metric-unit">${escapeHtml(bal.unitText)}</span>` : ""}</b>
             <span class="sub-text">混合总余额（非纯赠额）</span>
             <span class="sub-text">${escapeHtml(bal.sourceLabel)}${bal.isVerifiedZero ? " · 已核实为零" : ""}${bal.isStale ? " · 待刷新" : ""}</span>
           </div>
           <div class="metric-col">
             <span class="metric-label">当前消耗</span>
-            <b class="metric-big" data-testid="metric-colab-burn_rate">${escapeHtml(burn.numText)}${burn.unitText ? `<span class="metric-unit">${escapeHtml(burn.unitText)}</span>` : ""}</b>
+            <b class="metric-big" data-testid="metric-colab-burn_rate"${burn.triState ? ` data-tri-state="${escapeHtml(burn.triState)}"` : ""}>${escapeHtml(burn.numText)}${burn.unitText ? `<span class="metric-unit">${escapeHtml(burn.unitText)}</span>` : ""}</b>
             <span class="sub-text">${escapeHtml(burn.sourceLabel)}${burn.isVerifiedZero ? " · 已核实为零" : ""}${burn.isStale ? " · 待刷新" : ""}</span>
           </div>
         </div>
@@ -927,6 +1001,7 @@ export function renderColabView(state: PanelViewState, snapshot: HubSnapshot): s
             : "尚未采样"
         }</div>
         ${sparklineHtml}
+        ${renderRecognitionSection(recognition)}
       </section>
       ${unconfiguredGuide}
       ${renderStandaloneLaunchSection(
