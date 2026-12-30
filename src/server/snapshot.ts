@@ -268,6 +268,8 @@ export interface OpenOrStatusInput {
   capabilityQuery?: string;
   capabilityPlatform?: PlatformId;
   includeCapabilities?: boolean;
+  // R01 (#49) optional account scoping for draft isolation
+  accountAlias?: string;
 }
 
 export interface SelectProjectInput {
@@ -3161,6 +3163,8 @@ export class HubService {
         // V04 (#24)
         capabilityQuery: input.capabilityQuery,
         capabilityPlatform: input.capabilityPlatform,
+        // R01 (#49)
+        accountAlias: input.accountAlias,
       });
 
       return { snapshot, isError: false };
@@ -5303,11 +5307,14 @@ export class HubService {
         const overview = this.aiStudio.getOverviewDetail(globalProject.projectId);
 
         if (input.action === "save_global_draft") {
+          const policyAccount = this.policy.getOverview(scopeId).accountAlias ?? undefined;
+          const draftAccountAlias = input.accountAlias !== undefined ? input.accountAlias : policyAccount;
           const draft = this.db.saveGlobalDraft({
             draftId: input.draftId,
             scopeId,
             sessionId,
             callerRole,
+            accountAlias: draftAccountAlias,
             platform: input.globalPlatform ?? "general",
             toolId: input.toolId ?? "general",
             title: input.title ?? "",
@@ -5320,6 +5327,7 @@ export class HubService {
             scopeId,
             sessionId,
             callerRole,
+            accountAlias: draftAccountAlias,
           });
           const snapshot = await this.buildSnapshot({
             sessionId,
@@ -5331,6 +5339,7 @@ export class HubService {
               draft.sharedWithAgent ? "已显式共享给 Agent" : "仅当前会话可见"
             }）。`,
             callerRole,
+            accountAlias: draftAccountAlias,
           });
           const result: AiStudioHandoffResult = {
             ok: true,
@@ -5351,10 +5360,13 @@ export class HubService {
         }
 
         if (input.action === "list_global_drafts") {
+          const policyAccount = this.policy.getOverview(scopeId).accountAlias ?? undefined;
+          const draftAccountAlias = input.accountAlias !== undefined ? input.accountAlias : policyAccount;
           const globalDrafts = this.db.listGlobalDrafts({
             scopeId,
             sessionId,
             callerRole,
+            accountAlias: draftAccountAlias,
             includeClosed: input.includeClosed ?? false,
             platform: input.globalPlatform,
           });
@@ -5366,6 +5378,7 @@ export class HubService {
             host,
             reason: `已读取${GLOBAL_TOOLBOX_ALIAS}草稿列表（${globalDrafts.length} 份）。`,
             callerRole,
+            accountAlias: draftAccountAlias,
           });
           const result: AiStudioHandoffResult = {
             ok: true,
@@ -5395,25 +5408,29 @@ export class HubService {
               nextAction: "请先通过 list_global_drafts 获取可见草稿编号。",
             });
           }
+          const policyAccount = this.policy.getOverview(scopeId).accountAlias ?? undefined;
+          const draftAccountAlias = input.accountAlias !== undefined ? input.accountAlias : policyAccount;
           const found = this.db.getGlobalDraft({
             draftId: input.draftId,
             scopeId,
             sessionId,
             callerRole,
+            accountAlias: draftAccountAlias,
           });
           if (!found) {
             throw new HubError({
               code: HUB_ERROR_CODES.DRAFT_NOT_FOUND,
-              message: "未找到指定的全局草稿或无权访问（未共享内容不对其他会话或 Agent 暴露）。",
+              message: "未找到指定的全局草稿或无权访问（未共享或非当前账号内容严格隔离）。",
               retryable: false,
               possibleCharge: false,
-              nextAction: "请确认 draftId 是否属于当前会话，或由用户在面板显式勾选共享。",
+              nextAction: "请确认 draftId 是否属于当前账号与会话，或由用户在面板显式勾选共享。",
             });
           }
           const globalDrafts = this.db.listGlobalDrafts({
             scopeId,
             sessionId,
             callerRole,
+            accountAlias: draftAccountAlias,
           });
           const snapshot = await this.buildSnapshot({
             sessionId,
@@ -5423,6 +5440,7 @@ export class HubService {
             host,
             reason: `已找回全局草稿「${found.title}」（${found.draftId}）。`,
             callerRole,
+            accountAlias: draftAccountAlias,
           });
           const result: AiStudioHandoffResult = {
             ok: true,
@@ -5452,11 +5470,14 @@ export class HubService {
             nextAction: "请提供要关闭的草稿编号。",
           });
         }
+        const policyAccount = this.policy.getOverview(scopeId).accountAlias ?? undefined;
+        const draftAccountAlias = input.accountAlias !== undefined ? input.accountAlias : policyAccount;
         const closed = this.db.closeGlobalDraft({
           draftId: input.draftId,
           scopeId,
           sessionId,
           callerRole,
+          accountAlias: draftAccountAlias,
         });
         if (!closed) {
           throw new HubError({
@@ -5464,13 +5485,14 @@ export class HubService {
             message: "未找到指定的全局草稿或无权访问。",
             retryable: false,
             possibleCharge: false,
-            nextAction: "请确认草稿属于当前会话或已显式共享。",
+            nextAction: "请确认草稿属于当前账号与会话或已显式共享。",
           });
         }
         const globalDrafts = this.db.listGlobalDrafts({
           scopeId,
           sessionId,
           callerRole,
+          accountAlias: draftAccountAlias,
         });
         const snapshot = await this.buildSnapshot({
           sessionId,
@@ -5480,6 +5502,7 @@ export class HubService {
           host,
           reason: `已关闭全局草稿「${closed.title}」（${closed.draftId}）。`,
           callerRole,
+          accountAlias: draftAccountAlias,
         });
         const result: AiStudioHandoffResult = {
           ok: true,
@@ -5642,6 +5665,8 @@ export class HubService {
           draftId: input.draftId,
           // V18 (#38): Persist purpose entry toolId binding on project/global toolbox drafts
           toolId: input.toolId,
+          // R01 (#49): Optional account scoping for account-isolated draft recovery
+          accountAlias: input.accountAlias,
           title: input.title,
           targetModel: input.targetModel,
           promptText: input.promptText,
@@ -5682,7 +5707,10 @@ export class HubService {
 
       if (input.action === "list_drafts") {
         const project = requireProject();
-        const drafts = this.aiStudio.listDrafts(project.projectId);
+        const drafts = this.aiStudio.listDrafts(
+          project.projectId,
+          input.accountAlias !== undefined ? { accountAlias: input.accountAlias } : undefined,
+        );
         const overview = this.aiStudio.getOverviewDetail(project.projectId);
         const snapshot = await this.buildSnapshot({
           sessionId,
@@ -5691,6 +5719,7 @@ export class HubService {
           refresh: false,
           host,
           reason: projectReason,
+          accountAlias: input.accountAlias,
         });
 
         const result: AiStudioHandoffResult = {
@@ -5725,6 +5754,7 @@ export class HubService {
 
         const { draft, overview } = this.aiStudio.getDraft(project.projectId, input.draftId, {
           reopenView: true,
+          ...(input.accountAlias !== undefined ? { accountAlias: input.accountAlias } : {}),
         });
         this.db.appendProjectEvent(
           project.projectId,
@@ -6396,6 +6426,8 @@ export class HubService {
     // V04 (#24)
     capabilityQuery?: string;
     capabilityPlatform?: PlatformId;
+    // R01 (#49)
+    accountAlias?: string;
   }): Promise<HubSnapshot> {
     const callerRole = params.callerRole ?? "agent";
     const session = this.db.getSession(params.sessionId) ?? {
@@ -6416,20 +6448,36 @@ export class HubService {
       params.detectedWorkspace !== undefined
         ? params.detectedWorkspace
         : this.detectWorkspaceCandidate(undefined);
-    const globalDrafts =
-      scopeMode === "global"
-        ? this.db.listGlobalDrafts({
-            sessionId: params.sessionId,
-            callerRole,
-          })
-        : [];
     const recentEvents = projectId ? this.db.listProjectEvents(projectId, 10) : [];
     const rawPlatforms = await this.adapters.collectAllStatuses({
       projectId,
       refresh: params.refresh,
     });
-    const aistudio = this.aiStudio.getOverviewDetail(projectId);
+    const aistudioRaw = this.aiStudio.getOverviewDetail(projectId);
     const policy = this.policy.getOverview(projectId);
+    const effectiveDraftAccountAlias =
+      params.accountAlias !== undefined ? params.accountAlias : (policy.accountAlias ?? undefined);
+    const globalDrafts =
+      scopeMode === "global"
+        ? this.db.listGlobalDrafts({
+            sessionId: params.sessionId,
+            callerRole,
+            accountAlias: effectiveDraftAccountAlias,
+          })
+        : [];
+    const aistudio: AiStudioOverviewDetail =
+      params.accountAlias !== undefined && projectId
+        ? (() => {
+            const scopedDrafts = this.aiStudio.listDrafts(projectId, {
+              accountAlias: params.accountAlias,
+            });
+            return {
+              ...aistudioRaw,
+              drafts: scopedDrafts,
+              draftCount: scopedDrafts.length,
+            };
+          })()
+        : aistudioRaw;
     const tasks = this.worker.getOverview(projectId, recentEvents);
     // V05 (#25): Attach per-task workspace binding summaries to recent jobs & expose toolbox storage summary
     const workspaceStorage = getWorkspaceStorageSnapshotSummary(this.db);
@@ -7109,8 +7157,14 @@ export function formatSnapshotAsText(snapshot: HubSnapshot): string {
           const degradedTag = item.degraded
             ? ` [已降级：${item.degradationReason ?? "状态受限"}]`
             : "";
+          const rLabel = item.readinessLabel ?? "未分类";
+          const rState = item.readinessState ?? "blocked";
+          const nextStepObj = item.primaryNextStep;
+          const nextStepText = nextStepObj
+            ? `${nextStepObj.label}（${nextStepObj.reason}）`
+            : item.nextAction;
           lines.push(
-            `- [${item.platformLabel}] ${item.title}（${item.id}）${degradedTag} · 单位：${item.unitLabel} · 账号可用：${item.accountAvailable} · 手动：${item.manualExecutableLabel} · Agent：${item.agentExecutableLabel} · 动作：${item.actionLabel} · 验证时间：${verifiedText}`,
+            `- [${item.platformLabel}] ${item.title}（${item.id}） · 五态：${rLabel}（${rState}）${degradedTag} · 单位：${item.unitLabel} · 账号可用：${item.accountAvailable} · 手动：${item.manualExecutableLabel} · Agent：${item.agentExecutableLabel} · 动作：${item.actionLabel} · 验证时间：${verifiedText}`,
           );
           if (item.channelDisclaimer) {
             lines.push(`  渠道边界：${item.channelDisclaimer}`);
@@ -7120,7 +7174,7 @@ export function formatSnapshotAsText(snapshot: HubSnapshot): string {
               `  阻塞原因：${item.blockedReason}${item.retestCondition ? `；复测条件：${item.retestCondition}` : ""}`,
             );
           }
-          lines.push(`  下一步：${item.nextAction}`);
+          lines.push(`  唯一下一步：${nextStepText}`);
         }
         const conflicts = findSameNameConflicts(cat, results);
         for (const conflict of conflicts) {
@@ -7129,9 +7183,22 @@ export function formatSnapshotAsText(snapshot: HubSnapshot): string {
       }
     } else {
       const s = cat.summary;
+      const r = s.byReadiness;
+      const readinessSummary = r
+        ? ` · 五态：未装 ${r.not_installed} / 需登录 ${r.login_required} / 只读 ${r.readonly_only} / 可执行 ${r.ready} / 明确受阻 ${r.blocked}`
+        : "";
       lines.push(
-        `三平台能力目录：共 ${s.total} 项（Colab ${s.byPlatform.colab} / Flow ${s.byPlatform.flow} / AI Studio ${s.byPlatform.aistudio} · 直接可用 ${s.directManualCount} / 网页接手 ${s.webHandoffCount} / 本地草稿 ${s.draftOnlyCount} / 待修复 ${s.repairRequiredCount} / 不可用 ${s.unavailableCount}）。可通过 hub_status(capabilityQuery=...) 按用途检索。`,
+        `三平台能力目录：共 ${s.total} 项（Colab ${s.byPlatform.colab} / Flow ${s.byPlatform.flow} / AI Studio ${s.byPlatform.aistudio}${readinessSummary} · 直接可用 ${s.directManualCount} / 网页接手 ${s.webHandoffCount} / 本地草稿 ${s.draftOnlyCount} / 待修复 ${s.repairRequiredCount} / 不可用 ${s.unavailableCount}）。可通过 hub_status(capabilityQuery=...) 按用途检索。`,
       );
+      const repIds = ["colab:usage", "colab:runtime", "flow:image", "flow:video", "aistudio:chat"];
+      for (const repId of repIds) {
+        const rep = cat.entries.find((e) => e.id === repId);
+        if (rep && rep.readinessLabel && rep.primaryNextStep) {
+          lines.push(
+            `  - ${rep.title}（${rep.id}）：[${rep.readinessLabel}] 唯一下一步：${rep.primaryNextStep.label} — ${rep.primaryNextStep.reason}`,
+          );
+        }
+      }
     }
   }
 

@@ -264,6 +264,8 @@ export function createInitialViewState(): PanelViewState {
     // V04 (#24)
     globalSearchQuery: "",
     aiStudioCatalogScrollTop: 0,
+    // R01 (#49)
+    inPlaceNextStepNotice: null,
     // V07 (#27)
     taskSourceFilter: "all",
     taskPlatformFilter: "all",

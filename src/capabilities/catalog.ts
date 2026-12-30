@@ -1,4 +1,8 @@
 import {
+  classifyCapabilityReadiness,
+  summarizeReadinessStates,
+} from "./next-step-router.js";
+import {
   CAPABILITY_ACTION_KIND_LABELS,
   CAPABILITY_EXECUTION_STATUS_LABELS,
   type AiStudioOverviewDetail,
@@ -68,7 +72,7 @@ export const CAPABILITY_CATALOG_DESCRIPTORS: readonly CapabilityDescriptor[] = [
     channelDisclaimer: "默认保持只读，未核验 Windows 执行与释放路径前不会自动创建或停止云端实例。",
     panelRoute: { tab: "colab" },
     defaultBlockedReason: "Windows 独立启动与后端释放核验尚未开启，默认保持只读。",
-    defaultRetestCondition: "在设置中核对账号、最小预算与允许硬件，完成 Windows 执行校准后复测。",
+    defaultRetestCondition: "在当前 Colab 任务内确认账号、最小预算与允许硬件，完成首次受监督开停验证后复测。",
     defaultNextAction: "查看 Colab 连接与校准状态。",
     icon: "gpu",
   },
@@ -137,7 +141,7 @@ export const CAPABILITY_CATALOG_DESCRIPTORS: readonly CapabilityDescriptor[] = [
     panelRoute: { tab: "flow", flowMode: "image" },
     defaultBlockedReason: "未检测到隔离版 gflow-cli 或 Flow 尚未连接。",
     defaultRetestCondition: "安装并连接固定版本 gflow-cli、核验账号与积分报价后复测。",
-    defaultNextAction: "前往设置检查 Flow 连接指南。",
+    defaultNextAction: "在当前 Flow 任务内安装并连接隔离版 gflow-cli。",
     icon: "image",
   },
   {
@@ -181,7 +185,7 @@ export const CAPABILITY_CATALOG_DESCRIPTORS: readonly CapabilityDescriptor[] = [
     panelRoute: { tab: "flow", flowMode: "video" },
     defaultBlockedReason: "未检测到隔离版 gflow-cli 或视频组合报价尚未核实。",
     defaultRetestCondition: "连接 Flow 并确认目标模型/时长/分辨率独立报价且未禁用视频开关后复测。",
-    defaultNextAction: "前往设置检查 Flow 连接或前往 Flow 视频页准备参数。",
+    defaultNextAction: "在当前 Flow 视频任务内安装并连接隔离版 gflow-cli 后再核价准备参数。",
     icon: "video",
   },
   {
@@ -553,7 +557,7 @@ function evaluateColabEntry(
       actionKind: "view_only",
       blockedReason: plat.error?.message ?? "Colab 接入已禁用。",
       retestCondition: "重新启用 Colab 接入并完成只读刷新后复测。",
-      nextAction: "前往设置查看 Colab 连接配置。",
+      nextAction: "在当前 Colab 页查看禁用原因并重新检查。",
       degraded: true,
       degradationReason: "平台已禁用",
     });
@@ -572,7 +576,9 @@ function evaluateColabEntry(
       actionKind: "repair_connection",
       blockedReason: reason,
       retestCondition: desc.defaultRetestCondition,
-      nextAction: plat.error?.nextAction ?? "前往设置检查 Colab CLI 安装与登录状态。",
+      nextAction: isMissingCli
+        ? "在当前 Colab 页安装并连接本机兼容 CLI。"
+        : "在当前 Colab 页登录账号并重新检查。",
       degraded: isDisconnected || isMissingCli,
       degradationReason: isDisconnected ? "连接已断开" : isMissingCli ? "依赖缺失" : null,
     });
@@ -684,8 +690,8 @@ function evaluateColabEntry(
       agentExecutable: "repair_required",
       actionKind: "repair_connection",
       blockedReason: "已核验 Windows 执行，但当前策略尚未允许 colab:run_script 或缺少预算。",
-      retestCondition: "在设置 → 预算与授权中开启 Colab 运行权限与上限后复测。",
-      nextAction: "前往设置调整授权范围。",
+      retestCondition: "完成当前 Colab 任务内脚本运行授权与预算上限确认后复测。",
+      nextAction: "在当前 Colab 页确认授权范围并重新检查。",
       verifiedAt: plat.sampledAt,
     });
   }
@@ -746,7 +752,7 @@ function evaluateFlowEntry(
       actionKind: "view_only",
       blockedReason: plat.error?.message ?? "Flow 接入已禁用。",
       retestCondition: "重新启用 Flow 接入并完成连接核验后复测。",
-      nextAction: "前往设置查看 Flow 配置。",
+      nextAction: "在当前 Flow 页查看阻塞原因并重新检查。",
       degraded: true,
       degradationReason: "平台已禁用",
     });
@@ -762,7 +768,7 @@ function evaluateFlowEntry(
         ? "当前离线，仅可查看已有本地产物；补下载需先恢复 Flow 连接。"
         : "未检测到隔离版 gflow-cli 或 Flow 尚未连接。",
       retestCondition: desc.defaultRetestCondition,
-      nextAction: hasLocalAssets ? "前往 Flow 查看本地素材。" : "前往设置查看 Flow 连接指南。",
+      nextAction: hasLocalAssets ? "前往 Flow 查看本地素材。" : "在当前 Flow 页安装并连接隔离版 gflow-cli。",
       degraded: isDisconnected || isMissingCli,
       degradationReason: isDisconnected ? "连接已断开" : isMissingCli ? "依赖缺失" : null,
     });
@@ -781,7 +787,9 @@ function evaluateFlowEntry(
       actionKind: "repair_connection",
       blockedReason: reason,
       retestCondition: desc.defaultRetestCondition,
-      nextAction: plat.error?.nextAction ?? "前往设置查看隔离版 gflow-cli 安装与连接步骤。",
+      nextAction: isMissingCli
+        ? "在当前 Flow 页安装并连接隔离版 gflow-cli。"
+        : "在当前 Flow 页登录账号或修复连接。",
       degraded: isDisconnected || isMissingCli,
       degradationReason: isDisconnected ? "连接已断开" : isMissingCli ? "依赖缺失" : null,
     });
@@ -939,7 +947,7 @@ function evaluateAiStudioEntry(
       blockedReason:
         plat?.error?.message ?? "AI Studio 状态读取失败，已保留本地草稿能力。",
       retestCondition: "恢复 AI Studio 连接与计费状态读取后复测。",
-      nextAction: plat?.error?.nextAction ?? "前往设置检查连接，或先保存本地草稿。",
+      nextAction: "在当前 AI Studio 页修复连接或重新检查，期间可继续保存本地草稿。",
       verifiedAt,
       degraded: true,
       degradationReason: "连接已断开",
@@ -1121,6 +1129,7 @@ function summarizeEntries(entries: readonly CapabilityEntryView[]): CapabilityCa
     draftOnlyCount,
     repairRequiredCount,
     unavailableCount,
+    byReadiness: summarizeReadinessStates(entries),
   };
 }
 
@@ -1152,13 +1161,33 @@ export function evaluateCapabilityCatalog(
 
   const entries: CapabilityEntryView[] = [];
   for (const desc of deduped.values()) {
+    const colabPlat = byPlatform.get("colab");
+    const flowPlat = byPlatform.get("flow");
+    const aiPlat = byPlatform.get("aistudio");
+    let rawEntry: CapabilityEntryView;
     if (desc.platform === "colab") {
-      entries.push(evaluateColabEntry(desc, byPlatform.get("colab"), input.policy));
+      rawEntry = evaluateColabEntry(desc, colabPlat, input.policy);
     } else if (desc.platform === "flow") {
-      entries.push(evaluateFlowEntry(desc, byPlatform.get("flow")));
+      rawEntry = evaluateFlowEntry(desc, flowPlat);
     } else {
-      entries.push(evaluateAiStudioEntry(desc, byPlatform.get("aistudio"), input.aistudio));
+      rawEntry = evaluateAiStudioEntry(desc, aiPlat, input.aistudio);
     }
+    const readiness = classifyCapabilityReadiness(rawEntry, {
+      platform:
+        desc.platform === "colab"
+          ? colabPlat
+          : desc.platform === "flow"
+            ? flowPlat
+            : aiPlat,
+      aistudio: input.aistudio,
+      policy: input.policy,
+    });
+    entries.push({
+      ...rawEntry,
+      readinessState: readiness.readinessState,
+      readinessLabel: readiness.readinessLabel,
+      primaryNextStep: readiness.primaryNextStep,
+    });
   }
 
   return {

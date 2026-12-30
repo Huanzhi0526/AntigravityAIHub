@@ -192,9 +192,23 @@ function getCapStatusTagClass(entry: CapabilityEntryView): string {
   return "tag";
 }
 
+function hasAiStudioProductionBridge(ai: AiStudioOverviewDetail | undefined): boolean {
+  const cap = ai?.automationCapability;
+  if (!cap) return false;
+  return Boolean(
+    cap.liveOnlinePlaygroundVerified &&
+      cap.bridgeConnected &&
+      cap.bridgeKind === "host_browser_adapter" &&
+      cap.autoRunEnabled &&
+      cap.permitBindingReliable &&
+      cap.antiDuplicateGuardAvailable,
+  );
+}
+
 // V19 (#39): Multi-turn Gemini chat detail view (ONLY replaces `chat` tool; other 8 tools unchanged)
 function renderAiStudioChatView(state: PanelViewState, snapshot: HubSnapshot): string {
   const ai = snapshot.aistudio;
+  const hasProdBridge = hasAiStudioProductionBridge(ai);
   const sessions = snapshot.aistudioChatSessions ?? [];
   const activeSession = state.aiStudioChatSession;
   const selectedModel = state.aiStudioChatModelId || activeSession?.modelId || "gemini-2.5-pro";
@@ -390,6 +404,17 @@ function renderAiStudioChatView(state: PanelViewState, snapshot: HubSnapshot): s
         </div>
       </details>
       ${forkWarningHtml}
+      ${
+        state.inPlaceNextStepNotice && state.inPlaceNextStepNotice.platform === "aistudio"
+          ? `<div class="notice notice-warn" role="status" data-testid="aistudio-in-place-guidance">
+              <div class="row-nowrap">
+                <strong>${escapeHtml(state.inPlaceNextStepNotice.title)}</strong>
+                <button type="button" class="btn-link" data-action="r01-dismiss-notice">收起</button>
+              </div>
+              <p class="sub-text">${escapeHtml(state.inPlaceNextStepNotice.detail)}</p>
+            </div>`
+          : ""
+      }
       ${errHtml}
       ${feedbackHtml}
       ${threadHtml}
@@ -403,9 +428,24 @@ function renderAiStudioChatView(state: PanelViewState, snapshot: HubSnapshot): s
           <label class="field-label" for="aistudio-chat-prompt">提问或连续追问</label>
           <textarea id="aistudio-chat-prompt" class="field-textarea" data-testid="aistudio-chat-prompt-input" placeholder="输入问题；同一会话内自动携带本会话历史轮次上下文">${escapeHtml(state.aiStudioChatPromptInput)}</textarea>
         </div>
+        ${
+          !hasProdBridge
+            ? `<div class="notice notice-warn" role="status" data-testid="aistudio-chat-blocked-notice" data-readiness-state="blocked">
+                <div class="row-nowrap">
+                  <strong>AI Studio 当前无生产连接桥</strong>
+                  <span class="tag tag-warn" data-testid="aistudio-readiness-badge">明确受阻</span>
+                </div>
+                <p class="sub-text">仅存在离线测试桥或无生产桥，暂不提供虚假发送按钮，也不会切换到付费 API。您输入的提问可继续编辑或保存为本地草稿。</p>
+              </div>`
+            : ""
+        }
         <div class="action-row">
           <button type="button" class="btn-outline" data-action="aistudio-chat-preview" data-testid="aistudio-chat-preview-btn" ${state.busy ? "disabled" : ""}>发送前预检</button>
-          <button type="button" class="btn-solid" data-action="aistudio-chat-send" data-testid="aistudio-chat-send-btn" ${state.busy ? "disabled" : ""}>发送 / 准备追问</button>
+          ${
+            hasProdBridge
+              ? `<button type="button" class="btn-solid" data-action="aistudio-chat-send" data-testid="aistudio-chat-send-btn" ${state.busy ? "disabled" : ""}>发送 / 准备追问</button>`
+              : `<button type="button" class="btn-outline" data-action="r01-in-place-next-step" data-platform="aistudio" data-cap-id="aistudio:chat" data-step-kind="blocked_explain" data-testid="aistudio-chat-blocked-btn">查看阻塞原因</button>`
+          }
         </div>
       </div>
       <p class="sub-text">仅使用当前会话上下文与显式添加的附件；默认不自动调用线上付费 API（付费 API 回退：0）。</p>
@@ -611,7 +651,7 @@ function renderAiStudioToolEditor(state: PanelViewState, snapshot: HubSnapshot, 
   const isDraftOnly = capEntry ? capEntry.manualExecutable === "draft_only" : Boolean(tool.draftOnly);
 
   const primaryActionHtml = isRepairRequired
-    ? `<button type="button" class="btn-outline" data-action="open-settings-section" data-section="diagnostics" data-testid="aistudio-tool-repair-btn">修复连接</button>`
+    ? `<button type="button" class="btn-outline" data-action="refresh" data-testid="aistudio-tool-recheck-btn" ${state.busy ? "disabled" : ""}>重新检查</button>`
     : `<button type="button" class="btn-solid" data-action="aistudio-save-tool-draft" data-tool-id="${escapeHtml(tool.id)}" data-testid="aistudio-tool-save-draft-btn" ${state.busy ? "disabled" : ""}>${renderIcon("save")}<span>保存草稿</span></button>`;
 
   const legacyEditorHtml = `
@@ -723,15 +763,12 @@ export function renderAiStudioView(state: PanelViewState, snapshot: HubSnapshot)
             .map((entry) => {
               const toolId = getToolIdFromCapability(entry);
               const shortStatus =
-                entry.manualExecutable === "direct"
-                  ? "可用"
-                  : entry.manualExecutable === "web_handoff"
-                    ? "网页"
-                    : entry.manualExecutable === "draft_only"
-                      ? "草稿"
-                      : entry.manualExecutable === "repair_required"
-                        ? "修复"
-                        : "受限";
+                entry.readinessLabel ??
+                (entry.manualExecutable === "direct"
+                  ? "可执行"
+                  : entry.manualExecutable === "repair_required"
+                    ? "需修复"
+                    : "明确受阻");
               return `
               <button
                 type="button"
@@ -739,6 +776,7 @@ export function renderAiStudioView(state: PanelViewState, snapshot: HubSnapshot)
                 data-action="open-aistudio-tool"
                 data-tool-id="${escapeHtml(toolId)}"
                 data-cap-id="${escapeHtml(entry.id)}"
+                data-readiness-state="${escapeHtml(entry.readinessState ?? "blocked")}"
                 data-testid="aistudio-tool-${escapeHtml(toolId)}"
               >
                 ${renderIcon(getIconForCapability(entry))}
@@ -753,6 +791,19 @@ export function renderAiStudioView(state: PanelViewState, snapshot: HubSnapshot)
             })
             .join("")}</div>`
         : `<p class="sub-text">没有匹配的功能，试试搜索“配音”“生图”“推理”或“Nano Banana”。</p>`;
+
+    const aiInPlaceNoticeHtml =
+      state.inPlaceNextStepNotice && state.inPlaceNextStepNotice.platform === "aistudio"
+        ? `
+          <div class="notice notice-warn" role="status" data-testid="aistudio-in-place-guidance">
+            <div class="row-nowrap">
+              <strong>${escapeHtml(state.inPlaceNextStepNotice.title)}</strong>
+              <button type="button" class="btn-link" data-action="r01-dismiss-notice">收起</button>
+            </div>
+            <p class="sub-text">${escapeHtml(state.inPlaceNextStepNotice.detail)}</p>
+          </div>
+        `
+        : "";
 
     const billingHeaderHtml = ai
       ? renderSurfaceStatusStrip(state, ai, {
@@ -852,6 +903,7 @@ export function renderAiStudioView(state: PanelViewState, snapshot: HubSnapshot)
         />
       </label>
       ${platErrorBanner}
+      ${aiInPlaceNoticeHtml}
       ${billingHeaderHtml}
       ${riskBanner}
       ${handoffHint}

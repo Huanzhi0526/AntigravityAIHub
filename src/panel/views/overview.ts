@@ -1,6 +1,7 @@
 import {
   evaluateCapabilityCatalog,
   findSameNameConflicts,
+  resolvePlatformOverviewReadiness,
   searchCapabilities,
 } from "../../capabilities/index.js";
 import { renderIcon, type IconName } from "../icons.js";
@@ -222,6 +223,15 @@ function renderOverviewQuotaAside(snapshot: HubSnapshot): string {
 // V04 (#24) Compact cross-platform purpose search placed below the 3 platform slots
 // so nav bottom stays <= 125px and all 3 platforms remain visible above fold at 375x760.
 function getCapabilityTagClass(entry: CapabilityEntryView): string {
+  if (entry.readinessState === "ready") return "tag tag-ok";
+  if (
+    entry.readinessState === "not_installed" ||
+    entry.readinessState === "login_required" ||
+    entry.readinessState === "readonly_only" ||
+    entry.readinessState === "blocked"
+  ) {
+    return "tag tag-warn";
+  }
   if (entry.manualExecutable === "direct" && !entry.degraded) return "tag tag-ok";
   if (entry.manualExecutable === "repair_required" || entry.manualExecutable === "unavailable") {
     return "tag tag-warn";
@@ -276,37 +286,43 @@ function renderGlobalCapabilitySearch(state: PanelViewState, snapshot: HubSnapsh
           const safeId = escapeHtml(entry.id);
           const tagCls = getCapabilityTagClass(entry);
           const route = entry.panelRoute;
+          const nextStep = entry.primaryNextStep;
+          const readinessLabel = entry.readinessLabel ?? entry.manualExecutableLabel;
+          const readinessState = entry.readinessState ?? "blocked";
+          const actionBtnLabel = nextStep?.label ?? entry.actionLabel;
           const actionBtnClass =
-            entry.actionKind === "run_direct" && entry.canRunDirect
+            readinessState === "ready" || (entry.actionKind === "run_direct" && entry.canRunDirect)
               ? "btn-solid cap-result-action"
               : "btn-outline cap-result-action";
+          // Route all setup / readonly / blocked next steps in-place to their platform view — NEVER to diagnostics/settings.
+          const effectiveTab =
+            route.tab === "settings" ? entry.platform : route.tab;
           const routeAttrs = [
             `data-action="open-capability"`,
             `data-cap-id="${safeId}"`,
-            `data-cap-tab="${escapeHtml(route.tab)}"`,
+            `data-cap-tab="${escapeHtml(effectiveTab)}"`,
             `data-cap-action-kind="${escapeHtml(entry.actionKind)}"`,
+            `data-cap-readiness="${escapeHtml(readinessState)}"`,
+            nextStep ? `data-cap-next-step-kind="${escapeHtml(nextStep.kind)}"` : "",
             route.toolId ? `data-cap-tool-id="${escapeHtml(route.toolId)}"` : "",
             route.flowMode ? `data-cap-flow-mode="${escapeHtml(route.flowMode)}"` : "",
-            route.settingsSection
-              ? `data-cap-settings-section="${escapeHtml(route.settingsSection)}"`
-              : "",
           ]
             .filter(Boolean)
             .join(" ");
 
           return `
-            <div class="cap-result-item" data-testid="overview-cap-result-${safeId}" data-cap-platform="${escapeHtml(entry.platform)}">
+            <div class="cap-result-item" data-testid="overview-cap-result-${safeId}" data-cap-platform="${escapeHtml(entry.platform)}" data-cap-readiness="${escapeHtml(readinessState)}">
               <div class="cap-result-head">
                 <span class="inline-group">
                   ${renderIcon(getCapabilityIconName(entry))}
                   <strong class="cap-result-title">${escapeHtml(entry.title)}</strong>
                 </span>
-                <span class="${tagCls}">${escapeHtml(entry.manualExecutableLabel)}</span>
+                <span class="${tagCls}" data-testid="overview-cap-readiness-${safeId}">${escapeHtml(readinessLabel)}</span>
               </div>
               <div class="cap-result-meta">
                 <span class="tag">${escapeHtml(entry.platformLabel)}</span>
                 <span>单位：${escapeHtml(entry.unitLabel)}</span>
-                <span>Agent：${escapeHtml(entry.agentExecutableLabel)}</span>
+                <span>Agent：${escapeHtml(readinessLabel)}（${escapeHtml(entry.agentExecutableLabel)}）</span>
               </div>
               ${
                 entry.channelDisclaimer
@@ -314,12 +330,14 @@ function renderGlobalCapabilitySearch(state: PanelViewState, snapshot: HubSnapsh
                   : ""
               }
               ${
-                entry.blockedReason
-                  ? `<div class="sub-text">原因：${escapeHtml(entry.blockedReason)}${entry.retestCondition ? `（复测：${escapeHtml(entry.retestCondition)}）` : ""}</div>`
-                  : ""
+                nextStep?.reason
+                  ? `<div class="sub-text" data-testid="overview-cap-reason-${safeId}">下一步说明：${escapeHtml(nextStep.reason)}</div>`
+                  : entry.blockedReason
+                    ? `<div class="sub-text">原因：${escapeHtml(entry.blockedReason)}${entry.retestCondition ? `（复测：${escapeHtml(entry.retestCondition)}）` : ""}</div>`
+                    : ""
               }
               <button type="button" class="${actionBtnClass}" ${routeAttrs} data-testid="overview-cap-action-${safeId}">
-                ${escapeHtml(entry.actionLabel)}
+                ${escapeHtml(actionBtnLabel)}
               </button>
             </div>
           `;
@@ -351,11 +369,24 @@ function renderGlobalCapabilitySearch(state: PanelViewState, snapshot: HubSnapsh
 export function renderOverviewView(state: PanelViewState, snapshot: HubSnapshot): string {
   const priorityHtml = renderOverviewPriority(state, snapshot);
 
+  const catalog =
+    snapshot.capabilityCatalog ??
+    evaluateCapabilityCatalog({
+      platforms: snapshot.platforms,
+      aistudio: snapshot.aistudio,
+      policy: snapshot.policy,
+      evaluatedAt: snapshot.generatedAt,
+    });
   const platformIds: readonly PlatformId[] = ["colab", "flow", "aistudio"];
   const slotsHtml = platformIds
     .map((id) =>
       safeRenderPlatformSection(id, id.toUpperCase(), () => {
         const info = getPlatformBrief(snapshot, id);
+        const r = resolvePlatformOverviewReadiness(id, catalog.entries);
+        const tailText = r ? r.readinessLabel : info.tail;
+        const descText = r
+          ? `${r.primaryNextStep.label} · ${info.desc}`
+          : info.desc;
         return `
           <button
             type="button"
@@ -363,14 +394,15 @@ export function renderOverviewView(state: PanelViewState, snapshot: HubSnapshot)
             data-action="switch-tab"
             data-tab="${id}"
             data-testid="overview-platform-${id}"
+            data-readiness-state="${escapeHtml(r?.readinessState ?? "blocked")}"
             data-patch-key="overview-slot-${id}"
           >
             ${renderIcon(info.icon)}
             <span class="slot-copy">
               <strong class="slot-title">${escapeHtml(info.title)}</strong>
-              <span class="slot-desc">${escapeHtml(info.desc)}</span>
+              <span class="slot-desc">${escapeHtml(descText)}</span>
             </span>
-            ${info.tail ? `<span class="slot-tail">${escapeHtml(info.tail)}</span>` : ""}
+            ${tailText ? `<span class="slot-tail" data-testid="overview-platform-readiness-${id}">${escapeHtml(tailText)}</span>` : ""}
             ${renderIcon("next", "slot-chevron")}
           </button>
         `;

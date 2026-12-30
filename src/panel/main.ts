@@ -557,6 +557,10 @@ function submitGlobalDraftForm(): void {
   if (state.globalDraftId) {
     payload.draftId = state.globalDraftId;
   }
+  const policyAcct = state.snapshot?.policy.accountAlias?.trim();
+  if (policyAcct && policyAcct !== "未绑定" && policyAcct !== "未知") {
+    payload.accountAlias = policyAcct;
+  }
   void callGlobalDraftTool(payload, { focusAfter: "#btn-global-draft-save" });
 }
 
@@ -2551,34 +2555,111 @@ rootEl.addEventListener("click", (event) => {
     return;
   }
 
-  // V04 (#24) Cross-platform capability search routing (honest action gating)
+  // R01 (#49) In-place next-step handler (zero diagnostics redirects, zero fake submits/spends)
+  if (action === "r01-dismiss-notice") {
+    state.inPlaceNextStepNotice = null;
+    render();
+    return;
+  }
+
+  if (action === "r01-in-place-next-step") {
+    const platId = (target.dataset.platform as PlatformId | undefined) ?? "flow";
+    const capId = target.dataset.capId ?? `${platId}:default`;
+    const stepKind = target.dataset.stepKind ?? "blocked_explain";
+    const entry = state.snapshot?.capabilityCatalog?.entries.find((e) => e.id === capId);
+    const title = entry?.primaryNextStep?.label ??
+      (stepKind === "install_and_connect"
+        ? `安装并连接 ${platId === "flow" ? "Flow" : platId === "colab" ? "Colab" : "AI Studio"}`
+        : stepKind === "verify_first_launch"
+          ? "首次受监督开停验证"
+          : stepKind === "login"
+            ? "登录账号"
+            : stepKind === "recheck"
+              ? "重新检查"
+              : stepKind === "repair"
+                ? "修复连接"
+                : "查看阻塞原因");
+    const detail =
+      entry?.primaryNextStep?.reason ??
+      (stepKind === "install_and_connect"
+        ? "当前尚未安装所需组件。本版本为只读引导阶段，不会自动下载安装、登录或消费；您已输入的草稿会原地保留。"
+        : stepKind === "verify_first_launch"
+          ? "当前 Colab 为只读可用。首次真实开停需单独确认硬件、时长与上限授权；本版本不执行真实开机或扣费。"
+          : stepKind === "login"
+            ? "请在当前任务原处完成账号登录确认；本版本不执行真实登录动作。"
+            : "当前能力暂不可直接发送，已保留您的输入草稿；不会跳转诊断页或切换到付费 API。");
+    state.inPlaceNextStepNotice = {
+      platform: platId,
+      capabilityId: capId,
+      kind: stepKind,
+      title,
+      detail,
+    };
+    state.liveMessage = `${title}：${detail}`;
+    render();
+    return;
+  }
+
+  // V04 (#24) & R01 (#49) Cross-platform capability search routing (in-place, zero diagnostics redirects)
   if (action === "open-capability") {
-    const actionKind = target.dataset.capActionKind;
+    const capId = target.dataset.capId ?? "";
     const capTab = normalizePanelTab(target.dataset.capTab);
     const toolId = target.dataset.capToolId;
     const flowMode = target.dataset.capFlowMode as FlowModeId | undefined;
-    const settingsSection = target.dataset.capSettingsSection as SettingsSectionId | undefined;
+    const nextStepKind = target.dataset.capNextStepKind;
+    const readiness = target.dataset.capReadiness;
 
-    if (actionKind === "repair_connection") {
-      state.settingsSection = settingsSection ?? "diagnostics";
-      void selectTab("settings", "#btn-settings-back");
-      return;
+    const entry = state.snapshot?.capabilityCatalog?.entries.find((e) => e.id === capId);
+    const targetPlatform: PlatformId =
+      capTab === "colab" || capTab === "flow" || capTab === "aistudio"
+        ? capTab
+        : entry?.platform ?? "overview" as PlatformId;
+
+    // Surface non-ready guidance strictly in place on the task's platform page — NEVER jump to diagnostics/settings.
+    if (
+      readiness &&
+      readiness !== "ready" &&
+      (targetPlatform === "colab" || targetPlatform === "flow" || targetPlatform === "aistudio")
+    ) {
+      state.inPlaceNextStepNotice = {
+        platform: targetPlatform,
+        capabilityId: capId,
+        kind: nextStepKind ?? "blocked_explain",
+        title: entry?.primaryNextStep?.label ?? "当前状态说明",
+        detail:
+          entry?.primaryNextStep?.reason ??
+          entry?.blockedReason ??
+          "请在当前任务原处核对状态后再继续，不会跳转诊断页或展示虚假发送按钮。",
+      };
+    } else {
+      state.inPlaceNextStepNotice = null;
     }
 
-    if (capTab === "flow" && flowMode) {
-      state.flowMode = flowMode;
+    if (targetPlatform === "flow") {
+      if (flowMode) {
+        state.flowMode = flowMode;
+      }
       void selectTab("flow", "#flow-prompt-input");
       return;
     }
 
-    if (capTab === "aistudio" && toolId) {
-      const viewEl = rootEl.querySelector<HTMLElement>(".view");
-      if (state.activeTab === "aistudio" && !state.selectedAiStudioToolId && viewEl) {
-        state.aiStudioCatalogScrollTop = viewEl.scrollTop;
+    if (targetPlatform === "aistudio") {
+      if (toolId) {
+        const viewEl = rootEl.querySelector<HTMLElement>(".view");
+        if (state.activeTab === "aistudio" && !state.selectedAiStudioToolId && viewEl) {
+          state.aiStudioCatalogScrollTop = viewEl.scrollTop;
+        }
+        state.selectedAiStudioToolId = toolId;
+        state.aiStudioPreviewMessage = null;
+        void selectTab("aistudio", "#btn-aistudio-back-catalog");
+        return;
       }
-      state.selectedAiStudioToolId = toolId;
-      state.aiStudioPreviewMessage = null;
-      void selectTab("aistudio", "#btn-aistudio-back-catalog");
+      void selectTab("aistudio", "#tab-aistudio");
+      return;
+    }
+
+    if (targetPlatform === "colab") {
+      void selectTab("colab", "#tab-colab");
       return;
     }
 
