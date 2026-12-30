@@ -422,6 +422,14 @@ export interface PanelViewState {
   colabR11ScriptId: string;
   colabR11Disposition: "release_after_run" | "keep_for_user";
   colabR11Feedback: { ok: boolean; text: string } | null;
+  // R12 (#60) selective runtime reuse handoff & supervised long-job recovery UI state
+  colabR12RuntimeId: string;
+  colabR12SessionName: string;
+  colabR12Ownership: "hub_owned" | "external_user_owned";
+  colabR12ReleasePolicy: "read_only_reuse" | "keep_for_user" | "release_after_run";
+  colabR12SelectedPaths: string;
+  colabR12JobName: string;
+  colabR12Feedback: { ok: boolean; text: string } | null;
 }
 
 export interface AiStudioToolDef {

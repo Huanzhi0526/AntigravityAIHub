@@ -4,6 +4,7 @@ import { renderColabSetupSection } from "./colab-setup.js";
 import { renderColabVerifySection } from "./colab-verify.js";
 import { renderColabDailyRuntimeSection } from "./colab-daily-runtime.js";
 import { renderColabScriptNotebookSection } from "./colab-script-notebook.js";
+import { renderColabReuseLongJobSection } from "./colab-reuse-long-job.js";
 import { renderColabFileRoundtripSection } from "./colab-file-roundtrip.js";
 import {
   escapeHtml,
@@ -956,6 +957,7 @@ export function renderColabView(state: PanelViewState, snapshot: HubSnapshot): s
     const colabVerifyCardHtml = renderColabVerifySection(state, plat.colabSupervisedVerify);
     const colabDailyCardHtml = renderColabDailyRuntimeSection(state, plat.colabDailyRuntime);
     const colabScriptR11CardHtml = renderColabScriptNotebookSection(state, plat.colabScriptR11);
+    const colabReuseLongJobR12CardHtml = renderColabReuseLongJobSection(state, plat.colabLongJobR12);
 
     const colabInPlaceNoticeHtml =
       state.inPlaceNextStepNotice && state.inPlaceNextStepNotice.platform === "colab"
@@ -1042,6 +1044,7 @@ export function renderColabView(state: PanelViewState, snapshot: HubSnapshot): s
       ${colabVerifyCardHtml}
       ${colabDailyCardHtml}
       ${colabScriptR11CardHtml}
+      ${colabReuseLongJobR12CardHtml}
       ${colabInPlaceNoticeHtml}
       ${renderStandaloneLaunchSection(
         state,

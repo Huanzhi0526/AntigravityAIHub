@@ -14,6 +14,8 @@ import {
   ColabDailyRuntimeManager,
   // R11 (#59)
   ColabScriptNotebookRunner,
+  // R12 (#60)
+  ColabReuseLongJobService,
   type ExpectedOutputSpecR11,
   type TargetRuntimeDescriptorR11,
   ProcessColabExecRunner,
@@ -315,6 +317,13 @@ import {
   type ColabScriptDispositionR11,
   type ColabScriptR11Action,
   type ColabScriptR11OperationResult,
+  // R12 (#60)
+  type ColabLongJobActionR12,
+  type ColabLongJobOperationResultR12,
+  type ColabLongJobStageSpecR12,
+  type ColabReuseHealthStateR12,
+  type ColabReuseOwnershipR12,
+  type ColabReuseReleasePolicyR12,
   type ColabMemoryTier,
   type ColabPreservedTaskDraft,
   type ColabSetupAction,
@@ -922,6 +931,8 @@ export interface HubServiceDependencies {
   colabDailyRuntimeManager?: ColabDailyRuntimeManager;
   // R11 (#59)
   colabScriptNotebookRunner?: ColabScriptNotebookRunner;
+  // R12 (#60)
+  colabReuseLongJobService?: ColabReuseLongJobService;
   // V14 (#34)
   flowImageEditor?: FlowImageEditor;
   flowImageEditDriver?: FlowImageEditDriver;
@@ -1263,6 +1274,8 @@ export class HubService {
   readonly colabDailyRuntimeManager: ColabDailyRuntimeManager;
   // R11 (#59)
   readonly colabScriptNotebookRunner: ColabScriptNotebookRunner;
+  // R12 (#60)
+  readonly colabReuseLongJobService: ColabReuseLongJobService;
   // V14 (#34)
   readonly flowImageEditor: FlowImageEditor;
   // R13 (#61)
@@ -1404,6 +1417,22 @@ export class HubService {
     this.colabScriptNotebookRunner =
       deps.colabScriptNotebookRunner ??
       new ColabScriptNotebookRunner({
+        db: deps.db,
+        runner: new ProcessColabExecRunner({
+          locateOptions: resolveColabLocatorOptions({
+            env: process.env,
+            platform: this.colabTargetPlatform,
+            explicitExecutablePath: process.env.AI_HUB_COLAB_CLI_PATH?.trim() || undefined,
+          }),
+          readOnlyStrict: false,
+        }),
+        runtimeLedger: this.colabRuntimeLedger,
+        clock: this.clock,
+      });
+    // R12 (#60) Selective runtime reuse handoff & supervised long-job recovery
+    this.colabReuseLongJobService =
+      deps.colabReuseLongJobService ??
+      new ColabReuseLongJobService({
         db: deps.db,
         runner: new ProcessColabExecRunner({
           locateOptions: resolveColabLocatorOptions({
@@ -9939,11 +9968,19 @@ export class HubService {
             this.colabScriptNotebookRunner.listReleasePendingAlertsForProject(
               GLOBAL_TOOLBOX_PROJECT_ID,
             );
+          const globalLongJobR12 = this.colabReuseLongJobService.getSummary(
+            GLOBAL_TOOLBOX_PROJECT_ID,
+          );
+          const globalLongJobR12Alerts =
+            this.colabReuseLongJobService.listReleasePendingAlertsForProject(
+              GLOBAL_TOOLBOX_PROJECT_ID,
+            );
           const seenGlobalSessions = new Set(globalVerifyAlerts.map((a) => a.sessionName));
           const mergedGlobalAlerts = [
             ...globalVerifyAlerts,
             ...globalDailyAlerts.filter((a) => !seenGlobalSessions.has(a.sessionName)),
             ...globalScriptR11Alerts.filter((a) => !seenGlobalSessions.has(a.sessionName)),
+            ...globalLongJobR12Alerts.filter((a) => !seenGlobalSessions.has(a.sessionName)),
           ];
           return {
             ...plat,
@@ -9954,6 +9991,7 @@ export class HubService {
               GLOBAL_TOOLBOX_PROJECT_ID,
             ),
             colabScriptR11: globalScriptR11,
+            colabLongJobR12: globalLongJobR12,
             ...(mergedGlobalAlerts.length > 0
               ? { colabReleasePendingAlerts: mergedGlobalAlerts }
               : {}),
@@ -9977,11 +10015,19 @@ export class HubService {
       const scriptR11Alerts =
         this.colabScriptNotebookRunner.listReleasePendingAlertsForProject(projectId);
       const colabScriptR11 = this.colabScriptNotebookRunner.getSummary(projectId);
+      const longJobR12Alerts =
+        this.colabReuseLongJobService.listReleasePendingAlertsForProject(projectId);
+      const colabLongJobR12 = this.colabReuseLongJobService.getSummary(projectId);
       const ledgerReleasePendingAlerts =
         this.colabRuntimeLedger.listReleasePendingForProject(projectId);
       const seenPendingSessions = new Set(ledgerReleasePendingAlerts.map((a) => a.sessionName));
       const releasePendingAlerts = [...ledgerReleasePendingAlerts];
-      for (const a of [...verifyReleasePendingAlerts, ...dailyReleasePendingAlerts, ...scriptR11Alerts]) {
+      for (const a of [
+        ...verifyReleasePendingAlerts,
+        ...dailyReleasePendingAlerts,
+        ...scriptR11Alerts,
+        ...longJobR12Alerts,
+      ]) {
         if (!seenPendingSessions.has(a.sessionName)) {
           seenPendingSessions.add(a.sessionName);
           releasePendingAlerts.push(a);
@@ -10078,6 +10124,8 @@ export class HubService {
         colabDailyRuntime,
         // R11 (#59)
         colabScriptR11,
+        // R12 (#60)
+        colabLongJobR12,
         // V10 (#30)
         colabStandaloneRuntimes,
         colabHardwareOptions,
@@ -11045,6 +11093,183 @@ export class HubService {
           projectId,
           input.runId ?? "",
         );
+        break;
+      }
+    }
+
+    const { snapshot } = await this.getStatus(
+      {
+        sessionId: input.sessionId,
+        projectId: input.projectId,
+        refresh: false,
+        callerRole,
+      },
+      host,
+    );
+    return {
+      isError: !result.ok,
+      result,
+      snapshot,
+    };
+  }
+
+  /**
+   * R12 (#60): Shared selective runtime reuse handoff & supervised long-job recovery entry
+   * used identically by right-sidebar panel (`hub_app_colab_long_r12`) and Agent (`hub_colab_long_r12`).
+   */
+  async handleColabLongJobR12(
+    input: {
+      action: ColabLongJobActionR12;
+      handoffId?: string;
+      runtimeId?: string;
+      sessionName?: string;
+      endpoint?: string | null;
+      hardware?: string;
+      accountAlias?: string;
+      expectedAccountAlias?: string;
+      ownership?: ColabReuseOwnershipR12;
+      releasePolicy?: ColabReuseReleasePolicyR12;
+      explicitReleaseAuthorized?: boolean;
+      selectedContentSummary?: string;
+      selectedPaths?: string[];
+      healthState?: ColabReuseHealthStateR12;
+      jobId?: string;
+      jobName?: string;
+      stages?: ColabLongJobStageSpecR12[];
+      maxDurationSeconds?: number;
+      reclaimMarginSeconds?: number;
+      heartbeatLeaseSeconds?: number;
+      stageId?: string;
+      artifactName?: string;
+      artifactPayload?: string;
+      skipCheckpoint?: boolean;
+      gapSeconds?: number;
+      confirmRestartFromStart?: boolean;
+      runRemainingStages?: boolean;
+      sessionId?: string;
+      projectId?: string;
+    },
+    host: HostDiagnostics,
+    callerRole: "panel" | "agent",
+  ): Promise<{
+    isError: boolean;
+    result: ColabLongJobOperationResultR12;
+    snapshot: HubSnapshot;
+  }> {
+    const existingSession = this.db.getSession(normalizeSessionId(input.sessionId));
+    const projectId =
+      input.projectId ??
+      existingSession?.activeProjectId ??
+      GLOBAL_TOOLBOX_PROJECT_ID;
+
+    let result: ColabLongJobOperationResultR12;
+    switch (input.action) {
+      case "status": {
+        const summary = this.colabReuseLongJobService.getSummary(projectId);
+        result = {
+          action: "status",
+          ok: true,
+          summary,
+          message: summary.nextAction,
+          liveVerificationStatus: "NOT_RUN",
+        };
+        break;
+      }
+      case "handoff": {
+        result = await this.colabReuseLongJobService.handoffRuntime({
+          projectId,
+          runtimeId: input.runtimeId ?? "",
+          sessionName: input.sessionName ?? "",
+          endpoint: input.endpoint,
+          hardware: input.hardware,
+          accountAlias: input.accountAlias,
+          expectedAccountAlias: input.expectedAccountAlias,
+          ownership: input.ownership ?? "external_user_owned",
+          releasePolicy: input.releasePolicy,
+          explicitReleaseAuthorized: input.explicitReleaseAuthorized,
+          selectedContentSummary: input.selectedContentSummary,
+          selectedPaths: input.selectedPaths,
+          healthState: input.healthState,
+          callerRole,
+        });
+        break;
+      }
+      case "revoke_handoff": {
+        result = this.colabReuseLongJobService.revokeHandoff(projectId, input.handoffId ?? "");
+        break;
+      }
+      case "start": {
+        result = await this.colabReuseLongJobService.startLongJob({
+          projectId,
+          handoffId: input.handoffId ?? "",
+          jobId: input.jobId,
+          jobName: input.jobName,
+          stages: input.stages,
+          maxDurationSeconds: input.maxDurationSeconds,
+          reclaimMarginSeconds: input.reclaimMarginSeconds,
+          heartbeatLeaseSeconds: input.heartbeatLeaseSeconds,
+          callerRole,
+        });
+        break;
+      }
+      case "run_stage": {
+        result = await this.colabReuseLongJobService.runStage({
+          projectId,
+          jobId: input.jobId ?? "",
+          stageId: input.stageId,
+          artifactName: input.artifactName,
+          artifactPayload: input.artifactPayload,
+          skipCheckpoint: input.skipCheckpoint,
+          callerRole,
+        });
+        break;
+      }
+      case "heartbeat": {
+        result = await this.colabReuseLongJobService.recordHeartbeat(projectId, input.jobId ?? "");
+        break;
+      }
+      case "simulate_sleep": {
+        result = await this.colabReuseLongJobService.handleSleepWake(
+          projectId,
+          input.jobId ?? "",
+          input.gapSeconds ?? 600,
+        );
+        break;
+      }
+      case "simulate_disconnect": {
+        result = this.colabReuseLongJobService.recordDisconnect(projectId, input.jobId ?? "");
+        break;
+      }
+      case "resume": {
+        result = await this.colabReuseLongJobService.resumeLongJob({
+          projectId,
+          jobId: input.jobId ?? "",
+          runtimeId: input.runtimeId,
+          confirmRestartFromStart: input.confirmRestartFromStart,
+          runRemainingStages: input.runRemainingStages,
+          callerRole,
+        });
+        break;
+      }
+      case "stop": {
+        result = await this.colabReuseLongJobService.stopLongJob(projectId, input.jobId ?? "");
+        break;
+      }
+      case "verify_release": {
+        result = await this.colabReuseLongJobService.verifyRelease(projectId, input.jobId ?? "");
+        break;
+      }
+      case "get_job": {
+        const job = this.colabReuseLongJobService.getJob(projectId, input.jobId ?? "");
+        result = {
+          action: "get_job",
+          ok: Boolean(job),
+          summary: this.colabReuseLongJobService.getSummary(projectId),
+          job,
+          ...(job ? {} : { errorCode: "JOB_NOT_FOUND" }),
+          message: job ? job.lastEventSummary : "未找到对应的长任务。",
+          liveVerificationStatus: "NOT_RUN",
+        };
         break;
       }
     }
