@@ -237,8 +237,12 @@ describe("R17 (#65) Flow multi-asset video panel UI (Playwright SEP-1865)", () =
       await frame.locator('[data-testid="flow-multi-end-path"]').fill(endImg);
       await frame.locator('[data-testid="flow-t2v-max-credits"]').fill("60");
       await frame.locator('[data-testid="btn-flow-video-multi-preview"]').click();
-      await frame.locator('[data-testid="flow-multi-asset-manifest"]').waitFor({ state: "visible" });
-      const flfManifest = await frame.locator('[data-testid="flow-multi-asset-manifest"]').innerText();
+      // The stale one-frame manifest stays visible while the second preview is in flight.
+      await frame.locator('[data-testid="flow-multi-dirty-warning"]').waitFor({ state: "hidden" });
+      const updatedManifest = frame.locator('[data-testid="flow-multi-asset-manifest"]');
+      await updatedManifest.locator("li").nth(1).waitFor({ state: "visible" });
+      assert.equal(await updatedManifest.locator("li").count(), 2);
+      const flfManifest = await updatedManifest.innerText();
       assert.ok(flfManifest.includes("start.png"));
       assert.ok(flfManifest.includes("end.png"));
 
