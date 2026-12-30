@@ -296,6 +296,8 @@ export function createInitialViewState(): PanelViewState {
     flowVideoOnlyPool: "",
     flowVideo5DimCheck: null,
     flowVideo5DimDirty: false,
+    // R18 (#66)
+    flowVideoEditR18Disclosures: [],
     // R17 (#65)
     flowVideoMultiMode: "i2v",
     flowVideoMultiDraftId: "draft-1",

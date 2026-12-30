@@ -6,6 +6,7 @@ import { renderFlowAssetsRecoveryCard } from "./flow-assets-recovery.js";
 import { renderFlowImageQuotaCard } from "./flow-image-quota.js";
 import { renderFlowManagedSetupCard } from "./flow-setup.js";
 import { renderFlowVideoLimitsCard } from "./flow-video-limits.js";
+import { renderFlowVideoEditCard } from "./flow-video-edit-card.js";
 import { renderFlowVideoMultiAssetCard } from "./flow-video-multi-asset.js";
 import type {
   FlowImageEditOperation,
@@ -1337,6 +1338,7 @@ export function renderFlowView(state: PanelViewState, snapshot: HubSnapshot): st
             </button>
           </div>
         </section>
+        ${renderFlowVideoEditCard(state, plat)}
         ${renderFlowVideoSceneSection(state, snapshot)}
       `;
     } else if (mode === "image") {

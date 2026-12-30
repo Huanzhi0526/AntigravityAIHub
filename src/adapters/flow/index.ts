@@ -918,3 +918,6 @@ export * from "./asset-recovery-real.js";
 
 // R15 (#63): Verified gflow-cli 0.124.0 image edit matrix, mask guard, locality & lineage
 export * from "./image-edit-contract.js";
+
+// R18 (#66): Real gflow-cli 0.124.0 Flow video edit/extend/scene checkpoint pipeline
+export * from "./video-edit-pipeline.js";

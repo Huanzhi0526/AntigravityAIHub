@@ -384,6 +384,8 @@ export interface PanelViewState {
   flowVideoOnlyPool: string;
   flowVideo5DimCheck: import("../shared/types.js").FlowVideoLimitCheckResult | null;
   flowVideo5DimDirty: boolean;
+  // R18 (#66): Flow video edit / extend / local scene export & resume disclosures
+  flowVideoEditR18Disclosures: import("../shared/types.js").FlowVideoEditStepDisclosure[];
   // R17 (#65): Flow multi-asset video (i2v / first_last_frame / r2v) preview state
   flowVideoMultiMode: import("../shared/types.js").FlowMultiAssetVideoMode;
   flowVideoMultiDraftId: string;

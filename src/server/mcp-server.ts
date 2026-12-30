@@ -35,6 +35,7 @@ import {
   formatDiagnosticsResultAsText,
   formatFlowSetupAsText,
   formatFlowVideoT2vAsText,
+  formatFlowVideoEditR18AsText,
   formatFlowVideoMultiAssetAsText,
   formatFlowImageEditR15AsText,
   formatFlowAssetsR19AsText,
@@ -3730,6 +3731,180 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
       return {
         isError: outcome.isError,
         content: [{ type: "text", text: formatFlowVideoMultiAssetAsText(outcome.result) }],
+        structuredContent: {
+          ...outcome.result,
+          snapshot: redactSnapshotForModel(outcome.snapshot),
+        } as unknown as Record<string, unknown>,
+      };
+    },
+  );
+
+  // R18 (#66): Real gflow-cli 0.124.0 Flow video edit / extend / local frame extract / scene export & zero-regen resume
+  const FLOW_VIDEO_EDIT_R18_QUOTE_SCHEMA = z
+    .object({
+      quoteId: z.string().min(1).max(120),
+      quoteKind: z.enum(["independent_extend_quote", "independent_edit_quote", "original_creation_quote"]),
+      operation: z.enum(["video_extend", "video_edit"]),
+      sourceVersionId: z.string().min(1).max(120),
+      specFingerprint: z.string().min(1).max(64),
+      quotedCredits: z.number().int().min(0),
+      authorizedMaxCredits: z.number().int().min(0),
+      expiresAt: z.string().min(1).max(64),
+      reusedFromOriginalCreation: z.boolean().optional(),
+      originalCreationQuoteId: z.string().max(120).nullable().optional(),
+      onlyPool: z.string().max(64).nullable().optional(),
+      poolIsolationProven: z.boolean().optional(),
+    })
+    .strict();
+
+  const FLOW_VIDEO_EDIT_R18_STEP_SCHEMA = z
+    .object({
+      stepId: z.string().min(1).max(80).optional(),
+      kind: z.enum([
+        "extract_frame",
+        "arrange_shots",
+        "trim_timeline",
+        "export_playable_scene",
+        "video_extend",
+        "video_edit",
+        "scene_create",
+        "scene_show",
+      ]),
+      title: z.string().max(120).optional(),
+      sourceVersionId: z.string().max(120).optional(),
+      prompt: z.string().max(400).optional(),
+      aspect: z.enum(["9:16", "16:9"]).optional(),
+      durationSeconds: z.number().int().min(3).max(15).optional(),
+      segments: z.number().int().min(1).max(10).optional(),
+      model: z.enum(["omni-1.2", "omni-1.2-flash"]).optional(),
+      resolution: z.enum(["360p", "720p"]).optional(),
+      count: z.number().int().min(1).max(4).optional(),
+      refs: z.array(z.string().max(240)).max(6).optional(),
+      projectRef: z.string().max(120).optional(),
+      sceneRef: z.string().max(120).optional(),
+      resumeFromRef: z.string().max(120).optional(),
+      clipRefs: z.array(z.string().max(160)).max(24).optional(),
+      outFile: z.string().max(240).optional(),
+      outDir: z.string().max(240).optional(),
+      profile: z.string().max(64).optional(),
+      framePosition: z.enum(["first", "keyframe", "last"]).optional(),
+      frameTimestampMs: z.number().int().min(0).optional(),
+      shotOrderVersionIds: z.array(z.string().max(120)).max(32).optional(),
+      trims: z
+        .array(
+          z
+            .object({
+              versionId: z.string().min(1).max(120),
+              trimStartSeconds: z.number().min(0),
+              trimEndSeconds: z.number().min(0.5),
+            })
+            .strict(),
+        )
+        .max(32)
+        .optional(),
+      quote: FLOW_VIDEO_EDIT_R18_QUOTE_SCHEMA.nullable().optional(),
+      originalCreationQuoteId: z.string().max(120).nullable().optional(),
+      authorizedMaxCredits: z.number().int().min(0).optional(),
+      availableTotalCredits: z.number().min(0).optional(),
+      onlyPool: z.string().max(64).nullable().optional(),
+      poolIsolationProven: z.boolean().optional(),
+    })
+    .strict();
+
+  const FLOW_VIDEO_EDIT_R18_INPUT_SCHEMA = z
+    .object({
+      action: z.enum([
+        "disclose_plan",
+        "create_pipeline",
+        "run_pipeline",
+        "resume_pipeline",
+        "cancel_pipeline",
+        "reconcile_step",
+        "get_pipeline",
+        "list_pipelines",
+        "verify_lineage",
+      ]),
+      projectId: z.string().min(1).max(64).optional(),
+      sessionId: z.string().min(1).max(64).optional(),
+      pipelineId: z.string().min(1).max(80).optional(),
+      stepId: z.string().min(1).max(80).optional(),
+      title: z.string().max(120).optional(),
+      sourceVersionId: z.string().max(120).optional(),
+      sourceTitle: z.string().max(120).optional(),
+      sourceDurationSeconds: z.number().min(1).max(300).optional(),
+      sourceWidth: z.number().int().min(16).max(8192).optional(),
+      sourceHeight: z.number().int().min(16).max(8192).optional(),
+      sourceRemoteRef: z.string().max(160).optional(),
+      originalCreationQuoteId: z.string().max(120).optional(),
+      steps: z.array(FLOW_VIDEO_EDIT_R18_STEP_SCHEMA).max(24).optional(),
+      cancelReason: z.string().max(240).optional(),
+      reconcileOutcome: z.enum(["attach_verified_download", "confirm_unsubmitted"]).optional(),
+      reconcileRemoteRef: z.string().max(160).optional(),
+      reconcileCreditsUsed: z.number().int().min(0).optional(),
+      reconcileNote: z.string().max(240).optional(),
+    })
+    .strict();
+
+  registerAppTool(
+    server,
+    "hub_app_flow_video_edit_r18",
+    {
+      title: "面板 Flow 视频编辑与场景流水线（R18）",
+      description:
+        "仅限右侧栏界面调用：核查本机 0 积分步骤与云端上传消费披露、拦截复用原始创建报价、管理不可变原件及版本谱系（v0 -> ext1 -> edit2）、本机提帧/排镜头/导出可播放成片，以及断点续接（零重生成已完成片段）。",
+      inputSchema: FLOW_VIDEO_EDIT_R18_INPUT_SCHEMA,
+      annotations: {
+        readOnlyHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: {
+          visibility: ["app"],
+        },
+      },
+    },
+    async (args, ctx): Promise<CallToolResult> => {
+      const host = extractHostDiagnostics(server, ctx);
+      service.markPanelConnected(args.sessionId);
+      const outcome = await service.handleFlowVideoEditR18(args, host, "panel");
+      return {
+        isError: outcome.isError,
+        content: [{ type: "text", text: formatFlowVideoEditR18AsText(outcome.result) }],
+        structuredContent: {
+          ...outcome.result,
+          snapshot: outcome.snapshot,
+        } as unknown as Record<string, unknown>,
+      };
+    },
+  );
+
+  registerAppTool(
+    server,
+    "hub_flow_video_edit_r18",
+    {
+      title: "Flow 视频编辑与场景流水线（R18 · Agent 入口）",
+      description:
+        "与右侧栏共用同一 Hub 能力：校验真实 gflow-cli 0.124.0 video extend/edit/scene 命令契约、硬性拦截复用原始创建报价、逐步骤披露本机 0 积分与云端上传消费、本机提帧/排镜头/导出可播放 MP4 成片，并在取消/失联/导出失败后从已完成步骤断点续接（零重生成）。",
+      inputSchema: FLOW_VIDEO_EDIT_R18_INPUT_SCHEMA,
+      annotations: {
+        readOnlyHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: {
+          resourceUri: PANEL_RESOURCE_URI,
+          visibility: ["model", "app"],
+        },
+      },
+    },
+    async (args, ctx): Promise<CallToolResult> => {
+      const host = extractHostDiagnostics(server, ctx);
+      const outcome = await service.handleFlowVideoEditR18(args, host, "agent");
+      return {
+        isError: outcome.isError,
+        content: [{ type: "text", text: formatFlowVideoEditR18AsText(outcome.result) }],
         structuredContent: {
           ...outcome.result,
           snapshot: redactSnapshotForModel(outcome.snapshot),
