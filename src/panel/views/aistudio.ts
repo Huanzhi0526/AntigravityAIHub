@@ -9,6 +9,8 @@ import { renderAiStudioSpeechView } from "./aistudio-speech.js";
 import { renderAiStudioReasoningView } from "./aistudio-reasoning.js";
 import { AISTUDIO_TOOLS, type AiStudioToolDef, type PanelViewState } from "../types.js";
 import { renderAiStudioImageView } from "./aistudio-image.js";
+// R04 (#52): Minimal hook for AI Studio feasibility verdict & 7-check matrix card
+import { renderAiStudioFeasibilityCard } from "./aistudio-feasibility.js";
 import { escapeHtml, getPlatformSummary, safeRenderPlatformSection } from "../utils.js";
 import {
   AI_STUDIO_CHAT_CHANNEL_LABELS,
@@ -853,6 +855,7 @@ export function renderAiStudioView(state: PanelViewState, snapshot: HubSnapshot)
       </label>
       ${platErrorBanner}
       ${billingHeaderHtml}
+      ${renderAiStudioFeasibilityCard(ai)}
       ${riskBanner}
       ${handoffHint}
       ${catalogHtml}

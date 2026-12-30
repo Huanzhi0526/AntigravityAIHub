@@ -22,6 +22,11 @@ import {
   AudioTranscriberEngine,
   // V24 (#44)
   AiStudioExperimentsEngine,
+  // R04 (#52)
+  AI_STUDIO_CHECK_LIVE_STATUS_LABELS,
+  AI_STUDIO_OFFLINE_STATUS_LABELS,
+  canUnlockR20ProductionGate,
+  evaluateAiStudioFeasibility,
   // V21 (#41)
   AiStudioSpeechStudio,
   type AiStudioSpeechControlledDriver,
@@ -136,6 +141,8 @@ import {
   type AiStudioExperimentMediaKind,
   type AiStudioExperimentRecordView,
   type AiStudioExperimentsSummary,
+  // R04 (#52)
+  type AiStudioFeasibilityAssessment,
   type AiStudioVideoAnalysisPayload,
   // V21 (#41)
   type AiStudioSpeechAudioFormat,
@@ -365,7 +372,9 @@ export type AiStudioHandoffAction =
   | "experiment_matrix"
   | "experiment_prepare"
   | "experiment_import_result"
-  | "experiment_list_records";
+  | "experiment_list_records"
+  // R04 (#52) AI Studio member web access feasibility & R20 production gate
+  | "feasibility_status";
 
 export interface AiStudioHandoffInput {
   platform?: "aistudio" | "colab";
@@ -623,6 +632,8 @@ export interface AiStudioHandoffResult {
   experimentRecord?: AiStudioExperimentRecordView;
   experimentRecords?: AiStudioExperimentRecordView[];
   experimentSummary?: AiStudioExperimentsSummary;
+  // R04 (#52) AI Studio member web access feasibility & R20 production gate
+  feasibility?: AiStudioFeasibilityAssessment;
   counters: AiStudioActionCounters;
   snapshot: HubSnapshot;
   error?: HubErrorPayload;
@@ -4700,6 +4711,61 @@ export class HubService {
         }
       }
 
+      // R04 (#52): AI Studio member web access feasibility & R20 production gate query
+      if (input.action === "feasibility_status") {
+        if (callerRole === "panel") {
+          this.markPanelConnected(sessionId);
+        }
+        const activeProj = input.projectId
+          ? this.db.getProjectById(input.projectId)
+          : (existingSession?.activeProjectId
+              ? this.db.getProjectById(existingSession.activeProjectId)
+              : null) ?? this.db.ensureGlobalToolboxProject();
+        if (!activeProj) {
+          throw new HubError({
+            code: HUB_ERROR_CODES.PROJECT_NOT_FOUND,
+            message: "未找到指定的项目或全局工具箱上下文。",
+            retryable: false,
+            possibleCharge: false,
+            nextAction: "请刷新侧栏或传入有效的 projectId。",
+          });
+        }
+        resolvedProject = activeProj;
+        const overview = this.aiStudio.getOverviewDetail(activeProj.projectId);
+        const feasibility =
+          overview.feasibility ??
+          evaluateAiStudioFeasibility({
+            bridgeKind: overview.automationCapability?.bridgeKind ?? "none",
+            liveOnlinePlaygroundVerified: false,
+          });
+        const gate = canUnlockR20ProductionGate(feasibility);
+        const snapshot = await this.buildSnapshot({
+          sessionId,
+          activeProject: activeProj,
+          reusedExistingSession,
+          refresh: false,
+          host,
+          reason: "已返回 AI Studio 会员网页接入可行性结论与 7 项检查清单。",
+          callerRole,
+        });
+        const notRunCount = feasibility.minimalChecks.filter(
+          (c) => c.liveStatus === "NOT_RUN",
+        ).length;
+        const result: AiStudioHandoffResult = {
+          ok: true,
+          action: input.action,
+          platform: "aistudio",
+          projectId: activeProj.projectId,
+          summary: `R04 结论：${feasibility.verdictLabel}（overallVerdict=${feasibility.overallVerdict} · liveMemberExecutionUnlocked=${feasibility.liveMemberExecutionUnlocked} · R20 门禁=${gate.unlocked ? "unlocked" : "blocked"} · 7 项在线检查中 ${notRunCount} 项为 NOT_RUN）。`,
+          aistudio: overview,
+          feasibility,
+          counters: overview.counters,
+          snapshot,
+        };
+        assertNoSensitiveLeakage(result);
+        return { result, isError: false };
+      }
+
       // V24 (#44): AI Studio music (Lyria), video, live & experimental availability matrix
       if (
         input.action === "experiment_matrix" ||
@@ -7052,6 +7118,15 @@ export function formatSnapshotAsText(snapshot: HubSnapshot): string {
         `  自动网页分析能力等级：${ai.automationCapability.capabilityStatusLabel}（在线实测状态：未实测 · 活跃许可 ${ai.automationCapability.activePermitsCount} · 待对账 ${ai.automationCapability.reconcilingPermitsCount} · 降级转人工 ${ai.automationCapability.fallbackToHandoffCount} · 已自动完成 ${ai.automationCapability.completedAutoCount}）`,
       );
     }
+    if (ai.feasibility) {
+      const f = ai.feasibility;
+      const checkSummary = f.minimalChecks
+        .map((c) => `${c.id}=${c.liveStatus}`)
+        .join(", ");
+      lines.push(
+        `  R04 可行性裁决：${f.verdictLabel}（verdict=${f.overallVerdict} · liveMemberExecutionUnlocked=${f.liveMemberExecutionUnlocked} · R20=${f.r20ProductionGateStatus} · 7项在线检查：${checkSummary}）`,
+      );
+    }
     if (ai.pendingHandoffs && ai.pendingHandoffs.length > 0) {
       for (const hoff of ai.pendingHandoffs) {
         lines.push(
@@ -8037,6 +8112,32 @@ export function formatAiStudioHandoffAsText(result: AiStudioHandoffResult): stri
   if (result.reasoningExport) {
     const ex = result.reasoningExport;
     lines.push(`已导出推理结果：${ex.fileName}（${ex.sizeBytes} B · SHA-256 ${ex.sha256.slice(0, 12)}…）`);
+  }
+
+  // R04 (#52) AI Studio member web access feasibility & 7-check matrix
+  if (result.feasibility) {
+    const f = result.feasibility;
+    lines.push(
+      `R04 可行性结论：${f.verdictLabel}（overallVerdict=${f.overallVerdict} · liveMemberExecutionUnlocked=${f.liveMemberExecutionUnlocked} · R20门禁=${f.r20ProductionGateStatus} · qualifyingEvidence=${f.qualifyingEvidenceSource}）`,
+    );
+    lines.push(`  证据分层：离线契约=${f.evidenceTiers.offlineContract} · 本机只读=${f.evidenceTiers.localReadOnly} · 真实在线=${f.evidenceTiers.liveOnlineExecution}`);
+    lines.push(`  条款与分发：${f.complianceAssessment.summary}`);
+    lines.push("  路线评估：");
+    for (const r of f.routeEvaluations) {
+      lines.push(`  - [${r.id}] ${r.title}：${r.statusLabel}`);
+    }
+    lines.push("  7 项最小在线验证清单：");
+    for (const c of f.minimalChecks) {
+      lines.push(
+        `  - ${c.id}（${c.label}）：在线=${AI_STUDIO_CHECK_LIVE_STATUS_LABELS[c.liveStatus]} · 离线契约=${AI_STUDIO_OFFLINE_STATUS_LABELS[c.offlineContractStatus]}`,
+      );
+    }
+    if (f.rejectedSubstituteSignals.length > 0) {
+      lines.push("  已拒绝的替代信号：");
+      for (const sig of f.rejectedSubstituteSignals) {
+        lines.push(`  - ${sig}`);
+      }
+    }
   }
 
   lines.push(

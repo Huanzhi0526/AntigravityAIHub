@@ -11,6 +11,7 @@ import {
   type AiStudioAutomationCapabilitySummary,
   type AiStudioDraftDetail,
   type AiStudioDraftSummary,
+  type AiStudioFeasibilityAssessment,
   type AiStudioOverviewDetail,
   type AiStudioSurfaceVerificationState,
   type PlatformMetric,
@@ -18,6 +19,8 @@ import {
 } from "../../shared/index.js";
 import type { AdapterReadOnlyContext, PlatformAdapter } from "../types.js";
 import { inspectLocalAttachments } from "./attachments.js";
+// R04 (#52): Authoritative AI Studio member web access feasibility & R20 production gate
+import { evaluateAiStudioFeasibility } from "./feasibility.js";
 import {
   buildUnknownWebVisibleLimit,
   evaluateAiStudioObservation,
@@ -36,6 +39,8 @@ import { AiStudioStore, getLocalDateKey } from "./store.js";
 
 export * from "./attachments.js";
 export * from "./auto-playground-driver.js";
+// R04 (#52): AI Studio member web access feasibility & R20 production gate
+export * from "./feasibility.js";
 // V19 (#39): Multi-turn Gemini chat engine with authorized attachments
 export * from "./gemini-chat.js";
 // V22 (#42): Audio transcription & timestamped summary engine
@@ -91,6 +96,7 @@ export interface AiStudioDiagnosticsReport {
   draftCount: number;
   activeDraftId: string | null;
   automationCapability?: AiStudioAutomationCapabilitySummary;
+  feasibility?: AiStudioFeasibilityAssessment;
   counters: AiStudioActionCounters;
   sensitiveLeakCheckPassed: boolean;
 }
@@ -396,6 +402,10 @@ export class AiStudioAdapter implements PlatformAdapter {
         pendingHandoffs: [],
         completedHandoffCount: 0,
         automationCapability: this.getAutomationCapability(null),
+        feasibility: evaluateAiStudioFeasibility({
+          bridgeKind: this.getAutomationCapability(null).bridgeKind,
+          liveOnlinePlaygroundVerified: false,
+        }),
         counters: { ...ZERO_COUNTERS },
       };
     }
@@ -449,6 +459,10 @@ export class AiStudioAdapter implements PlatformAdapter {
         pendingHandoffs,
         completedHandoffCount,
         automationCapability,
+        feasibility: evaluateAiStudioFeasibility({
+          bridgeKind: automationCapability.bridgeKind,
+          liveOnlinePlaygroundVerified: automationCapability.liveOnlinePlaygroundVerified,
+        }),
         counters: { ...ZERO_COUNTERS },
       };
     }
@@ -508,6 +522,10 @@ export class AiStudioAdapter implements PlatformAdapter {
       pendingHandoffs,
       completedHandoffCount,
       automationCapability,
+      feasibility: evaluateAiStudioFeasibility({
+        bridgeKind: automationCapability.bridgeKind,
+        liveOnlinePlaygroundVerified: automationCapability.liveOnlinePlaygroundVerified,
+      }),
       counters: { ...ZERO_COUNTERS },
     };
   }
@@ -667,6 +685,7 @@ export class AiStudioAdapter implements PlatformAdapter {
       draftCount: overview.draftCount,
       activeDraftId: overview.activeDraftId,
       automationCapability: overview.automationCapability,
+      feasibility: overview.feasibility,
       counters: { ...ZERO_COUNTERS },
       sensitiveLeakCheckPassed: true,
     });
