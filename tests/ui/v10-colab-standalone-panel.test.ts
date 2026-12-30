@@ -17,9 +17,11 @@ import {
   ColabRuntimeLedger,
   ColabShortJobDriver,
   ColabStandaloneRuntimeDriver,
+  ColabStartEligibilityEvaluator,
   ProcessColabExecRunner,
   createAiStudioAdapter,
   createFlowAdapter,
+  recordControlledVerificationEvidenceForTest,
 } from "../../src/adapters/index.js";
 import { parseColabWhoamiOutput } from "../../src/adapters/colab/parser.js";
 import { PolicyEngine } from "../../src/policy/index.js";
@@ -144,10 +146,17 @@ describe("V10 (#30) Standalone Colab panel UI (MCP Apps headless Chromium)", () 
       runner,
       targetPlatform: "win32",
     });
+    const eligibilityEvaluator = new ColabStartEligibilityEvaluator({
+      db,
+      policyEngine,
+      runner,
+      allowControlledTestEvidence: true,
+    });
     const longDriver = new ColabLongJobDriver({
       db,
       policyEngine,
       runtimeLedger,
+      eligibilityEvaluator,
       runner,
       targetPlatform: "win32",
     });
@@ -155,6 +164,7 @@ describe("V10 (#30) Standalone Colab panel UI (MCP Apps headless Chromium)", () 
       db,
       policyEngine,
       runtimeLedger,
+      eligibilityEvaluator,
       runner,
       targetPlatform: "win32",
     });
@@ -187,6 +197,7 @@ describe("V10 (#30) Standalone Colab panel UI (MCP Apps headless Chromium)", () 
       stepDriver,
       colabRuntimeLedger: runtimeLedger,
       colabStandaloneDriver: standaloneDriver,
+      colabEligibilityEvaluator: eligibilityEvaluator,
       colabTargetPlatform: "win32",
     });
     const server = createHubMcpServer({
@@ -304,6 +315,13 @@ describe("V10 (#30) Standalone Colab panel UI (MCP Apps headless Chromium)", () 
           challengeToken: prop.proposal.challengeToken,
         });
       }
+      recordControlledVerificationEvidenceForTest(db, {
+        projectId: globalProjId,
+        accountAlias: policyAlias,
+        executablePath: fakeCliPath,
+        cliVersion: "0.8.1",
+        verificationMode: "controlled_fake_cli",
+      });
 
       await frame.locator('[data-testid="btn-colab-refresh"]').click();
       await page.waitForFunction(

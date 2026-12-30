@@ -8,10 +8,12 @@ import {
   ColabRuntimeLedger,
   ColabStandaloneRuntimeDriver,
   ColabStandaloneRuntimeLedger,
+  ColabStartEligibilityEvaluator,
   ProcessColabExecRunner,
   assertControlledColabExecArgs,
   listColabHardwareOptions,
   mapStandaloneColabHardwareToCliFlags,
+  recordControlledVerificationEvidenceForTest,
 } from "../../src/adapters/index.js";
 import { PolicyEngine } from "../../src/policy/index.js";
 import { HUB_ERROR_CODES } from "../../src/shared/index.js";
@@ -267,12 +269,28 @@ describe("V10 (#30) Standalone Colab runtime driver & release verification", () 
       windowsExecutionVerified: true,
       allowedHardware: ["cpu", "t4", "l4"],
     });
+    recordControlledVerificationEvidenceForTest(db, {
+      projectId: proj.projectId,
+      accountAlias: policyAlias,
+      executablePath: fakeCliPath,
+      cliVersion: "0.8.1",
+      verificationMode: "controlled_fake_cli",
+      verifiedAt: clock().toISOString(),
+    });
+    const eligibilityEvaluator = new ColabStartEligibilityEvaluator({
+      db,
+      policyEngine,
+      runner,
+      allowControlledTestEvidence: true,
+      clock,
+    });
 
     const driver = new ColabStandaloneRuntimeDriver({
       db,
       policyEngine,
       runtimeLedger,
       standaloneLedger,
+      eligibilityEvaluator,
       runner,
       targetPlatform: "win32",
       provisionTimeoutMs: 400,

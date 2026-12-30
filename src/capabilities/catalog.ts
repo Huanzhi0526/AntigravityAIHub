@@ -546,7 +546,11 @@ function evaluateColabEntry(
   const hasReleasePending = Boolean(
     plat.colabReleasePendingAlerts && plat.colabReleasePendingAlerts.length > 0,
   );
-  const winVerified = Boolean(policy?.colabWindowsExecutionVerified);
+  const winVerified = plat.colabStartEligibility
+    ? plat.colabStartEligibility.canLaunchNormal
+    : plat.colabSupervisedVerify
+      ? plat.colabSupervisedVerify.evidenceSatisfiedForExecution
+      : Boolean(policy?.colabWindowsExecutionVerified);
   const allowRunScript = Boolean(policy?.allowedActions.includes("colab:run_script"));
 
   if (isDisabled) {

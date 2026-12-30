@@ -8,7 +8,11 @@ import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { RESOURCE_MIME_TYPE } from "@modelcontextprotocol/ext-apps";
-import { derivePolicyBindableAccountAlias } from "../../src/adapters/colab/index.js";
+import {
+  derivePolicyBindableAccountAlias,
+  recordControlledVerificationEvidenceForTest,
+} from "../../src/adapters/colab/index.js";
+import { HubDatabase } from "../../src/storage/index.js";
 import {
   HUB_ERROR_CODES,
   detectSensitivePatterns,
@@ -277,6 +281,7 @@ describe("T09 Bundled Stdio Integration: Controlled Colab Short-Job Execution, D
 
     const { client, transport } = await connectServer(dataDir, cwd, "antigravity-t09-e2e", {
       AI_HUB_COLAB_CLI_PATH: fakeCliScriptPath,
+      AI_HUB_COLAB_VERIFY_MODE: "controlled_fake_cli",
       AI_HUB_COLAB_TARGET_PLATFORM: "win32",
       FAKE_COLAB_STATE_FILE: stateFile,
     });
@@ -354,7 +359,7 @@ describe("T09 Bundled Stdio Integration: Controlled Colab Short-Job Execution, D
       assert.equal(countLoggedCommands(readFakeState(stateFile), "new"), 0);
 
       // Step 2: Human confirms windowsExecutionVerified=true via trusted app confirmation
-      const { policyVersion: v2, snapshot: snapV2 } = await proposeAndConfirmPolicy(client, {
+      const { policyVersion: v2 } = await proposeAndConfirmPolicy(client, {
         projectId,
         sessionId: "sess-t09-e2e",
         reason: "本人完成受监督最小校准，核准 Windows 受控短任务执行",
@@ -364,9 +369,27 @@ describe("T09 Bundled Stdio Integration: Controlled Colab Short-Job Execution, D
           },
         },
       });
+      // Issue #81 Stage 02: Seed authentic controlled_fake_cli R08 evidence (manual boolean alone never unlocks!)
+      const seedDb = new HubDatabase(dataDir);
+      recordControlledVerificationEvidenceForTest(seedDb, {
+        projectId,
+        accountAlias: bindableAlias,
+        executablePath: fakeCliScriptPath,
+        cliVersion: "0.8.1",
+        verificationMode: "controlled_fake_cli",
+      });
+      seedDb.close();
+      const pollAfterEvidence = await client.callTool({
+        name: "hub_app_poll",
+        arguments: { sessionId: "sess-t09-e2e", refresh: true },
+      });
+      const snapV2 = (pollAfterEvidence.structuredContent as { snapshot?: HubSnapshot }).snapshot
+        ?? (pollAfterEvidence.structuredContent as unknown as HubSnapshot);
+      const colabAfterEv = snapV2.platforms.find((p) => p.id === "colab");
       assert.equal(
-        snapV2.platforms.find((p) => p.id === "colab")?.capabilityLevel,
+        colabAfterEv?.capabilityLevel,
         "supervised_exec",
+        `Expected supervised_exec, got ${colabAfterEv?.capabilityLevel} (conn=${colabAfterEv?.connectionStatus}, elig=${JSON.stringify(colabAfterEv?.colabStartEligibility)})`,
       );
 
       // Step 3: Plan & submit full 5-step Colab short job
@@ -501,6 +524,7 @@ describe("T09 Bundled Stdio Integration: Controlled Colab Short-Job Execution, D
 
     const { client, transport } = await connectServer(dataDir, cwd, "antigravity-t09-faults", {
       AI_HUB_COLAB_CLI_PATH: fakeCliScriptPath,
+      AI_HUB_COLAB_VERIFY_MODE: "controlled_fake_cli",
       AI_HUB_COLAB_TARGET_PLATFORM: "win32",
       AI_HUB_COLAB_PROVISION_TIMEOUT_MS: "900",
       AI_HUB_COLAB_EXEC_TIMEOUT_MS: "5000",
@@ -541,6 +565,17 @@ describe("T09 Bundled Stdio Integration: Controlled Colab Short-Job Execution, D
           },
         },
       });
+      {
+        const seedDb = new HubDatabase(dataDir);
+        recordControlledVerificationEvidenceForTest(seedDb, {
+          projectId,
+          accountAlias: bindableAlias,
+          executablePath: fakeCliScriptPath,
+          cliVersion: "0.8.1",
+          verificationMode: "controlled_fake_cli",
+        });
+        seedDb.close();
+      }
       const scriptId = snapV1.policy.approvedScripts[0]!.scriptId;
 
       // Case 1: Creation timeout dedup + transient download retry + workspace disk_full -> redownload_artifact without re-exec
@@ -795,6 +830,7 @@ describe("T09 Bundled Stdio Integration: Controlled Colab Short-Job Execution, D
 
     const sharedEnv = {
       AI_HUB_COLAB_CLI_PATH: fakeCliScriptPath,
+      AI_HUB_COLAB_VERIFY_MODE: "controlled_fake_cli",
       AI_HUB_COLAB_TARGET_PLATFORM: "win32",
       FAKE_COLAB_STATE_FILE: stateFile,
     };
@@ -838,6 +874,17 @@ describe("T09 Bundled Stdio Integration: Controlled Colab Short-Job Execution, D
           },
         },
       });
+      {
+        const seedDb = new HubDatabase(dataDir);
+        recordControlledVerificationEvidenceForTest(seedDb, {
+          projectId,
+          accountAlias: bindableAlias,
+          executablePath: fakeCliScriptPath,
+          cliVersion: "0.8.1",
+          verificationMode: "controlled_fake_cli",
+        });
+        seedDb.close();
+      }
       const scriptId = snapV1.policy.approvedScripts[0]!.scriptId;
 
       const plan = (

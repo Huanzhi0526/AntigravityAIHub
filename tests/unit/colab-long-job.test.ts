@@ -12,10 +12,12 @@ import {
   ColabReadOnlyAdapter,
   ColabRuntimeLedger,
   ColabShortJobDriver,
+  ColabStartEligibilityEvaluator,
   ProcessColabExecRunner,
   createAiStudioAdapter,
   createFlowAdapter,
   derivePolicyBindableAccountAlias,
+  recordControlledVerificationEvidenceForTest,
 } from "../../src/adapters/index.js";
 import { PolicyEngine } from "../../src/policy/index.js";
 import {
@@ -257,10 +259,19 @@ async function setupLongJobHarness(options: {
     freshTtlMs: 0,
   });
 
+  const eligibilityEvaluator = new ColabStartEligibilityEvaluator({
+    db,
+    policyEngine,
+    runner: execRunner,
+    allowControlledTestEvidence: true,
+    clock,
+  });
+
   const shortDriver = new ColabShortJobDriver({
     db,
     policyEngine,
     runtimeLedger,
+    eligibilityEvaluator,
     runner: execRunner,
     stagingRootDir: path.join(dataDir, "colab-staging"),
     targetPlatform: options.targetPlatform ?? "win32",
@@ -274,6 +285,7 @@ async function setupLongJobHarness(options: {
     db,
     policyEngine,
     runtimeLedger,
+    eligibilityEvaluator,
     runner: execRunner,
     stagingRootDir: path.join(dataDir, "colab-long-staging"),
     targetPlatform: options.targetPlatform ?? "win32",
@@ -384,6 +396,14 @@ async function setupLongJobHarness(options: {
         imageCount: { accountCycleLimit: 10, projectLimit: 10, taskLimit: 4, safetyMargin: 0 },
         allowedCreditPools: ["daily_flow_credits"],
       },
+    });
+    recordControlledVerificationEvidenceForTest(db, {
+      projectId,
+      accountAlias: liveColabAlias,
+      executablePath: fakeCliScriptPath,
+      cliVersion: "0.8.1",
+      verificationMode: "controlled_fake_cli",
+      verifiedAt: clock().toISOString(),
     });
     const scripts = res.snapshot.policy.approvedScripts;
     return {

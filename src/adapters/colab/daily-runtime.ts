@@ -45,6 +45,8 @@ import {
   assertNoStopAllFlag,
   doesActualHardwareMatch,
 } from "./supervised-verify.js";
+import { ColabStartEligibilityEvaluator } from "./start-eligibility.js";
+import type { PolicyEngine } from "../../policy/index.js";
 import type { ColabCliExecResult, ColabCliRunner } from "./types.js";
 
 const DEFAULT_CONTROL_TIMEOUT_MS = 15_000;
@@ -449,6 +451,8 @@ export interface ColabDailyRuntimeManagerOptions {
   db: HubDatabase;
   runner: ColabCliRunner;
   supervisedVerifyService: ColabSupervisedVerifyService;
+  policyEngine?: PolicyEngine | null;
+  eligibilityEvaluator?: ColabStartEligibilityEvaluator | null;
   runtimeLedger?: ColabRuntimeLedger;
   submissionGuard?: SubmissionGuardLedger;
   controlTimeoutMs?: number;
@@ -478,6 +482,7 @@ export interface DailyLaunchInput extends DailyPrecheckInput {
   callerRole: "panel" | "agent";
   allowUnattended?: boolean;
   cuCapOverride?: number;
+  grantId?: string | null;
 }
 
 export interface DailyReconcileInput {
@@ -520,6 +525,7 @@ export class ColabDailyRuntimeManager {
   private readonly db: HubDatabase;
   private readonly runner: ColabCliRunner;
   private readonly supervisedVerifyService: ColabSupervisedVerifyService;
+  private readonly eligibilityEvaluator: ColabStartEligibilityEvaluator;
   private readonly runtimeLedger: ColabRuntimeLedger;
   private readonly submissionGuard: SubmissionGuardLedger;
   private readonly controlTimeoutMs: number;
@@ -543,6 +549,17 @@ export class ColabDailyRuntimeManager {
     this.defaultMaxAllowedDurationMinutes =
       options.maxAllowedDurationMinutes ?? DEFAULT_MAX_ALLOWED_DURATION_MINUTES;
     this.clock = options.clock ?? (() => new Date());
+    this.eligibilityEvaluator =
+      options.eligibilityEvaluator ??
+      new ColabStartEligibilityEvaluator({
+        db: options.db,
+        policyEngine: options.policyEngine ?? null,
+        runner: options.runner,
+        allowControlledTestEvidence:
+          options.supervisedVerifyService.getConfiguredVerificationMode() ===
+          "controlled_fake_cli",
+        clock: this.clock,
+      });
     ensureColabDailyRuntimeSchema(this.db);
   }
 
@@ -739,11 +756,16 @@ export class ColabDailyRuntimeManager {
     const verifySummary = this.supervisedVerifyService.getSummary(projectId, {
       legacyWindowsBooleanFlag: options.legacyWindowsBooleanFlag,
     });
+    const eligibility = this.eligibilityEvaluator.evaluateSync({
+      projectId,
+      requiredAction: "colab:daily_runtime",
+      legacyWindowsBooleanFlag: options.legacyWindowsBooleanFlag,
+    });
     const dailyPending = this.hasDailyReleasePending(projectId);
-    const releasePendingLocked = verifySummary.releasePendingLocked || dailyPending;
-    const evidenceReady = verifySummary.evidenceSatisfiedForExecution && !dailyPending;
-    const manualBooleanBypassRejected =
-      Boolean(options.legacyWindowsBooleanFlag) && !verifySummary.hasVerifiedEvidence;
+    const releasePendingLocked =
+      verifySummary.releasePendingLocked || dailyPending || eligibility.releasePending.blocked;
+    const evidenceReady = eligibility.canLaunchNormal;
+    const manualBooleanBypassRejected = eligibility.verificationEvidence.manualBooleanBypassDetected;
 
     const hardwareOptions = listDailyColabHardwareOptions({
       eligibleHardware: options.eligibleHardware,
@@ -827,11 +849,18 @@ export class ColabDailyRuntimeManager {
     const verifySummary = this.supervisedVerifyService.getSummary(input.projectId, {
       legacyWindowsBooleanFlag: input.legacyWindowsBooleanFlag,
     });
+    const eligibility = await this.eligibilityEvaluator.evaluate({
+      projectId: input.projectId,
+      requiredAction: "colab:daily_runtime",
+      requestedHardware: hardware,
+      liveAccountAlias: input.accountAlias ?? null,
+      legacyWindowsBooleanFlag: input.legacyWindowsBooleanFlag,
+    });
     const dailyPending = this.hasDailyReleasePending(input.projectId);
-    const releasePendingLocked = verifySummary.releasePendingLocked || dailyPending;
-    const evidenceReady = verifySummary.evidenceSatisfiedForExecution && !dailyPending;
-    const manualBooleanBypassRejected =
-      Boolean(input.legacyWindowsBooleanFlag) && !verifySummary.hasVerifiedEvidence;
+    const releasePendingLocked =
+      verifySummary.releasePendingLocked || dailyPending || eligibility.releasePending.blocked;
+    const evidenceReady = eligibility.canLaunchNormal;
+    const manualBooleanBypassRejected = eligibility.verificationEvidence.manualBooleanBypassDetected;
 
     const hardwareOptions = listDailyColabHardwareOptions({
       eligibleHardware: input.eligibleHardware,
@@ -980,30 +1009,60 @@ export class ColabDailyRuntimeManager {
       };
     }
 
-    // 2. Strict R08 independent evidence check (refuses manual boolean bypass!)
-    try {
-      this.supervisedVerifyService.assertEvidenceForExecution(
-        input.projectId,
-        Boolean(input.legacyWindowsBooleanFlag),
-      );
-    } catch (err) {
-      const hubErr = err as HubError;
+    // 2. Unified Colab start eligibility check (refuses legacy boolean bypass,
+    //    test evidence in real mode, env drift, RELEASE_PENDING across all 7 tables,
+    //    revoked policy/grant, and account mismatch!)
+    const located = await this.runner.locate();
+    if (!located.found) {
       return {
         action: "launch",
         ok: false,
         summary: this.getSummary(input.projectId, summaryOpts),
-        message: hubErr.message,
-        errorCode: hubErr.code ?? HUB_ERROR_CODES.READ_ONLY_BLOCKED,
+        message: "未检测到本机可用的 Colab 命令行工具，已阻止开机。",
+        errorCode: HUB_ERROR_CODES.ADAPTER_UNAVAILABLE,
       };
     }
+    const executablePath = located.executablePath;
 
-    if (this.hasDailyReleasePending(input.projectId)) {
+    let liveAccountAlias: string | null = null;
+    let loggedIn = true;
+    try {
+      const whoamiRes = await this.execSafe(executablePath, ["whoami"], this.controlTimeoutMs);
+      if (!whoamiRes.timedOut && whoamiRes.exitCode === 0) {
+        const parsedWho = parseColabWhoamiOutput(whoamiRes.stdout);
+        if (parsedWho.ok) {
+          liveAccountAlias = parsedWho.data.maskedAccountAlias;
+        }
+      } else if (detectColabAuthFailure(whoamiRes.stdout, whoamiRes.stderr, whoamiRes.exitCode)) {
+        loggedIn = false;
+      }
+    } catch {
+      liveAccountAlias = null;
+    }
+
+    const eligibility = await this.eligibilityEvaluator.evaluate({
+      projectId: input.projectId,
+      requiredAction: "colab:daily_runtime",
+      requestedHardware: hardware,
+      liveAccountAlias: liveAccountAlias ?? input.accountAlias ?? null,
+      loggedIn,
+      locatedCli: {
+        found: true,
+        executablePath,
+        source: located.source ?? null,
+        version: null,
+      },
+      legacyWindowsBooleanFlag: Boolean(input.legacyWindowsBooleanFlag),
+      grantId: input.grantId ?? null,
+    });
+
+    if (!eligibility.canLaunchNormal) {
       return {
         action: "launch",
         ok: false,
         summary: this.getSummary(input.projectId, summaryOpts),
-        message: "存在尚未经服务端确认释放的日常实例，已暂停新开机。",
-        errorCode: HUB_ERROR_CODES.RELEASE_PENDING,
+        message: eligibility.blockingReason ?? "当前不具备普通开机资格，已阻止创建实例。",
+        errorCode: eligibility.blockingCode ?? HUB_ERROR_CODES.READ_ONLY_BLOCKED,
       };
     }
 
@@ -1051,32 +1110,7 @@ export class ColabDailyRuntimeManager {
       };
     }
 
-    // 5. Locate CLI & read-only account / baseline / usage probes
-    const located = await this.runner.locate();
-    if (!located.found) {
-      return {
-        action: "launch",
-        ok: false,
-        summary: this.getSummary(input.projectId, summaryOpts),
-        precheck,
-        message: "未检测到本机可用的 Colab 命令行工具，已阻止开机。",
-        errorCode: HUB_ERROR_CODES.ADAPTER_UNAVAILABLE,
-      };
-    }
-    const executablePath = located.executablePath;
-
-    let accountAlias = sanitizeAlias(input.accountAlias, "已绑定账号");
-    try {
-      const whoamiRes = await this.execSafe(executablePath, ["whoami"], this.controlTimeoutMs);
-      if (!whoamiRes.timedOut && whoamiRes.exitCode === 0) {
-        const parsedWho = parseColabWhoamiOutput(whoamiRes.stdout);
-        if (parsedWho.ok) {
-          accountAlias = sanitizeAlias(parsedWho.data.maskedAccountAlias, accountAlias);
-        }
-      }
-    } catch {
-      // Keep fallback alias if whoami is unavailable
-    }
+    let accountAlias = sanitizeAlias(liveAccountAlias ?? input.accountAlias, "已绑定账号");
 
     // Pre-launch `sessions` baseline: ALL pre-existing sessions are permanently protected!
     const baselineRes = await this.execSafe(executablePath, ["sessions"], this.controlTimeoutMs);

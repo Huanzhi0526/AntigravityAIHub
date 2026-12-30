@@ -16,7 +16,9 @@ import {
   derivePolicyBindableAccountAlias,
   encodeValidPng,
   inspectFlowImageBytes,
+  recordControlledVerificationEvidenceForTest,
 } from "../../src/adapters/index.js";
+import { HubDatabase } from "../../src/storage/index.js";
 import {
   HUB_ERROR_CODES,
   detectSensitivePatterns,
@@ -935,6 +937,17 @@ async function setupProjectAndPlanOnServer(
       },
     },
   });
+  {
+    const seedDb = new HubDatabase(fx.dataDir);
+    recordControlledVerificationEvidenceForTest(seedDb, {
+      projectId,
+      accountAlias: fx.policyAccountAlias,
+      executablePath: fakeColabCliPath,
+      cliVersion: "0.8.1",
+      verificationMode: "controlled_fake_cli",
+    });
+    seedDb.close();
+  }
   const approvedScriptId = snapshot.policy.approvedScripts[0]!.scriptId;
 
   const syncRes = await client.callTool({
@@ -1032,6 +1045,7 @@ describe("T17 Multi-Process Standalone Server E2E (Bundled ai-hub-server.mjs + R
       FAKE_T17_GFLOW_STATE: fx.fakeGflowState,
       FAKE_T17_GFLOW_TRACE: fx.fakeGflowTrace,
       AI_HUB_COLAB_CLI_PATH: fakeColabCliPath,
+      AI_HUB_COLAB_VERIFY_MODE: "controlled_fake_cli",
       AI_HUB_COLAB_EXEC_DRIVER: "cli",
       AI_HUB_COLAB_TARGET_PLATFORM: "win32",
       FAKE_COLAB_STATE_FILE: fx.fakeColabState,
@@ -1164,6 +1178,7 @@ describe("T17 Multi-Process Standalone Server E2E (Bundled ai-hub-server.mjs + R
       FAKE_T17_GFLOW_STATE: fx.fakeGflowState,
       FAKE_T17_GFLOW_TRACE: fx.fakeGflowTrace,
       AI_HUB_COLAB_CLI_PATH: fakeColabCliPath,
+      AI_HUB_COLAB_VERIFY_MODE: "controlled_fake_cli",
       AI_HUB_COLAB_EXEC_DRIVER: "cli",
       AI_HUB_COLAB_TARGET_PLATFORM: "win32",
       FAKE_COLAB_STATE_FILE: fx.fakeColabState,
@@ -1329,6 +1344,7 @@ describe("T17 Multi-Process Standalone Server E2E (Bundled ai-hub-server.mjs + R
         FAKE_T17_GFLOW_STATE: fx.fakeGflowState,
         FAKE_T17_GFLOW_TRACE: fx.fakeGflowTrace,
         AI_HUB_COLAB_CLI_PATH: fakeColabCliPath,
+      AI_HUB_COLAB_VERIFY_MODE: "controlled_fake_cli",
         AI_HUB_COLAB_EXEC_DRIVER: "cli",
         AI_HUB_COLAB_TARGET_PLATFORM: "win32",
         FAKE_COLAB_STATE_FILE: fx.fakeColabState,
@@ -1429,6 +1445,7 @@ describe("T17 Multi-Process Standalone Server E2E (Bundled ai-hub-server.mjs + R
         FAKE_T17_GFLOW_STATE: fx.fakeGflowState,
         FAKE_T17_GFLOW_TRACE: fx.fakeGflowTrace,
         AI_HUB_COLAB_CLI_PATH: fakeColabCliPath,
+      AI_HUB_COLAB_VERIFY_MODE: "controlled_fake_cli",
         AI_HUB_COLAB_EXEC_DRIVER: "cli",
         AI_HUB_COLAB_TARGET_PLATFORM: "win32",
         FAKE_COLAB_STATE_FILE: fx.fakeColabState,
@@ -1500,6 +1517,7 @@ describe("T17 Multi-Process Standalone Server E2E (Bundled ai-hub-server.mjs + R
         FAKE_T17_GFLOW_STATE: fx.fakeGflowState,
         FAKE_T17_GFLOW_TRACE: fx.fakeGflowTrace,
         AI_HUB_COLAB_CLI_PATH: fakeColabCliPath,
+      AI_HUB_COLAB_VERIFY_MODE: "controlled_fake_cli",
         AI_HUB_COLAB_EXEC_DRIVER: "cli",
         AI_HUB_COLAB_TARGET_PLATFORM: "win32",
         FAKE_COLAB_STATE_FILE: fx.fakeColabState,
@@ -1557,6 +1575,7 @@ describe("T17 Multi-Process Standalone Server E2E (Bundled ai-hub-server.mjs + R
         FAKE_T17_GFLOW_STATE: fx.fakeGflowState,
         FAKE_T17_GFLOW_TRACE: fx.fakeGflowTrace,
         AI_HUB_COLAB_CLI_PATH: fakeColabCliPath,
+      AI_HUB_COLAB_VERIFY_MODE: "controlled_fake_cli",
         AI_HUB_COLAB_EXEC_DRIVER: "cli",
         AI_HUB_COLAB_TARGET_PLATFORM: "win32",
         FAKE_COLAB_STATE_FILE: fx.fakeColabState,

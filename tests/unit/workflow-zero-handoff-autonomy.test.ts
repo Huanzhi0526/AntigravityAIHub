@@ -11,6 +11,7 @@ import {
   AiStudioStore,
   ColabRuntimeLedger,
   ColabShortJobDriver,
+  ColabStartEligibilityEvaluator,
   FlowImageStepDriver,
   ProcessColabExecRunner,
   assertStrictLoopbackBridgeUrl,
@@ -18,6 +19,7 @@ import {
   derivePolicyBindableAccountAlias,
   encodeValidPng,
   inspectFlowImageBytes,
+  recordControlledVerificationEvidenceForTest,
   type FlowImageCommandExecutor,
   type FlowImageCommandRequest,
   type PlaygroundAutomationBridge,
@@ -465,10 +467,17 @@ function createZeroHandoffHarness(options: {
     locateOptions: { explicitExecutablePath: fakeColabCliPath },
     readOnlyStrict: false,
   });
+  const eligibilityEvaluator = new ColabStartEligibilityEvaluator({
+    db,
+    policyEngine,
+    runner: colabRunner,
+    allowControlledTestEvidence: true,
+  });
   const colabDriver = new ColabShortJobDriver({
     db,
     policyEngine,
     runtimeLedger: colabRuntimeLedger,
+    eligibilityEvaluator,
     runner: colabRunner,
     stagingRootDir: path.join(dataDir, "colab-staging"),
     targetPlatform: "win32",
@@ -564,6 +573,13 @@ function createZeroHandoffHarness(options: {
     basePolicyVersion: prop.proposal.basePolicyVersion,
     decision: "approve",
     challengeToken: prop.proposal.challengeToken,
+  });
+  recordControlledVerificationEvidenceForTest(db, {
+    projectId: project.projectId,
+    accountAlias: policyAccountAlias,
+    executablePath: fakeColabCliPath,
+    cliVersion: "0.8.1",
+    verificationMode: "controlled_fake_cli",
   });
   const approvedScriptId = confirmed.policy.approvedScripts[0]!.scriptId;
 

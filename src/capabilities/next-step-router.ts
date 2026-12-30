@@ -222,21 +222,25 @@ function classifyColabReadiness(
     );
   }
 
-  const winVerified = Boolean(policy?.colabWindowsExecutionVerified);
+  const eligibilityReady = plat.colabStartEligibility
+    ? plat.colabStartEligibility.canLaunchNormal
+    : plat.colabSupervisedVerify
+      ? plat.colabSupervisedVerify.evidenceSatisfiedForExecution
+      : Boolean(policy?.colabWindowsExecutionVerified);
   const allowRunScript = Boolean(policy?.allowedActions.includes("colab:run_script"));
 
-  if (entry.id === "colab:script" && winVerified && allowRunScript && entry.canRunDirect) {
+  if (entry.id === "colab:script" && eligibilityReady && allowRunScript && entry.canRunDirect) {
     return makeResult(
       entry,
       "ready",
       "run_direct",
       "直接开始",
-      "已完成 Windows 执行核验且策略已允许，可直接提交已核准脚本。",
+      "已具备统一 Colab 开机资格且策略已允许，可直接提交已核准脚本。",
       true,
     );
   }
 
-  if (entry.id === "colab:script" && winVerified && !allowRunScript) {
+  if (entry.id === "colab:script" && eligibilityReady && !allowRunScript) {
     return makeResult(
       entry,
       "readonly_only",
@@ -253,14 +257,14 @@ function classifyColabReadiness(
       "readonly_only",
       "recheck",
       "重新检查",
-      winVerified
+      eligibilityReady
         ? "Windows 文件列表与传输契约待核验，当前仅保持只读。"
         : "Colab 当前为只读状态，Windows 文件浏览与收发尚未完成核验。",
       true,
     );
   }
 
-  if (!winVerified) {
+  if (!eligibilityReady) {
     return makeResult(
       entry,
       "readonly_only",

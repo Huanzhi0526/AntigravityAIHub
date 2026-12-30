@@ -13,6 +13,8 @@ export * from "./native-recognition.js";
 export * from "./managed-installer.js";
 // R08 (#56)
 export * from "./supervised-verify.js";
+// Issue #81 Stage 02: Unified Colab runtime start eligibility
+export * from "./start-eligibility.js";
 // R09 (#57)
 export * from "./daily-runtime.js";
 // R11 (#59)

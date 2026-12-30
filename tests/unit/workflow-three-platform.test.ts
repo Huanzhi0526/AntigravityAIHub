@@ -9,11 +9,13 @@ import {
   AiStudioStore,
   ColabRuntimeLedger,
   ColabShortJobDriver,
+  ColabStartEligibilityEvaluator,
   FlowImageStepDriver,
   ProcessColabExecRunner,
   derivePolicyBindableAccountAlias,
   encodeValidPng,
   inspectFlowImageBytes,
+  recordControlledVerificationEvidenceForTest,
   type FlowImageCommandExecutor,
   type FlowImageCommandRequest,
 } from "../../src/adapters/index.js";
@@ -279,10 +281,18 @@ function createThreePlatformHarness(opts: HarnessOptions = {}) {
     readOnlyStrict: false,
   });
 
+  const eligibilityEvaluator = new ColabStartEligibilityEvaluator({
+    db,
+    policyEngine,
+    runner: colabRunner,
+    allowControlledTestEvidence: true,
+  });
+
   const colabDriver = new ColabShortJobDriver({
     db,
     policyEngine,
     runtimeLedger: colabRuntimeLedger,
+    eligibilityEvaluator,
     runner: colabRunner,
     stagingRootDir: path.join(dataDir, "colab-staging"),
     targetPlatform: "win32",
@@ -388,6 +398,13 @@ function createThreePlatformHarness(opts: HarnessOptions = {}) {
     basePolicyVersion: prop.proposal.basePolicyVersion,
     challengeToken: prop.proposal.challengeToken,
     decision: "approve",
+  });
+  recordControlledVerificationEvidenceForTest(db, {
+    projectId: project.projectId,
+    accountAlias: policyAccountAlias,
+    executablePath: fakeColabCliPath,
+    cliVersion: "0.8.1",
+    verificationMode: "controlled_fake_cli",
   });
   const approvedScriptId = confirmed.policy.approvedScripts[0]!.scriptId;
 

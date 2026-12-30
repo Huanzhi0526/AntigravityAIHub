@@ -37,6 +37,8 @@ import {
   validateProjectId,
   type BudgetBottleneckSource,
   type BudgetCycleType,
+  type ColabHardware,
+  type HubErrorCode,
   type PendingPolicyProposalView,
   type PlanAction,
   type PlanBlocker,
@@ -331,10 +333,23 @@ function timingSafeEqualText(a: string, b: string): boolean {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
+export type ColabEligibilityChecker = (input: {
+  projectId: string;
+  requiredAction: "colab:provision_runtime" | "colab:run_script";
+  requestedHardware?: ColabHardware;
+  legacyWindowsBooleanFlag: boolean;
+}) => {
+  canLaunchNormal: boolean;
+  blockingCode: HubErrorCode | null;
+  blockingReason: string | null;
+  nextAction: string;
+};
+
 export interface PolicyEngineOptions {
   db: HubDatabase;
   quoteProvider?: PlanQuoteProvider;
   channelInspector?: StepChannelInspector;
+  colabEligibilityChecker?: ColabEligibilityChecker;
   clock?: () => Date;
 }
 
@@ -342,6 +357,7 @@ export class PolicyEngine implements PolicyProvider {
   private readonly db: HubDatabase;
   private readonly quoteProvider: PlanQuoteProvider;
   private channelInspector?: StepChannelInspector;
+  private colabEligibilityChecker?: ColabEligibilityChecker;
   private readonly clock: () => Date;
   readonly grantManager: AuthorizationGrantManager;
 
@@ -349,12 +365,17 @@ export class PolicyEngine implements PolicyProvider {
     this.db = options.db;
     this.quoteProvider = options.quoteProvider ?? new DefaultReadOnlyQuoteProvider();
     this.channelInspector = options.channelInspector;
+    this.colabEligibilityChecker = options.colabEligibilityChecker;
     this.clock = options.clock ?? (() => new Date());
     ensureAuthorizationGrantsSchema(this.db);
     this.grantManager = new AuthorizationGrantManager({
       db: this.db,
       clock: this.clock,
     });
+  }
+
+  setColabEligibilityChecker(checker: ColabEligibilityChecker | undefined): void {
+    this.colabEligibilityChecker = checker;
   }
 
   setChannelInspector(inspector: StepChannelInspector | undefined): void {
@@ -1349,14 +1370,33 @@ export class PolicyEngine implements PolicyProvider {
             }
           }
 
-          if (isCliControlled && !policy.colab.windowsExecutionVerified) {
-            stepBlockers.push({
-              code: HUB_ERROR_CODES.READ_ONLY_BLOCKED,
-              stepId,
-              message: `步骤「${step.title}」请求通过本机 Colab CLI 执行，但当前项目尚未完成 Windows 执行渠道核验授权（windowsExecutionVerified=false），当前明确保留「仅只读（readonly）」级别，已拦截自动创建算力实例。`,
-              nextAction:
-                "请保持只读模式，或在右侧栏「预算」页由本人确认最小测试预算、允许硬件与 windowsExecutionVerified 后，使用受监督最小校准验证入口执行短任务。",
-            });
+          if (isCliControlled) {
+            if (this.colabEligibilityChecker) {
+              const elig = this.colabEligibilityChecker({
+                projectId,
+                requiredAction: "colab:run_script",
+                requestedHardware: step.hardware,
+                legacyWindowsBooleanFlag: Boolean(policy.colab.windowsExecutionVerified),
+              });
+              if (!elig.canLaunchNormal) {
+                stepBlockers.push({
+                  code: elig.blockingCode ?? HUB_ERROR_CODES.READ_ONLY_BLOCKED,
+                  stepId,
+                  message:
+                    elig.blockingReason ??
+                    `步骤「${step.title}」当前不具备普通 Colab 开机资格，已拦截自动创建算力实例。`,
+                  nextAction: elig.nextAction,
+                });
+              }
+            } else if (!policy.colab.windowsExecutionVerified) {
+              stepBlockers.push({
+                code: HUB_ERROR_CODES.READ_ONLY_BLOCKED,
+                stepId,
+                message: `步骤「${step.title}」请求通过本机 Colab CLI 执行，但当前项目尚未完成 Windows 执行渠道核验授权（windowsExecutionVerified=false），当前明确保留「仅只读（readonly）」级别，已拦截自动创建算力实例。`,
+                nextAction:
+                  "请保持只读模式，或在右侧栏「预算」页由本人确认最小测试预算、允许硬件与 windowsExecutionVerified 后，使用受监督最小校准验证入口执行短任务。",
+              });
+            }
           }
 
           if (step.hardware === "unknown" || (isCliControlled && !step.hardware)) {
@@ -1588,14 +1628,33 @@ export class PolicyEngine implements PolicyProvider {
           const minReclaimMargin =
             policy.colab.minReclaimMarginMinutes ?? DEFAULT_COLAB_MIN_RECLAIM_MARGIN_MINUTES;
 
-          if (isCliControlled && !policy.colab.windowsExecutionVerified) {
-            stepBlockers.push({
-              code: HUB_ERROR_CODES.READ_ONLY_BLOCKED,
-              stepId,
-              message: `步骤「${step.title}」请求独立启动 Colab 运行时，但当前 Windows 执行渠道尚未核验（windowsExecutionVerified=false），当前保持只读并已拦截真实开机。`,
-              nextAction:
-                "请保持只读模式，或在当前任务面板由本人确认允许硬件、最小预算与 windowsExecutionVerified 后先执行受监督最小校准验证。",
-            });
+          if (isCliControlled) {
+            if (this.colabEligibilityChecker) {
+              const elig = this.colabEligibilityChecker({
+                projectId,
+                requiredAction: "colab:provision_runtime",
+                requestedHardware: step.hardware,
+                legacyWindowsBooleanFlag: Boolean(policy.colab.windowsExecutionVerified),
+              });
+              if (!elig.canLaunchNormal) {
+                stepBlockers.push({
+                  code: elig.blockingCode ?? HUB_ERROR_CODES.READ_ONLY_BLOCKED,
+                  stepId,
+                  message:
+                    elig.blockingReason ??
+                    `步骤「${step.title}」当前不具备普通 Colab 开机资格，已拦截独立开机。`,
+                  nextAction: elig.nextAction,
+                });
+              }
+            } else if (!policy.colab.windowsExecutionVerified) {
+              stepBlockers.push({
+                code: HUB_ERROR_CODES.READ_ONLY_BLOCKED,
+                stepId,
+                message: `步骤「${step.title}」请求独立启动 Colab 运行时，但当前 Windows 执行渠道尚未核验（windowsExecutionVerified=false），当前保持只读并已拦截真实开机。`,
+                nextAction:
+                  "请保持只读模式，或在当前任务面板由本人确认允许硬件、最小预算与 windowsExecutionVerified 后先执行受监督最小校准验证。",
+              });
+            }
           }
 
           if (step.hardware === "v100") {

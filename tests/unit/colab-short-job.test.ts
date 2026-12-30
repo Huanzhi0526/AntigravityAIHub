@@ -10,6 +10,7 @@ import {
   ColabReadOnlyAdapter,
   ColabRuntimeLedger,
   ColabShortJobDriver,
+  ColabStartEligibilityEvaluator,
   ProcessColabExecRunner,
   assertControlledColabExecArgs,
   createAiStudioAdapter,
@@ -17,6 +18,7 @@ import {
   derivePolicyBindableAccountAlias,
   isControlledColabExecArgs,
   mapColabHardwareToCliFlags,
+  recordControlledVerificationEvidenceForTest,
   type ColabCliExecResult,
   type ColabCliRunner,
 } from "../../src/adapters/index.js";
@@ -210,10 +212,18 @@ async function setupColabHarness(options: {
     freshTtlMs: 0,
   });
 
+  const eligibilityEvaluator = new ColabStartEligibilityEvaluator({
+    db,
+    policyEngine,
+    runner: execRunner,
+    allowControlledTestEvidence: true,
+  });
+
   const colabDriver = new ColabShortJobDriver({
     db,
     policyEngine,
     runtimeLedger,
+    eligibilityEvaluator,
     runner: execRunner,
     stagingRootDir: path.join(dataDir, "colab-staging"),
     targetPlatform: options.targetPlatform ?? "win32",
@@ -241,6 +251,7 @@ async function setupColabHarness(options: {
     policyEngine,
     stepDriver: compositeDriver,
     colabRuntimeLedger: runtimeLedger,
+    colabEligibilityEvaluator: eligibilityEvaluator,
   });
 
   const openA = await service.openHub(
@@ -315,6 +326,15 @@ async function setupColabHarness(options: {
     projectBId,
     liveColabAlias,
     approvePolicy,
+    seedVerifiedEvidence(projectId = projectAId, accountAlias = liveColabAlias) {
+      return recordControlledVerificationEvidenceForTest(db, {
+        projectId,
+        accountAlias,
+        executablePath: fakeCliScriptPath,
+        cliVersion: "0.8.1",
+        verificationMode: "controlled_fake_cli",
+      });
+    },
     cleanup() {
       service.close();
       db.close();
@@ -472,10 +492,45 @@ describe("T09 AC1: Strict Admission Gates & Windows Execution Unverified Gate", 
       );
       assert.equal(cuBudgetAfterGate?.accountReservedMinor, 0, "Reservation must be cleanly released");
 
-      // 2. Enable windowsExecutionVerified via human confirmation -> verify remaining AC1 gates!
+      // 2. Enable windowsExecutionVerified via human confirmation WITHOUT R08 evidence -> MUST still block!
       const { policyVersion: v2 } = await h.approvePolicy(h.projectAId, {
         colab: { windowsExecutionVerified: true },
       });
+      const legacyOnlyPlan = await h.service.previewPlan(
+        {
+          projectId: h.projectAId,
+          goal: "旧版手工开关单独放行拦截验证",
+          steps: [
+            {
+              stepId: "s_colab_legacy_flag",
+              title: "Colab 短脚本",
+              platform: "colab",
+              action: "colab:run_script",
+              scriptId,
+              hardware: "cpu",
+              maxDurationMinutes: 10,
+              cuRateUpperBound: 1.5,
+              inputs: [h.inputCsv],
+            },
+          ],
+        },
+        HEADLESS_HOST,
+      );
+      const legacyOnlySub = await h.service.submitJob(
+        {
+          projectId: h.projectAId,
+          planId: legacyOnlyPlan.plan!.planId,
+          policyVersion: v2,
+          requestKey: "t09-legacy-flag-only-blocked",
+        },
+        HEADLESS_HOST,
+      );
+      assert.equal(legacyOnlySub.result?.job.status, "blocked");
+      assert.equal(legacyOnlySub.result?.job.blockedCode, HUB_ERROR_CODES.READ_ONLY_BLOCKED);
+      assert.equal(h.colabDriver.stats.newCalls, 0, "Legacy boolean alone MUST NOT unlock launch!");
+
+      // Seed valid R08 controlled_fake_cli evidence -> verify remaining AC1 gates!
+      h.seedVerifiedEvidence();
 
       // 2a. Unauthorized hardware (a100 not in ['cpu', 't4']) -> AUTH_REQUIRED
       const badHwPlan = await h.service.previewPlan(
@@ -661,6 +716,7 @@ describe("T09 AC2: Self-Owned Binding, Timeout Dedup, Readable Output + SHA-256,
           minReclaimMarginMinutes: 2,
         },
       });
+      h.seedVerifiedEvidence();
       const scriptId = snapV1.policy.approvedScripts[0]!.scriptId;
 
       const planRes = await h.service.previewPlan(
@@ -837,6 +893,7 @@ describe("T09 AC2: Self-Owned Binding, Timeout Dedup, Readable Output + SHA-256,
           windowsExecutionVerified: true,
         },
       });
+      h.seedVerifiedEvidence();
       const scriptId = snapV1.policy.approvedScripts[0]!.scriptId;
 
       const planRes = await h.service.previewPlan(
@@ -942,6 +999,7 @@ describe("T09 AC3 & AC4: Forced Teardown on Failure/Cancel/Timeout, Unrelated Pr
           windowsExecutionVerified: true,
         },
       });
+      hFail.seedVerifiedEvidence();
       const scriptId = snapV1.policy.approvedScripts[0]!.scriptId;
 
       const plan = await hFail.service.previewPlan(
@@ -1011,6 +1069,7 @@ describe("T09 AC3 & AC4: Forced Teardown on Failure/Cancel/Timeout, Unrelated Pr
           },
         },
       );
+      hTimeout.seedVerifiedEvidence();
       const scriptId = snapV1.policy.approvedScripts[0]!.scriptId;
 
       const plan = await hTimeout.service.previewPlan(
@@ -1072,6 +1131,7 @@ describe("T09 AC3 & AC4: Forced Teardown on Failure/Cancel/Timeout, Unrelated Pr
           windowsExecutionVerified: true,
         },
       });
+      h.seedVerifiedEvidence();
       const scriptId = snapV1.policy.approvedScripts[0]!.scriptId;
 
       const plan = await h.service.previewPlan(
@@ -1164,6 +1224,7 @@ describe("T09 AC3 & AC4: Forced Teardown on Failure/Cancel/Timeout, Unrelated Pr
           windowsExecutionVerified: true,
         },
       });
+      h.seedVerifiedEvidence();
       const scriptId = snapV1.policy.approvedScripts[0]!.scriptId;
 
       const plan = await h.service.previewPlan(
@@ -1275,6 +1336,7 @@ describe("T09 AC3 & AC4: Forced Teardown on Failure/Cancel/Timeout, Unrelated Pr
           windowsExecutionVerified: true,
         },
       });
+      hEarly.seedVerifiedEvidence();
       const scriptId = snapV1.policy.approvedScripts[0]!.scriptId;
 
       const plan = await hEarly.service.previewPlan(
@@ -1402,6 +1464,7 @@ describe("T09 AC3 & AC4: Forced Teardown on Failure/Cancel/Timeout, Unrelated Pr
           windowsExecutionVerified: true,
         },
       });
+      hNoCreate.seedVerifiedEvidence();
       const scriptId = snapV1.policy.approvedScripts[0]!.scriptId;
 
       const plan = await hNoCreate.service.previewPlan(
@@ -1469,6 +1532,7 @@ describe("T09 AC3 & AC4: Forced Teardown on Failure/Cancel/Timeout, Unrelated Pr
           windowsExecutionVerified: true,
         },
       });
+      hStopErr.seedVerifiedEvidence();
       const scriptId = snapV1.policy.approvedScripts[0]!.scriptId;
 
       const plan = await hStopErr.service.previewPlan(

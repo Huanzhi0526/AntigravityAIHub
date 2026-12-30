@@ -10,6 +10,7 @@ import {
   ColabRuntimeLedger,
   // R08 (#56)
   ColabSupervisedVerifyService,
+  ColabStartEligibilityEvaluator,
   // R09 (#57)
   ColabDailyRuntimeManager,
   // R11 (#59)
@@ -939,6 +940,8 @@ export interface HubServiceDependencies {
   colabSupervisedVerifyService?: ColabSupervisedVerifyService;
   // R09 (#57)
   colabDailyRuntimeManager?: ColabDailyRuntimeManager;
+  // Issue #81 Stage 02
+  colabEligibilityEvaluator?: ColabStartEligibilityEvaluator;
   // R11 (#59)
   colabScriptNotebookRunner?: ColabScriptNotebookRunner;
   // R12 (#60)
@@ -1279,6 +1282,8 @@ export class HubService {
   readonly colabSupervisedVerifyService: ColabSupervisedVerifyService;
   // R09 (#57)
   readonly colabDailyRuntimeManager: ColabDailyRuntimeManager;
+  // Issue #81 Stage 02
+  readonly colabEligibilityEvaluator: ColabStartEligibilityEvaluator;
   // R11 (#59)
   readonly colabScriptNotebookRunner: ColabScriptNotebookRunner;
   // R12 (#60)
@@ -1405,6 +1410,18 @@ export class HubService {
             : "real_live_verified",
         clock: this.clock,
       });
+    // Issue #81 Stage 02: Shared Colab start eligibility evaluator
+    const resolvedPolicyEngineForColab = deps.policyEngine ?? null;
+    this.colabEligibilityEvaluator =
+      deps.colabEligibilityEvaluator ??
+      new ColabStartEligibilityEvaluator({
+        db: deps.db,
+        policyEngine: resolvedPolicyEngineForColab,
+        allowControlledTestEvidence:
+          this.colabSupervisedVerifyService.getConfiguredVerificationMode() ===
+          "controlled_fake_cli",
+        clock: this.clock,
+      });
     // R09 (#57) Daily Colab runtime launch, recovery & verified release manager
     this.colabDailyRuntimeManager =
       deps.colabDailyRuntimeManager ??
@@ -1419,6 +1436,8 @@ export class HubService {
           readOnlyStrict: false,
         }),
         supervisedVerifyService: this.colabSupervisedVerifyService,
+        policyEngine: resolvedPolicyEngineForColab,
+        eligibilityEvaluator: this.colabEligibilityEvaluator,
         runtimeLedger: this.colabRuntimeLedger,
         clock: this.clock,
       });
@@ -1685,6 +1704,30 @@ export class HubService {
     // V10 (#30): Reconcile standalone Colab runtimes (creating dedup, expiry auto-stop, release_pending check)
     if (this.colabStandaloneDriver) {
       await this.colabStandaloneDriver.reconcileStandaloneRuntimesOnStartup();
+    }
+    // Issue #81 Stage 02: Also reconcile open daily Colab runtimes on startup
+    try {
+      const conn = this.db.getConnection();
+      const tbl = conn
+        .prepare("SELECT 1 AS found FROM sqlite_master WHERE type = 'table' AND name = 'colab_daily_runtimes' LIMIT 1")
+        .get() as { found: number } | undefined;
+      if (tbl) {
+        const openDailyRows = conn
+          .prepare(
+            `SELECT DISTINCT project_id, runtime_id FROM colab_daily_runtimes
+             WHERE status IN ('creating', 'active', 'reconciling', 'due_for_release', 'stopping', 'release_pending')`,
+          )
+          .all() as Array<{ project_id: string; runtime_id: string }>;
+        for (const r of openDailyRows) {
+          await this.colabDailyRuntimeManager.reconcileDailyRuntimeOnRecovery({
+            projectId: r.project_id,
+            runtimeId: r.runtime_id,
+            reason: "reopen",
+          });
+        }
+      }
+    } catch {
+      // Best-effort startup recovery; open daily runtimes remain tracked in ledger
     }
     return this.workerEngine.reconcileOnStartup(options);
   }
@@ -10034,9 +10077,58 @@ export class HubService {
         projectId,
         this.clock ? this.clock() : new Date(),
       );
+      const snapshotColabAction =
+        policy.allowedActions.includes("colab:provision_runtime") ||
+        !policy.allowedActions.includes("colab:run_script")
+          ? "colab:provision_runtime"
+          : "colab:run_script";
+      const colabStartEligibilityEval = this.colabEligibilityEvaluator.evaluateSync({
+        projectId,
+        requiredAction: snapshotColabAction,
+        legacyWindowsBooleanFlag: winVerified,
+        extraReleasePendingAlerts: releasePendingAlerts,
+        locatedCli: plat.colabRecognition
+          ? {
+              found:
+                plat.colabRecognition.status !== "not_found" &&
+                plat.colabRecognition.status !== "log_not_writable",
+              executablePath: null,
+              source: plat.colabRecognition.fingerprint?.source ?? null,
+              version: plat.colabRecognition.detectedVersion ?? null,
+            }
+          : plat.connectionStatus === "connected" || Boolean(plat.dependency?.installed)
+            ? {
+                found: true,
+                executablePath: null,
+                source: null,
+                version: plat.dependency?.detectedVersion ?? null,
+              }
+            : null,
+      });
+      const colabStartEligibility = {
+        canLaunchNormal: colabStartEligibilityEval.canLaunchNormal,
+        canReconcileOrReleaseOwned: true as const,
+        cliAvailable: colabStartEligibilityEval.cliAvailable,
+        loggedIn: colabStartEligibilityEval.loggedIn,
+        readonlyReady: colabStartEligibilityEval.readonlyReady,
+        evidenceValid: colabStartEligibilityEval.verificationEvidence.valid,
+        evidenceApplicability: colabStartEligibilityEval.verificationEvidence.applicability,
+        verificationMode: colabStartEligibilityEval.verificationEvidence.verificationMode,
+        manualBooleanBypassDetected:
+          colabStartEligibilityEval.verificationEvidence.manualBooleanBypassDetected,
+        releasePendingBlocked: colabStartEligibilityEval.releasePending.blocked,
+        releasePendingCount: colabStartEligibilityEval.releasePending.alertCount,
+        authorizationValid: colabStartEligibilityEval.authorization.authorized,
+        policyRevoked: colabStartEligibilityEval.authorization.policyRevoked,
+        blockingCode: colabStartEligibilityEval.blockingCode,
+        blockingReason: colabStartEligibilityEval.blockingReason,
+        nextAction: colabStartEligibilityEval.nextAction,
+      };
       const colabHardwareOptions = listColabHardwareOptions({
         allowedHardware: policy.colabAllowedHardware,
         windowsExecutionVerified: winVerified,
+        eligibilityReady: colabStartEligibility.canLaunchNormal,
+        eligibilityReason: colabStartEligibility.blockingReason,
         targetPlatform: this.colabTargetPlatform,
       });
       // V11 (#31): Verified Colab file transfer history (Drive archive explicitly NOT auto-enabled)
@@ -10114,6 +10206,8 @@ export class HubService {
         colabManagedInstall: this.colabManagedInstaller.getStatus(),
         // R08 (#56)
         colabSupervisedVerify,
+        // Issue #81 Stage 02
+        colabStartEligibility,
         // R09 (#57)
         colabDailyRuntime,
         // R11 (#59)
@@ -10139,13 +10233,17 @@ export class HubService {
         ...(activeLongJob ? { colabActiveLongJob: activeLongJob } : {}),
       };
 
-      if (winVerified && plat.connectionStatus === "connected" && releasePendingAlerts.length === 0) {
+      if (
+        colabStartEligibility.canLaunchNormal &&
+        plat.connectionStatus === "connected" &&
+        releasePendingAlerts.length === 0
+      ) {
         enriched = {
           ...enriched,
           capabilityLevel: "supervised_exec",
           capabilityLevelLabel: CAPABILITY_LEVEL_LABELS.supervised_exec,
           capabilityDisclaimer:
-            "已通过本项目 Windows 受监督短任务核验授权（new → upload → exec → download → stop → sessions 全路径强制后端释放核实）；无人值守长任务仍受监管门禁限制。",
+            "已通过统一 Colab 开机资格核验（有效受监督开停证据 + 账号与策略有效 + 无待释放实例）；无人值守长任务仍受监管门禁限制。",
         };
       }
 

@@ -19,10 +19,12 @@ import {
   ColabRuntimeReuseDriver,
   ColabShortJobDriver,
   ColabStandaloneRuntimeDriver,
+  ColabStartEligibilityEvaluator,
   ProcessColabExecRunner,
   createAiStudioAdapter,
   createColabAdapter,
   createFlowAdapter,
+  recordControlledVerificationEvidenceForTest,
 } from "../../src/adapters/index.js";
 import { parseColabWhoamiOutput } from "../../src/adapters/colab/parser.js";
 import { PolicyEngine } from "../../src/policy/index.js";
@@ -150,10 +152,18 @@ describe("V12 (#32) Colab manual runtime reuse & 3-verb control panel UI", () =>
     const tag = /#([0-9a-f]{4,6})/i.exec(parsed.data.maskedAccountAlias)?.[1] ?? "0000";
     const alias = `Colab主号 #${tag}`;
 
+    const eligibilityEvaluator = new ColabStartEligibilityEvaluator({
+      db,
+      policyEngine,
+      runner,
+      allowControlledTestEvidence: true,
+      clock,
+    });
     const standaloneDriver = new ColabStandaloneRuntimeDriver({
       db,
       policyEngine,
       runtimeLedger,
+      eligibilityEvaluator,
       runner,
       targetPlatform: "win32",
       clock,
@@ -196,6 +206,7 @@ describe("V12 (#32) Colab manual runtime reuse & 3-verb control panel UI", () =>
       colabRuntimeLedger: runtimeLedger,
       colabStandaloneDriver: standaloneDriver,
       colabReuseDriver: reuseDriver,
+      colabEligibilityEvaluator: eligibilityEvaluator,
       colabTargetPlatform: "win32",
       clock,
     });
@@ -229,6 +240,14 @@ describe("V12 (#32) Colab manual runtime reuse & 3-verb control panel UI", () =>
       basePolicyVersion: prop.policyVersion,
       decision: "approve",
       challengeToken: prop.proposal!.challengeToken,
+    });
+    recordControlledVerificationEvidenceForTest(db, {
+      projectId: proj.projectId,
+      accountAlias: alias,
+      executablePath: fakeCliPath,
+      cliVersion: "0.8.1",
+      verificationMode: "controlled_fake_cli",
+      verifiedAt: clock().toISOString(),
     });
 
     // Seed an active manual T4 runtime

@@ -12,6 +12,7 @@ import {
   ColabManagedInstaller,
   ColabRuntimeLedger,
   ColabShortJobDriver,
+  ColabStartEligibilityEvaluator,
   // R08 (#56)
   ColabSupervisedVerifyService,
   // R09 (#57)
@@ -170,7 +171,7 @@ async function main(): Promise<void> {
     explicitExecutablePath: explicitColabCliPath,
   });
   // Perform initial non-mutating discovery check with the unified locator (never unlocks exec!).
-  locateColabCli(sharedColabLocateOptions);
+  const initialColabLocate = locateColabCli(sharedColabLocateOptions);
 
   const colabReadOnlyRunner = new ProcessColabExecRunner({
     locateOptions: sharedColabLocateOptions,
@@ -179,6 +180,34 @@ async function main(): Promise<void> {
   const colabExecRunner = new ProcessColabExecRunner({
     locateOptions: sharedColabLocateOptions,
     readOnlyStrict: false,
+  });
+
+  // Issue #81 Stage 02: Single authoritative Colab start eligibility evaluator shared by
+  // PolicyEngine, CompositeStepDriver, standalone, daily, short-job, long-job, and HubService.
+  const colabVerifyMode =
+    process.env.AI_HUB_COLAB_VERIFY_MODE?.trim().toLowerCase() === "controlled_fake_cli"
+      ? "controlled_fake_cli"
+      : "real_live_verified";
+  const colabEligibilityEvaluator = new ColabStartEligibilityEvaluator({
+    db,
+    policyEngine,
+    runner: colabExecRunner,
+    allowControlledTestEvidence: colabVerifyMode === "controlled_fake_cli",
+    clock,
+  });
+  policyEngine.setColabEligibilityChecker((req) => {
+    const elig = colabEligibilityEvaluator.evaluateSync({
+      projectId: req.projectId,
+      requiredAction: req.requiredAction,
+      requestedHardware: req.requestedHardware,
+      legacyWindowsBooleanFlag: req.legacyWindowsBooleanFlag,
+    });
+    return {
+      canLaunchNormal: elig.canLaunchNormal,
+      blockingCode: elig.blockingCode,
+      blockingReason: elig.blockingReason,
+      nextAction: elig.nextAction,
+    };
   });
 
   const adapters = new AdapterRegistry([
@@ -205,6 +234,7 @@ async function main(): Promise<void> {
     db,
     policyEngine,
     runtimeLedger: colabRuntimeLedger,
+    eligibilityEvaluator: colabEligibilityEvaluator,
     runner: colabExecRunner,
     stagingRootDir: path.join(config.dataDir, "colab-staging"),
     targetPlatform,
@@ -220,6 +250,7 @@ async function main(): Promise<void> {
     db,
     policyEngine,
     runtimeLedger: colabRuntimeLedger,
+    eligibilityEvaluator: colabEligibilityEvaluator,
     runner: colabExecRunner,
     stagingRootDir: path.join(config.dataDir, "colab-long-staging"),
     targetPlatform,
@@ -239,6 +270,7 @@ async function main(): Promise<void> {
     db,
     policyEngine,
     runtimeLedger: colabRuntimeLedger,
+    eligibilityEvaluator: colabEligibilityEvaluator,
     runner: colabExecRunner,
     targetPlatform,
     controlTimeoutMs: parseOptionalPositiveIntEnv("AI_HUB_COLAB_CONTROL_TIMEOUT_MS"),
@@ -311,21 +343,20 @@ async function main(): Promise<void> {
     runner: colabExecRunner,
     runtimeLedger: colabRuntimeLedger,
     targetPlatform,
-    verificationMode:
-      process.env.AI_HUB_COLAB_VERIFY_MODE?.trim().toLowerCase() === "controlled_fake_cli"
-        ? "controlled_fake_cli"
-        : "real_live_verified",
+    verificationMode: colabVerifyMode,
     controlTimeoutMs: parseOptionalPositiveIntEnv("AI_HUB_COLAB_CONTROL_TIMEOUT_MS"),
     provisionTimeoutMs: parseOptionalPositiveIntEnv("AI_HUB_COLAB_PROVISION_TIMEOUT_MS"),
     stopTimeoutMs: parseOptionalPositiveIntEnv("AI_HUB_COLAB_STOP_TIMEOUT_MS"),
     clock,
   });
 
-  // R09 (#57): Daily Colab runtime manager sharing unified locator runner, R08 evidence gate & R06 ledger.
+  // R09 (#57): Daily Colab runtime manager sharing unified locator runner, unified eligibility & R06 ledger.
   const colabDailyRuntimeManager = new ColabDailyRuntimeManager({
     db,
     runner: colabExecRunner,
     supervisedVerifyService: colabSupervisedVerifyService,
+    policyEngine,
+    eligibilityEvaluator: colabEligibilityEvaluator,
     runtimeLedger: colabRuntimeLedger,
     controlTimeoutMs: parseOptionalPositiveIntEnv("AI_HUB_COLAB_CONTROL_TIMEOUT_MS"),
     provisionTimeoutMs: parseOptionalPositiveIntEnv("AI_HUB_COLAB_PROVISION_TIMEOUT_MS"),
@@ -413,12 +444,11 @@ async function main(): Promise<void> {
         if (!projectId) {
           return false;
         }
-        try {
-          const storedPolicy = policyEngine.getStoredPolicyState(projectId);
-          return Boolean(storedPolicy.colab.windowsExecutionVerified);
-        } catch {
-          return false;
-        }
+        return colabEligibilityEvaluator.evaluateSync({
+          projectId,
+          requiredAction: "colab:run_script",
+          requestedHardware: step?.hardware,
+        }).canLaunchNormal;
       }
       if (platform === "flow") {
         if (step?.action === "flow:generate_video") {
@@ -442,13 +472,28 @@ async function main(): Promise<void> {
       const checkedAt = ctx.checkedAt ?? new Date().toISOString();
       const hasPolicyAccount = Boolean(policy?.accountAlias);
 
-      // V10 (#30): Truthful channel info for standalone runtime launch
+      // V10 (#30) & Issue #81 Stage 02: Unified Colab start eligibility for standalone runtime launch
       if (step.platform === "colab" && step.action === "colab:provision_runtime") {
-        const winVerified = Boolean(policy?.colab.windowsExecutionVerified);
         if (!routedToPlatformDriver) {
           return buildDefaultStepExecutionChannel(ctx);
         }
-        if (targetPlatform === "win32" && !winVerified) {
+        const liveLocated = locateColabCli(sharedColabLocateOptions);
+        const cliDetected = liveLocated.found || initialColabLocate.found || forceColabCliDriver || Boolean(explicitColabCliPath);
+        const elig = colabEligibilityEvaluator.evaluateSync({
+          projectId,
+          requiredAction: "colab:provision_runtime",
+          requestedHardware: step.hardware,
+          legacyWindowsBooleanFlag: Boolean(policy?.colab.windowsExecutionVerified),
+          locatedCli: cliDetected
+            ? {
+                found: true,
+                executablePath: (liveLocated.found ? liveLocated.executablePath : null) ?? explicitColabCliPath ?? null,
+                source: liveLocated.found ? liveLocated.source : null,
+                version: null,
+              }
+            : { found: false, executablePath: null, source: null, version: null },
+        });
+        if (!cliDetected) {
           return {
             stepId: step.stepId,
             platform: step.platform,
@@ -457,31 +502,30 @@ async function main(): Promise<void> {
             channelLabel: EXECUTION_CHANNEL_KIND_LABELS.real_exec,
             driverId: "colab_cli",
             possibleCharge: true,
-            chargeSummary: "独立启动 Colab 运行时可能消耗账号 CU；当前 Windows 执行渠道未核验。",
-            channelVerified: false,
-            identityVerified: hasPolicyAccount,
-            billingVerified: false,
-            blockingCode: HUB_ERROR_CODES.READ_ONLY_BLOCKED,
-            blockingReason:
-              "当前项目尚未完成 Colab Windows 执行渠道核验（windowsExecutionVerified=false），已阻塞真实开机。",
-            checkedAt,
-          };
-        }
-        if (!forceColabCliDriver && !explicitColabCliPath) {
-          return {
-            stepId: step.stepId,
-            platform: step.platform,
-            action: step.action,
-            channelKind: "real_exec",
-            channelLabel: EXECUTION_CHANNEL_KIND_LABELS.real_exec,
-            driverId: "colab_cli",
-            possibleCharge: true,
-            chargeSummary: "Colab CLI 当前未在本机显式配置，已阻止开机（禁止静默回退模拟）。",
+            chargeSummary: "本机未检测到可用 Colab CLI，已阻止开机（禁止静默回退模拟）。",
             channelVerified: false,
             identityVerified: hasPolicyAccount,
             billingVerified: true,
             blockingCode: HUB_ERROR_CODES.CHANNEL_UNAVAILABLE,
             blockingReason: "Colab CLI 执行渠道当前不可用，拒绝静默回退模拟。",
+            checkedAt,
+          };
+        }
+        if (!elig.canLaunchNormal) {
+          return {
+            stepId: step.stepId,
+            platform: step.platform,
+            action: step.action,
+            channelKind: "real_exec",
+            channelLabel: EXECUTION_CHANNEL_KIND_LABELS.real_exec,
+            driverId: "colab_cli",
+            possibleCharge: true,
+            chargeSummary: "独立启动 Colab 运行时可能消耗账号 CU；当前不具备普通开机资格。",
+            channelVerified: false,
+            identityVerified: hasPolicyAccount,
+            billingVerified: false,
+            blockingCode: elig.blockingCode ?? HUB_ERROR_CODES.READ_ONLY_BLOCKED,
+            blockingReason: elig.blockingReason ?? "当前不具备普通 Colab 开机资格，已阻塞真实开机。",
             checkedAt,
           };
         }
@@ -502,8 +546,6 @@ async function main(): Promise<void> {
       }
 
       if (step.platform === "colab" && step.action === "colab:run_script") {
-        const winVerified = Boolean(policy?.colab.windowsExecutionVerified);
-        const colabCliConfigured = forceColabCliDriver;
         if (!routedToPlatformDriver) {
           return {
             stepId: step.stepId,
@@ -520,7 +562,9 @@ async function main(): Promise<void> {
             checkedAt,
           };
         }
-        if (!winVerified) {
+        const liveLocated = locateColabCli(sharedColabLocateOptions);
+        const cliDetected = liveLocated.found || initialColabLocate.found || forceColabCliDriver || Boolean(explicitColabCliPath);
+        if (!cliDetected) {
           return {
             stepId: step.stepId,
             platform: step.platform,
@@ -529,31 +573,42 @@ async function main(): Promise<void> {
             channelLabel: EXECUTION_CHANNEL_KIND_LABELS.real_exec,
             driverId: "colab_cli",
             possibleCharge: true,
-            chargeSummary: "真实 Colab CLI 执行可能消耗账号 CU；当前 Windows 执行渠道未核验。",
-            channelVerified: false,
-            identityVerified: hasPolicyAccount,
-            billingVerified: false,
-            blockingCode: HUB_ERROR_CODES.READ_ONLY_BLOCKED,
-            blockingReason:
-              "当前项目尚未完成 Colab Windows 执行渠道核验（windowsExecutionVerified=false），已阻塞真实执行。",
-            checkedAt,
-          };
-        }
-        if (!colabCliConfigured && !explicitColabCliPath) {
-          return {
-            stepId: step.stepId,
-            platform: step.platform,
-            action: step.action,
-            channelKind: "real_exec",
-            channelLabel: EXECUTION_CHANNEL_KIND_LABELS.real_exec,
-            driverId: "colab_cli",
-            possibleCharge: true,
-            chargeSummary: "Colab CLI 当前未在本机显式配置，已阻止派发（禁止静默回退为模拟）。",
+            chargeSummary: "本机未检测到可用 Colab CLI，已阻止派发（禁止静默回退为模拟）。",
             channelVerified: false,
             identityVerified: hasPolicyAccount,
             billingVerified: true,
             blockingCode: HUB_ERROR_CODES.CHANNEL_UNAVAILABLE,
             blockingReason: "Colab CLI 执行渠道当前不可用，拒绝静默回退为模拟演示。",
+            checkedAt,
+          };
+        }
+        const elig = colabEligibilityEvaluator.evaluateSync({
+          projectId,
+          requiredAction: "colab:run_script",
+          requestedHardware: step.hardware,
+          legacyWindowsBooleanFlag: Boolean(policy?.colab.windowsExecutionVerified),
+          locatedCli: {
+            found: true,
+            executablePath: (liveLocated.found ? liveLocated.executablePath : null) ?? explicitColabCliPath ?? null,
+            source: liveLocated.found ? liveLocated.source : null,
+            version: null,
+          },
+        });
+        if (!elig.canLaunchNormal) {
+          return {
+            stepId: step.stepId,
+            platform: step.platform,
+            action: step.action,
+            channelKind: "real_exec",
+            channelLabel: EXECUTION_CHANNEL_KIND_LABELS.real_exec,
+            driverId: "colab_cli",
+            possibleCharge: true,
+            chargeSummary: "真实 Colab CLI 执行可能消耗账号 CU；当前不具备普通开机资格。",
+            channelVerified: false,
+            identityVerified: hasPolicyAccount,
+            billingVerified: false,
+            blockingCode: elig.blockingCode ?? HUB_ERROR_CODES.READ_ONLY_BLOCKED,
+            blockingReason: elig.blockingReason ?? "当前不具备普通 Colab 开机资格，已阻塞真实执行。",
             checkedAt,
           };
         }
@@ -811,6 +866,8 @@ async function main(): Promise<void> {
     colabSupervisedVerifyService,
     // R09 (#57)
     colabDailyRuntimeManager,
+    // Issue #81 Stage 02
+    colabEligibilityEvaluator,
     // R11 (#59)
     colabScriptNotebookRunner,
     clock,

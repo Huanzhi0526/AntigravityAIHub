@@ -6,6 +6,8 @@ import { afterEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import { recordControlledVerificationEvidenceForTest } from "../../src/adapters/colab/start-eligibility.js";
+import { HubDatabase } from "../../src/storage/index.js";
 import { HUB_ERROR_CODES, type HubSnapshot, type PlanPreviewResult } from "../../src/shared/index.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -106,6 +108,7 @@ describe("V02 execution channel truth & anti-mock-mis-submit (stdio MCP)", () =>
 
     const { client } = await connectServer(dataDir, {
       AI_HUB_COLAB_CLI_PATH: fakeCli,
+      AI_HUB_COLAB_VERIFY_MODE: "controlled_fake_cli",
       AI_HUB_COLAB_TARGET_PLATFORM: "linux",
     });
 
@@ -116,6 +119,17 @@ describe("V02 execution channel truth & anti-mock-mis-submit (stdio MCP)", () =>
       });
       const openSnap = getStructured<HubSnapshot>(openRes);
       const projectId = openSnap.activeProject!.projectId;
+      {
+        const seedDb = new HubDatabase(dataDir);
+        recordControlledVerificationEvidenceForTest(seedDb, {
+          projectId,
+          accountAlias: "acct-v02",
+          executablePath: fakeCli,
+          cliVersion: "0.9.0-test",
+          verificationMode: "controlled_fake_cli",
+        });
+        seedDb.close();
+      }
 
       const proposeRes = await client.callTool({
         name: "hub_policy",

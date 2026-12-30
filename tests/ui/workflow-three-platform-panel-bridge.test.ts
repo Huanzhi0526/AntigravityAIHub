@@ -14,7 +14,9 @@ import { chromium } from "playwright-core";
 import {
   derivePolicyBindableAccountAlias,
   encodeValidPng,
+  recordControlledVerificationEvidenceForTest,
 } from "../../src/adapters/index.js";
+import { HubDatabase } from "../../src/storage/index.js";
 import type { HubSnapshot, JobDetailView, PlanPreviewResult } from "../../src/shared/index.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -366,6 +368,7 @@ describe("T15 Real Chromium UI Bridge: Three-platform tracking, panel handoff im
     isolatedEnv.AI_HUB_FLOW_IMAGE_CLI_SCRIPT = fakeGflowCli;
     isolatedEnv.FAKE_UI_GFLOW_STATE = fakeGflowState;
     isolatedEnv.AI_HUB_COLAB_CLI_PATH = fakeColabCliPath;
+    isolatedEnv.AI_HUB_COLAB_VERIFY_MODE = "controlled_fake_cli";
     isolatedEnv.AI_HUB_COLAB_EXEC_DRIVER = "cli";
     isolatedEnv.AI_HUB_COLAB_TARGET_PLATFORM = "win32";
     isolatedEnv.AI_HUB_COLAB_CONTROL_TIMEOUT_MS = "5000";
@@ -444,6 +447,17 @@ describe("T15 Real Chromium UI Bridge: Three-platform tracking, panel handoff im
         },
       },
     });
+    {
+      const seedDb = new HubDatabase(dataDir);
+      recordControlledVerificationEvidenceForTest(seedDb, {
+        projectId,
+        accountAlias: policyAccountAlias,
+        executablePath: fakeColabCliPath,
+        cliVersion: "0.8.1",
+        verificationMode: "controlled_fake_cli",
+      });
+      seedDb.close();
+    }
     const proposal = (propRes.structuredContent as {
       result: { proposal: { proposalId: string; basePolicyVersion: number } };
     }).result.proposal;

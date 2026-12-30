@@ -462,6 +462,25 @@ export interface PlatformStatusSummary {
   colabManagedInstall?: ColabManagedInstallSummary;
   // R08 (#56): One-time supervised first-launch verification & separate evidence ledger
   colabSupervisedVerify?: ColabSupervisedVerifySummary;
+  // Issue #81 Stage 02: Unified Colab normal start eligibility (shared by standalone, daily, jobs, UI & Agent)
+  colabStartEligibility?: {
+    canLaunchNormal: boolean;
+    canReconcileOrReleaseOwned: boolean;
+    cliAvailable: boolean;
+    loggedIn: boolean;
+    readonlyReady: boolean;
+    evidenceValid: boolean;
+    evidenceApplicability: string;
+    verificationMode: ColabVerificationEvidenceMode | null;
+    manualBooleanBypassDetected: boolean;
+    releasePendingBlocked: boolean;
+    releasePendingCount: number;
+    authorizationValid: boolean;
+    policyRevoked: boolean;
+    blockingCode: HubErrorCode | null;
+    blockingReason: string | null;
+    nextAction: string;
+  };
   // R09 (#57): Daily Colab runtime launch, recovery & verified release management
   colabDailyRuntime?: ColabDailyRuntimeSummary;
   // R11 (#59): Approved Python script & Notebook execution with live logs and post-run disposition

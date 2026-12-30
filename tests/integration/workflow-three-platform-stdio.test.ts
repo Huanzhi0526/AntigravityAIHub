@@ -12,7 +12,9 @@ import {
   derivePolicyBindableAccountAlias,
   encodeValidPng,
   inspectFlowImageBytes,
+  recordControlledVerificationEvidenceForTest,
 } from "../../src/adapters/index.js";
+import { HubDatabase } from "../../src/storage/index.js";
 import {
   HUB_ERROR_CODES,
   detectSensitivePatterns,
@@ -490,6 +492,7 @@ function createScenarioFixture(options: {
     FAKE_GFLOW_STATE_FILE: gflowStateFile,
     FAKE_GFLOW_TRACE_FILE: gflowTraceFile,
     AI_HUB_COLAB_CLI_PATH: fakeColabCliPath,
+    AI_HUB_COLAB_VERIFY_MODE: "controlled_fake_cli",
     AI_HUB_COLAB_EXEC_DRIVER: "cli",
     AI_HUB_COLAB_TARGET_PLATFORM: "win32",
     AI_HUB_COLAB_CONTROL_TIMEOUT_MS: "5000",
@@ -581,6 +584,17 @@ async function setupProjectAndThreePlatformPlan(
       },
     },
   });
+  {
+    const seedDb = new HubDatabase(fx.dataDir);
+    recordControlledVerificationEvidenceForTest(seedDb, {
+      projectId,
+      accountAlias: fx.policyAccountAlias,
+      executablePath: fakeColabCliPath,
+      cliVersion: "0.8.1",
+      verificationMode: "controlled_fake_cli",
+    });
+    seedDb.close();
+  }
 
   const approvedScriptId = snapshot.policy.approvedScripts[0]!.scriptId;
 

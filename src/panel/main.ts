@@ -4209,13 +4209,17 @@ rootEl.addEventListener("click", (event) => {
   if (action === "colab-launch-runtime") {
     if (state.busy || !state.canCallServerTools) return;
     const plat = state.snapshot?.platforms.find((p) => p.id === "colab");
-    const winVerified = Boolean(plat?.colabCalibration?.windowsExecutionVerified);
+    const winVerified = plat?.colabStartEligibility
+      ? plat.colabStartEligibility.canLaunchNormal
+      : Boolean(plat?.colabSupervisedVerify?.evidenceSatisfiedForExecution);
     const hwOptions = plat?.colabHardwareOptions ?? [];
     const opt = hwOptions.find((o) => o.hardware === state.colabLaunchHardware);
     if (!winVerified) {
       state.colabLaunchFeedback = {
         ok: false,
-        text: "Windows 执行渠道尚未核验，已禁止真实开机。请先完成受监督校准核验。",
+        text:
+          plat?.colabStartEligibility?.blockingReason ??
+          "当前不具备普通 Colab 开机资格，已禁止真实开机。请先完成首次受监督开停验证。",
       };
       render("#btn-colab-preview-runtime");
       return;

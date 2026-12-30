@@ -10,7 +10,11 @@ import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { RESOURCE_MIME_TYPE } from "@modelcontextprotocol/ext-apps";
 import { chromium } from "playwright-core";
-import { derivePolicyBindableAccountAlias } from "../../src/adapters/colab/index.js";
+import {
+  derivePolicyBindableAccountAlias,
+  recordControlledVerificationEvidenceForTest,
+} from "../../src/adapters/colab/index.js";
+import { HubDatabase } from "../../src/storage/index.js";
 import type { HubSnapshot, JobDetailView, PlanPreviewResult } from "../../src/shared/index.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -273,6 +277,7 @@ describe("T09 Real Chromium SEP-1865 UI Bridge: Colab 6-Phase Progress, Verified
     isolatedEnv.LOCALAPPDATA = isolatedCwd;
     isolatedEnv.APPDATA = isolatedCwd;
     isolatedEnv.AI_HUB_COLAB_CLI_PATH = fakeCliScriptPath;
+    isolatedEnv.AI_HUB_COLAB_VERIFY_MODE = "controlled_fake_cli";
     isolatedEnv.AI_HUB_COLAB_TARGET_PLATFORM = "win32";
     isolatedEnv.FAKE_COLAB_STATE_FILE = stateFile;
 
@@ -396,6 +401,17 @@ describe("T09 Real Chromium SEP-1865 UI Bridge: Colab 6-Phase Progress, Verified
           },
         },
       );
+      {
+        const seedDb = new HubDatabase(dataDir);
+        recordControlledVerificationEvidenceForTest(seedDb, {
+          projectId,
+          accountAlias: bindableAlias,
+          executablePath: fakeCliScriptPath,
+          cliVersion: "0.8.1",
+          verificationMode: "controlled_fake_cli",
+        });
+        seedDb.close();
+      }
       const scriptId = snapV1.policy.approvedScripts[0]!.scriptId;
 
       const plan1 = (

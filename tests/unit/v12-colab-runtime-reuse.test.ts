@@ -14,8 +14,10 @@ import {
   ColabShortJobDriver,
   ColabStandaloneRuntimeDriver,
   ColabStandaloneRuntimeLedger,
+  ColabStartEligibilityEvaluator,
   ProcessColabExecRunner,
   probeColabRuntimeControlCapabilities,
+  recordControlledVerificationEvidenceForTest,
 } from "../../src/adapters/index.js";
 import { parseColabWhoamiOutput } from "../../src/adapters/colab/parser.js";
 import { PolicyEngine } from "../../src/policy/index.js";
@@ -154,12 +156,28 @@ async function setupEnv(options?: {
       { path: ipynbScript, label: "实验笔记本.ipynb" },
     ],
   });
+  recordControlledVerificationEvidenceForTest(db, {
+    projectId: proj.projectId,
+    accountAlias: alias,
+    executablePath: fakeCliPath,
+    cliVersion: "0.8.1",
+    verificationMode: "controlled_fake_cli",
+    verifiedAt: clock().toISOString(),
+  });
+  const eligibilityEvaluator = new ColabStartEligibilityEvaluator({
+    db,
+    policyEngine,
+    runner,
+    allowControlledTestEvidence: true,
+    clock,
+  });
 
   const standaloneDriver = new ColabStandaloneRuntimeDriver({
     db,
     policyEngine,
     runtimeLedger,
     standaloneLedger,
+    eligibilityEvaluator,
     runner,
     targetPlatform: "win32",
     controlTimeoutMs: 5000,

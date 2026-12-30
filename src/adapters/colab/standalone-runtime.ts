@@ -53,6 +53,7 @@ import {
   derivePolicyBindableAccountAlias,
   isColabAccountAliasConsistent,
 } from "./short-job-driver.js";
+import { ColabStartEligibilityEvaluator } from "./start-eligibility.js";
 import type { ColabAuthMode, ColabCliExecResult, ColabCliRunner, ColabParsedUsage } from "./types.js";
 
 const DEFAULT_CONTROL_TIMEOUT_MS = 15_000;
@@ -85,9 +86,9 @@ export const COLAB_HARDWARE_CATALOG: readonly Omit<
     hardware: "l4",
     label: "L4 GPU",
     cliSupported: true,
-    highMemSupported: true,
+    highMemSupported: false,
     defaultCuRateUpperBound: 4.0,
-    highMemCuRateUpperBound: 5.2,
+    highMemCuRateUpperBound: null,
   },
   {
     hardware: "a100",
@@ -131,11 +132,16 @@ export function getDefaultColabCuRateUpperBound(
 export function listColabHardwareOptions(params: {
   allowedHardware?: readonly ColabHardware[];
   windowsExecutionVerified: boolean;
+  /** Issue #81 Stage 02: unified eligibility decision overrides legacy boolean when supplied. */
+  eligibilityReady?: boolean;
+  eligibilityReason?: string | null;
   targetPlatform?: NodeJS.Platform;
 }): ColabHardwareAvailabilityOption[] {
   const allowed = params.allowedHardware ?? [];
-  const winBlocked =
-    (params.targetPlatform ?? process.platform) === "win32" && !params.windowsExecutionVerified;
+  const blockedByEligibility =
+    params.eligibilityReady !== undefined
+      ? !params.eligibilityReady
+      : (params.targetPlatform ?? process.platform) === "win32" && !params.windowsExecutionVerified;
 
   return COLAB_HARDWARE_CATALOG.map((item) => {
     if (!item.cliSupported) {
@@ -145,11 +151,13 @@ export function listColabHardwareOptions(params: {
         reason: "当前 google-colab-cli 不支持该硬件参数，已禁用以防静默回退至 A100。",
       };
     }
-    if (winBlocked) {
+    if (blockedByEligibility) {
       return {
         ...item,
         available: false,
-        reason: "Windows 执行渠道尚未核验（windowsExecutionVerified=false），仅允许预估用量。",
+        reason:
+          params.eligibilityReason ??
+          "尚未完成受监督首次开停验证并取得有效证据（仅允许预估用量）。",
       };
     }
     if (allowed.length > 0 && !allowed.includes(item.hardware)) {
@@ -494,6 +502,7 @@ export interface ColabStandaloneRuntimeDriverOptions {
   policyEngine: PolicyEngine;
   runtimeLedger: ColabRuntimeLedger;
   standaloneLedger?: ColabStandaloneRuntimeLedger;
+  eligibilityEvaluator?: ColabStartEligibilityEvaluator | null;
   runner?: ColabCliRunner;
   authMode?: ColabAuthMode;
   configPath?: string;
@@ -523,6 +532,7 @@ export class ColabStandaloneRuntimeDriver implements StepExecutionDriver {
   private readonly db: HubDatabase;
   private readonly policyEngine: PolicyEngine;
   private readonly runtimeLedger: ColabRuntimeLedger;
+  private readonly eligibilityEvaluator: ColabStartEligibilityEvaluator;
   private readonly runner: ColabCliRunner;
   private readonly authMode?: ColabAuthMode;
   private readonly configPath?: string;
@@ -546,6 +556,14 @@ export class ColabStandaloneRuntimeDriver implements StepExecutionDriver {
     this.provisionTimeoutMs = options.provisionTimeoutMs ?? DEFAULT_PROVISION_TIMEOUT_MS;
     this.stopTimeoutMs = options.stopTimeoutMs ?? DEFAULT_STOP_TIMEOUT_MS;
     this.clock = options.clock ?? options.policyEngine.getClock();
+    this.eligibilityEvaluator =
+      options.eligibilityEvaluator ??
+      new ColabStartEligibilityEvaluator({
+        db: options.db,
+        policyEngine: options.policyEngine,
+        runner: this.runner,
+        clock: this.clock,
+      });
   }
 
   private withGlobalFlags(subcommandArgs: readonly string[]): string[] {
@@ -643,15 +661,23 @@ export class ColabStandaloneRuntimeDriver implements StepExecutionDriver {
     const reservedCuMinor =
       ctx.reservedCosts.find((c) => c.platform === "colab" && c.unitKey === "cu")?.minorUnits ?? 0;
 
-    // 1. Strict Windows Execution Verification Gate (0 `colab new` calls!)
-    if (this.targetPlatform === "win32" && !policy.colab.windowsExecutionVerified) {
+    // 1. Unified Colab start eligibility gate (0 `colab new` calls!)
+    //    Replaces legacy windowsExecutionVerified boolean check across ALL platforms.
+    const eligibility = await this.eligibilityEvaluator.evaluate({
+      projectId: ctx.projectId,
+      requiredAction: "colab:provision_runtime",
+      requestedHardware: ctx.step.hardware,
+      legacyWindowsBooleanFlag: Boolean(policy.colab.windowsExecutionVerified),
+      liveAccountAlias: ctx.accountAlias,
+    });
+    if (!eligibility.canLaunchNormal) {
       return {
         outcome: "failed_before_submit",
-        code: HUB_ERROR_CODES.READ_ONLY_BLOCKED,
+        code: eligibility.blockingCode ?? HUB_ERROR_CODES.READ_ONLY_BLOCKED,
         reason:
-          "Windows 环境下 Colab 执行渠道尚未核验（windowsExecutionVerified=false），当前保持只读并已拦截独立开机（创建实例次数 = 0）。",
-        nextAction:
-          "请先完成受监督最小校准验证（在「设置 → 预算」由本人核准允许硬件、最小预算与 windowsExecutionVerified），期间仍可零消费预估用量。",
+          eligibility.blockingReason ??
+          "当前不具备普通 Colab 开机资格（缺少有效首次开停验证证据、存在待释放实例或授权已撤销），已拦截独立开机（创建实例次数 = 0）。",
+        nextAction: eligibility.nextAction,
       };
     }
 

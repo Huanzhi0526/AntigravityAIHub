@@ -134,7 +134,8 @@ describe("R10 (#58) Colab real 0.8.1 file roundtrip via bundled MCP stdio server
       challengeToken: proposed.proposal.challengeToken,
       decision: "approve",
     });
-    const nowIso = "2026-12-30T03:00:00.000Z";
+    const nowIso = new Date().toISOString();
+    const stopIso = new Date(Date.now() + 30 * 60_000).toISOString();
     db.getConnection()
       .prepare(
         `INSERT INTO colab_daily_runtimes (
@@ -144,9 +145,9 @@ describe("R10 (#58) Colab real 0.8.1 file roundtrip via bundled MCP stdio server
           estimated_cu_upper_bound, pre_launch_baseline_json, started_at, scheduled_stop_at,
           next_action, updated_at
         ) VALUES ('rt_stdio_r10', ?, 'req_s10', 'aihub-daily-s10a', 'm-s-hub-s10', ?, 't4', 'T4',
-          'standard', 'standard', 'hub_owned', 'active', 30, 2, 1.96, 0.98, '[]', ?, '2026-12-30T03:30:00.000Z', '', ?)`,
+          'standard', 'standard', 'hub_owned', 'active', 30, 2, 1.96, 0.98, '[]', ?, ?, '', ?)`,
       )
-      .run(project.projectId, alias, nowIso, nowIso);
+      .run(project.projectId, alias, nowIso, stopIso, nowIso);
     db.close();
 
     const env: Record<string, string> = {};

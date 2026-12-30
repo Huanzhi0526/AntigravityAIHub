@@ -41,6 +41,7 @@ import {
   stripAnsi,
 } from "./parser.js";
 import { ColabRuntimeLedger, buildDefaultManualVerifySteps } from "./runtime-ledger.js";
+import { collectColabReleasePendingAcrossAllTables } from "./start-eligibility.js";
 import { getDefaultColabCuRateUpperBound } from "./standalone-runtime.js";
 import type { ColabCliExecResult, ColabCliRunner } from "./types.js";
 
@@ -823,6 +824,10 @@ export class ColabSupervisedVerifyService {
     };
   }
 
+  getConfiguredVerificationMode(): ColabVerificationEvidenceMode {
+    return this.configuredVerificationMode;
+  }
+
   private resolveEffectiveVerificationMode(executablePath: string, source: string): ColabVerificationEvidenceMode {
     if (this.configuredVerificationMode === "controlled_fake_cli") {
       return "controlled_fake_cli";
@@ -960,6 +965,19 @@ export class ColabSupervisedVerifyService {
         executionUnlocked: this.hasVerifiedExecutionEvidence(input.projectId),
         errorCode: HUB_ERROR_CODES.AUTH_REQUIRED,
         message: "请先勾选确认已阅读本次账号、硬件、最长时长、CU 上限、回收安排与失败处置风险。",
+      };
+    }
+
+    // Issue #81 Stage 02: Block new supervised launch while ANY Colab table has RELEASE_PENDING
+    const pendingAll = collectColabReleasePendingAcrossAllTables(this.db, input.projectId);
+    if (pendingAll.blocked) {
+      return {
+        action: "approve_and_run",
+        ok: false,
+        summary: this.getSummary(input.projectId, { legacyWindowsBooleanFlag: legacyFlag }),
+        executionUnlocked: false,
+        errorCode: HUB_ERROR_CODES.RELEASE_PENDING,
+        message: `存在 ${pendingAll.alertCount} 条尚未确认释放的 Colab 实例（RELEASE_PENDING），请先核对并释放后再发起新的验证开机。`,
       };
     }
 

@@ -8,7 +8,9 @@ import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { ProcessColabExecRunner } from "../../src/adapters/colab/exec-runner.js";
 import { parseColabWhoamiOutput } from "../../src/adapters/colab/parser.js";
+import { recordControlledVerificationEvidenceForTest } from "../../src/adapters/colab/start-eligibility.js";
 import type { HubSnapshot } from "../../src/shared/index.js";
+import { HubDatabase } from "../../src/storage/index.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..", "..");
@@ -91,6 +93,7 @@ describe("V12 (#32) Manual Colab runtime reuse over bundled stdio MCP server", (
     const env = buildIsolatedEnv(tmpRoot, {
       FAKE_COLAB_STATE_FILE: stateFile,
       AI_HUB_COLAB_CLI_PATH: fakeCliScriptPath,
+      AI_HUB_COLAB_VERIFY_MODE: "controlled_fake_cli",
       AI_HUB_COLAB_EXEC_DRIVER: "cli",
       AI_HUB_COLAB_TARGET_PLATFORM: "win32",
     });
@@ -110,6 +113,17 @@ describe("V12 (#32) Manual Colab runtime reuse over bundled stdio MCP server", (
       const openRes = await client.callTool({ name: "hub_open", arguments: { tab: "colab" } });
       const openSnap = openRes.structuredContent as unknown as HubSnapshot;
       const projectId = openSnap.activeProject!.projectId;
+      {
+        const seedDb = new HubDatabase(dataDir);
+        recordControlledVerificationEvidenceForTest(seedDb, {
+          projectId,
+          accountAlias: boundAlias,
+          executablePath: fakeCliScriptPath,
+          cliVersion: "0.8.1",
+          verificationMode: "controlled_fake_cli",
+        });
+        seedDb.close();
+      }
 
       // 2) Approve policy with both .py and .ipynb scripts
       const propRes = await client.callTool({

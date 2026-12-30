@@ -8,7 +8,11 @@ import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { RESOURCE_MIME_TYPE } from "@modelcontextprotocol/ext-apps";
-import { derivePolicyBindableAccountAlias } from "../../src/adapters/colab/index.js";
+import {
+  derivePolicyBindableAccountAlias,
+  recordControlledVerificationEvidenceForTest,
+} from "../../src/adapters/colab/index.js";
+import { HubDatabase } from "../../src/storage/index.js";
 import {
   HUB_ERROR_CODES,
   detectSensitivePatterns,
@@ -361,6 +365,7 @@ describe("T10 Bundled Stdio Integration: Colab Long-Job Supervision, Notebook Te
 
     const { client, transport } = await connectServer(dataDir, cwd, "antigravity-t10-nb", {
       AI_HUB_COLAB_CLI_PATH: fakeCliScriptPath,
+      AI_HUB_COLAB_VERIFY_MODE: "controlled_fake_cli",
       AI_HUB_COLAB_TARGET_PLATFORM: "win32",
       AI_HUB_COLAB_HEARTBEAT_MS: "60",
       FAKE_COLAB_STATE_FILE: stateFile,
@@ -403,6 +408,17 @@ describe("T10 Bundled Stdio Integration: Colab Long-Job Supervision, Notebook Te
           },
         },
       });
+      {
+        const seedDb = new HubDatabase(dataDir);
+        recordControlledVerificationEvidenceForTest(seedDb, {
+          projectId,
+          accountAlias: bindableAlias,
+          executablePath: fakeCliScriptPath,
+          cliVersion: "0.8.1",
+          verificationMode: "controlled_fake_cli",
+        });
+        seedDb.close();
+      }
       const nbScriptId = snapV1.policy.approvedScripts[0]!.scriptId;
 
       // 1. Tamper with approved `.ipynb` AFTER approval -> MUST block with SCRIPT_CHANGED & 0 `new` calls!
@@ -574,6 +590,7 @@ describe("T10 Bundled Stdio Integration: Colab Long-Job Supervision, Notebook Te
 
     const { client, transport } = await connectServer(dataDir, cwd, "antigravity-t10-pause-sleep", {
       AI_HUB_COLAB_CLI_PATH: fakeCliScriptPath,
+      AI_HUB_COLAB_VERIFY_MODE: "controlled_fake_cli",
       AI_HUB_COLAB_TARGET_PLATFORM: "win32",
       AI_HUB_COLAB_HEARTBEAT_MS: "50",
       AI_HUB_COLAB_GRACEFUL_SAVE_MS: "600",
@@ -616,6 +633,17 @@ describe("T10 Bundled Stdio Integration: Colab Long-Job Supervision, Notebook Te
           },
         },
       });
+      {
+        const seedDb = new HubDatabase(dataDir);
+        recordControlledVerificationEvidenceForTest(seedDb, {
+          projectId,
+          accountAlias: bindableAlias,
+          executablePath: fakeCliScriptPath,
+          cliVersion: "0.8.1",
+          verificationMode: "controlled_fake_cli",
+        });
+        seedDb.close();
+      }
       const scriptId = snapV1.policy.approvedScripts[0]!.scriptId;
 
       // --- Part A: pause_project MUST NOT interrupt running Colab long job; downstream step stays paused! ---
@@ -853,6 +881,7 @@ describe("T10 Bundled Stdio Integration: Colab Long-Job Supervision, Notebook Te
 
     const sharedEnv = {
       AI_HUB_COLAB_CLI_PATH: fakeCliScriptPath,
+      AI_HUB_COLAB_VERIFY_MODE: "controlled_fake_cli",
       AI_HUB_COLAB_TARGET_PLATFORM: "win32",
       AI_HUB_COLAB_HEARTBEAT_MS: "50",
       AI_HUB_COLAB_BOUNDED_DOWNLOAD_MS: "900",
@@ -900,6 +929,17 @@ describe("T10 Bundled Stdio Integration: Colab Long-Job Supervision, Notebook Te
           },
         },
       });
+      {
+        const seedDb = new HubDatabase(dataDir);
+        recordControlledVerificationEvidenceForTest(seedDb, {
+          projectId,
+          accountAlias: bindableAlias,
+          executablePath: fakeCliScriptPath,
+          cliVersion: "0.8.1",
+          verificationMode: "controlled_fake_cli",
+        });
+        seedDb.close();
+      }
       policyVersion = pol.policyVersion;
       scriptId = pol.snapshot.policy.approvedScripts[0]!.scriptId;
 

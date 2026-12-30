@@ -77,6 +77,7 @@ import {
   type ColabRemoteOutputRecord,
   type StoredColabLongJobMonitorRow,
 } from "./runtime-ledger.js";
+import { ColabStartEligibilityEvaluator } from "./start-eligibility.js";
 import {
   ColabShortJobDriver,
   derivePolicyBindableAccountAlias,
@@ -134,6 +135,7 @@ export interface ColabLongJobDriverOptions {
   db: HubDatabase;
   policyEngine: PolicyEngine;
   runtimeLedger: ColabRuntimeLedger;
+  eligibilityEvaluator?: ColabStartEligibilityEvaluator | null;
   runner?: ColabCliRunner;
   authMode?: ColabAuthMode;
   configPath?: string;
@@ -358,6 +360,7 @@ export class ColabLongJobDriver implements StepExecutionDriver {
   private readonly db: HubDatabase;
   private readonly policyEngine: PolicyEngine;
   private readonly runtimeLedger: ColabRuntimeLedger;
+  private readonly eligibilityEvaluator: ColabStartEligibilityEvaluator | null;
   private readonly runner: ColabCliRunner;
   private readonly authMode?: ColabAuthMode;
   private readonly configPath?: string;
@@ -386,6 +389,7 @@ export class ColabLongJobDriver implements StepExecutionDriver {
     this.db = options.db;
     this.policyEngine = options.policyEngine;
     this.runtimeLedger = options.runtimeLedger;
+    this.eligibilityEvaluator = options.eligibilityEvaluator ?? null;
     this.runner = options.runner ?? new ProcessColabExecRunner();
     this.authMode = options.authMode;
     this.configPath = options.configPath;
@@ -574,14 +578,29 @@ export class ColabLongJobDriver implements StepExecutionDriver {
       };
     }
 
-    // 1.2 Windows Execution Verification Gate
-    if (this.targetPlatform === "win32" && !policy.colab.windowsExecutionVerified) {
+    // 1.2 Unified Colab start eligibility gate (0 `colab new` calls!)
+    const eligibility = await (
+      this.eligibilityEvaluator ??
+      new ColabStartEligibilityEvaluator({
+        db: this.db,
+        policyEngine: this.policyEngine,
+        runner: this.runner,
+        clock: this.clock,
+      })
+    ).evaluate({
+      projectId: ctx.projectId,
+      requiredAction: "colab:run_script",
+      requestedHardware: ctx.step.hardware,
+      legacyWindowsBooleanFlag: Boolean(policy.colab.windowsExecutionVerified),
+    });
+    if (!eligibility.canLaunchNormal) {
       return {
         outcome: "failed_before_submit",
-        code: HUB_ERROR_CODES.READ_ONLY_BLOCKED,
+        code: eligibility.blockingCode ?? HUB_ERROR_CODES.READ_ONLY_BLOCKED,
         reason:
-          "Windows 环境下本机 Colab CLI 执行渠道尚未核验（windowsExecutionVerified=false），当前保留只读模式，已拦截长任务开机（创建实例数 = 0）。",
-        nextAction: "请由本人在右侧栏「预算」页确认 windowsExecutionVerified 与允许硬件后再试。",
+          eligibility.blockingReason ??
+          "当前不具备普通 Colab 开机资格，已拦截长任务开机（创建实例数 = 0）。",
+        nextAction: eligibility.nextAction,
       };
     }
 

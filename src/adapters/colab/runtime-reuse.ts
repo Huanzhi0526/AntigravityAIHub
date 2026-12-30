@@ -889,13 +889,12 @@ export class ColabRuntimeReuseDriver implements StepExecutionDriver {
       });
     }
 
-    // 1.1 Windows execution verification gate
-    if (this.targetPlatform === "win32" && !policy.colab.windowsExecutionVerified) {
+    // 1.1 Reuse NEVER creates a new VM; verify policy is not revoked
+    if (policy.revokedAt) {
       return this.blockBeforeExec({
-        code: HUB_ERROR_CODES.READ_ONLY_BLOCKED,
-        reason:
-          "Windows 环境下 Colab 执行渠道尚未核验（windowsExecutionVerified=false），已拦截复用执行。",
-        nextAction: "请先在「设置 → 预算」完成受监督最小校准核验。",
+        code: HUB_ERROR_CODES.AUTH_REQUIRED,
+        reason: "当前项目策略授权已被撤销，已拦截复用执行。",
+        nextAction: "请在「设置 → 预算与授权」重新确认授权后再复用实例。",
       });
     }
 

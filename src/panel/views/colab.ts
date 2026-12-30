@@ -1049,7 +1049,9 @@ export function renderColabView(state: PanelViewState, snapshot: HubSnapshot): s
       ${renderStandaloneLaunchSection(
         state,
         plat.colabHardwareOptions ?? DEFAULT_HW_OPTIONS,
-        Boolean(plat.colabCalibration?.windowsExecutionVerified),
+        plat.colabStartEligibility
+          ? plat.colabStartEligibility.canLaunchNormal
+          : Boolean(plat.colabSupervisedVerify?.evidenceSatisfiedForExecution),
         2,
       )}
       ${renderStandaloneRuntimesList(state, plat.colabStandaloneRuntimes ?? [], plat.officialUrl)}
