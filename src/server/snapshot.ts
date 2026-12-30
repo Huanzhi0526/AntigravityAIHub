@@ -13,6 +13,8 @@ import {
   // V14 (#34)
   FlowImageEditor,
   type FlowImageEditDriver,
+  // R14 (#62)
+  FlowImageQuotaManager,
   // R13 (#61)
   FlowManagedSetupManager,
   type FlowSetupTransport,
@@ -763,6 +765,8 @@ export interface HubServiceDependencies {
   flowVideoT2vRunner?: FlowRealTextToVideoRunner;
   flowVideoCliExecutor?: FlowRealCliExecutor;
   flowVideoCliExecutablePath?: string | null;
+  // R14 (#62)
+  flowImageQuotaManager?: FlowImageQuotaManager;
   supervisionConfig?: Partial<SupervisionConfig>;
   clock?: () => Date;
   trustedWorkspaceEnv?: string;
@@ -1073,6 +1077,8 @@ export class HubService {
   readonly flowManagedSetup: FlowManagedSetupManager;
   // R16 (#64)
   readonly flowVideoT2vRunner: FlowRealTextToVideoRunner;
+  // R14 (#62)
+  readonly flowImageQuota: FlowImageQuotaManager;
   private readonly ownedAiStudioStore: AiStudioStore | null;
   private readonly adapters: AdapterRegistry;
   private readonly policy: PolicyProvider;
@@ -1168,6 +1174,13 @@ export class HubService {
         outRootDir: flowT2vOutDir,
         executablePath: deps.flowVideoCliExecutablePath ?? null,
         executor: deps.flowVideoCliExecutor ?? null,
+        now: this.clock,
+      });
+    // R14 (#62): Flow official 0-credit per-model rolling 24h quota & retained queue manager
+    this.flowImageQuota =
+      deps.flowImageQuotaManager ??
+      new FlowImageQuotaManager({
+        db: deps.db,
         now: this.clock,
       });
     if (deps.aiStudio) {
@@ -7656,12 +7669,15 @@ export class HubService {
         const flowVideoContractSummary = buildFlowVideoContractSummary(
           this.flowVideoT2vRunner.getLastCheckResult(),
         );
+        // R14 (#62): Attach official 0-credit per-model rolling 24h quota & retained queue summary
+        const flowImageQuota = this.flowImageQuota.getSummary();
 
         return {
           ...plat,
           flowCommandContract,
           flowManagedSetup,
           flowVideoContractSummary,
+          flowImageQuota,
           ...(recentFlowImages.length > 0 ? { flowImageItems: recentFlowImages } : {}),
           ...(recentFlowVideos.length > 0 ? { flowVideoItems: recentFlowVideos } : {}),
           ...(flowImageVersions.length > 0 ? { flowImageVersions } : {}),
@@ -8418,6 +8434,26 @@ export function formatSnapshotAsText(snapshot: HubSnapshot): string {
         const lc = vc.lastCheckResult;
         lines.push(
           `    最近 5 维核查：${lc.ok ? "通过" : `拦截[${lc.guardCode ?? "ERROR"}]`} · ${lc.specKey}（指纹 ${lc.specFingerprint}）· 预估 ${lc.totalEstimatedCredits ?? "未知"} 积分 · 分池隔离=${lc.poolIsolationStatus}`,
+        );
+      }
+    }
+    if (platform.flowImageQuota) {
+      const fq = platform.flowImageQuota;
+      lines.push(
+        `  Flow 图片官方零积分限次规则：0 积分（不要求视频报价或积分池）· 契约 v${fq.contractVersion} · 待生保留队列 ${fq.retainedQueueCount} 项`,
+      );
+      lines.push(`    重置规则：${fq.resetRuleSummary}`);
+      for (const m of fq.models) {
+        const poolText = m.poolMembership === "shared" ? `共享池(${m.sharedPoolLabel})` : `独立池(${m.sharedPoolLabel})`;
+        const serverText =
+          m.serverRemainingStatus === "reported" && m.serverConfirmedRemaining !== null
+            ? String(m.serverConfirmedRemaining)
+            : "未知（未上报）";
+        const resetText = m.windowResetsAt ?? "尚未开启 24h 窗口";
+        lines.push(
+          `    * ${m.label} [${poolText}] · 本机24h=${m.local24hRecordedCount} · 滚动重置=${resetText} · 服务端余量=${serverText}${
+            m.exhausted ? " · 已耗尽（队列保留，不私自换模型/切API）" : ""
+          }`,
         );
       }
     }

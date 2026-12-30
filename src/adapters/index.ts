@@ -105,6 +105,29 @@ export {
   type FlowRealCliExecutor,
   type FlowVideoPreSubmitContractCheck,
   type FlowRealTextToVideoRunInput,
+  // R03 (#51)
+  assertFlowArgsMatchRealContract,
+  // R14 (#62)
+  FLOW_IMAGE_QUOTA_DOCS_URL,
+  FLOW_IMAGE_ROLLING_WINDOW_MS,
+  FLOW_IMAGE_RESET_RULE_SUMMARY,
+  FLOW_IMAGE_NO_EXTRA_PURCHASE_NOTE,
+  FLOW_IMAGE_REAL_ASPECT_RATIOS,
+  FLOW_IMAGE_REAL_RESOLUTIONS,
+  FLOW_IMAGE_REAL_CLI_MODELS,
+  FLOW_IMAGE_MODEL_QUOTA_RULES,
+  ensureFlowImageQuotaSchema,
+  getFlowImageModelQuotaRule,
+  isFlowImageModelZeroCreditVerified,
+  computeRolling24hResetAt,
+  resolveRealGflowImageModelArg,
+  buildRealFlowImageArgv,
+  verifySavedFlowImage,
+  FlowImageQuotaManager,
+  type FlowImageRealCliModel,
+  type FlowImageModelQuotaRule,
+  type BuildRealFlowImageArgvInput,
+  type FlowImageQuotaManagerOptions,
 } from "./flow/index.js";
 export type { FlowCommandResult } from "./flow/types.js";
 export * as flowAdapter from "./flow/index.js";

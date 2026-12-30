@@ -1,6 +1,7 @@
 import { renderIcon } from "../icons.js";
 import type { FlowModeId, PanelViewState } from "../types.js";
 import { escapeHtml, getPlatformSummary, safeRenderPlatformSection } from "../utils.js";
+import { renderFlowImageQuotaCard } from "./flow-image-quota.js";
 import { renderFlowManagedSetupCard } from "./flow-setup.js";
 import { renderFlowVideoLimitsCard } from "./flow-video-limits.js";
 import type {
@@ -1335,8 +1336,9 @@ export function renderFlowView(state: PanelViewState, snapshot: HubSnapshot): st
         ${renderFlowVideoSceneSection(state, snapshot)}
       `;
     } else if (mode === "image") {
-      // V13 (#33): Dedicated Flow Image mode UI
+      // V13 (#33) + R14 (#62): Dedicated Flow Image mode UI with 0-credit per-model rolling 24h quota card
       contentHtml = `
+        ${renderFlowImageQuotaCard(snapshot, plat)}
         ${renderFlowImagePoolStrip(snapshot, plat)}
         ${renderFlowImageGallery(state, plat)}
         ${renderFlowImageComposer(state, snapshot, plat)}

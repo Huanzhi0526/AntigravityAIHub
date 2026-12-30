@@ -257,6 +257,8 @@ export interface PlanStepInput {
   count?: number;
   creditPool?: FlowCreditPool;
   creditsPerItemUpperBound?: number;
+  // R14 (#62): Verified 0-credit Flow image path (requires no video quote or credit pool)
+  zeroCreditVerified?: boolean;
   aspectRatio?: string;
   outputWidth?: number;
   outputHeight?: number;
@@ -331,6 +333,8 @@ export interface StepQuoteResult {
   billingStatus?: AiStudioBillingStatus;
   mediaType?: "image" | "video";
   videoQuoteVerified?: boolean;
+  // R14 (#62): Verified 0-credit Flow image rule (never applies to video)
+  zeroCreditVerified?: boolean;
   // V15 (#35)
   quoteSpecFingerprint?: string;
   quoteExpiresAt?: string;

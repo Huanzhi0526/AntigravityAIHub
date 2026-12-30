@@ -118,6 +118,8 @@ export interface StepLiveQuote {
   quoteExpiresAt?: string;
   mediaType?: "image" | "video";
   videoQuoteVerified?: boolean;
+  // R14 (#62): Verified 0-credit Flow image quote (never applies to video)
+  zeroCreditVerified?: boolean;
   note: string;
 }
 
