@@ -3,6 +3,7 @@ import type { PanelViewState } from "../types.js";
 import { renderColabSetupSection } from "./colab-setup.js";
 import { renderColabVerifySection } from "./colab-verify.js";
 import { renderColabDailyRuntimeSection } from "./colab-daily-runtime.js";
+import { renderColabFileRoundtripSection } from "./colab-file-roundtrip.js";
 import {
   escapeHtml,
   formatShortTime,
@@ -1047,6 +1048,7 @@ export function renderColabView(state: PanelViewState, snapshot: HubSnapshot): s
       )}
       ${renderStandaloneRuntimesList(state, plat.colabStandaloneRuntimes ?? [], plat.officialUrl)}
       ${renderColabFilesSection(state, plat.colabStandaloneRuntimes ?? [], plat.colabFileTransfers ?? [])}
+      ${renderColabFileRoundtripSection(state, plat.colabFileRoundtrip)}
       ${renderColabReuseSection(
         state,
         plat.colabStandaloneRuntimes ?? [],

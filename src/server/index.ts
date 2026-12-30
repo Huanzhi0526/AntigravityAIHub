@@ -20,6 +20,8 @@ import {
   ColabStandaloneRuntimeDriver,
   // V11 (#31)
   ColabFileBrowserService,
+  // R10 (#58)
+  ColabRealFileRoundtripService,
   // V12 (#32)
   ColabRuntimeReuseDriver,
   FlowCombinedStepDriver,
@@ -273,6 +275,16 @@ async function main(): Promise<void> {
     db,
     policyEngine,
     standaloneLedger: colabStandaloneDriver.standaloneLedger,
+    runner: colabExecRunner,
+    controlTimeoutMs: parseOptionalPositiveIntEnv("AI_HUB_COLAB_CONTROL_TIMEOUT_MS"),
+    transferTimeoutMs: parseOptionalPositiveIntEnv("AI_HUB_COLAB_TRANSFER_TIMEOUT_MS"),
+    clock,
+  });
+
+  // R10 (#58): Real google-colab-cli 0.8.1 plain-text ls, safe roundtrip & independent Drive auth
+  const colabFileRoundtripService = new ColabRealFileRoundtripService({
+    db,
+    policyEngine,
     runner: colabExecRunner,
     controlTimeoutMs: parseOptionalPositiveIntEnv("AI_HUB_COLAB_CONTROL_TIMEOUT_MS"),
     transferTimeoutMs: parseOptionalPositiveIntEnv("AI_HUB_COLAB_TRANSFER_TIMEOUT_MS"),
@@ -777,6 +789,8 @@ async function main(): Promise<void> {
     colabTargetPlatform: targetPlatform,
     // V11 (#31)
     colabFileBrowser,
+    // R10 (#58)
+    colabFileRoundtripService,
     // R07 (#55)
     colabManagedInstaller,
     // R08 (#56)

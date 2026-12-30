@@ -464,6 +464,8 @@ export interface PlatformStatusSummary {
   colabSupervisedVerify?: ColabSupervisedVerifySummary;
   // R09 (#57): Daily Colab runtime launch, recovery & verified release management
   colabDailyRuntime?: ColabDailyRuntimeSummary;
+  // R10 (#58): Real 0.8.1 Colab plain-text file listing, safe roundtrip & independent Drive auth
+  colabFileRoundtrip?: ColabRealFileRoundtripSummary;
 }
 
 // V11 (#31): Verified Colab runtime file browser & transfer types
@@ -1228,6 +1230,145 @@ export interface ColabDailyRuntimeOperationResult {
   duplicateNewPrevented?: boolean;
   message: string;
   errorCode?: string;
+}
+
+// R10 (#58): Real google-colab-cli 0.8.1 plain-text ls, safe roundtrip & independent Drive auth types
+export type ColabRealMetadataStatus = "unknown" | "verified_local" | "verified_roundtrip";
+
+export interface ColabRealRemoteFileEntry {
+  path: string;
+  name: string;
+  isDir: boolean;
+  sizeBytes: number | null;
+  sizeStatus: "unknown";
+  sha256: string | null;
+  sha256Status: "unknown";
+  isSymlink: boolean | null;
+  symlinkStatus: "unknown";
+  modifiedAt: string | null;
+  mtimeStatus: "unknown";
+  sensitiveBlocked: boolean;
+  sensitiveReason: string | null;
+  metadataHonestyNote: string;
+}
+
+export interface ColabRealLsListingResult {
+  runtimeId: string;
+  sessionName: string;
+  accountAlias: string;
+  remoteDir: string;
+  cliCommand: "ls";
+  outputFormat: "plain_text";
+  entries: ColabRealRemoteFileEntry[];
+  metadataHonestyNote: string;
+  driveArchiveAuthorized: boolean;
+  listedAt: string;
+}
+
+export type ColabRealRoundtripDirection = "upload" | "download" | "roundtrip" | "drive_archive";
+
+export type ColabRealRoundtripStatus =
+  | "verified"
+  | "failed"
+  | "interrupted"
+  | "corrupted"
+  | "blocked"
+  | "drive_denied";
+
+export const COLAB_REAL_ROUNDTRIP_STATUS_LABELS: Record<ColabRealRoundtripStatus, string> = {
+  verified: "已校验完成",
+  failed: "传输失败",
+  interrupted: "中断已保护原文件",
+  corrupted: "校验不通过已丢弃",
+  blocked: "安全规则已拦截",
+  drive_denied: "云盘归档未授权",
+};
+
+export type ColabRealIntegrityBasis =
+  | "local_roundtrip_sha256"
+  | "expected_sha256"
+  | "size_only"
+  | "unverified_remote_metadata"
+  | "none";
+
+export interface ColabRealTransferRecord {
+  recordId: string;
+  projectId: string;
+  runtimeId: string;
+  sessionName: string;
+  accountAlias: string;
+  direction: ColabRealRoundtripDirection;
+  remotePath: string;
+  localLabel: string;
+  fileName: string;
+  sizeBytes: number | null;
+  expectedSha256: string | null;
+  actualSha256: string | null;
+  shortSha256: string;
+  digestMatched: boolean;
+  integrityBasis: ColabRealIntegrityBasis;
+  status: ColabRealRoundtripStatus;
+  statusLabel: string;
+  conflictStrategy: "fail" | "rename";
+  renamedOnConflict: boolean;
+  partCleanedUp: boolean;
+  existingFilePreserved: boolean;
+  driveArchiveAuthorized: boolean;
+  errorCode: string | null;
+  errorMessage: string | null;
+  actor: "agent" | "panel";
+  createdAt: string;
+}
+
+export interface ColabRealDriveAuthState {
+  authorized: boolean;
+  updatedAt: string | null;
+  updatedBy: "panel" | "agent" | "default";
+  note: string;
+}
+
+export interface ColabRealRuntimeOption {
+  runtimeId: string;
+  sessionName: string;
+  hardware: string;
+  status: string;
+  source: "daily" | "standalone";
+}
+
+export interface ColabRealFileRoundtripSummary {
+  cliCommandContract: string;
+  metadataHonestyNote: string;
+  driveAuth: ColabRealDriveAuthState;
+  availableRuntimes: ColabRealRuntimeOption[];
+  recentRecords: ColabRealTransferRecord[];
+  localTransferAvailableWithoutDrive: true;
+  nextAction: string;
+  updatedAt: string;
+}
+
+export type ColabRealFileRoundtripAction =
+  | "status"
+  | "ls"
+  | "upload"
+  | "download"
+  | "roundtrip"
+  | "set_drive_auth"
+  | "drive_archive";
+
+export interface ColabRealFileRoundtripOperationResult {
+  action: ColabRealFileRoundtripAction;
+  ok: boolean;
+  message: string;
+  errorCode?: string;
+  summary: ColabRealFileRoundtripSummary;
+  listing?: ColabRealLsListingResult | null;
+  record?: ColabRealTransferRecord | null;
+  uploadRecord?: ColabRealTransferRecord | null;
+  downloadRecord?: ColabRealTransferRecord | null;
+  roundtripVerified?: boolean;
+  localFilePath?: string | null;
+  driveArchiveBlocked?: boolean;
+  localTransferStillAvailable?: boolean;
 }
 
 export type ProjectResolution = "resolved" | "selection_required";

@@ -30,7 +30,6 @@ const DENIED_EXEC_SUBCOMMANDS: ReadonlySet<string> = new Set([
   "ssh",
   "edit",
   "rm",
-  "ls",
   "install",
   "auth",
   "drivemount",
@@ -282,7 +281,21 @@ export function assertControlledColabExecArgs(args: readonly string[]): readonly
     return [...args];
   }
 
-  // V11 (#31): Session-bound read-only directory listing `files ls -s <aihub-*> </content|/content/...>`
+  // R10 (#58): Real google-colab-cli 0.8.1 top-level session-bound read-only directory listing
+  // `ls -s <aihub-*> <remoteDir>` (returns plain-text line-by-line names, trailing `/` for dirs).
+  if (subcommand === "ls") {
+    if (tail.length !== 4 || tail[1] !== "-s" || !tail[2] || !tail[3]) {
+      rejectExecViolation(
+        "`colab ls` 必须严格符合真实 0.8.1 格式 `ls -s <aihub-*> <remoteDir>`。",
+      );
+    }
+    validateHubColabSessionName(tail[2]);
+    assertSafeColabRemoteDirPath(tail[3]);
+    return [...args];
+  }
+
+  // V11 (#31): Legacy session-bound read-only directory listing `files ls -s <aihub-*> </content|/content/...>`
+  // Kept for 0.2 backward compatibility; real google-colab-cli 0.8.1 uses top-level `ls` above.
   if (subcommand === "files") {
     if (
       tail.length !== 5 ||

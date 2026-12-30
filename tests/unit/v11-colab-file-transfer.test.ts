@@ -241,8 +241,17 @@ describe("V11 (#31) Colab runtime file browser & verified transfer", () => {
       ["files", "ls", "-s", "aihub-std-abc1", "/content/data"],
     );
 
-    const rejected = [
+    // R10 (#58) corrected the 0.2 bug: google-colab-cli 0.8.1 uses top-level `ls -s <session> <path>`.
+    assert.deepEqual(
+      assertControlledColabExecArgs(["ls", "-s", "aihub-std-abc1", "/content"]),
       ["ls", "-s", "aihub-std-abc1", "/content"],
+    );
+
+    const rejected = [
+      ["ls", "/content"],
+      ["ls", "-s", "manual-ext-notebook", "/content"],
+      ["ls", "-s", "aihub-std-abc1", "/etc"],
+      ["ls", "-s", "aihub-std-abc1", "/content/../etc"],
       ["files", "rm", "-s", "aihub-std-abc1", "/content/a.txt"],
       ["files", "ls", "-s", "manual-ext-notebook", "/content"],
       ["files", "ls", "-s", "aihub-std-abc1", "/etc"],

@@ -23,5 +23,7 @@ export * from "./long-job-driver.js";
 export * from "./standalone-runtime.js";
 // V11 (#31)
 export * from "./file-browser.js";
+// R10 (#58)
+export * from "./file-roundtrip.js";
 // V12 (#32)
 export * from "./runtime-reuse.js";
