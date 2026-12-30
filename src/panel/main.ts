@@ -10,11 +10,12 @@ import type {
   AiStudioChatSaveReplyResult,
   AiStudioChatSessionDetail,
   AiStudioChatShareReplyResult,
-  // V22 (#42)
+  // V22 (#42) & R25 (#73)
   AiStudioAudioInspectionResult,
   AiStudioAudioSaveResult,
   AiStudioAudioSegmentInput,
   AiStudioAudioTranscriptView,
+  AiStudioAudioUploadDisclosure,
   AiStudioDraftDetail,
   // V20 (#40)
   AiStudioImageAspectRatio,
@@ -433,6 +434,8 @@ function ingestSnapshotFromStructuredContent(
     state.aiStudioReasoningError = null;
     // V22 (#42): Isolate audio transcription state when switching workspace/project context
     state.aiStudioAudioInspection = null;
+    state.aiStudioAudioUploadDisclosure = null;
+    state.aiStudioAudioSeekMs = null;
     state.aiStudioAudioActiveTranscript = null;
     state.aiStudioAudioSelectedSegmentIndex = null;
     state.aiStudioAudioError = null;
@@ -985,6 +988,7 @@ async function callAiStudioAudioTool(
       ok?: boolean;
       summary?: string;
       audioInspection?: AiStudioAudioInspectionResult;
+      audioUploadDisclosure?: AiStudioAudioUploadDisclosure;
       audioTranscript?: AiStudioAudioTranscriptView;
       audioSaveResult?: AiStudioAudioSaveResult;
       snapshot?: HubSnapshot;
@@ -996,9 +1000,13 @@ async function callAiStudioAudioTool(
     if (structured.audioInspection) {
       state.aiStudioAudioInspection = structured.audioInspection;
     }
+    if (structured.audioUploadDisclosure) {
+      state.aiStudioAudioUploadDisclosure = structured.audioUploadDisclosure;
+    }
     if (structured.audioTranscript) {
       state.aiStudioAudioActiveTranscript = structured.audioTranscript;
       state.aiStudioAudioSelectedSegmentIndex = null;
+      state.aiStudioAudioSeekMs = null;
     }
     if (result.isError || structured.ok === false) {
       const msg = structured.error?.message ?? structured.summary ?? "录音转写操作未通过。";
@@ -4515,13 +4523,38 @@ rootEl.addEventListener("click", (event) => {
     return;
   }
 
-  if (action === "aistudio-audio-save-md" || action === "aistudio-audio-save-json") {
+  if (action === "aistudio-audio-upload-disclosure") {
+    const audioPath = state.aiStudioAudioPathInput.trim();
+    const authDir = state.aiStudioAudioAuthorizedDirInput.trim();
+    void callAiStudioAudioTool(
+      {
+        action: "audio_upload_disclosure",
+        audioPath,
+        ...(authDir ? { authorizedAudioDirs: [authDir] } : {}),
+        audioUserConsentGranted: state.aiStudioAudioUserConsent,
+      },
+      { focusAfter: '[data-testid="aistudio-audio-disclosure-btn"]' },
+    );
+    return;
+  }
+
+  if (action === "aistudio-audio-save-md" || action === "aistudio-audio-save-json" || action === "aistudio-audio-save-srt" || action === "aistudio-audio-save-vtt" || action === "aistudio-audio-save-minutes") {
     const transcriptId = target.dataset.transcriptId;
     if (!transcriptId) return;
+    const fmt =
+      action === "aistudio-audio-save-json"
+        ? "json"
+        : action === "aistudio-audio-save-srt"
+          ? "srt"
+          : action === "aistudio-audio-save-vtt"
+            ? "vtt"
+            : action === "aistudio-audio-save-minutes"
+              ? "minutes_md"
+              : "md";
     void callAiStudioAudioTool({
       action: "audio_save_transcript",
       transcriptId,
-      audioSaveFormat: action === "aistudio-audio-save-json" ? "json" : "md",
+      audioSaveFormat: fmt,
     });
     return;
   }
@@ -4535,18 +4568,47 @@ rootEl.addEventListener("click", (event) => {
     if (match) {
       state.aiStudioAudioActiveTranscript = match;
       state.aiStudioAudioSelectedSegmentIndex = null;
+      state.aiStudioAudioSeekMs = null;
       state.aiStudioAudioError = null;
       render();
     }
     return;
   }
 
-  if (action === "aistudio-audio-jump-segment") {
+  if (action === "aistudio-audio-jump-segment" || action === "aistudio-audio-seek") {
     const idxRaw = target.dataset.segmentIndex;
+    const seekRaw = target.dataset.seekMs;
     const parsedIdx = idxRaw !== undefined ? Number(idxRaw) : Number.NaN;
-    if (!Number.isFinite(parsedIdx)) return;
-    state.aiStudioAudioSelectedSegmentIndex = parsedIdx;
-    render(`[data-testid="aistudio-audio-seg-${parsedIdx}"]`);
+    const parsedSeekMs = seekRaw !== undefined ? Number(seekRaw) : Number.NaN;
+    if (Number.isFinite(parsedIdx)) {
+      state.aiStudioAudioSelectedSegmentIndex = parsedIdx;
+    }
+    if (Number.isFinite(parsedSeekMs) && parsedSeekMs >= 0) {
+      state.aiStudioAudioSeekMs = Math.round(parsedSeekMs);
+    } else if (Number.isFinite(parsedIdx) && state.aiStudioAudioActiveTranscript) {
+      const seg = state.aiStudioAudioActiveTranscript.segments.find(
+        (s) => s.segmentIndex === parsedIdx,
+      );
+      state.aiStudioAudioSeekMs =
+        seg && seg.timestampStatus === "verified" && seg.startMs !== null ? seg.startMs : null;
+    }
+    const focusSel = Number.isFinite(parsedIdx)
+      ? `[data-testid="aistudio-audio-seg-${parsedIdx}"]`
+      : undefined;
+    render(focusSel);
+    // Sync active HTMLAudioElement currentTime if a playable source is loaded
+    const audioEl = document.querySelector<HTMLAudioElement>('[data-testid="aistudio-audio-player"]');
+    if (audioEl && state.aiStudioAudioSeekMs !== null) {
+      const targetSec = state.aiStudioAudioSeekMs / 1000;
+      try {
+        if (Number.isFinite(targetSec) && audioEl.readyState >= 1) {
+          audioEl.currentTime = targetSec;
+        }
+      } catch {
+        // Ignore seek errors when no playable source is attached yet
+      }
+      audioEl.dataset.seekMs = String(state.aiStudioAudioSeekMs);
+    }
     return;
   }
 
@@ -6372,6 +6434,12 @@ rootEl.addEventListener("change", (event) => {
   if (target.dataset.field === "colab-verify-ack") {
     state.colabVerifyAckChecked = target.checked;
     render("#ack-colab-verify-once");
+    return;
+  }
+  // R25 (#73): Audio single-file upload consent toggle
+  if (target.dataset.action === "aistudio-audio-consent-toggle") {
+    state.aiStudioAudioUserConsent = target.checked;
+    render("#aistudio-audio-consent-checkbox");
     return;
   }
   if (target.dataset.action === "toggle-global-draft-shared") {

@@ -41,6 +41,10 @@ import {
   AiStudioReasoningMemberChannel,
   // V22 (#42)
   AudioTranscriberEngine,
+  // R25 (#73)
+  attachMemberMetadataToTranscripts,
+  buildAudioUploadDisclosure,
+  runMemberAudioTranscription,
   // V24 (#44)
   AiStudioExperimentsEngine,
   // R04 (#52)
@@ -169,11 +173,14 @@ import {
   type AiStudioChatSessionDetail,
   type AiStudioChatSessionSummary,
   // V22 (#42)
+  type AiStudioAudioExportFormat,
   type AiStudioAudioFormat,
   type AiStudioAudioInspectionResult,
+  type AiStudioAudioMemberRunResult,
   type AiStudioAudioSaveResult,
   type AiStudioAudioSegmentInput,
   type AiStudioAudioTranscriptView,
+  type AiStudioAudioUploadDisclosure,
   type AiStudioChatShareReplyResult,
   type AiStudioChatTurnView,
   // V24 (#44)
@@ -426,6 +433,9 @@ export type AiStudioHandoffAction =
   | "audio_import_transcript"
   | "audio_save_transcript"
   | "audio_list_transcripts"
+  // R25 (#73) Upload disclosure & member-channel transcription with minutes/subtitles
+  | "audio_upload_disclosure"
+  | "audio_member_transcribe"
   // V21 (#41) AI Studio speech synthesis actions
   | "speech_catalog"
   | "speech_preview"
@@ -577,9 +587,13 @@ export interface AiStudioHandoffInput {
   audioSha256?: string;
   audioDurationMs?: number | null;
   audioSizeBytes?: number | null;
-  audioSaveFormat?: "md" | "json";
+  audioSaveFormat?: AiStudioAudioExportFormat;
   audioFileName?: string;
   remoteAudioRef?: string;
+  // R25 (#73) Upload disclosure & consent fields
+  audioUserConsentGranted?: boolean;
+  audioPriorTranscriptId?: string;
+  audioExecutionChannel?: string;
   // V21 (#41) AI Studio speech synthesis fields
   speechMode?: AiStudioSpeechMode;
   speechScriptText?: string;
@@ -716,6 +730,9 @@ export interface AiStudioHandoffResult {
   audioTranscript?: AiStudioAudioTranscriptView;
   audioTranscripts?: AiStudioAudioTranscriptView[];
   audioSaveResult?: AiStudioAudioSaveResult;
+  // R25 (#73) Upload disclosure & member run fields
+  audioUploadDisclosure?: AiStudioAudioUploadDisclosure;
+  audioMemberRun?: AiStudioAudioMemberRunResult;
   // V21 (#41) AI Studio speech synthesis result fields
   speechCatalog?: AiStudioSpeechCatalogView;
   speechPlan?: AiStudioSpeechPlanPreview;
@@ -3895,13 +3912,15 @@ export class HubService {
     let resolvedProject: ActiveProjectSummary | null = null;
 
     try {
-      // V22 (#42) Audio transcription & timestamped summary actions
+      // V22 (#42) & R25 (#73) Audio transcription, disclosure, minutes & subtitles actions
       if (
         input.action === "audio_inspect" ||
         input.action === "audio_transcribe" ||
         input.action === "audio_import_transcript" ||
         input.action === "audio_save_transcript" ||
-        input.action === "audio_list_transcripts"
+        input.action === "audio_list_transcripts" ||
+        input.action === "audio_upload_disclosure" ||
+        input.action === "audio_member_transcribe"
       ) {
         if (callerRole === "panel") {
           this.markPanelConnected(sessionId);
@@ -3943,7 +3962,10 @@ export class HubService {
         };
 
         if (input.action === "audio_list_transcripts") {
-          const audioTranscripts = this.audioTranscriber.listTranscripts(activeProj.projectId, 20);
+          const audioTranscripts = attachMemberMetadataToTranscripts(
+            this.aiStudio.store.getDatabase(),
+            this.audioTranscriber.listTranscripts(activeProj.projectId, 20),
+          );
           const snapshot = await this.buildSnapshot({
             sessionId,
             activeProject: activeProj,
@@ -3965,6 +3987,151 @@ export class HubService {
             snapshot,
           };
           return { result, isError: false };
+        }
+
+        // R25 (#73): 上传前范围、账号、计费与用户授权披露（恒为零上传）
+        if (input.action === "audio_upload_disclosure") {
+          if (!input.audioPath || !input.audioPath.trim()) {
+            throw new HubError({
+              code: HUB_ERROR_CODES.INVALID_INPUT,
+              message: "生成上传披露必须提供本地绝对文件路径（audioPath）。",
+              retryable: false,
+              possibleCharge: false,
+              nextAction: "请选择授权目录内的 WAV/MP3/M4A/OGG/FLAC 音频文件。",
+            });
+          }
+          const audioUploadDisclosure = buildAudioUploadDisclosure({
+            projectId: activeProj.projectId,
+            audioPath: input.audioPath,
+            authorizedDirs: resolveAuthorizedAudioDirs(),
+            requireAuthorizedRoot: true,
+            accountAlias: input.accountAlias ?? input.expectedAccountAlias ?? overview.accountAlias,
+            destinationOrigin: input.destinationOrigin,
+            maxSizeBytes: input.audioMaxSizeBytes,
+            maxDurationMs: input.audioMaxDurationMs,
+            userConsentGranted: input.audioUserConsentGranted,
+            memberConnector: this.aiStudio.memberConnector,
+            requiredModel: input.targetModel,
+            executionChannel: input.audioExecutionChannel,
+          });
+          const audioTranscripts = attachMemberMetadataToTranscripts(
+            this.aiStudio.store.getDatabase(),
+            this.audioTranscriber.listTranscripts(activeProj.projectId, 20),
+          );
+          const snapshot = await this.buildSnapshot({
+            sessionId,
+            activeProject: activeProj,
+            reusedExistingSession,
+            refresh: false,
+            host,
+            reason: audioUploadDisclosure.uploadAllowed
+              ? `上传前披露就绪：${audioUploadDisclosure.fileName}`
+              : `上传前披露已拦截（零上传）：${audioUploadDisclosure.blockers[0] ?? "未获授权或门禁受限"}`,
+            callerRole,
+          });
+          const result: AiStudioHandoffResult = {
+            ok: audioUploadDisclosure.uploadAllowed,
+            action: input.action,
+            platform: "aistudio",
+            projectId: activeProj.projectId,
+            summary: audioUploadDisclosure.uploadAllowed
+              ? `上传前核验通过：${audioUploadDisclosure.uploadScopeSummary}（账号 ${audioUploadDisclosure.accountAlias} · ${audioUploadDisclosure.billingStateLabel} · 上传次数=0）。`
+              : `上传前披露已阻止（上传次数=0）：${audioUploadDisclosure.blockers.join("；")}`,
+            aistudio: overview,
+            audioUploadDisclosure,
+            audioTranscripts,
+            counters: overview.counters,
+            snapshot,
+            ...(audioUploadDisclosure.uploadAllowed
+              ? {}
+              : {
+                  error: {
+                    code: (audioUploadDisclosure.errorCode ?? HUB_ERROR_CODES.AUTO_RUN_UNAVAILABLE) as HubErrorPayload["code"],
+                    message: audioUploadDisclosure.blockers[0] ?? "上传前核验未通过。",
+                    retryable: false,
+                    possibleCharge: false,
+                    nextAction: "请先确认文件授权范围、账号计费状态及用户上传许可。",
+                  },
+                }),
+          };
+          return { result, isError: !audioUploadDisclosure.uploadAllowed };
+        }
+
+        // R25 (#73): 会员通道录音转写（生产默认严格受 R04/R20 门禁阻断，零上传、零回退付费 API）
+        if (input.action === "audio_member_transcribe") {
+          if (!input.audioPath || !input.audioPath.trim()) {
+            throw new HubError({
+              code: HUB_ERROR_CODES.INVALID_INPUT,
+              message: "发起会员通道录音转写必须提供本地绝对文件路径（audioPath）。",
+              retryable: false,
+              possibleCharge: false,
+              nextAction: "请选择授权目录内的 WAV/MP3/M4A/OGG/FLAC 音频文件。",
+            });
+          }
+          const reqKey = input.requestKey?.trim() || `audm_${Date.now().toString(36)}`;
+          const audioMemberRun = await runMemberAudioTranscription({
+            store: this.aiStudio.store,
+            memberConnector: this.aiStudio.memberConnector,
+            audioTranscriber: this.audioTranscriber,
+            projectId: activeProj.projectId,
+            jobId: input.jobId,
+            requestKey: reqKey,
+            audioPath: input.audioPath,
+            authorizedDirs: resolveAuthorizedAudioDirs(),
+            requireAuthorizedRoot: true,
+            accountAlias: input.accountAlias ?? input.expectedAccountAlias ?? overview.accountAlias,
+            destinationOrigin: input.destinationOrigin,
+            requiredModel: input.targetModel,
+            executionChannel: input.audioExecutionChannel,
+            promptNote: input.promptText,
+            maxSizeBytes: input.audioMaxSizeBytes,
+            maxDurationMs: input.audioMaxDurationMs,
+            userConsentGranted: input.audioUserConsentGranted === true,
+            priorTranscriptId: input.audioPriorTranscriptId,
+            clock: this.clock,
+          });
+          const audioTranscripts = attachMemberMetadataToTranscripts(
+            this.aiStudio.store.getDatabase(),
+            this.audioTranscriber.listTranscripts(activeProj.projectId, 20),
+          );
+          const snapshot = await this.buildSnapshot({
+            sessionId,
+            activeProject: activeProj,
+            reusedExistingSession,
+            refresh: false,
+            host,
+            reason: audioMemberRun.message,
+            callerRole,
+          });
+          const result: AiStudioHandoffResult = {
+            ok: audioMemberRun.ok,
+            action: input.action,
+            platform: "aistudio",
+            projectId: activeProj.projectId,
+            summary: audioMemberRun.message,
+            aistudio: overview,
+            audioUploadDisclosure: audioMemberRun.disclosure,
+            audioMemberRun,
+            ...(audioMemberRun.transcript ? { audioTranscript: audioMemberRun.transcript } : {}),
+            audioTranscripts,
+            counters: overview.counters,
+            snapshot,
+            ...(audioMemberRun.ok
+              ? {}
+              : {
+                  error: {
+                    code: (audioMemberRun.errorCode ?? HUB_ERROR_CODES.AUTO_RUN_UNAVAILABLE) as HubErrorPayload["code"],
+                    message: audioMemberRun.message,
+                    retryable: false,
+                    possibleCharge: audioMemberRun.status === "outcome_unknown",
+                    nextAction:
+                      audioMemberRun.status === "outcome_unknown"
+                        ? "请仅查询原会话状态，切勿重复上传或重投。"
+                        : "请确认条款放行、会员连接核验与上传授权。",
+                  },
+                }),
+          };
+          return { result, isError: !audioMemberRun.ok };
         }
 
         if (input.action === "audio_inspect") {
@@ -4177,7 +4344,10 @@ export class HubService {
             outputDir,
             format: input.audioSaveFormat ?? "md",
           });
-          const audioTranscripts = this.audioTranscriber.listTranscripts(activeProj.projectId, 20);
+          const audioTranscripts = attachMemberMetadataToTranscripts(
+            this.aiStudio.store.getDatabase(),
+            this.audioTranscriber.listTranscripts(activeProj.projectId, 20),
+          );
           const snapshot = await this.buildSnapshot({
             sessionId,
             activeProject: activeProj,
@@ -8342,10 +8512,13 @@ export class HubService {
             ),
           }
         : {}),
-      // V22 (#42) Compact audio transcription & timestamped summaries
+      // V22 (#42) & R25 (#73) Compact audio transcription, minutes & subtitle summaries
       ...(activeProject
         ? {
-            aistudioAudioTranscripts: this.audioTranscriber.listTranscripts(activeProject.projectId, 20),
+            aistudioAudioTranscripts: attachMemberMetadataToTranscripts(
+              this.aiStudio.store.getDatabase(),
+              this.audioTranscriber.listTranscripts(activeProject.projectId, 20),
+            ),
           }
         : {}),
       // V24 (#44) Compact AI Studio music, video, live & experimental availability matrix
@@ -10078,7 +10251,20 @@ export function formatAiStudioHandoffAsText(result: AiStudioHandoffResult): stri
   }
   if (result.audioSaveResult) {
     const sr = result.audioSaveResult;
-    lines.push(`已保存转写：${sr.fileName}（${sr.sizeBytes} B · SHA-256 ${sr.sha256.slice(0, 12)}…）`);
+    const cueInfo = sr.cueCount !== undefined ? ` · 字幕条=${sr.cueCount} · 跳过未知=${sr.skippedUnknownCount ?? 0}` : "";
+    lines.push(`已保存转写/字幕：${sr.fileName}（${sr.format} · ${sr.sizeBytes} B${cueInfo} · SHA-256 ${sr.sha256.slice(0, 12)}…）`);
+  }
+  if (result.audioUploadDisclosure) {
+    const d = result.audioUploadDisclosure;
+    lines.push(
+      `上传前披露：${d.uploadAllowed ? "允许上传" : "已拦截"} · 范围=${d.uploadScopeSummary} · 账号=${d.accountAlias} · 计费=${d.billingStateLabel} · 授权=${d.consentState} · 上传次数=${d.uploadCalls}`,
+    );
+  }
+  if (result.audioMemberRun) {
+    const mr = result.audioMemberRun;
+    lines.push(
+      `会员通道转写状态：${mr.status} · 生产解锁=${mr.productionUnlocked ? "是" : "否"} · 上传次数=${mr.uploadCalls} · 保留原结果=${mr.preservedPriorTranscript ? "是" : "否"} · 仅查原会话=${mr.queryOnly ? "是" : "否"}`,
+    );
   }
 
   // V21 (#41) AI Studio speech synthesis summary

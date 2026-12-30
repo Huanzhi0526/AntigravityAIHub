@@ -783,6 +783,9 @@ const AISTUDIO_HANDOFF_ACTION_ENUM = z.enum([
   "audio_import_transcript",
   "audio_save_transcript",
   "audio_list_transcripts",
+  // R25 (#73) Upload disclosure & member-channel audio transcription
+  "audio_upload_disclosure",
+  "audio_member_transcribe",
   // V21 (#41) AI Studio speech synthesis actions
   "speech_catalog",
   "speech_preview",
@@ -918,6 +921,7 @@ const AISTUDIO_REASONING_OPTION_SCHEMA = z
 
 // V22 (#42) Audio segment input schema
 const AISTUDIO_AUDIO_FORMAT_ENUM = z.enum(["wav", "mp3", "m4a", "ogg", "flac"]);
+const AISTUDIO_AUDIO_SAVE_FORMAT_ENUM = z.enum(["md", "json", "srt", "vtt", "minutes_md"]);
 const AISTUDIO_AUDIO_SEGMENT_SCHEMA = z
   .object({
     label: z.string().max(80).nullable().optional(),
@@ -927,6 +931,7 @@ const AISTUDIO_AUDIO_SEGMENT_SCHEMA = z
     startTime: z.union([z.number(), z.string()]).nullable().optional(),
     endTime: z.union([z.number(), z.string()]).nullable().optional(),
     timestampText: z.string().max(64).nullable().optional(),
+    unintelligible: z.boolean().nullable().optional(),
   })
   .strict();
 
@@ -1078,9 +1083,12 @@ const HUB_HANDOFF_INPUT_SCHEMA = z
     audioSha256: z.string().min(64).max(64).optional(),
     audioDurationMs: z.number().int().min(0).max(24 * 60 * 60 * 1000).nullable().optional(),
     audioSizeBytes: z.number().int().min(0).max(50 * 1024 * 1024).nullable().optional(),
-    audioSaveFormat: z.enum(["md", "json"]).optional(),
+    audioSaveFormat: AISTUDIO_AUDIO_SAVE_FORMAT_ENUM.optional(),
     audioFileName: z.string().min(1).max(160).optional(),
     remoteAudioRef: z.string().min(1).max(120).optional(),
+    audioUserConsentGranted: z.boolean().optional(),
+    audioPriorTranscriptId: z.string().min(1).max(64).optional(),
+    audioExecutionChannel: z.string().min(1).max(64).optional(),
     // V21 (#41) AI Studio speech synthesis fields
     speechMode: AISTUDIO_SPEECH_MODE_ENUM.optional(),
     speechScriptText: z.string().max(20_000).optional(),
@@ -1172,6 +1180,8 @@ const HUB_APP_AISTUDIO_AUDIO_INPUT_SCHEMA = z
       "audio_import_transcript",
       "audio_save_transcript",
       "audio_list_transcripts",
+      "audio_upload_disclosure",
+      "audio_member_transcribe",
     ]),
     projectId: z.string().min(1).max(64).optional(),
     sessionId: z.string().min(1).max(64).optional(),
@@ -1195,9 +1205,12 @@ const HUB_APP_AISTUDIO_AUDIO_INPUT_SCHEMA = z
     audioSha256: z.string().min(64).max(64).optional(),
     audioDurationMs: z.number().int().min(0).max(24 * 60 * 60 * 1000).nullable().optional(),
     audioSizeBytes: z.number().int().min(0).max(50 * 1024 * 1024).nullable().optional(),
-    audioSaveFormat: z.enum(["md", "json"]).optional(),
+    audioSaveFormat: AISTUDIO_AUDIO_SAVE_FORMAT_ENUM.optional(),
     audioFileName: z.string().min(1).max(160).optional(),
     remoteAudioRef: z.string().min(1).max(120).optional(),
+    audioUserConsentGranted: z.boolean().optional(),
+    audioPriorTranscriptId: z.string().min(1).max(64).optional(),
+    audioExecutionChannel: z.string().min(1).max(64).optional(),
   })
   .strict();
 
