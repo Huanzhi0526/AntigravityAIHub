@@ -774,6 +774,7 @@ export const COLAB_INSTALL_STRATEGY_LABELS: Record<ColabInstallStrategy, string>
 export type ColabInstallFailureKind =
   | "cancelled"
   | "network_error"
+  | "capability_unavailable"
   | "hash_mismatch"
   | "post_check_failed"
   | "unsupported_platform"
@@ -905,6 +906,12 @@ export interface ColabManagedInstallSummary {
   postLoginReturnedToDraft: boolean;
   dryRunResolvedPackageCount: number;
   cleanMachineInstallEvidence: "NOT_RUN";
+  /** Issue #81 Stage 04: Explicit transport capability flags (never conflate missing downloader with network_error). */
+  transportCapabilities?: {
+    downloadAvailable: boolean;
+    managedInstallAvailable: boolean;
+    reason?: string;
+  };
   updatedAt: string;
   nextAction: string;
 }
@@ -4723,6 +4730,21 @@ export interface NextStepAction {
   capabilityId: string;
 }
 
+/** Issue #81 Stage 04: Single authoritative readiness assessment per platform. */
+export interface PlatformReadinessAssessment {
+  platform: PlatformId;
+  readinessState: CapabilityReadinessState;
+  readinessLabel: string;
+  downloadAvailable: boolean;
+  interactiveLoginAvailable: boolean;
+  capabilityUnavailable: boolean;
+  transientNetworkError: boolean;
+  recommendedActionKind: CapabilityNextStepKind;
+  recommendedActionLabel: string;
+  reason: string;
+  nextStepHint: string;
+}
+
 export interface CapabilityEntryView {
   id: string;
   platform: PlatformId;
@@ -7793,6 +7815,12 @@ export interface FlowManagedSetupSummary {
   draft: FlowManagedDraftRef | null;
   lastErrorCode: string | null;
   lastErrorMessage: string | null;
+  /** Issue #81 Stage 04: Explicit transport capability flags distinguishing missing capability from network errors. */
+  transportCapabilities?: {
+    downloadAvailable: boolean;
+    interactiveLoginAvailable: boolean;
+    reason?: string;
+  };
   retryCount: number;
   cancelledFromPhase: FlowManagedSetupPhase | null;
   liveOnlineVerified: boolean;
@@ -9430,6 +9458,12 @@ export interface CrossPlatformVideoR31PipelineView {
   stages: CrossPlatformVideoR31StageAuditRecord[];
   lastErrorCode: string | null;
   lastErrorMessage: string | null;
+  /** Issue #81 Stage 04: Explicit transport capability flags distinguishing missing capability from network errors. */
+  transportCapabilities?: {
+    downloadAvailable: boolean;
+    interactiveLoginAvailable: boolean;
+    reason?: string;
+  };
   createdAt: string;
   updatedAt: string;
 }

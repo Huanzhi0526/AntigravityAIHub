@@ -257,7 +257,7 @@ describe("V04 (#24) sidebar cross-platform purpose search, honest action gating 
       const flowActionText = (
         await frame.getByTestId("overview-cap-action-flow:image").textContent()
       )?.trim();
-      assert.equal(flowActionText, "安装并连接 Flow");
+      assert.equal(flowActionText, "查看本机接入说明");
 
       // Check zero horizontal overflow at 320px with expanded search results
       await page.setViewportSize({ width: 320, height: 760 });

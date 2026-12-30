@@ -99,9 +99,9 @@ describe("R01 (#49) stdio MCP 端到端：空参打开、五态同报与草稿�
       const flowImg = flowImgSnap.capabilitySearchResults?.find((e) => e.id === "flow:image");
       assert.ok(flowImg);
       assert.equal(flowImg.readinessState, "not_installed");
-      assert.equal(flowImg.primaryNextStep?.kind, "install_and_connect");
+      assert.equal(flowImg.primaryNextStep?.kind, "blocked_explain");
       assert.ok(getText(flowImgRes).includes("五态：未装（not_installed）"));
-      assert.ok(getText(flowImgRes).includes("唯一下一步：安装并连接 Flow"));
+      assert.ok(getText(flowImgRes).includes("唯一下一步：查看本机接入说明"));
 
       const aiChatRes = await client.callTool({
         name: "hub_status",

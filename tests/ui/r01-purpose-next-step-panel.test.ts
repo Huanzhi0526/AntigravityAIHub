@@ -315,7 +315,7 @@ describe("R01 (#49) Playwright SEP-1865 右栏面板：五态一致、零虚假�
       await frame.locator('[data-testid="overview-same-name-notice-nano-banana"]').waitFor();
       assert.equal(
         (await frame.locator('[data-testid="overview-cap-action-flow:image"]').textContent())?.trim(),
-        "安装并连接 Flow",
+        "查看本机接入说明",
       );
 
       // 3. 点击「安装并连接 Flow」原地进入 Flow，绝不跳转设置/诊断页，无虚假发送按钮

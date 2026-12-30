@@ -242,7 +242,14 @@ export class ColabInstallTransportError extends Error {
  * Real unattended downloading is intentionally disabled by default in offline/unapproved mode
  * so production never fakes installation or silently downloads software without approval.
  */
+export interface ColabInstallerTransportCapabilities {
+  downloadAvailable: boolean;
+  managedInstallAvailable: boolean;
+  reason?: string;
+}
+
 export interface ColabInstallerTransport {
+  getCapabilities?(): ColabInstallerTransportCapabilities;
   prepareStagingArtifacts(ctx: ColabStagingPrepareContext): Promise<ColabStagingPrepareResult>;
   verifyStagedExecutable(ctx: ColabStagingVerifyContext): Promise<ColabStagingVerifyResult>;
 }
@@ -250,11 +257,20 @@ export interface ColabInstallerTransport {
 /**
  * Default truthful transport when no verified clean-machine download runner is configured.
  * Refuses to simulate success or silently run unverified downloads.
+ * Issue #81 Stage 04: Reports explicit `capability_unavailable` instead of `network_error`.
  */
 export class UnconfiguredColabInstallerTransport implements ColabInstallerTransport {
+  getCapabilities(): ColabInstallerTransportCapabilities {
+    return {
+      downloadAvailable: false,
+      managedInstallAvailable: false,
+      reason: "当前构建未启用在线受管下载通道（真实干净新机安装尚未验收）。",
+    };
+  }
+
   async prepareStagingArtifacts(): Promise<ColabStagingPrepareResult> {
     throw new ColabInstallTransportError(
-      "network_error",
+      "capability_unavailable",
       "当前构建未启用在线受管下载通道（真实干净新机安装尚未验收，状态：NOT_RUN）；已保留您原有环境与任务草稿。",
     );
   }
@@ -705,6 +721,12 @@ export class ColabManagedInstaller {
 
   private toSummary(): ColabManagedInstallSummary {
     const strategy = this.state.strategy;
+    const transportCapabilities: ColabInstallerTransportCapabilities = this.transport.getCapabilities
+      ? this.transport.getCapabilities()
+      : {
+          downloadAvailable: true,
+          managedInstallAvailable: true,
+        };
     return {
       status: this.state.status,
       statusLabel: COLAB_MANAGED_INSTALL_STATUS_LABELS[this.state.status],
@@ -734,6 +756,7 @@ export class ColabManagedInstaller {
       postLoginAccountVerified: this.state.postLoginAccountVerified,
       postLoginReturnedToDraft: this.state.postLoginReturnedToDraft,
       dryRunResolvedPackageCount: COLAB_PINNED_RELEASE.dryRunResolvedPackageCount,
+      transportCapabilities,
       cleanMachineInstallEvidence: "NOT_RUN",
       updatedAt: this.state.updatedAt,
       nextAction: this.state.nextAction,

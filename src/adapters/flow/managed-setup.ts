@@ -426,6 +426,7 @@ export interface FlowSetupInstallResult {
   ok: boolean;
   executablePath: string | null;
   networkInterrupted?: boolean;
+  capabilityUnavailable?: boolean;
   cancelled?: boolean;
   errorCode?: string;
   errorMessage?: string;
@@ -447,7 +448,14 @@ export interface FlowSetupAuthCheckResult {
 /**
  * 可注入的 Flow 受管安装/登录传输层（便于离线单元/集成/UI 测试完整验证全部状态与恢复路径）。
  */
+export interface FlowSetupTransportCapabilities {
+  downloadAvailable: boolean;
+  interactiveLoginAvailable: boolean;
+  reason?: string;
+}
+
 export interface FlowSetupTransport {
+  getCapabilities?(): FlowSetupTransportCapabilities;
   detectCompatibleExisting(ctx: FlowSetupTransportContext): Promise<FlowSetupCompatibleEnvDetection>;
   installManaged(ctx: FlowSetupTransportContext): Promise<FlowSetupInstallResult>;
   inspectContract(
@@ -470,6 +478,14 @@ export class DefaultOfflineSafeFlowSetupTransport implements FlowSetupTransport 
   private readonly locator = new DefaultFlowExecutableLocator({ allowPathFallback: true });
   private readonly contractInspector = new DefaultFlowCommandContractInspector();
 
+  getCapabilities(): FlowSetupTransportCapabilities {
+    return {
+      downloadAvailable: false,
+      interactiveLoginAvailable: false,
+      reason: "当前离线安全模式未启用在线受管下载与交互式专用登录窗口。",
+    };
+  }
+
   async detectCompatibleExisting(): Promise<FlowSetupCompatibleEnvDetection> {
     const probe = this.locator.locate();
     if (!probe.found) {
@@ -487,6 +503,8 @@ export class DefaultOfflineSafeFlowSetupTransport implements FlowSetupTransport 
     return {
       ok: false,
       executablePath: null,
+      networkInterrupted: false,
+      capabilityUnavailable: true,
       errorCode: HUB_ERROR_CODES.ADAPTER_UNAVAILABLE,
       errorMessage:
         "当前运行环境未启用真实联网安装器（NOT_RUN）：出于安全与隐私边界，默认模式不会自动下载第三方包或修改本机环境；草稿与披露确认已保留。",
@@ -748,6 +766,12 @@ export class FlowManagedSetupManager {
     const safeErrorMsg = state.lastErrorMessage
       ? sanitizeDisplayText(state.lastErrorMessage, 240)
       : null;
+    const transportCapabilities: FlowSetupTransportCapabilities = this.transport.getCapabilities
+      ? this.transport.getCapabilities()
+      : {
+          downloadAvailable: true,
+          interactiveLoginAvailable: true,
+        };
     return {
       phase: state.phase,
       phaseLabel: FLOW_MANAGED_SETUP_PHASE_LABELS[state.phase],
@@ -785,6 +809,7 @@ export class FlowManagedSetupManager {
       draft: state.draft ? { ...state.draft, selectedAssets: [...state.draft.selectedAssets] } : null,
       lastErrorCode: state.lastErrorCode,
       lastErrorMessage: safeErrorMsg,
+      transportCapabilities,
       retryCount: state.retryCount,
       cancelledFromPhase: state.cancelledFromPhase,
       liveOnlineVerified: this.liveOnlineTransport && state.liveOnlineVerified,
@@ -892,8 +917,9 @@ export class FlowManagedSetupManager {
     }
 
     if (action === "install" || action === "retry_install") {
-      if (callerRole === "agent" && !request.disclosureAcknowledged && !state.disclosureAcknowledged) {
-        state.note = "Agent 不能替本人跳过非官方第三方来源与风险披露确认；请由用户在右栏确认后继续。";
+      // Issue #81 Stage 04: Unconditionally reject Agent install/retry_install even when disclosureAcknowledged is true.
+      if (callerRole === "agent") {
+        state.note = "Agent 不能替本人发起或重试第三方受管安装（即使传入 disclosureAcknowledged=true）；请由本人在右栏确认后执行。";
         this.saveState(state);
         return this.fail(
           action,
@@ -901,7 +927,7 @@ export class FlowManagedSetupManager {
           HUB_ERROR_CODES.CONFIRMATION_REQUIRED,
           state.note,
           true,
-          "由本人确认风险披露",
+          "由本人在右栏确认风险披露并安装",
         );
       }
 
@@ -1122,6 +1148,19 @@ export class FlowManagedSetupManager {
     }
 
     if (action === "reject_account_switch") {
+      // Issue #81 Stage 04: Unconditionally reject Agent decision on account switch.
+      if (callerRole === "agent") {
+        state.note = "拒绝账号切换决定必须由本人确认，Agent 无权代为拒绝或重置当前会话。";
+        this.saveState(state);
+        return this.fail(
+          action,
+          state,
+          HUB_ERROR_CODES.CONFIRMATION_REQUIRED,
+          state.note,
+          true,
+          "由本人在右栏处理账号切换",
+        );
+      }
       state.pendingAccountAlias = null;
       state.pendingAccountFingerprint = null;
       state.authVerified = false;

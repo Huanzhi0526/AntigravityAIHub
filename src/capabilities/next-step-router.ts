@@ -9,6 +9,9 @@ import {
   type PlatformStatusSummary,
   type PolicyOverviewSummary,
 } from "../shared/types.js";
+import { evaluatePlatformReadiness } from "./readiness.js";
+
+export { evaluatePlatformReadiness, evaluateAllPlatformReadiness } from "./readiness.js";
 
 export interface ReadinessClassificationContext {
   platform?: PlatformStatusSummary;
@@ -117,12 +120,13 @@ function classifyColabReadiness(
   }
 
   if (plat.dependency?.installed === false) {
+    const assessment = evaluatePlatformReadiness({ platform: "colab", status: plat });
     return makeResult(
       entry,
       "not_installed",
-      "install_and_connect",
-      "安装并连接 Colab",
-      "未检测到本机兼容的 Colab CLI，请在当前任务原处安装并连接。",
+      assessment.recommendedActionKind,
+      assessment.recommendedActionLabel,
+      assessment.reason,
       true,
     );
   }
@@ -330,23 +334,25 @@ function classifyFlowReadiness(
         true,
       );
     }
+    const assessment = evaluatePlatformReadiness({ platform: "flow", status: plat });
     return makeResult(
       entry,
       "not_installed",
-      "install_and_connect",
-      "安装并连接 Flow",
-      "未检测到隔离版 gflow-cli，请在当前任务原处完成安装并连接。",
+      assessment.recommendedActionKind,
+      assessment.recommendedActionLabel,
+      assessment.reason,
       true,
     );
   }
 
   if (isAuthErrorCode(plat)) {
+    const assessment = evaluatePlatformReadiness({ platform: "flow", status: plat });
     return makeResult(
       entry,
       "login_required",
-      "login",
-      "登录账号",
-      plat.error?.message ?? "Flow 登录状态失效或尚未登录，请在当前任务原处完成登录。",
+      assessment.recommendedActionKind,
+      assessment.recommendedActionLabel,
+      assessment.reason,
       true,
     );
   }
