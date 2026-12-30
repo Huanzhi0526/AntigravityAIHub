@@ -11,13 +11,24 @@ const MAX_OUTPUT_BYTES = 512 * 1024;
  * - 强制超时与输出字节上限
  */
 export class NodeFlowCommandExecutor implements FlowCommandExecutor {
+  private readonly contractMode: "gflow_0_124_0" | "legacy_0_2";
+
+  constructor(options?: { contractMode?: "gflow_0_124_0" | "legacy_0_2" }) {
+    this.contractMode = options?.contractMode ?? "gflow_0_124_0";
+  }
+
   async run(request: FlowCommandRequest): Promise<FlowCommandResult> {
-    assertReadOnlyArgv(request.argv);
+    assertReadOnlyArgv(request.argv, this.contractMode);
+    const isNodeScript = /\.(?:mjs|js|cjs)$/i.test(request.executablePath);
+    const spawnExe = isNodeScript ? process.execPath : request.executablePath;
+    const spawnArgs = isNodeScript
+      ? [request.executablePath, ...request.argv]
+      : [...request.argv];
 
     return new Promise<FlowCommandResult>((resolve) => {
       execFile(
-        request.executablePath,
-        [...request.argv],
+        spawnExe,
+        spawnArgs,
         {
           shell: false,
           windowsHide: true,

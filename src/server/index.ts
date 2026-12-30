@@ -27,13 +27,18 @@ import {
   ColabRealFileRoundtripService,
   // V12 (#32)
   ColabRuntimeReuseDriver,
+  // Issue #81 Stage 03: Unified Flow command selector & formal packaged wiring
+  FlowCommandSelector,
   FlowCombinedStepDriver,
+  FlowImageQuotaManager,
   FlowImageStepDriver,
   FlowVideoStepDriver,
   ProcessColabExecRunner,
   createColabAdapter,
   createFlowAdapter,
   createLoopbackPlaygroundBridgeFromEnv,
+  createNodeFlowRealEditDriver,
+  createNodeFlowVideoEditCloudExecutor,
   locateColabCli,
   resolveColabLocatorOptions,
 } from "../adapters/index.js";
@@ -210,6 +215,39 @@ async function main(): Promise<void> {
     };
   });
 
+  // Issue #81 Stage 03: Single authoritative Flow command selector & shared quota manager.
+  // Default packaged server ALWAYS selects `gflow_0_124_0` (legacy_0_2 only via explicit opt-in).
+  const managedFlowRootDir = path.join(config.dataDir, "managed-tools", "flow");
+  const flowCommandSelector = new FlowCommandSelector({
+    env: process.env,
+    platform: targetPlatform,
+    managedFlowRootDir,
+  });
+  const flowSelected = flowCommandSelector.resolveExecutable();
+  const flowRealCliExecutor = flowSelected.found ? flowCommandSelector.createCliExecutor() : undefined;
+  const flowRealExePath = flowSelected.found
+    ? (flowSelected.nodeScriptPath ?? flowSelected.executablePath)
+    : null;
+  const flowImageQuotaManager = new FlowImageQuotaManager({ db, now: clock });
+  const flowImageEditR15OutDir = path.join(config.dataDir, "artifacts", "flow-image-edits-r15");
+  const flowImageEditR15Driver =
+    flowRealExePath && flowRealCliExecutor
+      ? createNodeFlowRealEditDriver({
+          executablePath: flowRealExePath,
+          executor: flowRealCliExecutor,
+          managedRootDir: managedFlowRootDir,
+          outRootDir: flowImageEditR15OutDir,
+        })
+      : null;
+  const flowVideoEditCloudExecutor =
+    flowRealExePath && flowRealCliExecutor
+      ? createNodeFlowVideoEditCloudExecutor({
+          executablePath: flowRealExePath,
+          executor: flowRealCliExecutor,
+          managedRootDir: managedFlowRootDir,
+        })
+      : null;
+
   const adapters = new AdapterRegistry([
     createColabAdapter({
       runner: colabReadOnlyRunner,
@@ -218,7 +256,12 @@ async function main(): Promise<void> {
       freshTtlMs: explicitColabCliPath ? 0 : undefined,
       platform: targetPlatform,
     }),
-    createFlowAdapter(),
+    createFlowAdapter({
+      locator: flowCommandSelector,
+      contractMode: flowCommandSelector.contractMode,
+      platform: targetPlatform,
+      env: process.env,
+    }),
     aiStudioAdapter,
   ]);
   const simulatedFallback = new SimulatedStepDriver({
@@ -379,12 +422,16 @@ async function main(): Promise<void> {
   const flowImageDriver = new FlowImageStepDriver({
     db,
     policyEngine,
+    locator: flowCommandSelector,
+    quotaManager: flowImageQuotaManager,
+    contractMode: flowCommandSelector.contractMode,
     now: clock,
   });
 
   const flowVideoDriver = new FlowVideoStepDriver({
     db,
     policyEngine,
+    locator: flowCommandSelector,
     now: clock,
   });
 
@@ -870,6 +917,14 @@ async function main(): Promise<void> {
     colabEligibilityEvaluator,
     // R11 (#59)
     colabScriptNotebookRunner,
+    // Issue #81 Stage 03: Default packaged formal Flow 0.124.0 wiring (R14-R19)
+    flowImageQuotaManager,
+    flowVideoCliExecutablePath: flowRealExePath,
+    flowVideoCliExecutor: flowRealCliExecutor,
+    flowImageEditR15Driver,
+    flowVideoEditCloudExecutor,
+    flowAssetCliExecutablePath: flowRealExePath,
+    flowAssetCliExecutor: flowRealCliExecutor,
     clock,
     trustedWorkspaceEnv: process.env.AI_HUB_TRUSTED_WORKSPACE,
     getFlowVideoDisabledState: () => ({

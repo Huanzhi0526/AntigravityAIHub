@@ -343,7 +343,7 @@ describe("T11 FlowImageStepDriver & WorkerEngine end-to-end AC1–AC4 unit verif
       },
     };
 
-    const flowDriver = new FlowImageStepDriver({ db, policyEngine, ledger, executor });
+    const flowDriver = new FlowImageStepDriver({ db, policyEngine, ledger, executor, contractMode: "legacy_0_2" });
     const composite = new CompositePlatformStepDriver({
       flowImageDriver: flowDriver,
       fallbackDriver: new SimulatedStepDriver(),
@@ -646,7 +646,7 @@ describe("T11 FlowImageStepDriver & WorkerEngine end-to-end AC1–AC4 unit verif
       },
     };
 
-    const flowDriver = new FlowImageStepDriver({ db, policyEngine, ledger, executor });
+    const flowDriver = new FlowImageStepDriver({ db, policyEngine, ledger, executor, contractMode: "legacy_0_2" });
     const worker = new WorkerEngine({
       db,
       policyEngine,
@@ -905,7 +905,7 @@ describe("T11 FlowImageStepDriver & WorkerEngine end-to-end AC1–AC4 unit verif
       },
     };
 
-    const flowDriver = new FlowImageStepDriver({ db, policyEngine, ledger, executor });
+    const flowDriver = new FlowImageStepDriver({ db, policyEngine, ledger, executor, contractMode: "legacy_0_2" });
     const worker = new WorkerEngine({
       db,
       policyEngine,
@@ -1132,7 +1132,7 @@ describe("T11 FlowImageStepDriver & WorkerEngine end-to-end AC1–AC4 unit verif
       },
     };
 
-    const flowDriver = new FlowImageStepDriver({ db, policyEngine, ledger, executor });
+    const flowDriver = new FlowImageStepDriver({ db, policyEngine, ledger, executor, contractMode: "legacy_0_2" });
     const worker = new WorkerEngine({
       db,
       policyEngine,

@@ -247,6 +247,7 @@ describe("V13 (#33) Flow image workflow: model aliases, zero-spend preview, per-
         db,
         policyEngine,
         executor: fakeExecutor,
+        contractMode: "legacy_0_2",
         mode: "simulated",
       });
       const worker = new WorkerEngine({

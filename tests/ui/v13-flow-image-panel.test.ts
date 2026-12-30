@@ -183,6 +183,7 @@ describe("V13 (#33) Real Chromium Flow Image Mode UI: pool strip, zero-spend est
         AI_HUB_FLOW_DISABLE_PATH_LOOKUP: "1",
         AI_HUB_COLAB_DISABLE_PATH_LOOKUP: "1",
         AI_HUB_FLOW_IMAGE_CLI_SCRIPT: fakeCli,
+        AI_HUB_FLOW_LEGACY_COMPAT_MODE: "legacy_0_2",
       },
       stderr: "pipe",
     });

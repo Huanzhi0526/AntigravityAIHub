@@ -314,6 +314,7 @@ describe("T12 Real Chromium UI Bridge: Flow video 4D spec, quote, remoteId, wait
     isolatedEnv.LOCALAPPDATA = isolatedCwd;
     isolatedEnv.APPDATA = isolatedCwd;
     isolatedEnv.AI_HUB_FLOW_VIDEO_CLI_SCRIPT = fakeCli;
+    isolatedEnv.AI_HUB_FLOW_LEGACY_COMPAT_MODE = "legacy_0_2";
     isolatedEnv.AI_HUB_FLOW_VIDEO_POLL_INTERVAL_MS = "15";
     isolatedEnv.AI_HUB_FLOW_VIDEO_MAX_POLLS = "2";
     isolatedEnv.FAKE_UI_VIDEO_STATE = fakeState;

@@ -122,6 +122,18 @@ export {
   type FlowMultiAssetVideoRunInput,
   // R03 (#51)
   assertFlowArgsMatchRealContract,
+  // Issue #81 Stage 03: Unified Flow command selector
+  FLOW_LEGACY_COMPAT_ENV_KEY,
+  FLOW_CLI_SCRIPT_ENV_KEY,
+  resolveFlowContractMode,
+  FlowCommandSelector,
+  createNodeFlowRealEditDriver,
+  createNodeFlowVideoEditCloudExecutor,
+  type FlowContractMode,
+  type FlowSelectorAction,
+  type FlowSelectedExecutable,
+  type FlowActionReadinessEntry,
+  type FlowCommandSelectorOptions,
   // R14 (#62)
   FLOW_IMAGE_QUOTA_DOCS_URL,
   FLOW_IMAGE_ROLLING_WINDOW_MS,

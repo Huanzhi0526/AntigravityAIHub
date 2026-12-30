@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import {
   CAPABILITY_LEVEL_LABELS,
   CONNECTION_STATUS_LABELS,
@@ -15,6 +16,7 @@ import {
   buildMissingFlowCommandContractSummary,
   type FlowCommandContractInspector,
 } from "./command-contract.js";
+import { resolveFlowContractMode, type FlowContractMode } from "./command-selector.js";
 import {
   FLOW_OFFICIAL_ACTIVITY_ITEM,
   FLOW_OFFICIAL_URL,
@@ -54,6 +56,8 @@ export class FlowReadOnlyAdapter implements PlatformAdapter {
   private readonly executor: FlowCommandExecutor;
   private readonly cache: FlowReadOnlySnapshotCache;
   private readonly contractInspector: FlowCommandContractInspector;
+  private readonly contractMode: FlowContractMode;
+  private readonly hasExplicitExecutor: boolean;
   private lastCommandContract: FlowCommandContractSummary | null;
   private readonly hasExplicitContractInspector: boolean;
   private readonly now: () => Date;
@@ -62,7 +66,9 @@ export class FlowReadOnlyAdapter implements PlatformAdapter {
     this.expectedVersion = options.expectedVersion ?? GFLOW_BASELINE_VERSION;
     this.timeoutMs = options.timeoutMs ?? GFLOW_DEFAULT_TIMEOUT_MS;
     this.locator = options.locator ?? new DefaultFlowExecutableLocator(options);
-    this.executor = options.executor ?? new NodeFlowCommandExecutor();
+    this.contractMode = resolveFlowContractMode(options.env ?? process.env, options.contractMode);
+    this.hasExplicitExecutor = Boolean(options.executor);
+    this.executor = options.executor ?? new NodeFlowCommandExecutor({ contractMode: this.contractMode });
     this.cache = options.cache ?? new InMemoryFlowReadOnlyCache();
     this.now = options.now ?? (() => new Date());
     this.hasExplicitContractInspector = Boolean(options.contractInspector);
@@ -96,7 +102,7 @@ export class FlowReadOnlyAdapter implements PlatformAdapter {
    * 充值、自动浏览器登录或替代付费渠道操作均在到达执行器前被硬性拦截。
    */
   assertAllowedOperation(action: string, extraArgs: readonly string[] = []): readonly string[] {
-    return assertReadOnlyFlowOperation(action, extraArgs);
+    return assertReadOnlyFlowOperation(action, extraArgs, this.contractMode);
   }
 
   /**
@@ -139,9 +145,13 @@ export class FlowReadOnlyAdapter implements PlatformAdapter {
       return this.buildNotInstalledSummary(probe);
     }
 
-    // R03 (#51): Ensure explicitly injected contract inspector runs once before status branches
-    // so auth_required / rate_limited / error states never mask real drifted/verified contract facts.
-    if (this.hasExplicitContractInspector && this.lastCommandContract === null) {
+    // R03 (#51) & Issue #81 Stage 03: Auto-inspect command contract once when a real binary exists on disk
+    // or when an explicit inspector is injected, so default packaged server populates real contract facts.
+    const shouldAutoInspect =
+      this.lastCommandContract === null &&
+      (this.hasExplicitContractInspector ||
+        (!this.hasExplicitExecutor && fs.existsSync(probe.executablePath)));
+    if (shouldAutoInspect) {
       await this.inspectCommandContract();
     }
 
@@ -371,8 +381,8 @@ export class FlowReadOnlyAdapter implements PlatformAdapter {
     action: FlowReadOnlyAction,
     executablePath: string,
   ): Promise<FlowCommandResult> {
-    const argv = assertReadOnlyFlowOperation(action);
-    assertReadOnlyArgv(argv);
+    const argv = assertReadOnlyFlowOperation(action, [], this.contractMode);
+    assertReadOnlyArgv(argv, this.contractMode);
     return this.executor.run({
       action,
       executablePath,
@@ -921,3 +931,5 @@ export * from "./image-edit-contract.js";
 
 // R18 (#66): Real gflow-cli 0.124.0 Flow video edit/extend/scene checkpoint pipeline
 export * from "./video-edit-pipeline.js";
+// Issue #81 Stage 03: Unified Flow command discovery, contract mode & action readiness selector
+export * from "./command-selector.js";

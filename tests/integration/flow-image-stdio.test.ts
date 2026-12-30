@@ -355,6 +355,7 @@ describe("T11 Standalone Bundled MCP Server stdio integration with isolated fake
 
     const cliEnv = {
       AI_HUB_FLOW_IMAGE_CLI_SCRIPT: fakeCliPath,
+      AI_HUB_FLOW_LEGACY_COMPAT_MODE: "legacy_0_2",
       FAKE_GFLOW_STATE_FILE: stateFile,
       FAKE_GFLOW_TRACE_FILE: traceFile,
     };

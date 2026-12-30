@@ -195,7 +195,24 @@ describe("R14 (#62) Flow 图片零积分契约双入口 stdio 集成验证", () 
           },
         });
         const planText = getTextContent(planRes);
-        assert.ok(!planText.includes("COST_UNKNOWN"), "零积分已核实图片不应触发 COST_UNKNOWN");
+        const planSc = planRes.structuredContent as {
+          plan?: {
+            blockers?: Array<{ code: string }>;
+            unknownItems?: string[];
+            costSummaryByUnit?: Array<{ unitKey: string; displayValue?: string }>;
+          };
+        };
+        assert.ok(planSc.plan, "零积分已核实图片 hub_plan 应返回结构化计划");
+        assert.equal(
+          planSc.plan.blockers?.some((b) => b.code === "COST_UNKNOWN") ?? false,
+          false,
+          "零积分已核实图片不应触发 COST_UNKNOWN 阻塞",
+        );
+        assert.equal(
+          planSc.plan.unknownItems?.some((u) => u.includes("COST_UNKNOWN")) ?? false,
+          false,
+          "零积分已核实图片不应产生未知积分报价项",
+        );
         assert.equal(detectSensitivePatterns(statusText).length, 0);
         assert.equal(detectSensitivePatterns(planText).length, 0);
       } finally {

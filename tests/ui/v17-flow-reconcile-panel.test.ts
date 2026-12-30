@@ -305,6 +305,7 @@ describe("V17 (#37) Headless Chromium Task Center UI: Flow #3 disconnect, 可能
     env.LOCALAPPDATA = homeDir;
     env.APPDATA = homeDir;
     env.AI_HUB_FLOW_IMAGE_CLI_SCRIPT = fakeCli;
+    env.AI_HUB_FLOW_LEGACY_COMPAT_MODE = "legacy_0_2";
     env.FAKE_V17_UI_STATE = fakeState;
     env.FAKE_V17_UI_TRACE = fakeTrace;
 

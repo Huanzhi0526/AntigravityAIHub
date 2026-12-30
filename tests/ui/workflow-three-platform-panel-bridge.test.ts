@@ -366,6 +366,7 @@ describe("T15 Real Chromium UI Bridge: Three-platform tracking, panel handoff im
     isolatedEnv.LOCALAPPDATA = isolatedCwd;
     isolatedEnv.APPDATA = isolatedCwd;
     isolatedEnv.AI_HUB_FLOW_IMAGE_CLI_SCRIPT = fakeGflowCli;
+    isolatedEnv.AI_HUB_FLOW_LEGACY_COMPAT_MODE = "legacy_0_2";
     isolatedEnv.FAKE_UI_GFLOW_STATE = fakeGflowState;
     isolatedEnv.AI_HUB_COLAB_CLI_PATH = fakeColabCliPath;
     isolatedEnv.AI_HUB_COLAB_VERIFY_MODE = "controlled_fake_cli";

@@ -17,10 +17,21 @@ export const ALLOWED_FLOW_CONTRACT_INSPECTION_ARGV: readonly (readonly string[])
 ]);
 
 /**
- * 严格只读动作白名单：仅允许版本核验、登录会话状态探测与 Flow 积分只读查询。
+ * 严格只读动作白名单（gflow-cli v0.124.0 真实契约默认）：
+ * - `auth status` 不接受 `--json`（输出为纯文本，见 R03 #51 实测）。
+ * - `credits user --json` 返回总积分。
  * 严禁传入 --refresh（会拉起无头浏览器续期）、--all-profiles、--provider 或任何生成/上传/写入/充值参数。
- * 说明（R03）：v0.124.0 实测 `auth status` 不接受 `--json`；此处保留旧元组以兼容既有 0.2 单元测试，
- * 并在 `flowCommandContract` 中显式标记漂移；生产/0.3 校验须通过 `assertFlowArgsMatchRealContract`。
+ */
+export const ALLOWED_FLOW_READONLY_ARGV_0_124_0: Readonly<
+  Record<FlowReadOnlyAction, readonly string[]>
+> = Object.freeze({
+  version: Object.freeze(["--version"]),
+  auth_status: Object.freeze(["auth", "status"]),
+  credits_user: Object.freeze(["credits", "user", "--json"]),
+});
+
+/**
+ * 历史 0.2 兼容元组：仅在显式开启 `AI_HUB_FLOW_LEGACY_COMPAT_MODE=legacy_0_2` 时使用。
  */
 export const ALLOWED_FLOW_READONLY_ARGV: Readonly<Record<FlowReadOnlyAction, readonly string[]>> =
   Object.freeze({
@@ -28,6 +39,14 @@ export const ALLOWED_FLOW_READONLY_ARGV: Readonly<Record<FlowReadOnlyAction, rea
     auth_status: Object.freeze(["auth", "status", "--json"]),
     credits_user: Object.freeze(["credits", "user", "--json"]),
   });
+
+function getReadOnlyTable(
+  contractMode: "gflow_0_124_0" | "legacy_0_2" = "gflow_0_124_0",
+): Readonly<Record<FlowReadOnlyAction, readonly string[]>> {
+  return contractMode === "legacy_0_2"
+    ? ALLOWED_FLOW_READONLY_ARGV
+    : ALLOWED_FLOW_READONLY_ARGV_0_124_0;
+}
 
 const ALLOWED_ACTIONS = new Set<string>(Object.keys(ALLOWED_FLOW_READONLY_ARGV));
 
@@ -62,17 +81,23 @@ export function isAllowedReadOnlyAction(action: string): action is FlowReadOnlyA
   return ALLOWED_ACTIONS.has(action);
 }
 
-export function resolveReadOnlyArgv(action: string): readonly string[] {
+export function resolveReadOnlyArgv(
+  action: string,
+  contractMode: "gflow_0_124_0" | "legacy_0_2" = "gflow_0_124_0",
+): readonly string[] {
   if (!isAllowedReadOnlyAction(action)) {
     throw createReadOnlyBlockedError(
       action,
-      "当前 T03 Flow 适配器仅允许白名单只读查询（version / auth_status / credits_user），严禁执行生成、上传、本地素材写入、充值、自动登录或切换其他付费渠道。",
+      "当前 Flow 适配器仅允许白名单只读查询（version / auth_status / credits_user），严禁执行生成、上传、本地素材写入、充值、自动登录或切换其他付费渠道。",
     );
   }
-  return ALLOWED_FLOW_READONLY_ARGV[action];
+  return getReadOnlyTable(contractMode)[action];
 }
 
-export function assertReadOnlyArgv(argv: readonly string[]): void {
+export function assertReadOnlyArgv(
+  argv: readonly string[],
+  contractMode: "gflow_0_124_0" | "legacy_0_2" = "gflow_0_124_0",
+): void {
   if (!Array.isArray(argv) || argv.length === 0) {
     throw createReadOnlyBlockedError("<empty>", "Flow CLI 参数为空，已拒绝执行。");
   }
@@ -88,15 +113,20 @@ export function assertReadOnlyArgv(argv: readonly string[]): void {
     }
   }
 
-  const matched = Object.values(ALLOWED_FLOW_READONLY_ARGV).some(
+  const table = getReadOnlyTable(contractMode);
+  const matched = Object.values(table).some(
     (allowed) =>
       allowed.length === argv.length && allowed.every((val, idx) => val === argv[idx]),
   );
 
   if (!matched) {
+    const allowedText =
+      contractMode === "legacy_0_2"
+        ? "--version / auth status --json / credits user --json"
+        : "--version / auth status / credits user --json";
     throw createReadOnlyBlockedError(
       argv.join(" "),
-      "Flow 只读白名单仅放行固定只读命令元组（--version / auth status --json / credits user --json），其余参数组合一律拒绝。",
+      `Flow 只读白名单仅放行固定只读命令元组（${allowedText}），其余参数组合一律拒绝。`,
     );
   }
 }
@@ -104,12 +134,13 @@ export function assertReadOnlyArgv(argv: readonly string[]): void {
 export function assertReadOnlyFlowOperation(
   action: string,
   extraArgs: readonly string[] = [],
+  contractMode: "gflow_0_124_0" | "legacy_0_2" = "gflow_0_124_0",
 ): readonly string[] {
-  const baseArgv = resolveReadOnlyArgv(action);
+  const baseArgv = resolveReadOnlyArgv(action, contractMode);
   if (extraArgs.length > 0) {
-    assertReadOnlyArgv([...baseArgv, ...extraArgs]);
+    assertReadOnlyArgv([...baseArgv, ...extraArgs], contractMode);
   }
-  assertReadOnlyArgv(baseArgv);
+  assertReadOnlyArgv(baseArgv, contractMode);
   return baseArgv;
 }
 

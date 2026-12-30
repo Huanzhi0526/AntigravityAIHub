@@ -489,6 +489,7 @@ function createScenarioFixture(options: {
 
   const serverEnv: Record<string, string> = {
     AI_HUB_FLOW_IMAGE_CLI_SCRIPT: fakeGflowCliPath,
+    AI_HUB_FLOW_LEGACY_COMPAT_MODE: "legacy_0_2",
     FAKE_GFLOW_STATE_FILE: gflowStateFile,
     FAKE_GFLOW_TRACE_FILE: gflowTraceFile,
     AI_HUB_COLAB_CLI_PATH: fakeColabCliPath,

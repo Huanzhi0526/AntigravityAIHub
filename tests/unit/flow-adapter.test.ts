@@ -297,7 +297,7 @@ describe("T03 FlowReadOnlyAdapter: multi-pool distinction, missing fields, and v
         calls.map((c) => c.argv),
         [
           ["--version"],
-          ["auth", "status", "--json"],
+          ["auth", "status"],
           ["credits", "user", "--json"],
         ],
       );

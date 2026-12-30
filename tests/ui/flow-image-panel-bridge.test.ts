@@ -300,6 +300,7 @@ describe("T11 Real Chromium UI Bridge: Flow per-image status, dimensions, short 
     isolatedEnv.LOCALAPPDATA = isolatedCwd;
     isolatedEnv.APPDATA = isolatedCwd;
     isolatedEnv.AI_HUB_FLOW_IMAGE_CLI_SCRIPT = fakeCli;
+    isolatedEnv.AI_HUB_FLOW_LEGACY_COMPAT_MODE = "legacy_0_2";
     isolatedEnv.FAKE_UI_GFLOW_STATE = fakeState;
 
     const client = new Client(

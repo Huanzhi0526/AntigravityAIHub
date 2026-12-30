@@ -1042,6 +1042,7 @@ describe("T17 Multi-Process Standalone Server E2E (Bundled ai-hub-server.mjs + R
     const serverEnv: Record<string, string> = {
       [LOOPBACK_PLAYGROUND_BRIDGE_ENV_KEY]: playground.bridgeUrl,
       AI_HUB_FLOW_IMAGE_CLI_SCRIPT: fx.fakeGflowCli,
+      AI_HUB_FLOW_LEGACY_COMPAT_MODE: "legacy_0_2",
       FAKE_T17_GFLOW_STATE: fx.fakeGflowState,
       FAKE_T17_GFLOW_TRACE: fx.fakeGflowTrace,
       AI_HUB_COLAB_CLI_PATH: fakeColabCliPath,
@@ -1175,6 +1176,7 @@ describe("T17 Multi-Process Standalone Server E2E (Bundled ai-hub-server.mjs + R
     const serverEnv: Record<string, string> = {
       [LOOPBACK_PLAYGROUND_BRIDGE_ENV_KEY]: playground.bridgeUrl,
       AI_HUB_FLOW_IMAGE_CLI_SCRIPT: fx.fakeGflowCli,
+      AI_HUB_FLOW_LEGACY_COMPAT_MODE: "legacy_0_2",
       FAKE_T17_GFLOW_STATE: fx.fakeGflowState,
       FAKE_T17_GFLOW_TRACE: fx.fakeGflowTrace,
       AI_HUB_COLAB_CLI_PATH: fakeColabCliPath,
@@ -1341,6 +1343,7 @@ describe("T17 Multi-Process Standalone Server E2E (Bundled ai-hub-server.mjs + R
       const fx = createE2eWorkspaceFixture("ai-hub-t17-e2e-ac3-default-");
       const prodDefaultEnv: Record<string, string> = {
         AI_HUB_FLOW_IMAGE_CLI_SCRIPT: fx.fakeGflowCli,
+      AI_HUB_FLOW_LEGACY_COMPAT_MODE: "legacy_0_2",
         FAKE_T17_GFLOW_STATE: fx.fakeGflowState,
         FAKE_T17_GFLOW_TRACE: fx.fakeGflowTrace,
         AI_HUB_COLAB_CLI_PATH: fakeColabCliPath,
@@ -1442,6 +1445,7 @@ describe("T17 Multi-Process Standalone Server E2E (Bundled ai-hub-server.mjs + R
       const serverEnv: Record<string, string> = {
         [LOOPBACK_PLAYGROUND_BRIDGE_ENV_KEY]: playground.bridgeUrl,
         AI_HUB_FLOW_IMAGE_CLI_SCRIPT: fx.fakeGflowCli,
+      AI_HUB_FLOW_LEGACY_COMPAT_MODE: "legacy_0_2",
         FAKE_T17_GFLOW_STATE: fx.fakeGflowState,
         FAKE_T17_GFLOW_TRACE: fx.fakeGflowTrace,
         AI_HUB_COLAB_CLI_PATH: fakeColabCliPath,
@@ -1514,6 +1518,7 @@ describe("T17 Multi-Process Standalone Server E2E (Bundled ai-hub-server.mjs + R
       const serverEnv: Record<string, string> = {
         [LOOPBACK_PLAYGROUND_BRIDGE_ENV_KEY]: playground.bridgeUrl,
         AI_HUB_FLOW_IMAGE_CLI_SCRIPT: fx.fakeGflowCli,
+      AI_HUB_FLOW_LEGACY_COMPAT_MODE: "legacy_0_2",
         FAKE_T17_GFLOW_STATE: fx.fakeGflowState,
         FAKE_T17_GFLOW_TRACE: fx.fakeGflowTrace,
         AI_HUB_COLAB_CLI_PATH: fakeColabCliPath,
@@ -1572,6 +1577,7 @@ describe("T17 Multi-Process Standalone Server E2E (Bundled ai-hub-server.mjs + R
       const serverEnv: Record<string, string> = {
         [LOOPBACK_PLAYGROUND_BRIDGE_ENV_KEY]: playground.bridgeUrl,
         AI_HUB_FLOW_IMAGE_CLI_SCRIPT: fx.fakeGflowCli,
+      AI_HUB_FLOW_LEGACY_COMPAT_MODE: "legacy_0_2",
         FAKE_T17_GFLOW_STATE: fx.fakeGflowState,
         FAKE_T17_GFLOW_TRACE: fx.fakeGflowTrace,
         AI_HUB_COLAB_CLI_PATH: fakeColabCliPath,

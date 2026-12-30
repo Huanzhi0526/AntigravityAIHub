@@ -32,6 +32,8 @@ export const FLOW_ENV_KEYS = {
   DISABLED: "AI_HUB_FLOW_DISABLED",
   ENABLED: "AI_HUB_FLOW_ENABLED",
   DISABLE_PATH_LOOKUP: "AI_HUB_FLOW_DISABLE_PATH_LOOKUP",
+  CLI_SCRIPT: "AI_HUB_FLOW_CLI_SCRIPT",
+  LEGACY_COMPAT_MODE: "AI_HUB_FLOW_LEGACY_COMPAT_MODE",
   IMAGE_CLI_SCRIPT: "AI_HUB_FLOW_IMAGE_CLI_SCRIPT",
   VIDEO_CLI_SCRIPT: "AI_HUB_FLOW_VIDEO_CLI_SCRIPT",
   VIDEO_DISABLED: "AI_HUB_FLOW_VIDEO_DISABLED",
@@ -104,6 +106,12 @@ export type AllowedFlowAspectRatio = (typeof ALLOWED_FLOW_ASPECT_RATIOS)[number]
 export const DEFAULT_FLOW_ASPECT_RATIO: AllowedFlowAspectRatio = "1:1";
 
 export const ALLOWED_FLOW_VIDEO_MODELS = [
+  // Real gflow-cli 0.124.0 models
+  "omni-1.2-flash",
+  "omni-1.2",
+  "veo-lite",
+  "veo-lite-lp",
+  // Legacy 0.2 compatibility models (kept for legacy_0_2 opt-in tests)
   "veo-2",
   "veo-2-fast",
   "veo-3",
@@ -116,14 +124,16 @@ export type AllowedFlowVideoModel = (typeof ALLOWED_FLOW_VIDEO_MODELS)[number];
 
 export const DEFAULT_FLOW_VIDEO_MODEL: AllowedFlowVideoModel = "veo-3-fast";
 
-export const ALLOWED_FLOW_VIDEO_DURATIONS_SECONDS = [4, 5, 8] as const;
+export const ALLOWED_FLOW_VIDEO_DURATIONS_SECONDS = [
+  3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+] as const;
 
 export type AllowedFlowVideoDurationSeconds =
   (typeof ALLOWED_FLOW_VIDEO_DURATIONS_SECONDS)[number];
 
 export const DEFAULT_FLOW_VIDEO_DURATION_SECONDS: AllowedFlowVideoDurationSeconds = 5;
 
-export const ALLOWED_FLOW_VIDEO_RESOLUTIONS = ["720p", "1080p"] as const;
+export const ALLOWED_FLOW_VIDEO_RESOLUTIONS = ["360p", "720p", "1080p"] as const;
 
 export type AllowedFlowVideoResolution = (typeof ALLOWED_FLOW_VIDEO_RESOLUTIONS)[number];
 
@@ -177,6 +187,34 @@ export const FLOW_VIDEO_MODEL_CAPABILITIES: Record<
   AllowedFlowVideoModel,
   FlowVideoModelCapability
 > = {
+  "omni-1.2-flash": {
+    inputModes: ["text_to_video", "image_to_video", "first_last_frame", "reference_assets"],
+    durations: [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+    resolutions: ["360p", "720p"],
+    aspectRatios: ["16:9", "9:16"],
+    maxReferenceAssets: 3,
+  },
+  "omni-1.2": {
+    inputModes: ["text_to_video", "image_to_video", "first_last_frame", "reference_assets"],
+    durations: [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+    resolutions: ["360p", "720p"],
+    aspectRatios: ["16:9", "9:16"],
+    maxReferenceAssets: 3,
+  },
+  "veo-lite": {
+    inputModes: ["text_to_video", "image_to_video", "first_last_frame"],
+    durations: [5, 8],
+    resolutions: ["360p", "720p"],
+    aspectRatios: ["16:9", "9:16"],
+    maxReferenceAssets: 0,
+  },
+  "veo-lite-lp": {
+    inputModes: ["text_to_video", "image_to_video", "first_last_frame"],
+    durations: [5, 8],
+    resolutions: ["360p", "720p"],
+    aspectRatios: ["16:9", "9:16"],
+    maxReferenceAssets: 0,
+  },
   "veo-3-fast": {
     inputModes: ["text_to_video", "image_to_video", "first_last_frame"],
     durations: [4, 5, 8],

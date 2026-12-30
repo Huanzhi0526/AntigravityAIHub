@@ -308,6 +308,7 @@ function createThreePlatformHarness(opts: HarnessOptions = {}) {
     db,
     policyEngine,
     executor: flowExecutor,
+    contractMode: "legacy_0_2",
     mode: "real",
   });
 

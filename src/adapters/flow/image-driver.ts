@@ -18,6 +18,7 @@ import {
 import type { HubDatabase } from "../../storage/index.js";
 import { SubmissionGuardLedger } from "../../worker/submission-guard.js";
 import { assertFlowArgsMatchRealContract } from "./command-contract.js";
+import { resolveFlowContractMode } from "./command-selector.js";
 import {
   FlowImageQuotaManager,
   buildRealFlowImageArgv,
@@ -873,7 +874,7 @@ export class FlowImageStepDriver implements StepExecutionDriver {
     this.hasInjectedExecutor = Boolean(options.executor);
     this.executor = options.executor ?? new NodeFlowImageCommandExecutor();
     this.timeoutMs = options.timeoutMs ?? GFLOW_DEFAULT_TIMEOUT_MS;
-    this.contractMode = options.contractMode ?? "legacy_0_2";
+    this.contractMode = resolveFlowContractMode(this.env, options.contractMode);
     this.mode =
       options.mode ??
       (this.hasInjectedExecutor || this.resolveCliScript() !== null ? "simulated" : "real");
@@ -885,7 +886,9 @@ export class FlowImageStepDriver implements StepExecutionDriver {
 
   private resolveCliScript(): string | null {
     return resolveSafeCliScriptPath(
-      this.explicitCliScriptPath ?? this.env[FLOW_ENV_KEYS.IMAGE_CLI_SCRIPT],
+      this.explicitCliScriptPath ??
+        this.env[FLOW_ENV_KEYS.IMAGE_CLI_SCRIPT] ??
+        this.env[FLOW_ENV_KEYS.CLI_SCRIPT],
     );
   }
 
@@ -989,6 +992,14 @@ export class FlowImageStepDriver implements StepExecutionDriver {
         code: HUB_ERROR_CODES.ADAPTER_UNAVAILABLE,
         reason: "未检测到隔离版 gflow-cli（目标 v0.124.0），无法执行 Flow 图片生成。",
         nextAction: `请在隔离环境中安装固定版本 gflow-cli==0.124.0 并通过环境变量指定路径，或访问 Flow 官方网页（${FLOW_OFFICIAL_URL}）。`,
+      };
+    }
+
+    if (/\.(?:mjs|js|cjs)$/i.test(probe.executablePath)) {
+      return {
+        ok: true,
+        executablePath: process.execPath,
+        nodeScriptPath: probe.executablePath,
       };
     }
 
@@ -1656,9 +1667,20 @@ export class FlowImageStepDriver implements StepExecutionDriver {
     const aspectRatio = (ctx.step.aspectRatio ?? DEFAULT_FLOW_ASPECT_RATIO).trim() || DEFAULT_FLOW_ASPECT_RATIO;
     const mode: "t2i" | "i2i" = ctx.step.inputs && ctx.step.inputs.length > 0 ? "i2i" : "t2i";
 
-    // R06 SubmissionGuard check: refuse blind resubmit if outcome_unknown already exists!
-    const existingGuard = this.submissionGuard.getStepLifecycle(ctx.jobId, ctx.stepId);
-    if (existingGuard && existingGuard.submissionPhase === "outcome_unknown") {
+    // R06 SubmissionGuard check: refuse blind resubmit if a prior attempt (or prior driver lock)
+    // is already in outcome_unknown, while allowing the initial in-flight lock written by WorkerEngine
+    // for this exact attemptId to proceed.
+    const existingGuard = this.submissionGuard.getStepLifecycle(ctx.jobId, ctx.stepId, ctx.projectId);
+    const isInitialWorkerInFlightLock = Boolean(
+      existingGuard &&
+        existingGuard.attemptId === ctx.attemptId &&
+        existingGuard.evidenceSummary.includes("即将发出外部请求"),
+    );
+    if (
+      existingGuard &&
+      existingGuard.submissionPhase === "outcome_unknown" &&
+      !isInitialWorkerInFlightLock
+    ) {
       return {
         outcome: "unknown_submission",
         code: HUB_ERROR_CODES.SUBMISSION_UNKNOWN,
@@ -2500,16 +2522,20 @@ export class FlowImageStepDriver implements StepExecutionDriver {
     const remoteLookupId =
       ctx.remoteRef ?? ctx.expectedRemoteRef ?? `flow_img_${ctx.attemptId.slice(-8)}`;
 
-    const statusArgv = buildFlowMediaStatusArgv({
-      remoteId: remoteLookupId,
-      idempotencyToken: ctx.idempotencyToken,
-    });
+    const statusArgv =
+      this.contractMode === "gflow_0_124_0"
+        ? ["data", "media", remoteLookupId, "--check", "--json"]
+        : buildFlowMediaStatusArgv({
+            remoteId: remoteLookupId,
+            idempotencyToken: ctx.idempotencyToken,
+          });
 
     const cliRes = await this.runFlowCli({
       action: "media_status",
       stepId: ctx.stepId,
       argv: statusArgv,
       creditCap: null,
+      realContract: this.contractMode === "gflow_0_124_0",
     });
 
     const parsedJson = tryParseJson(cliRes.stdout) ?? tryParseJson(cliRes.stderr);
@@ -2588,11 +2614,18 @@ export class FlowImageStepDriver implements StepExecutionDriver {
         (typeof parsedJson.artifact_ref === "string" && parsedJson.artifact_ref.trim()) ||
         `${actualRemoteId}#image-${String(seq.itemIndex).padStart(2, "0")}`;
 
-      // Fetch ONLY the original remote image via media download (ZERO regeneration!)
-      const dlRes = await this.fetchOriginalMediaBytes({
-        stepId: ctx.stepId,
-        remoteArtifactRef,
-      });
+      // Fetch ONLY the original remote image via media download (legacy 0.2 only; 0.124.0 has NO image download!)
+      const dlRes =
+        this.contractMode === "gflow_0_124_0"
+          ? {
+              ok: false as const,
+              reason:
+                "真实 gflow-cli 0.124.0 的 data download 仅支持视频 media_id，不支持图片补下载；已确认远端存在原记录，请从本地输出目录或 Flow 官方网页恢复原图（重新生成次数 0）。",
+            }
+          : await this.fetchOriginalMediaBytes({
+              stepId: ctx.stepId,
+              remoteArtifactRef,
+            });
 
       const reservedFlowEntry = ctx.reservedCosts.find(
         (c) => c.platform === "flow" && c.unitKey === "flow_credits",
@@ -2717,6 +2750,15 @@ export class FlowImageStepDriver implements StepExecutionDriver {
   async downloadRemoteArtifact(
     ctx: RemoteArtifactDownloadContext,
   ): Promise<RemoteArtifactDownloadResult> {
+    if (this.contractMode === "gflow_0_124_0") {
+      return {
+        ok: false,
+        code: HUB_ERROR_CODES.ADAPTER_UNAVAILABLE,
+        reason:
+          "真实 gflow-cli 0.124.0 的 data download 仅支持视频 media_id，不支持图片补下载；请先通过 data media --check 核对原记录或从本地输出目录恢复（重新生成次数 0）。",
+        nextAction: `请使用素材恢复查询（data media ${ctx.remoteArtifactRef} --check --json）核对远端状态，或前往 Flow 官方网页（${FLOW_OFFICIAL_URL}）手动下载原图。`,
+      };
+    }
     const dlRes = await this.fetchOriginalMediaBytes({
       stepId: ctx.stepId,
       remoteArtifactRef: ctx.remoteArtifactRef,

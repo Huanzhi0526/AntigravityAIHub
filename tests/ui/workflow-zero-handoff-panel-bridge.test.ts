@@ -456,6 +456,7 @@ describe("T17 Real Chromium SEP-1865 UI Bridge: Dual-Layer Autonomy Badges, Deli
       env: buildIsolatedEnv(cwd, {
         [LOOPBACK_PLAYGROUND_BRIDGE_ENV_KEY]: bridgeUrl,
         AI_HUB_FLOW_IMAGE_CLI_SCRIPT: fakeGflowCli,
+        AI_HUB_FLOW_LEGACY_COMPAT_MODE: "legacy_0_2",
         AI_HUB_COLAB_CLI_PATH: fakeColabCliPath,
         AI_HUB_COLAB_VERIFY_MODE: "controlled_fake_cli",
         AI_HUB_COLAB_EXEC_DRIVER: "cli",

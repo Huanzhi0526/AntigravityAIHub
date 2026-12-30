@@ -238,6 +238,7 @@ const PLAN_STEP_INPUT_SCHEMA = z
     count: z.number().int().min(1).max(1000).optional(),
     creditPool: FLOW_REQUEST_POOL_ENUM.optional(),
     creditsPerItemUpperBound: z.number().min(0).max(1000000).optional(),
+    zeroCreditVerified: z.boolean().optional(),
     aspectRatio: z.string().min(1).max(16).optional(),
     outputWidth: z.number().int().min(16).max(4096).optional(),
     outputHeight: z.number().int().min(16).max(4096).optional(),

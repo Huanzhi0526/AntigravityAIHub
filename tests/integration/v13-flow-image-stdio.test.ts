@@ -153,6 +153,7 @@ describe("V13 (#33) Bundled stdio MCP server: Flow image estimate, alias normali
       cwd: tmpDir,
       env: isolatedEnv(tmpDir, {
         AI_HUB_FLOW_IMAGE_CLI_SCRIPT: fakeCli,
+        AI_HUB_FLOW_LEGACY_COMPAT_MODE: "legacy_0_2",
         V13_FAKE_STATE: stateFile,
       }),
       stderr: "pipe",

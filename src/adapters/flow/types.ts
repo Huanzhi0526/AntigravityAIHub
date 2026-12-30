@@ -129,5 +129,7 @@ export interface FlowAdapterOptions {
   // R03 (#51): Optional real gflow-cli help contract inspector & pre-computed summary
   contractInspector?: FlowCommandContractInspector;
   contractSummary?: FlowCommandContractSummary;
+  // Issue #81 Stage 03: Default gflow_0_124_0; legacy_0_2 only via explicit opt-in.
+  contractMode?: "gflow_0_124_0" | "legacy_0_2";
   now?: () => Date;
 }

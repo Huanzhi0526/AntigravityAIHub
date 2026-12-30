@@ -493,6 +493,7 @@ function createZeroHandoffHarness(options: {
     db,
     policyEngine,
     executor: flowExecutor,
+    contractMode: "legacy_0_2",
     mode: "real",
   });
 

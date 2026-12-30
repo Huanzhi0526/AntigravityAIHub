@@ -442,6 +442,7 @@ describe("V17 (#37) Flow disconnected item reconcile & redownload-only recovery 
     const extraEnv = {
       AI_HUB_FLOW_IMAGE_CLI_SCRIPT: cliScript,
       AI_HUB_FLOW_VIDEO_CLI_SCRIPT: cliScript,
+      AI_HUB_FLOW_LEGACY_COMPAT_MODE: "legacy_0_2",
       FAKE_V17_STATE_FILE: stateFile,
       FAKE_V17_TRACE_FILE: traceFile,
     };
@@ -712,6 +713,7 @@ describe("V17 (#37) Flow disconnected item reconcile & redownload-only recovery 
     const conn = await connectServer(dataDir, cwd, {
       AI_HUB_FLOW_IMAGE_CLI_SCRIPT: cliScript,
       AI_HUB_FLOW_VIDEO_CLI_SCRIPT: cliScript,
+      AI_HUB_FLOW_LEGACY_COMPAT_MODE: "legacy_0_2",
       FAKE_V17_STATE_FILE: stateFile,
       FAKE_V17_TRACE_FILE: traceFile,
     });
@@ -905,6 +907,7 @@ describe("V17 (#37) Flow disconnected item reconcile & redownload-only recovery 
     const conn = await connectServer(dataDir, cwd, {
       AI_HUB_FLOW_IMAGE_CLI_SCRIPT: cliScript,
       AI_HUB_FLOW_VIDEO_CLI_SCRIPT: cliScript,
+      AI_HUB_FLOW_LEGACY_COMPAT_MODE: "legacy_0_2",
       FAKE_V17_STATE_FILE: stateFile,
       FAKE_V17_TRACE_FILE: traceFile,
     });

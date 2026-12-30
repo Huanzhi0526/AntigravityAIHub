@@ -72,6 +72,10 @@ describe("R31 (#79) Overview cross-platform video card UI", () => {
     fs.writeFileSync(imgPath, makePngBytes());
 
     const db = new HubDatabase(":memory:");
+    const proj = db.upsertWorkspaceProject({
+      workspacePath: tmpRoot,
+      projectAlias: "R31UI测试项目",
+    });
     const service = new HubService({ db });
     const host: HostDiagnostics = {
       clientName: "playwright-r31-test",
@@ -88,7 +92,7 @@ describe("R31 (#79) Overview cross-platform video card UI", () => {
       const started = await service.handleCrossPlatformVideoR31(
         {
           action: "start",
-          projectId: "proj_f6e5d4c3b2a1",
+          projectId: proj.projectId,
           accountAlias: "acct_ui_demo",
           title: "短片成片测试",
           executionTier: "isolated_controlled",
@@ -96,7 +100,7 @@ describe("R31 (#79) Overview cross-platform video card UI", () => {
             {
               filePath: imgPath,
               accountAlias: "acct_ui_demo",
-              projectId: "proj_f6e5d4c3b2a1",
+              projectId: proj.projectId,
             },
           ],
           colabOwnership: "hub_owned",
@@ -109,6 +113,7 @@ describe("R31 (#79) Overview cross-platform video card UI", () => {
       const paused = await service.handleCrossPlatformVideoR31(
         {
           action: "run_all",
+          projectId: proj.projectId,
           pipelineId: pid,
           simulateFault: "disconnected_stage4",
         },

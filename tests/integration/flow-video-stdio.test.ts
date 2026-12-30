@@ -551,6 +551,7 @@ describe("T12 Standalone Bundled MCP Server stdio integration with isolated fake
     const baseCliEnv = {
       AI_HUB_FLOW_VIDEO_CLI_SCRIPT: fakeVideoCli,
       AI_HUB_FLOW_IMAGE_CLI_SCRIPT: fakeImageCli,
+      AI_HUB_FLOW_LEGACY_COMPAT_MODE: "legacy_0_2",
       AI_HUB_FLOW_VIDEO_POLL_INTERVAL_MS: "15",
       AI_HUB_FLOW_VIDEO_MAX_POLLS: "2",
       FAKE_VIDEO_STATE_FILE: stateFile,

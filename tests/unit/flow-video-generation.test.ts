@@ -139,6 +139,7 @@ function setupVideoTestEnv(options: {
     db,
     policyEngine,
     executor: options.imageExecutor,
+    contractMode: "legacy_0_2",
     mode: "simulated",
   });
 

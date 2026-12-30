@@ -1316,9 +1316,12 @@ class NodeFlowHelpRunner implements FlowHelpRunner {
     assertContractInspectionArgv(argv);
 
     return new Promise<FlowHelpExecResult>((resolve) => {
+      const isNodeScript = /\.(?:mjs|js|cjs)$/i.test(executablePath);
+      const spawnExe = isNodeScript ? process.execPath : executablePath;
+      const spawnArgs = isNodeScript ? [executablePath, ...argv] : [...argv];
       execFile(
-        executablePath,
-        [...argv],
+        spawnExe,
+        spawnArgs,
         {
           shell: false,
           windowsHide: true,
