@@ -1784,6 +1784,56 @@ details.flat-details[open] > summary {
   min-width: 0;
 }
 
+.music-member-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.music-member-row {
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  min-width: 0;
+}
+
+.music-member-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  min-width: 0;
+}
+
+.music-member-wrap {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.music-member-subsection {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.music-audio-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.music-audio-player {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+}
+
 .speech-run-head {
   flex-wrap: wrap;
   gap: 6px;
