@@ -2435,7 +2435,82 @@ export interface AiStudioOverviewDetail {
   automationCapability?: AiStudioAutomationCapabilitySummary;
   // R04 (#52): Authoritative AI Studio member web access feasibility & R20 production gate
   feasibility?: AiStudioFeasibilityAssessment;
+  // R20 (#68): Zero-server Native Messaging + per-user IPC member connection status
+  memberConnection?: AiStudioMemberConnectionStatus;
   counters: AiStudioActionCounters;
+}
+
+// ============================================================
+// R20 (#68): AI Studio Member Connection (Zero-Server Native Messaging + Per-User IPC)
+// ============================================================
+
+export type AiStudioMemberConnectorKind = "native_messaging_ipc";
+
+export type AiStudioMemberConnectionState =
+  | "r04_blocked"
+  | "not_prepared"
+  | "awaiting_login"
+  | "verifying"
+  | "verified_bound"
+  | "paused_account_switched"
+  | "paused_paid_project"
+  | "paused_billing_unknown"
+  | "paused_session_expired"
+  | "paused_escalation_rejected"
+  | "paused_cross_tab_rejected";
+
+export type AiStudioMemberBillingConfirmation =
+  | "member_web_free_verified"
+  | "paid_project_detected"
+  | "unknown";
+
+export interface AiStudioMemberConnectionDisclosureSummary {
+  nativeHostName: string;
+  transportType: "stdio";
+  ipcTransportKind: "windows_named_pipe" | "posix_domain_socket";
+  pipePattern: string;
+  allowedHostPattern: "https://aistudio.google.com/*";
+  requestedPermissions: string[];
+  forbiddenPermissions: string[];
+  storeDistributionRequired: true;
+  developerModeAllowedForProduction: false;
+  silentInstallPromised: false;
+  fixedExtensionIdVerified: boolean;
+  registryKeyPath: string;
+  managedInstallScope: string;
+  managedUninstallSummary: string;
+  sourceLabel: string;
+}
+
+export interface AiStudioMemberConnectionStatus {
+  ticketId: "R20-issue-68";
+  projectId: string | null;
+  connectorKind: AiStudioMemberConnectorKind;
+  executionMode: "production" | "isolated_protocol_harness";
+  state: AiStudioMemberConnectionState;
+  stateLabel: string;
+  productionUnlocked: boolean;
+  r04Verdict: AiStudioFeasibilityVerdict;
+  r04BlockingReasons: string[];
+  requiresUserDeployServer: false;
+  openTcpPort: false;
+  isolatedFromLoopbackBridge: true;
+  zeroServerArchitectureSummary: string;
+  boundTabId: string | null;
+  remoteSessionRef: string | null;
+  accountAlias: string | null;
+  expectedAccountAlias: string | null;
+  membershipConfirmed: boolean;
+  billingConfirmed: AiStudioMemberBillingConfirmation;
+  activeModel: string | null;
+  verifiedPageUrl: string | null;
+  lastVerifiedAt: string | null;
+  pauseReason: string | null;
+  pauseCode: string | null;
+  reopenRecoverable: boolean;
+  failClosedGuards: string[];
+  disclosure: AiStudioMemberConnectionDisclosureSummary;
+  updatedAt: string;
 }
 
 export interface HubSnapshot {

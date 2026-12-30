@@ -20,6 +20,8 @@ import {
   type AiStudioHandoffStepStatus,
   type AiStudioHandoffStepView,
   type AiStudioLocalModelCounter,
+  type AiStudioMemberBillingConfirmation,
+  type AiStudioMemberConnectionState,
   type AiStudioStepPermitStatus,
   type AiStudioStepPermitView,
   type AiStudioValidatedAnalysisResult,
@@ -445,6 +447,26 @@ export class AiStudioStore {
 
       CREATE INDEX IF NOT EXISTS idx_aistudio_permit_events_permit
         ON aistudio_step_permit_events (project_id, permit_id, created_at DESC);
+
+      -- R20 (#68): Idempotent zero-server member connection & session binding state
+      CREATE TABLE IF NOT EXISTS aistudio_member_connections (
+        project_id TEXT PRIMARY KEY,
+        connector_kind TEXT NOT NULL DEFAULT 'native_messaging_ipc',
+        execution_mode TEXT NOT NULL DEFAULT 'production',
+        state TEXT NOT NULL DEFAULT 'r04_blocked',
+        bound_tab_id TEXT NULL,
+        remote_session_ref TEXT NULL,
+        account_alias TEXT NULL,
+        expected_account_alias TEXT NULL,
+        membership_confirmed INTEGER NOT NULL DEFAULT 0,
+        billing_confirmed TEXT NOT NULL DEFAULT 'unknown',
+        active_model TEXT NULL,
+        verified_page_url TEXT NULL,
+        last_verified_at TEXT NULL,
+        pause_reason TEXT NULL,
+        pause_code TEXT NULL,
+        updated_at TEXT NOT NULL
+      );
     `);
 
     // V18 (#38): Idempotently add tool_id column to aistudio_drafts for purpose-entry binding
@@ -2822,4 +2844,175 @@ export class AiStudioStore {
       title: r.title,
     }));
   }
+
+  // ============================================================
+  // R20 (#68): Idempotent Member Connection & Session Binding Storage
+  // ============================================================
+
+  getMemberConnectionRecord(rawProjectId: string): StoredMemberConnectionRecord | null {
+    const projectId = validateProjectId(rawProjectId);
+    const row = this.db
+      .prepare(
+        `SELECT project_id, connector_kind, execution_mode, state,
+                bound_tab_id, remote_session_ref, account_alias, expected_account_alias,
+                membership_confirmed, billing_confirmed, active_model, verified_page_url,
+                last_verified_at, pause_reason, pause_code, updated_at
+         FROM aistudio_member_connections
+         WHERE project_id = ?`,
+      )
+      .get(projectId) as
+      | {
+          project_id: string;
+          connector_kind: string;
+          execution_mode: string;
+          state: string;
+          bound_tab_id: string | null;
+          remote_session_ref: string | null;
+          account_alias: string | null;
+          expected_account_alias: string | null;
+          membership_confirmed: number;
+          billing_confirmed: string;
+          active_model: string | null;
+          verified_page_url: string | null;
+          last_verified_at: string | null;
+          pause_reason: string | null;
+          pause_code: string | null;
+          updated_at: string;
+        }
+      | undefined;
+
+    if (!row) return null;
+    return {
+      projectId: row.project_id,
+      connectorKind: "native_messaging_ipc",
+      executionMode:
+        row.execution_mode === "isolated_protocol_harness"
+          ? "isolated_protocol_harness"
+          : "production",
+      state: row.state as AiStudioMemberConnectionState,
+      boundTabId: row.bound_tab_id,
+      remoteSessionRef: row.remote_session_ref,
+      accountAlias: row.account_alias,
+      expectedAccountAlias: row.expected_account_alias,
+      membershipConfirmed: row.membership_confirmed === 1,
+      billingConfirmed:
+        row.billing_confirmed === "member_web_free_verified" ||
+        row.billing_confirmed === "paid_project_detected"
+          ? (row.billing_confirmed as AiStudioMemberBillingConfirmation)
+          : "unknown",
+      activeModel: row.active_model,
+      verifiedPageUrl: row.verified_page_url,
+      lastVerifiedAt: row.last_verified_at,
+      pauseReason: row.pause_reason,
+      pauseCode: row.pause_code,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  upsertMemberConnectionRecord(record: StoredMemberConnectionRecord): StoredMemberConnectionRecord {
+    const projectId = validateProjectId(record.projectId);
+    const safeAlias = record.accountAlias ? sanitizeAccountAlias(record.accountAlias) : null;
+    const safeExpectedAlias = record.expectedAccountAlias
+      ? sanitizeAccountAlias(record.expectedAccountAlias)
+      : null;
+    const safeModel = record.activeModel ? sanitizeModelName(record.activeModel) : null;
+    const safeReason = record.pauseReason ? sanitizeDisplayText(record.pauseReason, 320) : null;
+    const safePauseCode = record.pauseCode ? sanitizeDisplayText(record.pauseCode, 64) : null;
+    const safeTabId = record.boundTabId ? sanitizeDisplayText(record.boundTabId, 96) : null;
+    const safeSessionRef = record.remoteSessionRef
+      ? sanitizeDisplayText(record.remoteSessionRef, 128)
+      : null;
+    const safeUrl = record.verifiedPageUrl
+      ? sanitizeDisplayText(record.verifiedPageUrl, 240)
+      : null;
+
+    const normalized: StoredMemberConnectionRecord = {
+      projectId,
+      connectorKind: "native_messaging_ipc",
+      executionMode:
+        record.executionMode === "isolated_protocol_harness"
+          ? "isolated_protocol_harness"
+          : "production",
+      state: record.state,
+      boundTabId: safeTabId,
+      remoteSessionRef: safeSessionRef,
+      accountAlias: safeAlias,
+      expectedAccountAlias: safeExpectedAlias,
+      membershipConfirmed: Boolean(record.membershipConfirmed),
+      billingConfirmed: record.billingConfirmed,
+      activeModel: safeModel,
+      verifiedPageUrl: safeUrl,
+      lastVerifiedAt: record.lastVerifiedAt,
+      pauseReason: safeReason,
+      pauseCode: safePauseCode,
+      updatedAt: record.updatedAt,
+    };
+
+    assertNoSensitiveLeakage(normalized);
+
+    this.db
+      .prepare(
+        `INSERT INTO aistudio_member_connections (
+           project_id, connector_kind, execution_mode, state,
+           bound_tab_id, remote_session_ref, account_alias, expected_account_alias,
+           membership_confirmed, billing_confirmed, active_model, verified_page_url,
+           last_verified_at, pause_reason, pause_code, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(project_id) DO UPDATE SET
+           connector_kind = excluded.connector_kind,
+           execution_mode = excluded.execution_mode,
+           state = excluded.state,
+           bound_tab_id = excluded.bound_tab_id,
+           remote_session_ref = excluded.remote_session_ref,
+           account_alias = excluded.account_alias,
+           expected_account_alias = excluded.expected_account_alias,
+           membership_confirmed = excluded.membership_confirmed,
+           billing_confirmed = excluded.billing_confirmed,
+           active_model = excluded.active_model,
+           verified_page_url = excluded.verified_page_url,
+           last_verified_at = excluded.last_verified_at,
+           pause_reason = excluded.pause_reason,
+           pause_code = excluded.pause_code,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        normalized.projectId,
+        normalized.connectorKind,
+        normalized.executionMode,
+        normalized.state,
+        normalized.boundTabId,
+        normalized.remoteSessionRef,
+        normalized.accountAlias,
+        normalized.expectedAccountAlias,
+        normalized.membershipConfirmed ? 1 : 0,
+        normalized.billingConfirmed,
+        normalized.activeModel,
+        normalized.verifiedPageUrl,
+        normalized.lastVerifiedAt,
+        normalized.pauseReason,
+        normalized.pauseCode,
+        normalized.updatedAt,
+      );
+
+    return normalized;
+  }
+}
+
+export interface StoredMemberConnectionRecord {
+  projectId: string;
+  connectorKind: "native_messaging_ipc";
+  executionMode: "production" | "isolated_protocol_harness";
+  state: AiStudioMemberConnectionState;
+  boundTabId: string | null;
+  remoteSessionRef: string | null;
+  accountAlias: string | null;
+  expectedAccountAlias: string | null;
+  membershipConfirmed: boolean;
+  billingConfirmed: AiStudioMemberBillingConfirmation;
+  activeModel: string | null;
+  verifiedPageUrl: string | null;
+  lastVerifiedAt: string | null;
+  pauseReason: string | null;
+  pauseCode: string | null;
+  updatedAt: string;
 }
