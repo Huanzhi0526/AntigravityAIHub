@@ -4758,6 +4758,49 @@ rootEl.addEventListener("click", (event) => {
     return;
   }
 
+  if (action === "cross-platform-resume") {
+    const pipelineId = target.dataset.pipelineId;
+    if (pipelineId) {
+      state.crossPlatformNotice = "正在从断点续跑跨平台成片流水线…";
+      void callServerToolSafe(
+        "hub_app_cross_platform_r31",
+        { action: "resume", pipelineId },
+        {
+          liveMessage: "已触发跨平台成片断点续跑（已完成阶段零重复提交）。",
+          focusAfter: "[data-testid='btn-cross-platform-resume']",
+        },
+      );
+    }
+    return;
+  }
+
+  if (action === "cross-platform-export") {
+    const pipelineId = target.dataset.pipelineId;
+    if (pipelineId) {
+      state.crossPlatformNotice = "正在导出脱敏成果谱系清单与回收记录…";
+      void callServerToolSafe(
+        "hub_app_cross_platform_r31",
+        { action: "export_manifest", pipelineId },
+        {
+          liveMessage: "已导出跨平台成片脱敏谱系清单。",
+          focusAfter: "[data-testid='btn-cross-platform-export']",
+        },
+      );
+    }
+    return;
+  }
+
+  if (action === "cross-platform-refresh") {
+    const pipelineId = target.dataset.pipelineId;
+    state.crossPlatformNotice = null;
+    void callServerToolSafe(
+      "hub_app_cross_platform_r31",
+      pipelineId ? { action: "status", pipelineId } : { action: "status" },
+      { liveMessage: "已刷新跨平台成片状态。" },
+    );
+    return;
+  }
+
   if (action === "global-draft-new") {
     resetGlobalDraftForm(state);
     state.globalDraftFormOpen = true;

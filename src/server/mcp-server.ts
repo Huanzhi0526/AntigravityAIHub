@@ -32,6 +32,7 @@ import {
   formatArtifactsOperationAsText,
   formatConfirmPolicyResultAsText,
   formatControlResultAsText,
+  formatCrossPlatformVideoR31AsText,
   formatDiagnosticsResultAsText,
   formatFlowSetupAsText,
   formatFlowVideoT2vAsText,
@@ -4280,6 +4281,154 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
         structuredContent: {
           result: outcome.result,
           snapshot: modelSafe,
+        } as unknown as Record<string, unknown>,
+      };
+    },
+  );
+
+  // R31 (#79): Cross-platform controlled video assembly pipeline (Flow -> AI Studio -> Colab)
+  const CROSS_PLATFORM_R31_INPUT_SCHEMA = z
+    .object({
+      action: z.enum([
+        "status",
+        "start",
+        "run_stage",
+        "run_all",
+        "resume",
+        "grant_budget",
+        "export_manifest",
+        "copy_to_workspace",
+      ]),
+      pipelineId: z.string().min(1).max(64).optional(),
+      projectId: z.string().min(1).max(64).optional(),
+      title: z.string().min(1).max(120).optional(),
+      accountAlias: z.string().min(1).max(80).optional(),
+      executionTier: z.enum(["production_default", "isolated_controlled"]).optional(),
+      selectedImages: z
+        .array(
+          z
+            .object({
+              assetId: z.string().min(1).max(80).optional(),
+              filePath: z.string().min(1).max(512),
+              accountAlias: z.string().min(1).max(80),
+              projectId: z.string().min(1).max(64),
+              modelId: z.string().min(1).max(64).optional(),
+            })
+            .strict(),
+        )
+        .max(20)
+        .optional(),
+      narrationPrompt: z.string().max(2000).optional(),
+      narrationModelId: z.string().min(1).max(80).optional(),
+      speechModelId: z.string().min(1).max(80).optional(),
+      speechVoiceId: z.string().min(1).max(40).optional(),
+      speechStylePrompt: z.string().max(240).optional(),
+      executionChannel: z.string().min(1).max(64).optional(),
+      colabRuntimeId: z.string().min(1).max(64).optional(),
+      colabSessionName: z.string().min(1).max(80).optional(),
+      colabAccountAlias: z.string().min(1).max(80).optional(),
+      colabHardware: z.string().min(1).max(40).optional(),
+      colabOwnership: z.enum(["hub_owned", "external_user_owned"]).optional(),
+      colabRemainingSeconds: z.number().int().min(0).max(86_400).optional(),
+      estimatedRunSeconds: z.number().int().min(10).max(36_000).optional(),
+      reclaimMarginSeconds: z.number().int().min(0).max(3600).optional(),
+      approvedScriptPath: z.string().min(1).max(512).optional(),
+      approvedScriptSha256: z.string().min(16).max(64).optional(),
+      disposition: z.enum(["release_after_run", "keep_for_user"]).optional(),
+      stageId: z
+        .enum([
+          "stage1_flow_handoff",
+          "stage2_aistudio_narration",
+          "stage3_aistudio_tts",
+          "stage4_colab_assembly",
+        ])
+        .optional(),
+      budgetLimitMinor: z.number().int().min(0).max(1_000_000).optional(),
+      addBudgetMinor: z.number().int().min(1).max(1_000_000).optional(),
+      narrationCostMinor: z.number().int().min(0).max(100_000).optional(),
+      ttsCostMinor: z.number().int().min(0).max(100_000).optional(),
+      colabCostMinor: z.number().int().min(0).max(100_000).optional(),
+      targetWorkspaceDir: z.string().min(1).max(512).optional(),
+      targetFileName: z.string().min(1).max(160).optional(),
+      authorizedExportRoots: z.array(z.string().min(1).max(512)).max(10).optional(),
+      authorizedInputRoots: z.array(z.string().min(1).max(512)).max(10).optional(),
+      sessionId: z.string().min(1).max(64).optional(),
+      simulateFault: z
+        .enum([
+          "none",
+          "disconnected_stage3",
+          "disconnected_stage4",
+          "quota_exhausted_stage3",
+          "quota_exhausted_stage4",
+          "release_unconfirmed",
+        ])
+        .optional(),
+    })
+    .strict();
+
+  registerAppTool(
+    server,
+    "hub_app_cross_platform_r31",
+    {
+      title: "面板跨平台受控成片（R31）",
+      description:
+        "仅限右侧栏界面调用：执行 Flow 选图选择性移交（零扩权）-> AI Studio 旁白 -> AI Studio 配音 -> Colab 合成成片与回收四阶段流水线，支持断点恢复零重复提交、外部实例保护、双端接续及脱敏谱系导出。生产默认受 R04 门禁阻塞，零付费 API 回退与零回环桥替代。",
+      inputSchema: CROSS_PLATFORM_R31_INPUT_SCHEMA,
+      annotations: {
+        readOnlyHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: {
+          visibility: ["app"],
+        },
+      },
+    },
+    async (args, ctx): Promise<CallToolResult> => {
+      const host = extractHostDiagnostics(server, ctx);
+      service.markPanelConnected(args.sessionId);
+      const outcome = await service.handleCrossPlatformVideoR31(args, host, "panel");
+      return {
+        isError: outcome.isError,
+        content: [{ type: "text", text: formatCrossPlatformVideoR31AsText(outcome.result) }],
+        structuredContent: {
+          ...outcome.result,
+          snapshot: outcome.snapshot,
+        } as unknown as Record<string, unknown>,
+      };
+    },
+  );
+
+  registerAppTool(
+    server,
+    "hub_cross_platform_r31",
+    {
+      title: "跨平台受控成片（R31 · Agent 入口）",
+      description:
+        "与右侧栏共享同一 Hub 服务：创建或接续四阶段跨平台成片流水线（选图移交不扩权、R04 门禁诚实阻塞、断点恢复零重复提交、Colab 外部实例保护与授权释放、成果谱系与回收记录导出）。",
+      inputSchema: CROSS_PLATFORM_R31_INPUT_SCHEMA,
+      annotations: {
+        readOnlyHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: {
+          resourceUri: PANEL_RESOURCE_URI,
+          visibility: ["model", "app"],
+        },
+      },
+    },
+    async (args, ctx): Promise<CallToolResult> => {
+      const host = extractHostDiagnostics(server, ctx);
+      const outcome = await service.handleCrossPlatformVideoR31(args, host, "agent");
+      return {
+        isError: outcome.isError,
+        content: [{ type: "text", text: formatCrossPlatformVideoR31AsText(outcome.result) }],
+        structuredContent: {
+          ...outcome.result,
+          snapshot: redactSnapshotForModel(outcome.snapshot),
         } as unknown as Record<string, unknown>,
       };
     },

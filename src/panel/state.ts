@@ -235,6 +235,8 @@ export function createInitialViewState(): PanelViewState {
     aiStudioToolsR28ActiveRun: null,
     aiStudioToolsR28Feedback: null,
     aiStudioToolsR28Error: null,
+    // R31 (#79): Cross-platform video assembly status message
+    crossPlatformNotice: null,
     panelConnected: false,
     showProjectSwitcher: false,
     showPolicyForm: false,

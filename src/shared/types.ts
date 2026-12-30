@@ -3525,6 +3525,8 @@ export interface HubSnapshot {
   aistudioExperimentsMember?: AiStudioExperimentsMemberOverview;
   // R06 (#54) High-priority risk alerts shared between Overview panel & Agent hub_status/hub_open
   overviewPriorityAlerts?: OverviewPriorityAlertsView;
+  // R31 (#79) Cross-platform controlled video assembly pipeline summary
+  crossPlatformVideoR31?: CrossPlatformVideoR31Summary;
   warnings: string[];
   error?: HubErrorPayload;
 }
@@ -8937,3 +8939,322 @@ export interface FlowVideoEditR18ActionResult {
   message: string;
   liveOnlineVerified: boolean;
 }
+
+// ============================================================
+// R31 (#79): 跨平台受控成片流水线（Spec #48 用户故事 12、13、20、54）
+// ============================================================
+
+export const R31_TICKET_ID = "R31-issue-79" as const;
+
+export type CrossPlatformVideoR31ExecutionTier =
+  | "production_default"
+  | "isolated_controlled";
+
+export type CrossPlatformVideoR31PipelineStatus =
+  | "draft"
+  | "running"
+  | "paused_r04_blocked"
+  | "paused_disconnected"
+  | "paused_quota_exhausted"
+  | "paused_error"
+  | "completed";
+
+export type CrossPlatformVideoR31StageId =
+  | "stage1_flow_handoff"
+  | "stage2_aistudio_narration"
+  | "stage3_aistudio_tts"
+  | "stage4_colab_assembly";
+
+export type CrossPlatformVideoR31StageStatus =
+  | "pending"
+  | "running"
+  | "completed"
+  | "blocked"
+  | "paused_disconnected"
+  | "paused_quota_exhausted"
+  | "failed";
+
+export type CrossPlatformVideoR31ColabOwnership =
+  | "hub_owned"
+  | "external_user_owned";
+
+export type CrossPlatformVideoR31DispositionPolicy =
+  | "release_after_run"
+  | "keep_for_user";
+
+export type CrossPlatformVideoR31DispositionStatus =
+  | "pending"
+  | "released_verified"
+  | "release_pending"
+  | "kept_for_user"
+  | "kept_external_protected";
+
+export type CrossPlatformVideoR31Action =
+  | "status"
+  | "start"
+  | "run_stage"
+  | "run_all"
+  | "resume"
+  | "grant_budget"
+  | "export_manifest"
+  | "copy_to_workspace";
+
+export interface CrossPlatformVideoR31SelectedImage {
+  assetId: string;
+  filePath: string;
+  fileName: string;
+  accountAlias: string;
+  projectId: string;
+  modelId: string;
+  format: "png" | "jpeg" | "webp";
+  sizeBytes: number;
+  sha256: string;
+  width: number | null;
+  height: number | null;
+  zeroCreditVerified: boolean;
+  sharedPoolId: string;
+  selectedAt: string;
+}
+
+export interface CrossPlatformVideoR31StageAuditRecord {
+  stageId: CrossPlatformVideoR31StageId;
+  stageOrder: 1 | 2 | 3 | 4;
+  label: string;
+  status: CrossPlatformVideoR31StageStatus;
+  executedBy: "panel" | "agent" | null;
+  accountAlias: string;
+  channel: string;
+  authorizedFileScope: string[];
+  usageDelta: number;
+  usageUnit: string;
+  ownership: string;
+  artifactSha256: string | null;
+  artifactLabel: string | null;
+  artifactSizeBytes: number | null;
+  provenanceChain: string[];
+  submissionCount: number;
+  errorCode: string | null;
+  errorMessage: string | null;
+  startedAt: string | null;
+  completedAt: string | null;
+  updatedAt: string;
+}
+
+export interface CrossPlatformVideoR31UsageSummary {
+  flowImageSubmissions: number;
+  narrationSubmissions: number;
+  ttsSubmissions: number;
+  colabRunAttempts: number;
+  colabReclaimCalls: number;
+  totalBudgetLimitMinor: number;
+  consumedBudgetMinor: number;
+  remainingBudgetMinor: number;
+  paidApiFallbackCount: 0;
+  loopbackBridgeFallbackCount: 0;
+  manualWebHandoffCount: 0;
+}
+
+export interface CrossPlatformVideoR31ReclaimReceipt {
+  runtimeId: string | null;
+  sessionName: string | null;
+  hardware: string | null;
+  ownership: CrossPlatformVideoR31ColabOwnership | null;
+  requestedDisposition: CrossPlatformVideoR31DispositionPolicy | null;
+  dispositionStatus: CrossPlatformVideoR31DispositionStatus;
+  stopCommandIssued: boolean;
+  sessionsVerifiedAfterStop: boolean;
+  releasePendingAlert: boolean;
+  reclaimedAt: string | null;
+  note: string;
+}
+
+export interface CrossPlatformVideoR31ProvenanceManifest {
+  manifestVersion: 1;
+  ticketId: typeof R31_TICKET_ID;
+  pipelineId: string;
+  projectId: string;
+  accountAlias: string;
+  executionTier: CrossPlatformVideoR31ExecutionTier;
+  liveOnlineExecution: "NOT_RUN";
+  humanListeningEvaluation: {
+    naturalness: "NOT_RUN";
+    speakerDistinction: "NOT_RUN";
+    humanAudited: false;
+    note: string;
+  };
+  grantsNewSpendAuth: false;
+  r04GateVerdict: "adoptable" | "blocked";
+  selectedImages: Array<{
+    assetId: string;
+    fileName: string;
+    sha256: string;
+    accountAlias: string;
+    modelId: string;
+    zeroCreditVerified: boolean;
+  }>;
+  narration: {
+    sha256: string | null;
+    charCount: number;
+    channel: string;
+    modelId: string | null;
+  };
+  speechAudio: {
+    fileName: string | null;
+    sha256: string | null;
+    format: string | null;
+    durationMs: number | null;
+    fileValidityStatus: string;
+  };
+  finalVideo: {
+    fileName: string | null;
+    sha256: string | null;
+    sizeBytes: number | null;
+    format: string | null;
+    openable: boolean;
+  };
+  provenanceChain: string[];
+  usageSummary: CrossPlatformVideoR31UsageSummary;
+  reclaimReceipt: CrossPlatformVideoR31ReclaimReceipt;
+  stageAudits: CrossPlatformVideoR31StageAuditRecord[];
+  exportedAt: string;
+}
+
+export interface CrossPlatformVideoR31PipelineView {
+  pipelineId: string;
+  projectId: string;
+  title: string;
+  accountAlias: string;
+  executionTier: CrossPlatformVideoR31ExecutionTier;
+  status: CrossPlatformVideoR31PipelineStatus;
+  statusLabel: string;
+  currentStageId: CrossPlatformVideoR31StageId;
+  completedStageCount: number;
+  totalStageCount: 4;
+  createdBy: "panel" | "agent";
+  lastActor: "panel" | "agent";
+  actorsUsed: Array<"panel" | "agent">;
+  grantsNewSpendAuth: false;
+  liveOnlineExecution: "NOT_RUN";
+  r04GateVerdict: "adoptable" | "blocked";
+  r04BlockingReasons: string[];
+  selectedImages: CrossPlatformVideoR31SelectedImage[];
+  narrationText: string | null;
+  narrationSha256: string | null;
+  audioFileName: string | null;
+  audioSha256: string | null;
+  audioFormat: string | null;
+  audioDurationMs: number | null;
+  audioFileValidity: string;
+  humanListeningStatus: "NOT_RUN";
+  finalVideoFileName: string | null;
+  finalVideoSha256: string | null;
+  finalVideoSizeBytes: number | null;
+  finalVideoFormat: string | null;
+  finalVideoOpenable: boolean;
+  outputDirLabel: string;
+  usageSummary: CrossPlatformVideoR31UsageSummary;
+  reclaimReceipt: CrossPlatformVideoR31ReclaimReceipt;
+  stages: CrossPlatformVideoR31StageAuditRecord[];
+  lastErrorCode: string | null;
+  lastErrorMessage: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CrossPlatformVideoR31Summary {
+  ticketId: typeof R31_TICKET_ID;
+  totalPipelines: number;
+  activePipelines: number;
+  completedPipelines: number;
+  pausedPipelines: number;
+  releasePendingCount: number;
+  latestPipeline: CrossPlatformVideoR31PipelineView | null;
+  pipelines: CrossPlatformVideoR31PipelineView[];
+}
+
+export interface CrossPlatformVideoR31ActionRequest {
+  action: CrossPlatformVideoR31Action;
+  pipelineId?: string;
+  projectId?: string;
+  title?: string;
+  accountAlias?: string;
+  executionTier?: CrossPlatformVideoR31ExecutionTier;
+  selectedImages?: Array<{
+    assetId?: string;
+    filePath: string;
+    accountAlias: string;
+    projectId: string;
+    modelId?: string;
+  }>;
+  narrationPrompt?: string;
+  narrationModelId?: string;
+  speechModelId?: string;
+  speechVoiceId?: string;
+  speechStylePrompt?: string;
+  executionChannel?: string;
+  colabRuntimeId?: string;
+  colabSessionName?: string;
+  colabAccountAlias?: string;
+  colabHardware?: string;
+  colabOwnership?: CrossPlatformVideoR31ColabOwnership;
+  colabRemainingSeconds?: number;
+  estimatedRunSeconds?: number;
+  reclaimMarginSeconds?: number;
+  approvedScriptPath?: string;
+  approvedScriptSha256?: string;
+  disposition?: CrossPlatformVideoR31DispositionPolicy;
+  stageId?: CrossPlatformVideoR31StageId;
+  budgetLimitMinor?: number;
+  addBudgetMinor?: number;
+  narrationCostMinor?: number;
+  ttsCostMinor?: number;
+  colabCostMinor?: number;
+  targetWorkspaceDir?: string;
+  targetFileName?: string;
+  authorizedExportRoots?: string[];
+  authorizedInputRoots?: string[];
+  sessionId?: string;
+  /** 仅限显式受控测试注入（默认 undefined）。生产环境绝不接受伪造在线结果。 */
+  simulateFault?: "none" | "disconnected_stage3" | "disconnected_stage4" | "quota_exhausted_stage3" | "quota_exhausted_stage4" | "release_unconfirmed";
+}
+
+export interface CrossPlatformVideoR31ActionResult {
+  ok: boolean;
+  action: CrossPlatformVideoR31Action;
+  pipeline: CrossPlatformVideoR31PipelineView | null;
+  summary: CrossPlatformVideoR31Summary;
+  manifest?: CrossPlatformVideoR31ProvenanceManifest | null;
+  manifestJson?: string | null;
+  copiedFileName?: string | null;
+  copiedSha256?: string | null;
+  resumedFromStage?: CrossPlatformVideoR31StageId | null;
+  skippedCompletedStages?: CrossPlatformVideoR31StageId[];
+  errorCode?: string | null;
+  message: string;
+  liveOnlineExecution: "NOT_RUN";
+}
+
+export const CROSS_PLATFORM_R31_STATUS_LABELS: Record<CrossPlatformVideoR31PipelineStatus, string> = {
+  draft: "草稿已创建",
+  running: "正在执行",
+  paused_r04_blocked: "受 R04 门禁阻塞（生产默认未放行）",
+  paused_disconnected: "中途断线已暂停（待续跑）",
+  paused_quota_exhausted: "额度不足已暂停（待补充预算）",
+  paused_error: "执行受阻已暂停",
+  completed: "四阶段成片已完成",
+};
+
+export const CROSS_PLATFORM_R31_STAGE_LABELS: Record<CrossPlatformVideoR31StageId, string> = {
+  stage1_flow_handoff: "阶段 1 · Flow 选图选择性移交",
+  stage2_aistudio_narration: "阶段 2 · AI Studio 撰写旁白",
+  stage3_aistudio_tts: "阶段 3 · AI Studio 语音配音",
+  stage4_colab_assembly: "阶段 4 · Colab 合成成片与回收",
+};
+
+export const CROSS_PLATFORM_R31_DISPOSITION_LABELS: Record<CrossPlatformVideoR31DispositionStatus, string> = {
+  pending: "待运行后处置",
+  released_verified: "已授权释放并核验停机",
+  release_pending: "待核对释放状态（可能仍在计费）",
+  kept_for_user: "按授权保留供继续使用",
+  kept_external_protected: "外部实例受保护已保留（未停机）",
+};

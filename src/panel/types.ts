@@ -235,6 +235,8 @@ export interface PanelViewState {
   aiStudioToolsR28ActiveRun: AiStudioToolsMemberRunRecord | null;
   aiStudioToolsR28Feedback: string | null;
   aiStudioToolsR28Error: string | null;
+  // R31 (#79): Cross-platform video assembly status message
+  crossPlatformNotice: string | null;
   panelConnected: boolean;
   showProjectSwitcher: boolean;
   showPolicyForm: boolean;
