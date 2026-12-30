@@ -41,7 +41,9 @@ npm run validate:plugin
 node scripts/lifecycle-cli.mjs verify-package --zip dist/ai-hub-0.3.0.zip
 ```
 
-> 确定性说明：`scripts/build.mjs` 使用固定条目顺序与固定 ZIP 时间戳，相同源码下连续两次 `npm run build` 产出的 `dist/ai-hub-0.3.0.zip` 字节级 SHA-256 完全一致。
+构建脚本固定 ZIP 条目顺序和时间戳。[换行规则](../.gitattributes) 固定原样复制的五个文件及面板模板的换行格式。Windows 本机使用同一套依赖，在 `core.autocrlf=true` 和 `false` 下分别检出重建，ZIP 均与[收尾记录](./RELEASE_ACCEPTANCE_0.3.md)中的 SHA-256 一致。
+
+升级前把已验证的 ZIP 和同名清单另存到构建目录之外。本机收尾副本位于 `backups/packages/0.3.0/`，不随 Git 分发。回退安装包仅包含插件文件。需要恢复任务、授权和账本时，另按第 4 节准备数据备份。
 
 ---
 

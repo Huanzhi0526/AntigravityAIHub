@@ -1,0 +1,7 @@
+# Keep packaged text byte-identical to the verified 0.3.0 Windows installation.
+plugin/assets/logo.svg text eol=lf
+plugin/mcp_config.json text eol=lf
+plugin/README.md text eol=lf
+plugin/plugin.json text eol=crlf
+plugin/skills/ai-hub/SKILL.md text eol=crlf
+src/panel/index.html text eol=crlf
