@@ -9,7 +9,7 @@
   - `HANDOFF.md` **零修改**（由集成负责人合入主干时统一更新）。
   - 未修改 `%USERPROFILE%\.gemini\config`、`%USERPROFILE%\.gemini\config\plugins` 或 `config.json`。
   - 未执行任何真实云端登录、文件上传、Colab 开机/停机、消费或 `git push`。
-  - **额外发现并修复主干阻塞缺陷**：主干 `0434d5a`（`merge(r19)`）在 `src/server/mcp-server.ts` 末尾重复注册了 `hub_app_set_tab`，导致任何 `createHubMcpServer()` 启动即抛错；本分支已移除重复的第二次注册，恢复全部 stdio 与 UI 集成测试正常运行。
+  - **额外发现并修复主干阻塞缺陷**：主干 `924053a`（`merge(r19)`）在 `src/server/mcp-server.ts` 末尾重复注册了 `hub_app_set_tab`，导致任何 `createHubMcpServer()` 启动即抛错；本分支已移除重复的第二次注册，恢复全部 stdio 与 UI 集成测试正常运行。
 
 ## 一、变更摘要
 
@@ -36,7 +36,7 @@
    - `src/shared/types.ts`：新增 R11 状态/处置/错误码枚举与视图类型，扩展 `PlatformStatusSummary.colabScriptR11`。
    - `src/server/index.ts`：构造共享 `colabScriptNotebookRunner` 并注入 `HubService`。
    - `src/server/snapshot.ts`：挂载 `colabScriptR11` 摘要、合并 R11 `release_pending` 告警至 `colabReleasePendingAlerts`、新增双入口共用的 `HubService.handleColabScriptR11()`。
-   - `src/server/mcp-server.ts`：注册 `hub_app_colab_script_r11`（`visibility: ["app"]`）与 `hub_colab_script_r11`（Agent 与面板共用同一能力）；顺带清理主干 `0434d5a` 重复注册的第二处 `hub_app_set_tab`。
+   - `src/server/mcp-server.ts`：注册 `hub_app_colab_script_r11`（`visibility: ["app"]`）与 `hub_colab_script_r11`（Agent 与面板共用同一能力）；顺带清理主干 `924053a` 重复注册的第二处 `hub_app_set_tab`。
 3. **日常右栏面板（新增 `src/panel/views/colab-script-notebook.ts`）**
    - 以极简 hook 挂载于 `src/panel/views/colab.ts`，同步更新 `src/panel/types.ts`、`src/panel/state.ts` 与 `src/panel/main.ts`。
    - 全部可见文案为自然中文，**不含字面量 `NOT_RUN`**；展示已批准文件指纹、资源去向选择、实时脱敏日志、错误单元格定位、停止执行按钮、待确认释放告警与复查按钮，适配 375px 宽度零横向溢出。

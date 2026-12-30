@@ -10,7 +10,7 @@
   - 未修改 `%USERPROFILE%\.gemini\config`、`%USERPROFILE%\.gemini\config\plugins` 或 `config.json`。
   - 未执行任何真实云端登录、文件上传、Colab 开机/停机、消费或 `git push`。
   - 保留 `src/adapters/colab/file-browser.ts` 与既有 0.2 V11 测试兼容；仅修正 `src/adapters/colab/exec-whitelist.ts` 以放行真实 `0.8.1` 顶层 `ls -s <aihub-*> <remoteDir>`，并同步更新 `tests/unit/v11-colab-file-transfer.test.ts` 中已记录的 0.2 错误断言。
-  - **额外发现并顺手修复主干预存缺陷**：`main` 分支（合入 R19 `0434d5a` 后）`src/server/mcp-server.ts` 存在重复注册 `hub_app_set_tab`，导致调用 `createHubMcpServer` 的 UI 测试启动即报 `Tool hub_app_set_tab is already registered`；已移除重复的一处注册，保留末尾唯一注册。
+  - **额外发现并顺手修复主干预存缺陷**：`main` 分支（合入 R19 `924053a` 后）`src/server/mcp-server.ts` 存在重复注册 `hub_app_set_tab`，导致调用 `createHubMcpServer` 的 UI 测试启动即报 `Tool hub_app_set_tab is already registered`；已移除重复的一处注册，保留末尾唯一注册。
 
 ## 一、变更摘要
 

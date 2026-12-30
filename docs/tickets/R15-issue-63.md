@@ -1,6 +1,6 @@
 # R15 · Issue #63 验收报告：Flow 图像编辑
 
-- 分支：`feat/r15-63`（基线 `ea037e8`，已包含 R03 #51、R06 #54、R13 #61、R14 #62 与 R16 #64）
+- 分支：`feat/r15-63`（基线 `c4f70e3`，已包含 R03 #51、R06 #54、R13 #61、R14 #62 与 R16 #64）
 - 关联规格：Issue #48（用户故事 37）
 - 数据库迁移：未修改 `src/storage/migrations.ts`（在 `src/adapters/flow/image-edit-contract.ts` 中使用幂等 `CREATE TABLE IF NOT EXISTS flow_image_edit_r15_lineage`）
 

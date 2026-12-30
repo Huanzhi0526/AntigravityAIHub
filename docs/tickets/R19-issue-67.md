@@ -1,6 +1,6 @@
 # R19 · Issue #67 验收报告：Flow 素材与补下载
 
-- 分支：`feat/r19-67`（基线 `ea037e8`，已包含 R03 #51、R06 #54、R14 #62 与 R16 #64）
+- 分支：`feat/r19-67`（基线 `c4f70e3`，已包含 R03 #51、R06 #54、R14 #62 与 R16 #64）
 - 关联规格：Issue #48（用户故事 20、36、41）
 - 数据库迁移：未修改 `src/storage/migrations.ts`（在 `src/adapters/flow/asset-recovery-real.ts` 中使用幂等 `CREATE TABLE IF NOT EXISTS flow_asset_catalog_r19` 与 `flow_reusable_characters_r19`）
 

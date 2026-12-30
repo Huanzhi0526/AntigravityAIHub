@@ -1,7 +1,7 @@
 # R29 (#77) 验收报告 — 0.3 · Live、Build 与 Agents
 
 - **工单**：GitHub Issue #77（Parent #48 · AI Hub 0.3）
-- **分支 / 基线**：`feat/r29-77`（base `ea037e8`）
+- **分支 / 基线**：`feat/r29-77`（base `c4f70e3`）
 - **前置依赖**：R06 (#54)、R20 (#68)（均已合入基线）
 - **生产门禁裁决**：**`r04Verdict: "blocked"`** · **`r20State: "r04_blocked"`** · **`productionUnlocked: false`** · **`inferredFromChatForbidden: true`** · **`autoPublishBlocked: true`** · **`autoDeployBlocked: true`** · **`extraServiceProvisioned: false`** · **`liveOnlineStatus: "NOT_RUN"`**
 - **消费与隐私边界**：零真实登录、零文件上传、零 AI Studio 在线提交、零设备自动采集、零默认发布/部署/扩权/额外服务开通、零开发者付费 API 回退、零回环测试桥降级、零主配置修改、零敏感信息（无个人路径、邮箱、凭据、Token、Cookie 或真实余额）。`src/storage/migrations.ts`、`src/adapters/aistudio/media-experiments.ts` 及 `aistudio-experiments.ts` 的 `music`/`video` 分支均未改动。

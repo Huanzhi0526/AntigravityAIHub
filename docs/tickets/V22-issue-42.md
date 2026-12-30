@@ -1,7 +1,7 @@
 # V22 / Issue #42 验收报告：转写录音并按时间点核对摘要
 
 - **工单**：[#42 [V22] 转写录音并按时间点核对摘要](https://github.com/Huanzhi0526/AntigravityAIHub/issues/42)
-- **分支 / 工作树**：`feat/v02-42`（基于 `eecad49`）
+- **分支 / 工作树**：`feat/v02-42`（基于 `6fe2121`）
 - **状态**：本地研发、自动化/受控验证与严格包校验全部 **PASS**；真实桌面交互、5 用户试用与真实在线 AI Studio 消费实测保持 **`NOT_RUN`**。
 - **架构边界**：未修改 `src/storage/migrations.ts`（保持 Schema v5）与 `HANDOFF.md`（由集成负责人在合入时统一更新）。未改动用户主配置目录。
 

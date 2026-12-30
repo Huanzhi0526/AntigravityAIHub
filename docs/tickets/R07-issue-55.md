@@ -1,7 +1,7 @@
 # R07（Issue #55）验收报告：Colab 新机安装
 
 - **工单编号**：`#55` / `R07`（父规格 `#48`，用户故事 2–6、22、23）
-- **分支 / 基线**：`feat/r07-55`（基线 `0ff6ab5`，前置 R01 `#49` 与 R02 `#50` 已合入）
+- **分支 / 基线**：`feat/r07-55`（基线 `0da4d31`，前置 R01 `#49` 与 R02 `#50` 已合入）
 - **状态**：离线/受控自动化测试（单元、打包 MCP stdio 集成、Playwright SEP-1865 无头右栏 UI）、构建与严格插件包校验全部 `PASS`；真实干净无 CLI 新机在线安装、真实 Colab 开停/执行/传输（R08）、Antigravity 真实桌面端交互与 5 人试用保持 `NOT_RUN`。
 - **架构与安全边界核验**：
   - `src/storage/migrations.ts` **零修改**（采用模块内幂等 `CREATE TABLE IF NOT EXISTS colab_managed_installs / colab_managed_install_state` + 隔离目录 `receipt.json`）。

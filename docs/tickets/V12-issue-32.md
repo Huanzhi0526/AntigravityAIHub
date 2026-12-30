@@ -2,7 +2,7 @@
 
 - **工单**：GitHub Issue #32 (`[V12] 让 Agent 复用手动实例运行脚本与 Notebook`)
 - **父规格**：GitHub Issue #20（用户故事 19、21、22、23、24、44、46）
-- **分支**：`feat/v02-32`（基线 `main` / `ff29572`）
+- **分支**：`feat/v02-32`（基线 `main` / `7c80877`）
 - **数据库约束**：未修改 `src/storage/migrations.ts`（Core Schema 保持 **v5**）；新增表 `colab_runtime_handoffs` 通过 `ensureColabRuntimeHandoffSchema(db)` 幂等自举。
 
 ## 实现摘要

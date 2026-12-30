@@ -1,7 +1,7 @@
 # V20 (#40) 验收报告：通过 AI Studio 的 Nano Banana 生图和连续改图
 
 - **工单**：GitHub Issue #40（`[V20] 通过 AI Studio 的 Nano Banana 生图和连续改图`）
-- **分支 / 基线**：`feat/v02-40`（基于 `eecad49`）
+- **分支 / 基线**：`feat/v02-40`（基于 `6fe2121`）
 - **设计约束**：未修改 `src/storage/migrations.ts`（保持 schema v5）与 `HANDOFF.md`（由集成负责人在合入时统一更新）。
 
 ## 交付内容

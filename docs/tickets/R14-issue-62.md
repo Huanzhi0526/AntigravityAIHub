@@ -1,6 +1,6 @@
 # R14 · Issue #62 验收报告：Flow 图片生成
 
-- 分支：`feat/r14-62`（基线 `40ad611`，已包含 R03 #51、R06 #54 与 R13 #61）
+- 分支：`feat/r14-62`（基线 `fd1a4be`，已包含 R03 #51、R06 #54 与 R13 #61）
 - 关联规格：Issue #48（用户故事 34–36）
 - 数据库迁移：未修改 `src/storage/migrations.ts`（在 `src/adapters/flow/image-quota.ts` 中使用幂等 `CREATE TABLE IF NOT EXISTS flow_image_model_quotas` 与 `flow_image_batch_items`）
 

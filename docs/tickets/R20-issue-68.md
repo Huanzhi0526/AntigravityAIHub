@@ -1,7 +1,7 @@
 # R20 (#68) 验收报告 — 0.3 · AI Studio 会员连接
 
 - **工单**：GitHub Issue #68（Parent #48 · AI Hub 0.3，关联用户故事 2–7、42、43）
-- **分支 / 基线**：`feat/r20-68`（base `0ff6ab5`）
+- **分支 / 基线**：`feat/r20-68`（base `0da4d31`）
 - **前置依赖**：R01 (#49)、R04 (#52)（均已合入基线）
 - **生产门禁裁决**：**`state: "r04_blocked"`** · **`productionUnlocked: false`** · **`r04Verdict: "blocked"`** · **`requiresUserDeployServer: false`** · **`openTcpPort: false`** · **`isolatedFromLoopbackBridge: true`**
 - **消费与隐私边界**：零真实登录、零文件上传、零 AI Studio 在线提交、零开发者付费 API 调用、零主配置修改、零敏感信息（无个人路径、邮箱、凭据、Token、Cookie 或真实余额）。`src/storage/migrations.ts` 未改动；`HANDOFF.md` 由项目集成负责人合并时统一更新。

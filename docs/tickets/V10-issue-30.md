@@ -1,6 +1,6 @@
 # V10（Issue #30）· 独立启动 Colab 运行时并核实释放
 
-- **分支 / 工作树**：`feat/v02-30`（基于 `main` / `a2b7aaf`）
+- **分支 / 工作树**：`feat/v02-30`（基于 `main` / `c620106`）
 - **关联规格**：[Issue #20](https://github.com/Huanzhi0526/AntigravityAIHub/issues/20)（用户故事 17、18、21、23、24、48）
 - **前置依赖**：#26（V06）、#29（V09）
 - **Schema 变更**：**无**（保持 v5，未修改 `src/storage/migrations.ts`；新增表 `colab_standalone_runtimes` 通过 `CREATE TABLE IF NOT EXISTS` 幂等自举，并复用 `colab_owned_runtimes` / `job_runtimes` 台账）

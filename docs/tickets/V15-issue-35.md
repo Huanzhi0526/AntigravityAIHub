@@ -1,7 +1,7 @@
 # V15（#35）验收报告 · 按规格核价并生成 Flow 视频
 
 - **GitHub 工单**：`#35 [V15] 按规格核价并生成 Flow 视频`（父规格：`#20`，用户故事 27、28、30、32、49、51）
-- **分支 / 基线**：`feat/v02-35`（基线 `main` / `a2b7aaf`）
+- **分支 / 基线**：`feat/v02-35`（基线 `main` / `c620106`）
 - **SQLite Schema 变更**：无（保持 `schemaVersion === 5`，未修改 `src/storage/migrations.ts`；通过既有 `flow_video_items.quote_signature` 持久化规范 `specKey` 并向后兼容解析输入模式与保留远端引用标志）
 - **敏感数据审查**：零个人路径、零真实账号/余额、零令牌/凭据、零真实云端调用或消费
 

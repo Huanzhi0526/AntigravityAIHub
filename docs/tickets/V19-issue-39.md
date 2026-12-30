@@ -1,7 +1,7 @@
 # V19（#39）验收报告：在 Gemini 会话里分析附件并连续追问
 
 - **工单**：GitHub Issue #39（归属总规格 #20，前置 #38）
-- **分支 / 基线**：`feat/v02-39`（基于 `main` `ff29572`）
+- **分支 / 基线**：`feat/v02-39`（基于 `main` `7c80877`）
 - **验收边界声明**：本票未授予真实消费权限；未修改 `%USERPROFILE%\.gemini\config\plugins` 或 `config.json`；未调用真实线上 `aistudio.google.com` 或开发者付费 API（`paidApiFallbackCount === 0`）；未修改 `src/storage/migrations.ts`（核心 Schema 保持 v5）。
 
 ## 1. 实现摘要

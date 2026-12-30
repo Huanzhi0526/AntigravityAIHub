@@ -1,7 +1,7 @@
 # R25 (#73) 验收报告 — 0.3 · 录音转写与字幕
 
 - **工单**：GitHub Issue #73（Parent #48 · 用户故事 49 · AI Hub 0.3）
-- **分支 / 基线**：`feat/r25-73`（base `8549b85`）
+- **分支 / 基线**：`feat/r25-73`（base `b0d2a26`）
 - **前置依赖**：R06 (#54)、R20 (#68)（均已合入基线）
 - **生产门禁裁决**：**`status: "r04_blocked"`** · **`productionUnlocked: false`** · **`paidApiFallbackCount: 0`** · **零上传、零回环桥降级、零开发者 API 回退**
 - **隐私与主配置边界**：零真实登录、零文件上传、零 AI Studio 在线提交、零开发者付费 API 调用、零主配置修改、零敏感信息（无个人路径、邮箱、凭据、Token、Cookie 或真实余额）。未修改 `src/storage/migrations.ts`。

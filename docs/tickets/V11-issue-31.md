@@ -1,6 +1,6 @@
 # V11（Issue #31）· 浏览指定运行时并核验文件传输
 
-- **分支 / 工作树**：`feat/v02-31`（基于 `main` / `ff29572`）
+- **分支 / 工作树**：`feat/v02-31`（基于 `main` / `7c80877`）
 - **关联规格**：[Issue #20](https://github.com/Huanzhi0526/AntigravityAIHub/issues/20)（用户故事 9、11、12、20、53）
 - **前置依赖**：#25（V05）、#30（V10）
 - **Schema 变更**：**无**（保持 v5，未修改 `src/storage/migrations.ts`；新增表 `colab_file_transfers` 在 `src/adapters/colab/file-browser.ts` 中通过 `CREATE TABLE IF NOT EXISTS` 幂等自举）

@@ -3,7 +3,7 @@
 - 工单：`#33` (`[V13] 在 Flow 预估并逐张生成图片`)
 - 总规格：`#20`（用户故事 25、30、32、47、49、51）
 - 分支：`feat/v02-33`
-- 基线：`a2b7aaf`（Wave 2 合入完成，SQLite Schema v5，未修改 `src/storage/migrations.ts`）
+- 基线：`c620106`（Wave 2 合入完成，SQLite Schema v5，未修改 `src/storage/migrations.ts`）
 - 变更边界：仅升级 Flow 图片模式（`renderFlowImagePoolStrip`、`renderFlowImageGallery`、`renderFlowImageEstimateResult`、`renderFlowImageComposer`），未改动视频模式函数；共享文件增量均以 `// V13 (#33)` 标记。
 
 ## 变更摘要

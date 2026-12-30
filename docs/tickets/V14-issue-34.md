@@ -1,7 +1,7 @@
 # V14（#34）基于原图编辑、放大和提取素材 — 验收报告
 
 - **工单**：GitHub Issue #34 (`[V14] 基于原图编辑、放大和提取素材`)
-- **分支 / 基线**：`feat/v02-34`（基于 `main` / `ff29572`）
+- **分支 / 基线**：`feat/v02-34`（基于 `main` / `7c80877`）
 - **数据库约束**：未修改 `src/storage/migrations.ts`（核心 Schema 保持 v5）；新表 `flow_image_versions` 在 `src/adapters/flow/image-editor.ts` 中通过 `ensureFlowImageVersionsSchema(db)` 幂等自举。
 - **边界守卫**：`src/panel/views/flow.ts` 仅在 `mode === "edit"` 新增图片编辑区块 `renderFlowImageEditSection`，未改动图片生成模式、视频生成模式，且将视频/场景编辑器留给 #36。
 

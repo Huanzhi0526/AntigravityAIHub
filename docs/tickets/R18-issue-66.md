@@ -1,6 +1,6 @@
 # R18 · Issue #66 验收报告：Flow 视频编辑
 
-- 分支：`feat/r18-66`（基于 `main` / `ea037e8`，已包含 R03 #51、R06 #54、R16 #64）
+- 分支：`feat/r18-66`（基于 `main` / `c4f70e3`，已包含 R03 #51、R06 #54、R16 #64）
 - 关联规格：Issue #48（用户故事 40）
 - 数据库迁移：未修改 `src/storage/migrations.ts`（采用 `ensureFlowVideoEditPipelineSchema` 幂等建表，并复用 R06 `SubmissionGuardLedger`）
 

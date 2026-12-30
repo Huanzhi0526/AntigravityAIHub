@@ -2,7 +2,7 @@
 
 - **工单**：[Issue #38](https://github.com/Huanzhi0526/AntigravityAIHub/issues/38)（承接规格 `#20` / V04 `#24` / V06 `#26`）
 - **分支 / 工作树**：`feat/v02-38`（`.worktrees/issue-38`）
-- **基线**：`main` (`a2b7aaf`)
+- **基线**：`main` (`c620106`)
 - **数据库约束**：零修改 `src/storage/migrations.ts`；仅在 `aistudio-state.sqlite` 内部幂等增加 `aistudio_drafts.tool_id` 列
 
 ## 变更摘要

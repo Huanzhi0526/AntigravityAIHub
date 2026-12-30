@@ -1,6 +1,6 @@
 # R16 · Issue #64 验收报告：Flow 文字视频
 
-- 分支：`feat/r16-64`（基于 `main` / `40ad611`，已包含 R03 #51、R06 #54、R13 #61）
+- 分支：`feat/r16-64`（基于 `main` / `fd1a4be`，已包含 R03 #51、R06 #54、R13 #61）
 - 关联规格：Issue #48（用户故事 34、38、39）
 - 数据库迁移：未修改 `src/storage/migrations.ts`（直接复用 R06 `SubmissionGuardLedger` 幂等建表）
 

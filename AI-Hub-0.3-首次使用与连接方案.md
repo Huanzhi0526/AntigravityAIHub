@@ -1,6 +1,6 @@
 # AI Hub 0.3 · 右栏直接使用，Agent 自主执行
 
-2026-12-29 第三轮核对 · 已确认 Flow 计量依据、本机 Colab CLI 来源与新用户候选版本、AI Studio 进程分工。接入路线仍须逐项验证，正式插件仍为 0.2.0。本文取代首轮讨论稿中“由用户去网页完成”的建议。
+2026-12-29 第三轮设计稿，以 0.2.0 为起点。本文记录目标体验和当时的调研依据。0.3.0 已安装试用，实际可用范围和仍需接通的操作见[验收报告](./docs/RELEASE_ACCEPTANCE_0.3.md)。
 
 [0.3 规格与工单 #48](https://github.com/Huanzhi0526/AntigravityAIHub/issues/48) · [体验 18 项工具](./方案附件/AI-Hub-0.3-首次使用体验稿.html) · [0.2 能力目录](./src/capabilities/catalog.ts) · [原发布验收](./docs/RELEASE_ACCEPTANCE_0.2.md) · [项目交接](./HANDOFF.md)
 

@@ -1,6 +1,6 @@
 # V08 (#28) 仅把选定文件或消息交给 Agent — 脱敏验收报告
 
-- **分支**：`feat/v02-28`（基线 `a2b7aaf`）
+- **分支**：`feat/v02-28`（基线 `c620106`）
 - **关联规格**：GitHub Issue #20 / 子票 #28（Blocked by: #25, #27）
 - **Schema 约束**：未修改 `src/storage/migrations.ts`（核心迁移保持 v5）；新增表 `agent_share_bundles` 与 `agent_share_items` 通过 `src/handoff/agent-share.ts` 的 `ensureAgentShareSchema(db)` 幂等自举创建，并由 SQLite `CHECK (grants_new_spend_auth = 0)` 强制固化零新增消费授权边界。
 

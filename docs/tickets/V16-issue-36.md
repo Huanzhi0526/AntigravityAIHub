@@ -1,7 +1,7 @@
 # V16（#36）编辑 Flow 视频并组织场景交付 — 脱敏验收报告
 
 - 工单：`#36 [V16] 编辑 Flow 视频并组织场景交付`（Parent: `#20` 用户故事 27、29、53、55）
-- 分支：`feat/v02-36`（基线 `main` / `ff29572`）
+- 分支：`feat/v02-36`（基线 `main` / `7c80877`）
 - Schema 策略：核心 `HUB_MIGRATIONS` 保持 **v5**（零修改 `src/storage/migrations.ts`），新增幂等自举表 `flow_video_versions` / `flow_video_scenes` / `flow_scene_clips`（位于 `src/adapters/flow/video-scene-editor.ts`）。
 
 ## 实现摘要

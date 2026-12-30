@@ -1,7 +1,7 @@
 # V21 (#41) 验收报告：在 AI Studio 完成单人与多人语音合成
 
 - **工单编号**：GitHub Issue #41（`[V21] 在 AI Studio 完成单人与多人语音合成`）
-- **分支 / 基线**：`feat/v02-41`（基于 `eecad49`）
+- **分支 / 基线**：`feat/v02-41`（基于 `6fe2121`）
 - **数据库 Schema**：保持 v5 不变（未修改 `src/storage/migrations.ts`；新增幂等表 `aistudio_speech_runs` 由 `ensureAiStudioSpeechSchema` 维护）
 - **敏感信息声明**：本报告、源码、测试与提交信息不含任何个人用户名、本机绝对路径、账号凭据、Token、Cookie、邮箱或真实余额。
 

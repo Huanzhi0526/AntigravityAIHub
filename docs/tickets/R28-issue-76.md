@@ -1,7 +1,7 @@
 # R28 (#76) 验收报告 — 0.3 · 搜索、结构与工具
 
 - **工单**：GitHub Issue #76（Parent #48 · AI Hub 0.3，用户故事 52）
-- **分支 / 基线**：`feat/r28-76`（base `ea037e8`）
+- **分支 / 基线**：`feat/r28-76`（base `c4f70e3`）
 - **前置依赖**：R06 (#54)、R20 (#68)（均已合入基线）
 - **生产门禁裁决**：**`overallStatus: "blocked"`** · **`productionUnlocked: false`** · **`r04Verdict: "blocked"`** · **`unauthorizedExternalExecutions: 0`** · **`permissionsExpanded: false`** · **`paidApiFallbackCount: 0`** · **`liveOnlineStatus: "NOT_RUN"`**
 - **消费与隐私边界**：零真实登录、零文件上传、零 AI Studio 在线提交、零开发者付费 API 调用、零主配置修改、零敏感信息（无个人路径、邮箱、凭据、Token、Cookie 或真实余额）。`src/storage/migrations.ts` 未改动；`HANDOFF.md` 由项目集成负责人合并时统一更新。

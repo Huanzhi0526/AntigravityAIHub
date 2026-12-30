@@ -1,6 +1,6 @@
 # R13 · Issue #61 验收报告：Flow 按需安装与登录
 
-- 分支：`feat/r13-61`（基线 `0ff6ab5`，已包含 R01 #49 与 R03 #51）
+- 分支：`feat/r13-61`（基线 `0da4d31`，已包含 R01 #49 与 R03 #51）
 - 关联规格：Issue #48（用户故事 2–6、33）
 - 数据库迁移：未修改 `src/storage/migrations.ts`（使用幂等 `CREATE TABLE IF NOT EXISTS flow_managed_setup`）
 
@@ -43,7 +43,7 @@
   - `tests/ui/flow-panel-bridge.test.ts`、`r01-purpose-next-step-panel.test.ts`、`r03-flow-command-contract-panel.test.ts`、`v13-flow-image-panel.test.ts`、`v14-flow-image-edit-panel.test.ts`、`v16-flow-video-scenes-panel.test.ts`、`v17-flow-reconcile-panel.test.ts` → **7/7 PASS**
 - 既有无关基线差异记录（未在 R13 范围内修改）：
   - `tests/ui/v04-capability-search-panel.test.ts`：AI Studio 目录 Escape 返回后滚动条断言失败（`Expected scroll ~180, got 1932`）；与 Flow R13 改动无关。
-  - `tests/ui/v15-flow-video-panel.test.ts`：等待 `btn-flow-video-generate` 超时（基线 `0ff6ab5` 合入 R01 门禁后未同步调整该测试的未连接态预期）；与 R13 改动无关。
+  - `tests/ui/v15-flow-video-panel.test.ts`：等待 `btn-flow-video-generate` 超时（基线 `0da4d31` 合入 R01 门禁后未同步调整该测试的未连接态预期）；与 R13 改动无关。
 
 ### (b) 本地只读 / 类型 / 严格打包校验（PASS）
 

@@ -11,6 +11,8 @@
 
 ## 代码与验证
 
+- 工单 `needs-verification` 表示待实测，`blocked` 表示前置条件或实现受阻。先看[默认接入复核](./docs/RELEASE_ACCEPTANCE_0.3.md)，沿打包入口检查实际传入的执行器。测试注入的实现不能证明安装包已接通。
+
 - `plugin/` 为打包输入，`src/` 含面板、MCP 服务、适配器、策略与存储，`scripts/` 构建和维护，`tests/` 含单元、集成、UI 与插件测试。离线稿不参与打包，`build/`、`dist/` 不入库。
 - Node.js 24+，按需 `npm ci`。验证用 `npm run typecheck`、`npm run build`、`npm run validate:plugin`、`npm test`。包核验及安装回退见[手册](./docs/INSTALL_UPGRADE_ROLLBACK.md)。
 - 优先测两入口共用的 Hub 公开行为，再验真实桌面与各平台结果。每阶段更新交接中的当前状态、验证与下一步，替换过时状态。详细过程归工单或验收报告，历史索引见 [HISTORY](./docs/HISTORY.md)。

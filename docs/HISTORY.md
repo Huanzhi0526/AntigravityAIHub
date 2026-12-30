@@ -4,10 +4,11 @@
 
 ## 0.3.0 · 2026-12-30
 
-- [规格 #48](https://github.com/Huanzhi0526/AntigravityAIHub/issues/48) 与全部 32 张原生子工单 `R01–R32`（Issues `#49–#80`）按 7 批依赖波次完成实现、合并入本地 `main` 与收口验收。
+- [规格 #48](https://github.com/Huanzhi0526/AntigravityAIHub/issues/48) 的 32 张子工单均有实现与报告。0.3.0 代码基线为 `fa5a47e`。用户已安装试用，正式发布仍受阻。
 - 主库保持 SQLite **Schema v5**（无损承接 0.1.0 v4 与 0.2.0 v5 账本，0.3 扩展表幂等自举），统一注册 **51 个无重复 MCP 工具**，零新增第三方运行时 npm 依赖。
-- **关键实测事实**：本机 `google-colab-cli 0.8.1` 严格只读对照通过（R02，`mutatingCommandsExecuted = 0`）；隔离未登录真实 `gflow-cli 0.124.0 --help --json` 采样实测通过（R03）并全量校正了 0.2 遗留的过时参数假设；R04 AI Studio 生产会员门禁明确裁定并保持 `BLOCKED`（零回环桥/网页接力/付费 API 替代）；确定性构建 `dist/ai-hub-0.3.0.zip` 与 `agy plugin validate --strict --json` 0 错误 0 警告通过。
-- 详细 57 条故事、7 组验收与 18 项能力双入口证据见 [0.3 真实双入口总验收报告](./RELEASE_ACCEPTANCE_0.3.md) 与 [32 份逐票报告](./tickets/)。真实线上消费、真实桌面宿主走查、主观语音试听与 5 位陌生用户试用仍严格保持 `NOT_RUN`（AI Studio 生产门禁保持 `BLOCKED`）。
+- 本机 Colab 0.8.1 只读对照、隔离 Flow 0.124.0 帮助采样、包校验均通过。默认安装器、Flow 登录与部分执行路径仍未接通。AI Studio 会员执行保持 `BLOCKED`。
+- 57 条故事、7 组验收与 18 项能力的证据见 [0.3 验收报告](./RELEASE_ACCEPTANCE_0.3.md) 与 [R01–R32 逐票报告](./tickets/)。真实线上消费、完整桌面走查、主观语音试听与 5 位陌生用户试用仍为 `NOT_RUN`。
+- 同步前改正了两份历史报告中的本机路径，保留原有 129 次提交的合并关系。本文和逐票报告中的短提交号已更新到同步后的历史。原本机基线 `0c1530f`、`4d3a8d1` 分别对应 `48f7cb2`、`fa5a47e`。
 
 ## 0.3 前期核对 · 2026-12-29
 
@@ -18,7 +19,7 @@
 
 ## 0.2.0 · 2026-12-29
 
-[规格 #20](https://github.com/Huanzhi0526/AntigravityAIHub/issues/20) 和 27 张子工单 #21–47（V01–V27）均已按完成关闭，已移除待接手标签。代码基线为 `0c1530f`，Schema v5。历史记录有 330 项自动化测试、严格校验与确定性打包通过。以[验收总表](./RELEASE_ACCEPTANCE_0.2.md)和[逐票报告](./tickets/)区分受控测试与线上实测。旧代码使用的模拟报价、文件清单和网页桥不能证明真实兼容性。
+[规格 #20](https://github.com/Huanzhi0526/AntigravityAIHub/issues/20) 和 27 张子工单 #21–47（V01–V27）均已按完成关闭，已移除待接手标签。代码基线为 `48f7cb2`，Schema v5。历史记录有 330 项自动化测试、严格校验与确定性打包通过。以[验收总表](./RELEASE_ACCEPTANCE_0.2.md)和[逐票报告](./tickets/)区分受控测试与线上实测。旧代码使用的模拟报价、文件清单和网页桥不能证明真实兼容性。
 
 ## 0.1.0 · 2026-12-28 至 29 日
 
@@ -27,4 +28,4 @@
 ## 找回历史文档
 
 - [规划资料快照 438eb58](https://github.com/Huanzhi0526/AntigravityAIHub/tree/438eb5812cacee01dd0df7372a284f70eb071506) 包含 0.1、0.2 旧方案、Gemini 提示词、多 Agent 派工指南、三份旧原型和预览图。旧派工顺序不再有效。
-- 本地执行 `git show 0c1530f:HANDOFF.md` 可查看瘦身前已提交的完整开发流水。查看旧设计可用 `git show 438eb58:AI-Hub-0.2-迭代方案.md`。无需切换工作树或覆盖当前文件。
+- 本地执行 `git show 48f7cb2:HANDOFF.md` 可查看瘦身前已提交的完整开发流水。查看旧设计可用 `git show 438eb58:AI-Hub-0.2-迭代方案.md`。无需切换工作树或覆盖当前文件。

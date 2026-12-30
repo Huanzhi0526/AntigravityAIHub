@@ -1,6 +1,6 @@
 # V17 · Issue #37 验收报告：核对 Flow 失联项并只补下载缺失成果
 
-- 分支：`feat/v02-37`（基线 `main` / `ff29572`）
+- 分支：`feat/v02-37`（基线 `main` / `7c80877`）
 - 关联规格：Issue #20（用户故事 30、31、45、46、52、53）
 - 数据库迁移：未修改 `src/storage/migrations.ts`（核心 Schema 保持 **v5**），复用既有 `flow_image_items`、`flow_video_items`、`reconcile_attempt_records`、`budget_ledger_entries` 与 `control_commands` 表。
 

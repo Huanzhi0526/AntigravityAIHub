@@ -1,7 +1,7 @@
 # R01（Issue #49）· 0.3 按用途判断下一步 · 验收报告
 
 - **工单**：#49 `[R01] 0.3 · 按用途判断下一步`（父规格：#48，故事 1–3、7–12、18）
-- **分支 / 基线**：`feat/r01-49`（基于 `0d87284`，包含 0.2.0 实现 `0c1530f`）
+- **分支 / 基线**：`feat/r01-49`（基于 `703f4d1`，包含 0.2.0 实现 `48f7cb2`）
 - **日期**：2026-12-30
 - **安全与权限边界**：未修改 `%USERPROFILE%\.gemini\config`、主插件目录或 `config.json`；未执行真实登录、上传、开机、生成或消费；未执行 `git push`。
 
@@ -67,6 +67,6 @@
 
 ## 四、给后续工单的接口说明（R05 / R07 / R13 / R20）
 
-- **统一五态契约**：后续准备/安装/登录/核验工单（R05 Colab、R07 Flow、R13 AI Studio）只需在平台摘要 `PlatformStatusSummary` 与 `AiStudioOverviewDetail` 中如实上报 `dependency.installed`、`connectionStatus`、`freshness`、`guardState`、`colabWindowsExecutionVerified` 与 `automationCapability.liveOnlinePlaygroundVerified` / `bridgeKind`，即可自动驱动 `classifyCapabilityReadiness` 更新两入口五态与唯一下一步。
+- **统一五态契约**：后续准备/安装/登录/核验工单（R07 Colab、R13 Flow、R20 AI Studio）只需在平台摘要 `PlatformStatusSummary` 与 `AiStudioOverviewDetail` 中如实上报 `dependency.installed`、`connectionStatus`、`freshness`、`guardState`、`colabWindowsExecutionVerified` 与 `automationCapability.liveOnlinePlaygroundVerified` / `bridgeKind`，即可自动驱动 `classifyCapabilityReadiness` 更新两入口五态与唯一下一步。
 - **草稿账号隔离**：所有新增的草稿或任务恢复入口应继续传递 `accountAlias`（使用 `normalizeDraftAccountAlias` 语义），不要绕过 `global_drafts.account_alias` / `aistudio_drafts.account_alias`。
 - **无诊断页跳板约束**：后续 UI（含 R20 总览/任务编排）可复用 `hasDiagnosticsRedirectCopy` 作为回归自检断言。

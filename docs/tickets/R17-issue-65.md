@@ -1,6 +1,6 @@
 # R17 · Issue #65 验收报告：Flow 多素材视频
 
-- 分支：`feat/r17-65`（基于 `main` / `ea037e8`，已包含 R03 #51、R06 #54、R13 #61、R16 #64）
+- 分支：`feat/r17-65`（基于 `main` / `c4f70e3`，已包含 R03 #51、R06 #54、R13 #61、R16 #64）
 - 关联规格：Issue #48（用户故事 38、39）
 - 数据库迁移：未修改 `src/storage/migrations.ts`（直接复用 R06 `SubmissionGuardLedger` 幂等建表）
 

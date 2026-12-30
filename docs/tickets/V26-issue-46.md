@@ -1,7 +1,7 @@
 # V26 / Issue #46 脱敏验收报告：跨平台接续选图、分析、试跑和回收
 
 - **工单**：[#46 `[V26] 跨平台接续选图、分析、试跑和回收`](https://github.com/Huanzhi0526/AntigravityAIHub/issues/46)
-- **分支 / 工作树**：`feat/v02-46`（独立 worktree，基于 `eecad49`）
+- **分支 / 工作树**：`feat/v02-46`（独立 worktree，基于 `6fe2121`）
 - **数据库 Schema**：保持 `v5` 冻结，未修改 `src/storage/migrations.ts`；新增审计表 `cross_platform_runs` 通过 `ensureCrossPlatformRunsSchema(db)` 幂等建表。
 - **HANDOFF 约定**：按 Wave 4B/5 集成契约未修改 `HANDOFF.md`（由集成负责人在合入时统一更新）。
 - **脱敏声明**：本报告与相关代码、测试均不包含个人用户名、真实本地路径、账号邮箱、令牌、Cookie 或真实余额。

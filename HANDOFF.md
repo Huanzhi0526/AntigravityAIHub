@@ -1,34 +1,20 @@
 # AI Hub 项目交接
 
-更新于 2026-12-30（UTC+8） · Windows · `main` · **0.3.0（R01–R32 / Issues #49–#80 全部 32/32 子票已完成并合入本地 `main`）**
+2026-12-30（UTC+8） · Windows · Node.js 24.16.0 · `main` · 0.3.0 实现 `fa5a47e` · SQLite v5
 
 ## 当前状态
 
-- **工程与打包闭环已完成（32/32）**：Spec [#48](https://github.com/Huanzhi0526/AntigravityAIHub/issues/48) 下全部 32 张子工单 `R01–R32`（`#49–#80`）均已按原生依赖顺序完成实现、合入本地 `main` 并留存脱敏逐票报告（[docs/tickets/R01-issue-49.md](./docs/tickets/R01-issue-49.md) .. [R32-issue-80.md](./docs/tickets/R32-issue-80.md)）。
-- **版本与架构基线**：
-  - 版本已统一升级至 **`0.3.0`**（`package.json`、`plugin/plugin.json`、`HUB_VERSION`、`LIFECYCLE_PLUGIN_VERSION`、`dist/ai-hub-0.3.0.zip`、`dist/ai-hub-0.3.0.manifest.json`）。
-  - 共注册 **51 个无重复 MCP 工具**（右栏与 Agent 共用同一本地 Hub 服务）。
-  - SQLite 主库保持 **Schema v5**（全部 0.3 扩展表幂等自举，无损承接 0.1.0 v4 与 0.2.0 v5 账本）。
-- **严格校验与全仓验证**：
-  - `npm run typecheck`、连续两次 `npm run build` 确定性 SHA-256 比对、`npm run validate:plugin`（`errors=0, warnings=0, notes=0`）、`verify-package`（`valid: true, sensitiveHits: 0`）与全仓 `npm test` 均已通过。
-  - **严格未触碰安全边界**：未修改 `%USERPROFILE%\.gemini\config*`，未做真实云端登录/上传/开机/消费，未执行 `git push` 或远程修改/关闭 GitHub Issue。
+用户已安装试用。右栏和 Agent 共用 Hub，目标是从首次准备到取回成果都能在任一入口完成。[规格 #48](https://github.com/Huanzhi0526/AntigravityAIHub/issues/48) 的 32 项均有代码和[逐票报告](./docs/tickets/)，真实双入口验收尚未完成，未发 Release。
 
-## 三平台实测与阻塞状态总览
+- 本轮收尾已核对 7 个安装文件、构建目录与 ZIP 清单，逐项 SHA-256 一致。严格校验无错误、警告或提示，包扫描无敏感项。验证记录与实际接入缺口见[总验收](./docs/RELEASE_ACCEPTANCE_0.3.md)。
+- 本机已有 Colab 0.8.1 只读核对和 Flow 0.124.0 帮助采样证据。真实云端开停、上传、生成、扣量及释放，完整桌面矩阵、主观试听与 5 人试用均为 `NOT_RUN`。
+- 接手时用 `git status -sb`、`git log -1 --oneline` 核对基线。#48 下的 `blocked` 票先补实现或解决前置条件，`needs-verification` 票按原验收项补实测。保留原生依赖。
 
-| 平台 / 维度 | 已验证层级 | 当前阻塞 / 待实测（`NOT_RUN` / `BLOCKED`） |
-|---|---|---|
-| **Colab（R02 / R07–R12）** | 本机 `google-colab-cli 0.8.1` 严格只读对照 **PASS**（`scripts/verify-colab-readonly.ts`，`mutatingCommandsExecuted=0`）；受管安装/开停验证/真实 `0.8.1` `ls -s` 文件往返/脚本 Notebook/复用长任务已隔离自动化验证 | 真实新机安装与真实 Windows 云端算力开停、上传下载、脚本运行、长任务与实际 CU 扣费/释放：**`NOT_RUN`** |
-| **Flow（R03 / R13–R19）** | 隔离未登录真实 `gflow-cli 0.124.0 --help --json` 契约采样 **PASS**（`tests/fixtures/gflow-0.124.0-help-sample.json`）；安装登录/按模型限次生图/改图放大/四模式生视频/顶层 `scene` 编排/真实 `data media`/`data download` 补下载已隔离自动化验证 | 真实登录 Flow 账号与实际生图、改图、生视频扣分及远端补下载：**`NOT_RUN`** |
-| **AI Studio（R04 / R20–R29）** | R04 5 条路线条款分发核对与 7 项最小验证矩阵完成；R20 无自建服务器 Windows Named Pipe / POSIX IPC + Chrome Native Messaging 协议及 9 类工具会员通道均已隔离自动化验证 | **R04 生产门禁保持 `BLOCKED`**（`overallVerdict = "blocked"`、`liveMemberExecutionUnlocked = false`，待服务条款合规、Chrome Web Store 扩展分发与 7 项在线实测通过）；配音主观试听：**`NOT_RUN`** |
-| **跨平台成片与维护（R30 / R31 / R32）** | 四阶段受控成片（零扩权、断线/缺额断点零重复恢复、外部实例保留）、三平台组件维护回退、隔离升级回退与无头 Chromium 320–1000 px / 明暗 / 125%–150% 缩放 / IME / 键盘矩阵均已 **PASS** | 真实三平台在线成片：**`NOT_RUN` / `BLOCKED`**；真实 Antigravity 桌面宿主人工走查：**`NOT_RUN`**；5 位陌生用户试用（10/30/90s）：**`NOT_RUN`** |
+## 下一步
 
-## 下一步（仅在用户另行明确授权后执行）
+1. 先从 [#49](https://github.com/Huanzhi0526/AntigravityAIHub/issues/49) 核对三种未就绪状态、原稿恢复和真实下一步。用默认打包服务跑两入口，核实 #53 授权和 #54 失联恢复。
+2. 优先补 [#55 Colab 下载](https://github.com/Huanzhi0526/AntigravityAIHub/issues/55)、[#61 Flow 安装登录](https://github.com/Huanzhi0526/AntigravityAIHub/issues/61) 和 [#51 Flow 命令](https://github.com/Huanzhi0526/AntigravityAIHub/issues/51)。沿 `src/server/index.ts` 和 `src/server/snapshot.ts` 核对 #62–67 实际调用的驱动。
+3. [#52](https://github.com/Huanzhi0526/AntigravityAIHub/issues/52) 评估结论为受阻。许可、分发与七项在线验证未通过前，#68 会员执行保持关闭。不得用开发者 API、模拟或用户网页代操作替代。登录、上传、开机、消费与更改日常配置须另行授权。
+4. 最终按 [#80](https://github.com/Huanzhi0526/AntigravityAIHub/issues/80) 分别核对右栏和 Agent，留存真实回执、产物、用量与资源释放证据。
 
-1. 审阅统一双入口总验收报告 [docs/RELEASE_ACCEPTANCE_0.3.md](./docs/RELEASE_ACCEPTANCE_0.3.md) 与 [安装、升级与回退手册](./docs/INSTALL_UPGRADE_ROLLBACK.md)。
-2. 若需推进 GA 发布，须由用户本人按顺序单独授权：
-   - 独立测试工作区加载 `build/plugin/` 执行真实 Antigravity 桌面人工走查与 5 位陌生用户试用；
-   - 在独立小额测试预算下执行 Colab / Flow 真实在线最小闭环验证；
-   - 完成 R04 AI Studio 条款合规复核、扩展商店分发核准与 7 项最小在线验证以决定是否解除 `blocked` 门禁；
-   - 确认无误后再由用户决定是否 `git push`、更新 GitHub Issue 状态或正式发布。
-
-历史交接与旧版本记录见 [docs/HISTORY.md](./docs/HISTORY.md)。
+[运行与验证命令](./AGENTS.md) · [安装与回退](./docs/INSTALL_UPGRADE_ROLLBACK.md) · [历史记录](./docs/HISTORY.md)
