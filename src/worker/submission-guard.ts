@@ -700,12 +700,28 @@ export class SubmissionGuardLedger {
     return transitionSubmissionLifecycleInTx(conn, params);
   }
 
-  getStepLifecycle(jobId: string, stepId: string): SubmissionLifecycleRecordView | null {
+  getStepLifecycle(
+    jobId: string,
+    stepId: string,
+    expectedProjectId?: string,
+  ): SubmissionLifecycleRecordView | null {
     const conn = this.db.getConnection();
     const row = conn
       .prepare("SELECT * FROM submission_lifecycle_records WHERE job_id = ? AND step_id = ?")
       .get(jobId, stepId) as unknown as StoredSubmissionLifecycleRow | undefined;
-    return row ? mapLifecycleRow(row) : null;
+    if (!row) {
+      return null;
+    }
+    if (expectedProjectId && row.project_id !== expectedProjectId) {
+      throw new HubError({
+        code: HUB_ERROR_CODES.PROJECT_NOT_FOUND,
+        message: "无权在当前项目读取其他项目的任务生命周期记录。",
+        retryable: false,
+        possibleCharge: false,
+        nextAction: "请先切换到该任务所属项目后再查询。",
+      });
+    }
+    return mapLifecycleRow(row);
   }
 
   listJobLifecycles(jobId: string): SubmissionLifecycleRecordView[] {

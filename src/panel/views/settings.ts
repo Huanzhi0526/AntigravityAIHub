@@ -524,7 +524,6 @@ function renderProjectSection(state: PanelViewState, snapshot: HubSnapshot): str
                 class="slot-btn project-option"
                 data-action="select-project"
                 data-project-id="${escapeHtml(p.projectId)}"
-                ${state.busy ? "disabled" : ""}
               >
                 ${renderIcon("folder")}
                 <span class="slot-copy">
@@ -577,7 +576,7 @@ function renderProjectSection(state: PanelViewState, snapshot: HubSnapshot): str
         ${wsCardHtml}
         ${
           inLegacyOrBound && state.canCallServerTools
-            ? `<div class="action-row"><button type="button" class="btn-outline" data-testid="btn-return-global-toolbox" data-action="select-project" data-project-id="${GLOBAL_TOOLBOX_PROJECT_ID}" ${state.busy ? "disabled" : ""}>返回全局工具箱</button></div>`
+            ? `<div class="action-row"><button type="button" class="btn-outline" data-testid="btn-return-global-toolbox" data-action="select-project" data-project-id="${GLOBAL_TOOLBOX_PROJECT_ID}">返回全局工具箱</button></div>`
             : ""
         }
       </div>

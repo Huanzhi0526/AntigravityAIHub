@@ -387,6 +387,12 @@ import {
   type PlatformStatusSummary,
 } from "../shared/index.js";
 import { HubDatabase, normalizeHubTab } from "../storage/index.js";
+import {
+  DEFAULT_SESSION_ID as SCOPE_DEFAULT_SESSION_ID,
+  normalizeRequestSessionId,
+  resolveRequestProjectScope,
+  type ResolvedRequestScope,
+} from "./project-scope.js";
 import { CrossPlatformVideoR31Service } from "../workflow/cross-platform-video-r31.js";
 // V05 (#25) Global storage, one-time copy & per-task workspace binding
 import {
@@ -427,7 +433,7 @@ import {
 export const HUB_VERSION = "0.3.0";
 export const PANEL_RESOURCE_URI = "ui://ai-hub/panel.html";
 export const ANTIGRAVITY_UI_EXTENSION_ID = "com.google.antigravity/ui";
-export const DEFAULT_SESSION_ID = "session_primary";
+export const DEFAULT_SESSION_ID = SCOPE_DEFAULT_SESSION_ID;
 
 export interface OpenOrStatusInput {
   projectId?: string;
@@ -1197,12 +1203,7 @@ export interface DiagnosticsOperationOutcome {
 }
 
 function normalizeSessionId(raw?: string): string {
-  const trimmed = raw?.trim();
-  if (!trimmed) {
-    return DEFAULT_SESSION_ID;
-  }
-  const safe = trimmed.replace(/[^a-zA-Z0-9._:-]/g, "").slice(0, 64);
-  return safe.length > 0 ? safe : DEFAULT_SESSION_ID;
+  return normalizeRequestSessionId(raw);
 }
 
 function sanitizeTargetIdentifier(raw?: string | null): string | null {
@@ -1961,9 +1962,34 @@ export class HubService {
     if (callerRole === "panel") {
       this.markPanelConnected(input.sessionId);
     }
-    const projectId =
-      input.projectId?.trim() ||
-      this.db.ensureGlobalToolboxProject().projectId;
+    let scope: ResolvedRequestScope;
+    try {
+      scope = this.resolveScope(input);
+    } catch (err) {
+      const payload = this.toErrorPayload(err);
+      const snapshot = await this.buildScopeErrorSnapshot(input.sessionId, host, callerRole, payload);
+      return {
+        isError: true,
+        result: {
+          action: input.action,
+          ok: false,
+          ticketId: "R28-issue-76",
+          projectId: null,
+          callerRole,
+          message: payload.message,
+          matrix: this.aiStudioToolsMember.getCapabilityMatrix(GLOBAL_TOOLBOX_PROJECT_ID),
+          run: null,
+          runs: [],
+          errorCode: payload.code,
+          unauthorizedExternalExecutions: 0,
+          permissionsExpanded: false,
+          paidApiFallbackCount: 0,
+          liveOnlineStatus: "NOT_RUN",
+        },
+        snapshot,
+      };
+    }
+    const projectId = scope.projectId;
 
     let result: AiStudioToolsR28ActionResult;
 
@@ -2165,15 +2191,11 @@ export class HubService {
       };
     }
 
-    const { snapshot } = await this.getStatus(
-      {
-        sessionId: input.sessionId,
-        projectId: projectId ?? input.projectId,
-        callerRole,
-        refresh: false,
-      },
-      host,
-    );
+    const snapshot = await this.buildSnapshotForScope(scope, host, {
+      callerRole,
+      refresh: false,
+      reason: result.message,
+    });
     return {
       isError: !result.ok,
       result,
@@ -2190,9 +2212,27 @@ export class HubService {
     if (callerRole === "panel") {
       this.markPanelConnected(input.sessionId);
     }
-    const projectId =
-      input.projectId?.trim() ||
-      this.db.ensureGlobalToolboxProject().projectId;
+    let scope: ResolvedRequestScope;
+    try {
+      scope = this.resolveScope(input);
+    } catch (err) {
+      const payload = this.toErrorPayload(err);
+      const snapshot = await this.buildScopeErrorSnapshot(input.sessionId, host, callerRole, payload);
+      return {
+        isError: true,
+        result: {
+          ok: false,
+          action: input.action,
+          message: payload.message,
+          errorCode: payload.code,
+          paidApiFallbackCount: 0,
+          duplicateGenerationCount: 0,
+          liveOnlineVerified: false,
+        },
+        snapshot,
+      };
+    }
+    const projectId = scope.projectId;
 
     let result: FlowVideoT2vActionResult;
 
@@ -2237,7 +2277,11 @@ export class HubService {
           liveOnlineVerified: false,
         };
       } else {
-        const rec = this.flowVideoT2vRunner.getLifecycle(jobId, input.stepId?.trim() || "t2v_1");
+        const rec = this.flowVideoT2vRunner.getLifecycle(
+          jobId,
+          input.stepId?.trim() || "t2v_1",
+          projectId,
+        );
         result = {
           ok: Boolean(rec),
           action: "inspect_result",
@@ -2284,15 +2328,11 @@ export class HubService {
       };
     }
 
-    const { snapshot } = await this.getStatus(
-      {
-        sessionId: input.sessionId,
-        projectId: input.projectId,
-        callerRole,
-        refresh: false,
-      },
-      host,
-    );
+    const snapshot = await this.buildSnapshotForScope(scope, host, {
+      callerRole,
+      refresh: false,
+      reason: result.message,
+    });
 
     return {
       isError: !result.ok,
@@ -2504,9 +2544,27 @@ export class HubService {
     if (callerRole === "panel") {
       this.markPanelConnected(input.sessionId);
     }
-    const projectId =
-      input.projectId?.trim() ||
-      this.db.ensureGlobalToolboxProject().projectId;
+    let scope: ResolvedRequestScope;
+    try {
+      scope = this.resolveScope(input);
+    } catch (err) {
+      const payload = this.toErrorPayload(err);
+      const snapshot = await this.buildScopeErrorSnapshot(input.sessionId, host, callerRole, payload);
+      return {
+        isError: true,
+        result: {
+          ok: false,
+          action: input.action,
+          message: payload.message,
+          errorCode: payload.code,
+          liveOnlineVerified: false,
+          realOnlineStatus: "NOT_RUN",
+          unverifiedCloudNeverMarkedLocalFree: true,
+        },
+        snapshot,
+      };
+    }
+    const projectId = scope.projectId;
 
     let result: FlowImageEditActionResult;
 
@@ -2610,15 +2668,11 @@ export class HubService {
       }
     }
 
-    const { snapshot } = await this.getStatus(
-      {
-        sessionId: input.sessionId,
-        projectId: input.projectId,
-        callerRole,
-        refresh: false,
-      },
-      host,
-    );
+    const snapshot = await this.buildSnapshotForScope(scope, host, {
+      callerRole,
+      refresh: false,
+      reason: result.message,
+    });
 
     return {
       isError: !result.ok,
@@ -2636,9 +2690,29 @@ export class HubService {
     if (callerRole === "panel") {
       this.markPanelConnected(input.sessionId);
     }
-    const projectId =
-      input.projectId?.trim() ||
-      this.db.ensureGlobalToolboxProject().projectId;
+    let scope: ResolvedRequestScope;
+    try {
+      scope = this.resolveScope(input);
+    } catch (err) {
+      const payload = this.toErrorPayload(err);
+      const snapshot = await this.buildScopeErrorSnapshot(input.sessionId, host, callerRole, payload);
+      return {
+        isError: true,
+        result: {
+          ok: false,
+          action: input.action,
+          message: payload.message,
+          errorCode: payload.code,
+          downgradedToT2v: false,
+          generateCalls: 0,
+          paidApiFallbackCount: 0,
+          duplicateGenerationCount: 0,
+          liveOnlineVerified: false,
+        },
+        snapshot,
+      };
+    }
+    const projectId = scope.projectId;
 
     let result: FlowMultiAssetVideoActionResult;
 
@@ -2695,6 +2769,7 @@ export class HubService {
         const rec = this.flowVideoMultiAssetRunner.getLifecycle(
           jobId,
           input.stepId?.trim() || "multi_video_1",
+          projectId,
         );
         result = {
           ok: Boolean(rec),
@@ -2752,15 +2827,11 @@ export class HubService {
       };
     }
 
-    const { snapshot } = await this.getStatus(
-      {
-        sessionId: input.sessionId,
-        projectId: input.projectId,
-        callerRole,
-        refresh: false,
-      },
-      host,
-    );
+    const snapshot = await this.buildSnapshotForScope(scope, host, {
+      callerRole,
+      refresh: false,
+      reason: result.message,
+    });
 
     return {
       isError: !result.ok,
@@ -2778,8 +2849,26 @@ export class HubService {
     if (callerRole === "panel") {
       this.markPanelConnected(input.sessionId);
     }
-    const projectId =
-      input.projectId?.trim() || this.db.ensureGlobalToolboxProject().projectId;
+    let scope: ResolvedRequestScope;
+    try {
+      scope = this.resolveScope(input);
+    } catch (err) {
+      const payload = this.toErrorPayload(err);
+      const snapshot = await this.buildScopeErrorSnapshot(input.sessionId, host, callerRole, payload);
+      return {
+        isError: true,
+        result: {
+          ok: false,
+          action: input.action,
+          regeneratedExistingClips: 0,
+          errorCode: payload.code,
+          message: payload.message,
+          liveOnlineVerified: false,
+        },
+        snapshot,
+      };
+    }
+    const projectId = scope.projectId;
 
     let result: FlowVideoEditR18ActionResult;
     try {
@@ -2814,7 +2903,7 @@ export class HubService {
         };
       } else if (input.action === "get_pipeline") {
         const pipeline = input.pipelineId
-          ? this.flowVideoEditPipeline.getPipeline(input.pipelineId)
+          ? this.flowVideoEditPipeline.getPipeline(input.pipelineId, projectId)
           : null;
         result = {
           ok: Boolean(pipeline),
@@ -2838,7 +2927,10 @@ export class HubService {
             liveOnlineVerified: false,
           };
         } else {
-          const integrity = this.flowVideoEditPipeline.verifyLineageIntegrity(input.pipelineId);
+          const integrity = this.flowVideoEditPipeline.verifyLineageIntegrity(
+            input.pipelineId,
+            projectId,
+          );
           result = {
             ok: integrity.ok,
             action: "verify_lineage",
@@ -2856,8 +2948,8 @@ export class HubService {
         if (input.sourceVersionId && dataDir) {
           const row = this.db
             .getConnection()
-            .prepare("SELECT relative_path FROM flow_video_versions WHERE version_id = ?")
-            .get(input.sourceVersionId) as { relative_path: string } | undefined;
+            .prepare("SELECT relative_path FROM flow_video_versions WHERE version_id = ? AND project_id = ?")
+            .get(input.sourceVersionId, projectId) as { relative_path: string } | undefined;
           if (row) {
             const safeProj = projectId.replace(/[^a-zA-Z0-9_-]/g, "_").replace(/_+/g, "_").slice(0, 64) || "global";
             const candidateRoots = [
@@ -2919,7 +3011,10 @@ export class HubService {
             liveOnlineVerified: false,
           };
         } else {
-          const run = await this.flowVideoEditPipeline.resumeVideoEditPipeline(input.pipelineId);
+          const run = await this.flowVideoEditPipeline.resumeVideoEditPipeline(
+            input.pipelineId,
+            projectId,
+          );
           const blockedStep = run.pipeline.steps.find((s) => s.status !== "completed");
           result = {
             ok: run.pipeline.status === "completed",
@@ -2949,6 +3044,7 @@ export class HubService {
           const pipeline = this.flowVideoEditPipeline.cancelVideoEditPipeline(
             input.pipelineId,
             input.cancelReason,
+            projectId,
           );
           result = {
             ok: true,
@@ -2974,6 +3070,7 @@ export class HubService {
             input.pipelineId,
             input.stepId,
             { outcome: "confirm_unsubmitted", note: input.reconcileNote },
+            projectId,
           );
           result = {
             ok: true,
@@ -3005,15 +3102,11 @@ export class HubService {
       };
     }
 
-    const { snapshot } = await this.getStatus(
-      {
-        sessionId: input.sessionId,
-        projectId: input.projectId,
-        callerRole,
-        refresh: false,
-      },
-      host,
-    );
+    const snapshot = await this.buildSnapshotForScope(scope, host, {
+      callerRole,
+      refresh: false,
+      reason: result.message,
+    });
 
     return {
       isError: !result.ok,
@@ -4974,12 +5067,68 @@ export class HubService {
     }
   }
 
+  private resolveScope(input: {
+    projectId?: string | null;
+    sessionId?: string | null;
+  }): ResolvedRequestScope {
+    return resolveRequestProjectScope(this.db, input);
+  }
+
+  private async buildSnapshotForScope(
+    scope: ResolvedRequestScope,
+    host: HostDiagnostics,
+    options: {
+      callerRole: "panel" | "agent";
+      refresh?: boolean;
+      reason?: string;
+      error?: HubErrorPayload;
+    },
+  ): Promise<HubSnapshot> {
+    return this.buildSnapshot({
+      sessionId: scope.sessionId,
+      activeProject: scope.project,
+      reusedExistingSession: scope.reusedExistingSession,
+      refresh: options.refresh ?? false,
+      host,
+      reason:
+        options.reason ??
+        (isGlobalToolboxId(scope.projectId)
+          ? `当前范围：${GLOBAL_TOOLBOX_ALIAS}。`
+          : `当前范围：项目「${scope.project.alias}」。`),
+      callerRole: options.callerRole,
+      ...(options.error ? { error: options.error } : {}),
+    });
+  }
+
+  private async buildScopeErrorSnapshot(
+    sessionId: string | undefined,
+    host: HostDiagnostics,
+    callerRole: "panel" | "agent",
+    error: HubErrorPayload,
+  ): Promise<HubSnapshot> {
+    const safeSessionId = normalizeSessionId(sessionId);
+    const existingSession = this.db.getSession(safeSessionId);
+    return this.buildSnapshot({
+      sessionId: safeSessionId,
+      activeProject: null,
+      reusedExistingSession: Boolean(existingSession && existingSession.openCount > 0),
+      refresh: false,
+      host,
+      reason: error.message,
+      error,
+      callerRole,
+    });
+  }
+
   private resolveTargetProjectId(explicitProjectId: string | undefined, sessionId: string): string | null {
-    if (explicitProjectId?.trim()) {
-      return explicitProjectId.trim();
+    if (explicitProjectId !== undefined) {
+      return resolveRequestProjectScope(this.db, { projectId: explicitProjectId, sessionId }).projectId;
     }
     const session = this.db.getSession(sessionId);
-    return session?.activeProjectId ?? null;
+    if (!session?.activeProjectId) {
+      return null;
+    }
+    return resolveRequestProjectScope(this.db, { sessionId }).projectId;
   }
 
   private detectWorkspaceCandidate(rawWorkspacePath?: string): DetectedWorkspaceCandidate | null {
@@ -5081,12 +5230,22 @@ export class HubService {
         detectedWorkspace = this.detectWorkspaceCandidate(undefined);
         const existingSession = this.db.getSession(sessionId);
         if (existingSession?.activeProjectId) {
-          const bound = this.db.getProjectById(existingSession.activeProjectId);
-          if (bound) {
+          if (isGlobalToolboxId(existingSession.activeProjectId)) {
+            resolvedProject = this.db.ensureGlobalToolboxProject();
+            resolutionReason = `已沿用当前会话的${GLOBAL_TOOLBOX_ALIAS}（无需创建项目）。`;
+          } else {
+            const bound = this.db.getProjectById(existingSession.activeProjectId);
+            if (!bound) {
+              throw new HubError({
+                code: HUB_ERROR_CODES.PROJECT_NOT_FOUND,
+                message: `当前会话关联的项目（${existingSession.activeProjectId}）已失效或不存在，拒绝静默改投全局工具箱。`,
+                retryable: false,
+                possibleCharge: false,
+                nextAction: "请重新选择有效的已登记项目，或显式返回全局工具箱。",
+              });
+            }
             resolvedProject = bound;
-            resolutionReason = isGlobalToolboxId(bound.projectId)
-              ? `已沿用当前会话的${GLOBAL_TOOLBOX_ALIAS}（无需创建项目）。`
-              : `已沿用当前会话显式选定的项目「${bound.alias}」。`;
+            resolutionReason = `已沿用当前会话显式选定的项目「${bound.alias}」。`;
           }
         }
         if (!resolvedProject) {
@@ -5185,20 +5344,7 @@ export class HubService {
         if (callerRole === "panel") {
           this.markPanelConnected(sessionId);
         }
-        const activeProj = input.projectId
-          ? this.db.getProjectById(input.projectId)
-          : (existingSession?.activeProjectId
-              ? this.db.getProjectById(existingSession.activeProjectId)
-              : null) ?? this.db.ensureGlobalToolboxProject();
-        if (!activeProj) {
-          throw new HubError({
-            code: HUB_ERROR_CODES.PROJECT_NOT_FOUND,
-            message: "未找到指定的项目或全局工具箱上下文。",
-            retryable: false,
-            possibleCharge: false,
-            nextAction: "请刷新侧栏或传入有效的 projectId。",
-          });
-        }
+        const activeProj = this.resolveScope(input).project;
         resolvedProject = activeProj;
         const overview = this.aiStudio.getOverviewDetail(activeProj.projectId);
 
@@ -5646,20 +5792,7 @@ export class HubService {
         if (callerRole === "panel") {
           this.markPanelConnected(sessionId);
         }
-        const activeProj = input.projectId
-          ? this.db.getProjectById(input.projectId)
-          : (existingSession?.activeProjectId
-              ? this.db.getProjectById(existingSession.activeProjectId)
-              : null) ?? this.db.ensureGlobalToolboxProject();
-        if (!activeProj) {
-          throw new HubError({
-            code: HUB_ERROR_CODES.PROJECT_NOT_FOUND,
-            message: "未找到指定的项目或全局工具箱上下文。",
-            retryable: false,
-            possibleCharge: false,
-            nextAction: "请刷新侧栏或传入有效的 projectId。",
-          });
-        }
+        const activeProj = this.resolveScope(input).project;
         resolvedProject = activeProj;
         const overview = this.aiStudio.getOverviewDetail(activeProj.projectId);
 
@@ -5889,20 +6022,7 @@ export class HubService {
         if (callerRole === "panel") {
           this.markPanelConnected(sessionId);
         }
-        const activeProj = input.projectId
-          ? this.db.getProjectById(input.projectId)
-          : (existingSession?.activeProjectId
-              ? this.db.getProjectById(existingSession.activeProjectId)
-              : null) ?? this.db.ensureGlobalToolboxProject();
-        if (!activeProj) {
-          throw new HubError({
-            code: HUB_ERROR_CODES.PROJECT_NOT_FOUND,
-            message: "未找到指定的项目或全局工具箱上下文。",
-            retryable: false,
-            possibleCharge: false,
-            nextAction: "请刷新侧栏或传入有效的 projectId。",
-          });
-        }
+        const activeProj = this.resolveScope(input).project;
         resolvedProject = activeProj;
         const overview = this.aiStudio.getOverviewDetail(activeProj.projectId);
 
@@ -6114,20 +6234,7 @@ export class HubService {
         if (callerRole === "panel") {
           this.markPanelConnected(sessionId);
         }
-        const activeProj = input.projectId
-          ? this.db.getProjectById(input.projectId)
-          : (existingSession?.activeProjectId
-              ? this.db.getProjectById(existingSession.activeProjectId)
-              : null) ?? this.db.ensureGlobalToolboxProject();
-        if (!activeProj) {
-          throw new HubError({
-            code: HUB_ERROR_CODES.PROJECT_NOT_FOUND,
-            message: "未找到指定的项目或全局工具箱上下文。",
-            retryable: false,
-            possibleCharge: false,
-            nextAction: "请刷新侧栏或传入有效的 projectId。",
-          });
-        }
+        const activeProj = this.resolveScope(input).project;
         resolvedProject = activeProj;
         const overview = this.aiStudio.getOverviewDetail(activeProj.projectId);
 
@@ -6388,20 +6495,7 @@ export class HubService {
         if (callerRole === "panel") {
           this.markPanelConnected(sessionId);
         }
-        const activeProj = input.projectId
-          ? this.db.getProjectById(input.projectId)
-          : (existingSession?.activeProjectId
-              ? this.db.getProjectById(existingSession.activeProjectId)
-              : null) ?? this.db.ensureGlobalToolboxProject();
-        if (!activeProj) {
-          throw new HubError({
-            code: HUB_ERROR_CODES.PROJECT_NOT_FOUND,
-            message: "未找到指定的项目或全局工具箱上下文。",
-            retryable: false,
-            possibleCharge: false,
-            nextAction: "请刷新侧栏或传入有效的 projectId。",
-          });
-        }
+        const activeProj = this.resolveScope(input).project;
         resolvedProject = activeProj;
         const overview = this.aiStudio.getOverviewDetail(activeProj.projectId);
 
@@ -6829,20 +6923,7 @@ export class HubService {
         if (callerRole === "panel") {
           this.markPanelConnected(sessionId);
         }
-        const activeProj = input.projectId
-          ? this.db.getProjectById(input.projectId)
-          : (existingSession?.activeProjectId
-              ? this.db.getProjectById(existingSession.activeProjectId)
-              : null) ?? this.db.ensureGlobalToolboxProject();
-        if (!activeProj) {
-          throw new HubError({
-            code: HUB_ERROR_CODES.PROJECT_NOT_FOUND,
-            message: "未找到指定的项目或全局工具箱上下文。",
-            retryable: false,
-            possibleCharge: false,
-            nextAction: "请刷新侧栏或传入有效的 projectId。",
-          });
-        }
+        const activeProj = this.resolveScope(input).project;
         resolvedProject = activeProj;
         const overview = this.aiStudio.getOverviewDetail(activeProj.projectId);
 
@@ -7454,20 +7535,7 @@ export class HubService {
         if (callerRole === "panel") {
           this.markPanelConnected(sessionId);
         }
-        const activeProj = input.projectId
-          ? this.db.getProjectById(input.projectId)
-          : (existingSession?.activeProjectId
-              ? this.db.getProjectById(existingSession.activeProjectId)
-              : null) ?? this.db.ensureGlobalToolboxProject();
-        if (!activeProj) {
-          throw new HubError({
-            code: HUB_ERROR_CODES.PROJECT_NOT_FOUND,
-            message: "未找到指定的项目或全局工具箱上下文。",
-            retryable: false,
-            possibleCharge: false,
-            nextAction: "请刷新侧栏或传入有效的 projectId。",
-          });
-        }
+        const activeProj = this.resolveScope(input).project;
         resolvedProject = activeProj;
         const overview = this.aiStudio.getOverviewDetail(activeProj.projectId);
         const feasibility =
@@ -7512,20 +7580,7 @@ export class HubService {
         if (callerRole === "panel") {
           this.markPanelConnected(sessionId);
         }
-        const activeProj = input.projectId
-          ? this.db.getProjectById(input.projectId)
-          : (existingSession?.activeProjectId
-              ? this.db.getProjectById(existingSession.activeProjectId)
-              : null) ?? this.db.ensureGlobalToolboxProject();
-        if (!activeProj) {
-          throw new HubError({
-            code: HUB_ERROR_CODES.PROJECT_NOT_FOUND,
-            message: "未找到指定的项目或全局工具箱上下文。",
-            retryable: false,
-            possibleCharge: false,
-            nextAction: "请刷新侧栏或传入有效的 projectId。",
-          });
-        }
+        const activeProj = this.resolveScope(input).project;
         resolvedProject = activeProj;
         const overview = this.aiStudio.getOverviewDetail(activeProj.projectId);
         const disclosure = this.aiStudio.memberConnector.getPreInstallDisclosure();
@@ -7595,20 +7650,7 @@ export class HubService {
         if (callerRole === "panel") {
           this.markPanelConnected(sessionId);
         }
-        const activeProj = input.projectId
-          ? this.db.getProjectById(input.projectId)
-          : (existingSession?.activeProjectId
-              ? this.db.getProjectById(existingSession.activeProjectId)
-              : null) ?? this.db.ensureGlobalToolboxProject();
-        if (!activeProj) {
-          throw new HubError({
-            code: HUB_ERROR_CODES.PROJECT_NOT_FOUND,
-            message: "未找到指定的项目或全局工具箱上下文。",
-            retryable: false,
-            possibleCharge: false,
-            nextAction: "请刷新侧栏或传入有效的 projectId。",
-          });
-        }
+        const activeProj = this.resolveScope(input).project;
         resolvedProject = activeProj;
         const overview = this.aiStudio.getOverviewDetail(activeProj.projectId);
 
@@ -7731,20 +7773,7 @@ export class HubService {
         if (callerRole === "panel") {
           this.markPanelConnected(sessionId);
         }
-        const activeProj = input.projectId
-          ? this.db.getProjectById(input.projectId)
-          : (existingSession?.activeProjectId
-              ? this.db.getProjectById(existingSession.activeProjectId)
-              : null) ?? this.db.ensureGlobalToolboxProject();
-        if (!activeProj) {
-          throw new HubError({
-            code: HUB_ERROR_CODES.PROJECT_NOT_FOUND,
-            message: "未找到指定的项目或全局工具箱上下文。",
-            retryable: false,
-            possibleCharge: false,
-            nextAction: "请刷新侧栏或传入有效的 projectId。",
-          });
-        }
+        const activeProj = this.resolveScope(input).project;
         resolvedProject = activeProj;
         const overview = this.aiStudio.getOverviewDetail(activeProj.projectId);
 
@@ -7943,20 +7972,7 @@ export class HubService {
         if (callerRole === "panel") {
           this.markPanelConnected(sessionId);
         }
-        const activeProj = input.projectId
-          ? this.db.getProjectById(input.projectId)
-          : (existingSession?.activeProjectId
-              ? this.db.getProjectById(existingSession.activeProjectId)
-              : null) ?? this.db.ensureGlobalToolboxProject();
-        if (!activeProj) {
-          throw new HubError({
-            code: HUB_ERROR_CODES.PROJECT_NOT_FOUND,
-            message: "未找到指定的项目或全局工具箱上下文。",
-            retryable: false,
-            possibleCharge: false,
-            nextAction: "请刷新侧栏或传入有效的 projectId。",
-          });
-        }
+        const activeProj = this.resolveScope(input).project;
         resolvedProject = activeProj;
         const overview = this.aiStudio.getOverviewDetail(activeProj.projectId);
 
@@ -8046,20 +8062,7 @@ export class HubService {
         if (callerRole === "panel") {
           this.markPanelConnected(sessionId);
         }
-        const activeProj = input.projectId
-          ? this.db.getProjectById(input.projectId)
-          : (existingSession?.activeProjectId
-              ? this.db.getProjectById(existingSession.activeProjectId)
-              : null) ?? this.db.ensureGlobalToolboxProject();
-        if (!activeProj) {
-          throw new HubError({
-            code: HUB_ERROR_CODES.PROJECT_NOT_FOUND,
-            message: "未找到指定的项目或全局工具箱上下文。",
-            retryable: false,
-            possibleCharge: false,
-            nextAction: "请刷新侧栏或传入有效的 projectId。",
-          });
-        }
+        const activeProj = this.resolveScope(input).project;
         resolvedProject = activeProj;
         const caps = this.colabReuseDriver
           ? this.colabReuseDriver.getControlCapabilities()
@@ -8209,20 +8212,7 @@ export class HubService {
         if (callerRole === "panel") {
           this.markPanelConnected(sessionId);
         }
-        const activeProj = input.projectId
-          ? this.db.getProjectById(input.projectId)
-          : (existingSession?.activeProjectId
-              ? this.db.getProjectById(existingSession.activeProjectId)
-              : null) ?? this.db.ensureGlobalToolboxProject();
-        if (!activeProj) {
-          throw new HubError({
-            code: HUB_ERROR_CODES.PROJECT_NOT_FOUND,
-            message: "未找到指定的项目或全局工具箱上下文。",
-            retryable: false,
-            possibleCharge: false,
-            nextAction: "请刷新侧栏或传入有效的 projectId。",
-          });
-        }
+        const activeProj = this.resolveScope(input).project;
         resolvedProject = activeProj;
         const overview = this.aiStudio.getOverviewDetail(activeProj.projectId);
 
@@ -8334,7 +8324,7 @@ export class HubService {
             db: this.db,
             shareRef: input.shareRef,
             shareId: input.shareId,
-            projectId: input.projectId ? activeProj.projectId : undefined,
+            projectId: activeProj.projectId,
             expectedSourceJobId: input.expectedSourceJobId?.trim() || input.jobId?.trim() || null,
             expectedWorkspaceFingerprint: wsFingerprint,
             clock: this.clock,
@@ -8378,7 +8368,7 @@ export class HubService {
           targetStatus,
           shareRef: input.shareRef,
           shareId: input.shareId,
-          projectId: input.projectId ? activeProj.projectId : undefined,
+          projectId: activeProj.projectId,
           clock: this.clock,
         });
         const agentShares = listAgentShares({
@@ -9541,25 +9531,13 @@ export class HubService {
     host: HostDiagnostics,
     callerRole: "panel" | "agent" = "agent",
   ): Promise<{ result: AiStudioExperimentsR29Result; snapshot: HubSnapshot; isError: boolean }> {
-    const sessionId = input.sessionId?.trim() || "default-session";
+    const scope = this.resolveScope(input);
+    const sessionId = scope.sessionId;
     if (callerRole === "panel") {
       this.markPanelConnected(sessionId);
     }
-    const existingSession = this.db.getSession(sessionId);
-    const activeProj = input.projectId
-      ? this.db.getProjectById(input.projectId)
-      : (existingSession?.activeProjectId
-          ? this.db.getProjectById(existingSession.activeProjectId)
-          : null) ?? this.db.ensureGlobalToolboxProject();
-    if (!activeProj) {
-      throw new HubError({
-        code: HUB_ERROR_CODES.PROJECT_NOT_FOUND,
-        message: "未找到指定的项目或全局工具箱上下文。",
-        retryable: false,
-        possibleCharge: false,
-        nextAction: "请刷新侧栏或传入有效的 projectId。",
-      });
-    }
+    const existingSession = scope.reusedExistingSession ? this.db.getSession(sessionId) : null;
+    const activeProj = scope.project;
 
     const projectId = activeProj.projectId;
     const chatHint =
@@ -10402,9 +10380,7 @@ export class HubService {
       ),
       // R31 (#79) Cross-platform controlled video assembly pipeline summary
       crossPlatformVideoR31: this.crossPlatformVideoR31Service.getSummary(
-        activeProject && !isGlobalToolboxId(activeProject.projectId)
-          ? activeProject.projectId
-          : null,
+        activeProject ? activeProject.projectId : null,
         10,
       ),
       warnings,
@@ -10423,24 +10399,15 @@ export class HubService {
     if (actor === "panel") {
       this.markPanelConnected(input.sessionId);
     }
-    const result = await this.crossPlatformVideoR31Service.handleAction(input, actor);
-    const sessionId = normalizeSessionId(input.sessionId);
-    const existingSession = this.db.getSession(sessionId);
-    const projectId =
-      input.projectId ??
-      result.pipeline?.projectId ??
-      existingSession?.activeProjectId ??
-      GLOBAL_TOOLBOX_PROJECT_ID;
-    const activeProject =
-      this.db.getProjectById(projectId) ?? this.db.ensureGlobalToolboxProject();
-    const snapshot = await this.buildSnapshot({
-      sessionId,
-      activeProject,
-      reusedExistingSession: Boolean(existingSession),
-      refresh: false,
-      host,
-      reason: result.message,
+    const scope = this.resolveScope(input);
+    const result = await this.crossPlatformVideoR31Service.handleAction(
+      { ...input, projectId: scope.projectId },
+      actor,
+    );
+    const snapshot = await this.buildSnapshotForScope(scope, host, {
       callerRole: actor,
+      refresh: false,
+      reason: result.message,
     });
     return {
       isError: !result.ok,
@@ -10573,11 +10540,8 @@ export class HubService {
     result: ColabVerifyOperationResult;
     snapshot: HubSnapshot;
   }> {
-    const existingSession = this.db.getSession(normalizeSessionId(input.sessionId));
-    const projectId =
-      input.projectId ??
-      existingSession?.activeProjectId ??
-      GLOBAL_TOOLBOX_PROJECT_ID;
+    const scope = this.resolveScope(input);
+    const projectId = scope.projectId;
 
     let legacyWindowsBooleanFlag = false;
     let accountAlias: string | null = null;
@@ -10649,15 +10613,11 @@ export class HubService {
       }
     }
 
-    const { snapshot } = await this.getStatus(
-      {
-        sessionId: input.sessionId,
-        projectId: input.projectId,
-        refresh: input.action === "approve_and_run" || input.action === "reconcile_and_stop",
-        callerRole,
-      },
-      host,
-    );
+    const snapshot = await this.buildSnapshotForScope(scope, host, {
+      refresh: input.action === "approve_and_run" || input.action === "reconcile_and_stop",
+      callerRole,
+      reason: result.message,
+    });
     return {
       isError: !result.ok,
       result,
@@ -10691,11 +10651,8 @@ export class HubService {
     result: ColabDailyRuntimeOperationResult;
     snapshot: HubSnapshot;
   }> {
-    const existingSession = this.db.getSession(normalizeSessionId(input.sessionId));
-    const projectId =
-      input.projectId ??
-      existingSession?.activeProjectId ??
-      GLOBAL_TOOLBOX_PROJECT_ID;
+    const scope = this.resolveScope(input);
+    const projectId = scope.projectId;
 
     let legacyWindowsBooleanFlag = false;
     let accountAlias: string | null = null;
@@ -10796,19 +10753,15 @@ export class HubService {
       }
     }
 
-    const { snapshot } = await this.getStatus(
-      {
-        sessionId: input.sessionId,
-        projectId: input.projectId,
-        refresh:
-          input.action === "launch" ||
-          input.action === "reconcile" ||
-          input.action === "release" ||
-          input.action === "tick_due",
-        callerRole,
-      },
-      host,
-    );
+    const snapshot = await this.buildSnapshotForScope(scope, host, {
+      refresh:
+        input.action === "launch" ||
+        input.action === "reconcile" ||
+        input.action === "release" ||
+        input.action === "tick_due",
+      callerRole,
+      reason: result.message,
+    });
     return {
       isError: !result.ok,
       result,
@@ -10846,11 +10799,8 @@ export class HubService {
     result: ColabRealFileRoundtripOperationResult;
     snapshot: HubSnapshot;
   }> {
-    const existingSession = this.db.getSession(normalizeSessionId(input.sessionId));
-    const projectId =
-      input.projectId ??
-      existingSession?.activeProjectId ??
-      GLOBAL_TOOLBOX_PROJECT_ID;
+    const scope = this.resolveScope(input);
+    const projectId = scope.projectId;
 
     let result: ColabRealFileRoundtripOperationResult;
     try {
@@ -11016,14 +10966,11 @@ export class HubService {
       };
     }
 
-    const { snapshot } = await this.getStatus(
-      {
-        sessionId: input.sessionId,
-        projectId: input.projectId,
-        callerRole,
-      },
-      host,
-    );
+    const snapshot = await this.buildSnapshotForScope(scope, host, {
+      callerRole,
+      refresh: false,
+      reason: result.message,
+    });
     return {
       isError: !result.ok,
       result,
@@ -11062,11 +11009,8 @@ export class HubService {
     result: ColabScriptR11OperationResult;
     snapshot: HubSnapshot;
   }> {
-    const existingSession = this.db.getSession(normalizeSessionId(input.sessionId));
-    const projectId =
-      input.projectId ??
-      existingSession?.activeProjectId ??
-      GLOBAL_TOOLBOX_PROJECT_ID;
+    const scope = this.resolveScope(input);
+    const projectId = scope.projectId;
 
     let result: ColabScriptR11OperationResult;
     switch (input.action) {
@@ -11157,15 +11101,11 @@ export class HubService {
       }
     }
 
-    const { snapshot } = await this.getStatus(
-      {
-        sessionId: input.sessionId,
-        projectId: input.projectId,
-        refresh: false,
-        callerRole,
-      },
-      host,
-    );
+    const snapshot = await this.buildSnapshotForScope(scope, host, {
+      refresh: false,
+      callerRole,
+      reason: result.message,
+    });
     return {
       isError: !result.ok,
       result,
@@ -11216,11 +11156,8 @@ export class HubService {
     result: ColabLongJobOperationResultR12;
     snapshot: HubSnapshot;
   }> {
-    const existingSession = this.db.getSession(normalizeSessionId(input.sessionId));
-    const projectId =
-      input.projectId ??
-      existingSession?.activeProjectId ??
-      GLOBAL_TOOLBOX_PROJECT_ID;
+    const scope = this.resolveScope(input);
+    const projectId = scope.projectId;
 
     let result: ColabLongJobOperationResultR12;
     switch (input.action) {
@@ -11334,15 +11271,11 @@ export class HubService {
       }
     }
 
-    const { snapshot } = await this.getStatus(
-      {
-        sessionId: input.sessionId,
-        projectId: input.projectId,
-        refresh: false,
-        callerRole,
-      },
-      host,
-    );
+    const snapshot = await this.buildSnapshotForScope(scope, host, {
+      refresh: false,
+      callerRole,
+      reason: result.message,
+    });
     return {
       isError: !result.ok,
       result,

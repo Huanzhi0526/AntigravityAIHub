@@ -1004,8 +1004,8 @@ export class FlowRealTextToVideoRunner {
     return result;
   }
 
-  getLifecycle(jobId: string, stepId = "t2v_1") {
-    return this.submissionGuard.getStepLifecycle(jobId, stepId);
+  getLifecycle(jobId: string, stepId = "t2v_1", expectedProjectId?: string) {
+    return this.submissionGuard.getStepLifecycle(jobId, stepId, expectedProjectId);
   }
 
   async runTextToVideo(input: FlowRealTextToVideoRunInput): Promise<FlowVideoRealRunResult> {

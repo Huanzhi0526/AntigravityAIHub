@@ -1260,12 +1260,21 @@ export class FlowVideoEditPipelineEngine {
     return this.getPipeline(pipelineId)!;
   }
 
-  getPipeline(pipelineId: string): FlowVideoEditPipelineView | null {
+  getPipeline(pipelineId: string, expectedProjectId?: string): FlowVideoEditPipelineView | null {
     const conn = this.getConn();
     const row = conn
       .prepare("SELECT * FROM flow_r18_edit_pipelines WHERE pipeline_id = ?")
       .get(pipelineId) as StoredR18PipelineRow | undefined;
     if (!row) return null;
+    if (expectedProjectId && row.project_id !== expectedProjectId) {
+      throw new HubError({
+        code: HUB_ERROR_CODES.PROJECT_NOT_FOUND,
+        message: "无权在当前项目访问其他项目的视频编辑流水线。",
+        retryable: false,
+        possibleCharge: false,
+        nextAction: "请先切换到该流水线所属项目，或使用当前项目下的流水线编号。",
+      });
+    }
 
     const versionRows = conn
       .prepare("SELECT * FROM flow_r18_edit_versions WHERE pipeline_id = ? ORDER BY created_at ASC, rowid ASC")
@@ -1382,13 +1391,13 @@ export class FlowVideoEditPipelineEngine {
     return actualSha.toLowerCase() === expectedSha.toLowerCase();
   }
 
-  verifyLineageIntegrity(pipelineId: string): {
+  verifyLineageIntegrity(pipelineId: string, expectedProjectId?: string): {
     ok: boolean;
     originalPreserved: boolean;
     checkedCount: number;
     brokenVersionIds: string[];
   } {
-    const view = this.getPipeline(pipelineId);
+    const view = this.getPipeline(pipelineId, expectedProjectId);
     if (!view) {
       throw new HubError({
         code: HUB_ERROR_CODES.INVALID_INPUT,
@@ -1417,9 +1426,13 @@ export class FlowVideoEditPipelineEngine {
    * 取消尚未完成的后续步骤；保留所有已完成视频片段及不可变原件。
    * 已失联（outcome_unknown）的云端步骤不会被改写为取消或假设已退款！
    */
-  cancelVideoEditPipeline(pipelineId: string, reason = "用户主动取消后续步骤"): FlowVideoEditPipelineView {
+  cancelVideoEditPipeline(
+    pipelineId: string,
+    reason = "用户主动取消后续步骤",
+    expectedProjectId?: string,
+  ): FlowVideoEditPipelineView {
     const conn = this.getConn();
-    const pipe = this.getPipeline(pipelineId);
+    const pipe = this.getPipeline(pipelineId, expectedProjectId);
     if (!pipe) {
       throw new HubError({
         code: HUB_ERROR_CODES.INVALID_INPUT,
@@ -1474,11 +1487,21 @@ export class FlowVideoEditPipelineEngine {
           outcome: "confirm_unsubmitted";
           note?: string;
         },
+    expectedProjectId?: string,
   ): FlowVideoEditPipelineView {
     const conn = this.getConn();
     const pipeRow = conn
       .prepare("SELECT * FROM flow_r18_edit_pipelines WHERE pipeline_id = ?")
       .get(pipelineId) as StoredR18PipelineRow | undefined;
+    if (pipeRow && expectedProjectId && pipeRow.project_id !== expectedProjectId) {
+      throw new HubError({
+        code: HUB_ERROR_CODES.PROJECT_NOT_FOUND,
+        message: "无权在当前项目核对其他项目的视频编辑流水线步骤。",
+        retryable: false,
+        possibleCharge: false,
+        nextAction: "请先切换到该流水线所属项目后再核对。",
+      });
+    }
     const stepRow = conn
       .prepare("SELECT * FROM flow_r18_edit_steps WHERE pipeline_id = ? AND step_id = ?")
       .get(pipelineId, stepId) as StoredR18StepRow | undefined;
@@ -1689,7 +1712,7 @@ export class FlowVideoEditPipelineEngine {
    * - 已完成步骤（尤其是已生成的视频片段）100% 跳过，**绝不重新生成**（`regeneratedExistingClips === 0`）。
    * - 若某步骤为 `outcome_unknown`（失联），硬性停止续接，禁止盲目重投！
    */
-  async resumeVideoEditPipeline(pipelineId: string): Promise<{
+  async resumeVideoEditPipeline(pipelineId: string, expectedProjectId?: string): Promise<{
     pipeline: FlowVideoEditPipelineView;
     skippedCompletedSteps: number;
     regeneratedExistingClips: number;
@@ -1705,6 +1728,15 @@ export class FlowVideoEditPipelineEngine {
         retryable: false,
         possibleCharge: false,
         nextAction: "请确认 pipelineId。",
+      });
+    }
+    if (expectedProjectId && pipeRow.project_id !== expectedProjectId) {
+      throw new HubError({
+        code: HUB_ERROR_CODES.PROJECT_NOT_FOUND,
+        message: "无权在当前项目执行或续接其他项目的视频编辑流水线。",
+        retryable: false,
+        possibleCharge: false,
+        nextAction: "请先切换到该流水线所属项目后再续接。",
       });
     }
 

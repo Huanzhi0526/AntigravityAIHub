@@ -257,4 +257,164 @@ describe("R18 (#66) Flow video edit card & zero-regen resume over SEP-1865 panel
       fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
   });
+
+  it("Issue #81 Stage 01: stale in-flight R18 response from Project A never overwrites Global Toolbox after project switch", async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "ai-hub-r18-ui-scope-"));
+    const db = new HubDatabase(path.join(dataDir, "hub.sqlite"));
+    const registry = new AdapterRegistry([
+      createColabAdapter({ runner: NOT_INSTALLED_COLAB_RUNNER }),
+      new FlowReadOnlyAdapter({ disabled: true }),
+      createAiStudioAdapter(),
+    ]);
+    const service = new HubService({ db, adapters: registry });
+
+    const globalProj = db.ensureGlobalToolboxProject();
+    const projA = db.upsertAliasProject({ projectAlias: "Project-A-UI" });
+    service.flowVideoEditPipeline.createPipeline({
+      pipelineId: "pipe_ui_global_g",
+      projectId: globalProj.projectId,
+      title: "全局流水线 G",
+      originalBytes: encodeValidMp4({ seed: 3, durationSeconds: 4 }),
+      originalVersionId: "v0_g",
+      originalDurationSeconds: 4,
+      steps: [{ stepId: "s1", kind: "extract_frame", sourceVersionId: "v0_g", framePosition: "first" }],
+    });
+    service.flowVideoEditPipeline.createPipeline({
+      pipelineId: "pipe_ui_proj_a",
+      projectId: projA.projectId,
+      title: "项目 A 流水线",
+      originalBytes: encodeValidMp4({ seed: 4, durationSeconds: 5 }),
+      originalVersionId: "v0_a",
+      originalDurationSeconds: 5,
+      steps: [{ stepId: "s1", kind: "extract_frame", sourceVersionId: "v0_a", framePosition: "first" }],
+    });
+
+    // Start panel on Project A
+    const sessionId = "session_primary";
+    db.selectSessionProject(sessionId, projA.projectId);
+
+    const server = createHubMcpServer({ service });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const mcpClient = new Client({ name: "r18-ui-scope-host", version: "1.0.0" }, {});
+    await Promise.all([server.connect(serverTransport), mcpClient.connect(clientTransport)]);
+
+    const resources = await mcpClient.listResources();
+    const panelRes = resources.resources.find((r) => r.uri.includes("panel"));
+    assert.ok(panelRes);
+    const readRes = await mcpClient.readResource({ uri: panelRes.uri });
+    const panelHtml = (readRes.contents[0] as { text?: string }).text ?? "";
+
+    let markEntered!: () => void;
+    let releaseStale!: () => void;
+    let markFinished!: () => void;
+    const entered = new Promise<void>((r) => { markEntered = r; });
+    const gate = new Promise<void>((r) => { releaseStale = r; });
+    const finished = new Promise<void>((r) => { markFinished = r; });
+    let holdFirstDisclose = true;
+
+    const httpServer = http.createServer(async (req, res) => {
+      if (req.url === "/panel.html") {
+        res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+        res.end(panelHtml);
+        return;
+      }
+      if (req.url === "/api/tools/call" && req.method === "POST") {
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) chunks.push(chunk as Buffer);
+        const body = JSON.parse(Buffer.concat(chunks).toString("utf-8")) as {
+          name: string;
+          arguments?: Record<string, unknown>;
+        };
+        const out = await mcpClient.callTool({ name: body.name, arguments: body.arguments ?? {} });
+        if (
+          holdFirstDisclose &&
+          body.name === "hub_app_flow_video_edit_r18" &&
+          body.arguments?.action === "disclose_plan"
+        ) {
+          holdFirstDisclose = false;
+          markEntered();
+          await gate;
+          res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
+          res.end(JSON.stringify(out));
+          res.on("finish", () => markFinished());
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify(out));
+        return;
+      }
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(buildSimulatedHostHtml());
+    });
+
+    await new Promise<void>((resolve) => httpServer.listen(0, "127.0.0.1", resolve));
+    const port = (httpServer.address() as AddressInfo).port;
+    const browser = await chromium.launch({
+      executablePath: findBrowserExecutable(),
+      headless: true,
+      args: ["--no-sandbox", "--disable-gpu"],
+    });
+
+    try {
+      const page = await browser.newPage({ viewport: { width: 375, height: 840 } });
+      await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: "domcontentloaded" });
+      const frame = page.frameLocator("#mcp-app-frame");
+
+      await frame.locator('[data-testid="active-project-name"]').waitFor({ timeout: 10000 });
+      assert.equal(
+        await frame.locator('[data-testid="active-project-name"]').innerText(),
+        "Project-A-UI",
+      );
+
+      // Go to Flow -> Edit and confirm Project A pipeline is visible
+      await frame.locator("#tab-flow").click();
+      await frame.locator('[data-action="flow-set-mode"][data-flow-mode="edit"]').click();
+      await frame.locator('[data-testid="flow-r18-pipeline-pipe_ui_proj_a"]').waitFor({ timeout: 10000 });
+
+      // Trigger disclose_plan on Project A and hold its response
+      await frame.locator('[data-testid="btn-flow-r18-disclose"]').click();
+      await entered;
+
+      // Switch to Global Toolbox while Project A's request is still in flight
+      await frame.locator('[data-testid="footer-context-btn"]').click();
+      await frame.locator(`[data-action="select-project"][data-project-id="${globalProj.projectId}"]`).click();
+      await page.waitForFunction(() => {
+        const iframe = document.getElementById("mcp-app-frame") as HTMLIFrameElement | null;
+        return iframe?.contentDocument?.querySelector('[data-testid="active-project-name"]')?.textContent?.trim() === "全局工具箱";
+      });
+
+      // Release stale Project A response
+      releaseStale();
+      await finished;
+
+      // Wait for microtask/event flush by switching back to Flow -> Edit and checking state
+      await frame.locator("#tab-flow").click();
+      await frame.locator('[data-action="flow-set-mode"][data-flow-mode="edit"]').click();
+      await frame.locator('[data-testid="flow-r18-pipeline-pipe_ui_global_g"]').waitFor({ timeout: 10000 });
+
+      assert.equal(
+        await frame.locator('[data-testid="active-project-name"]').innerText(),
+        "全局工具箱",
+        "Stale Project A response must NOT snap active project back from Global Toolbox",
+      );
+      assert.equal(
+        await frame.locator('[data-testid="flow-r18-pipeline-pipe_ui_proj_a"]').count(),
+        0,
+        "Stale Project A pipeline must NOT appear under Global Toolbox",
+      );
+      assert.equal(
+        await frame.locator('[data-testid="flow-r18-disclosure-panel"]').count(),
+        0,
+        "Stale Project A disclosure result must NOT leak into Global Toolbox",
+      );
+    } finally {
+      releaseStale();
+      await browser.close();
+      httpServer.close();
+      await Promise.all([mcpClient.close(), server.close()]);
+      service.close();
+      db.close();
+      fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
 });

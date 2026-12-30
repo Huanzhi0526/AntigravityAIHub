@@ -858,8 +858,8 @@ export class FlowMultiAssetVideoRunner {
     return this.lastPreview;
   }
 
-  getLifecycle(jobId: string, stepId = "multi_video_1") {
-    return this.submissionGuard.getStepLifecycle(jobId, stepId);
+  getLifecycle(jobId: string, stepId = "multi_video_1", expectedProjectId?: string) {
+    return this.submissionGuard.getStepLifecycle(jobId, stepId, expectedProjectId);
   }
 
   previewInputs(input: FlowMultiAssetVideoPreviewRequest): FlowMultiAssetVideoPreviewResult {

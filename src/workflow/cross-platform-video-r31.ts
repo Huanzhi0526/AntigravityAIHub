@@ -2096,6 +2096,13 @@ export class CrossPlatformVideoR31Service {
         message: "未找到指定的跨平台成片流水线。",
       });
     }
+    if (input.projectId && row.project_id !== normalizeR31ProjectId(input.projectId)) {
+      return this.buildResult(input.action, normalizeR31ProjectId(input.projectId), null, {
+        ok: false,
+        errorCode: HUB_ERROR_CODES.PROJECT_NOT_FOUND,
+        message: "无权在当前项目执行或续接其他项目的跨平台成片流水线。",
+      });
+    }
     this.updatePipelineActor(row, actor, nowIso);
 
     const auditsBefore = this.getStageAuditRows(pipelineId);
@@ -2179,6 +2186,16 @@ export class CrossPlatformVideoR31Service {
 
     if (input.action === "status") {
       const projectId = input.projectId ? normalizeR31ProjectId(input.projectId) : null;
+      if (input.pipelineId) {
+        const targetRow = this.getPipelineRow(input.pipelineId);
+        if (targetRow && projectId && targetRow.project_id !== projectId) {
+          return this.buildResult("status", projectId, null, {
+            ok: false,
+            errorCode: HUB_ERROR_CODES.PROJECT_NOT_FOUND,
+            message: "无权在当前项目查看其他项目的跨平台成片流水线。",
+          });
+        }
+      }
       return this.buildResult("status", projectId, input.pipelineId ?? null, {
         ok: true,
         message: input.pipelineId
@@ -2377,6 +2394,13 @@ export class CrossPlatformVideoR31Service {
           message: "未找到指定的流水线。",
         });
       }
+      if (input.projectId && row.project_id !== normalizeR31ProjectId(input.projectId)) {
+        return this.buildResult("grant_budget", normalizeR31ProjectId(input.projectId), null, {
+          ok: false,
+          errorCode: HUB_ERROR_CODES.PROJECT_NOT_FOUND,
+          message: "无权在当前项目为其他项目的跨平台成片流水线补充预算。",
+        });
+      }
       const add = Math.max(0, Math.floor(input.addBudgetMinor ?? 0));
       if (add <= 0) {
         return this.buildResult("grant_budget", row.project_id, row.pipeline_id, {
@@ -2415,6 +2439,13 @@ export class CrossPlatformVideoR31Service {
           message: "未找到指定的流水线。",
         });
       }
+      if (input.projectId && row.project_id !== normalizeR31ProjectId(input.projectId)) {
+        return this.buildResult("export_manifest", normalizeR31ProjectId(input.projectId), null, {
+          ok: false,
+          errorCode: HUB_ERROR_CODES.PROJECT_NOT_FOUND,
+          message: "无权在当前项目导出其他项目的跨平台成片谱系清单。",
+        });
+      }
       const manifest = this.buildManifest(row);
       const manifestJson = JSON.stringify(manifest, null, 2);
       if (detectSensitivePatterns(manifestJson).length > 0) {
@@ -2446,6 +2477,13 @@ export class CrossPlatformVideoR31Service {
           ok: false,
           errorCode: HUB_ERROR_CODES.JOB_NOT_FOUND,
           message: "成片尚未生成或文件不存在，无法复制到工作区。",
+        });
+      }
+      if (input.projectId && row.project_id !== normalizeR31ProjectId(input.projectId)) {
+        return this.buildResult("copy_to_workspace", normalizeR31ProjectId(input.projectId), null, {
+          ok: false,
+          errorCode: HUB_ERROR_CODES.PROJECT_NOT_FOUND,
+          message: "无权在当前项目复制其他项目的跨平台成片。",
         });
       }
       const exportRoots = [

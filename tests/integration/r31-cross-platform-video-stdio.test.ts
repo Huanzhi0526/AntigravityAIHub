@@ -80,12 +80,42 @@ describe("R31 (#79) MCP stdio dual-entry integration", () => {
       assert.ok(toolNames.includes("hub_app_cross_platform_r31"));
       assert.ok(toolNames.includes("hub_cross_platform_r31"));
 
-      // Panel starts pipeline & completes Stage 1
-      const startRes = (await client.callTool({
+      // Unregistered explicit projectId must be rejected cleanly (zero silent fallback)
+      const badStart = (await client.callTool({
         name: "hub_app_cross_platform_r31",
         arguments: {
           action: "start",
           projectId: "proj_a1b2c3d4e5f6",
+          accountAlias: "acct_stdio_demo",
+          title: "未登记项目应拒绝",
+          executionTier: "isolated_controlled",
+          selectedImages: [
+            {
+              filePath: imgPath,
+              accountAlias: "acct_stdio_demo",
+              projectId: "proj_a1b2c3d4e5f6",
+              modelId: "nano-banana",
+            },
+          ],
+        },
+      })) as { structuredContent?: Record<string, unknown>; isError?: boolean };
+      assert.equal(badStart.isError, true);
+
+      // Register & select a real project A in the session
+      const selectProjRes = (await client.callTool({
+        name: "hub_app_select_project",
+        arguments: { projectAlias: "r31-stdio-project" },
+      })) as { structuredContent?: { activeProject?: { projectId: string } }; isError?: boolean };
+      assert.equal(Boolean(selectProjRes.isError), false);
+      const projectId = selectProjRes.structuredContent!.activeProject!.projectId;
+      assert.ok(projectId && projectId !== "proj_000000000000");
+
+      // Panel starts pipeline & completes Stage 1 (explicit Project A)
+      const startRes = (await client.callTool({
+        name: "hub_app_cross_platform_r31",
+        arguments: {
+          action: "start",
+          projectId,
           accountAlias: "acct_stdio_demo",
           title: "双端共享成片测试",
           executionTier: "isolated_controlled",
@@ -93,7 +123,7 @@ describe("R31 (#79) MCP stdio dual-entry integration", () => {
             {
               filePath: imgPath,
               accountAlias: "acct_stdio_demo",
-              projectId: "proj_a1b2c3d4e5f6",
+              projectId,
               modelId: "nano-banana",
             },
           ],
@@ -107,7 +137,19 @@ describe("R31 (#79) MCP stdio dual-entry integration", () => {
       const pipeline = scStart.pipeline as { pipelineId: string; completedStageCount: number };
       assert.equal(pipeline.completedStageCount, 1);
 
-      // Agent triggers Stage 2..4 with simulated disconnect at Stage 4
+      // Cross-project by-ID access from Global Toolbox must be rejected
+      const crossRunRes = (await client.callTool({
+        name: "hub_cross_platform_r31",
+        arguments: {
+          action: "run_all",
+          projectId: "proj_000000000000",
+          pipelineId: pipeline.pipelineId,
+        },
+      })) as { structuredContent?: Record<string, unknown>; isError?: boolean };
+      assert.equal(crossRunRes.isError, true);
+      assert.equal(crossRunRes.structuredContent?.errorCode, "PROJECT_NOT_FOUND");
+
+      // Agent triggers Stage 2..4 with simulated disconnect at Stage 4 (inherits session Project A)
       const discRes = (await client.callTool({
         name: "hub_cross_platform_r31",
         arguments: {
@@ -156,14 +198,14 @@ describe("R31 (#79) MCP stdio dual-entry integration", () => {
         name: "hub_cross_platform_r31",
         arguments: {
           action: "start",
-          projectId: "proj_a1b2c3d4e5f6",
+          projectId,
           accountAlias: "acct_stdio_demo",
           executionTier: "production_default",
           selectedImages: [
             {
               filePath: imgPath,
               accountAlias: "acct_stdio_demo",
-              projectId: "proj_a1b2c3d4e5f6",
+              projectId,
             },
           ],
         },

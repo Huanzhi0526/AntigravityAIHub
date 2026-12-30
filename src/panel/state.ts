@@ -467,6 +467,105 @@ export function resetAiStudioDraftEditor(
   state.aiStudioError = null;
 }
 
+/**
+ * Issue #81 Stage 01: Single centralized reset of ALL project-scoped V-series and R-series
+ * UI fields whenever the active project/workspace context changes.
+ */
+export function resetProjectScopedPanelState(
+  state: PanelViewState,
+  nextDefaultModel = "gemini-2.5-pro",
+): void {
+  state.expandedJobId = null;
+  state.expandedLogsJobId = null;
+  state.earlyStopTargetRuntimeId = null;
+  state.earlyStopAckChecked = false;
+  state.aiStudioWorkbenchOpen = false;
+  state.handoffImportDrafts = {};
+  state.handoffImportErrors = {};
+  state.copiedHandoffRef = null;
+  state.inPlaceNextStepNotice = null;
+  // V05 (#25): Isolate copy feedback & storage errors
+  state.artifactCopyFeedback = {};
+  state.toolboxStorageError = null;
+  // V08 (#28): Isolate selective agent handoff state
+  state.agentShareSelectedByJob = {};
+  state.agentShareOpenJobId = null;
+  state.agentSharePurposeDraft = "";
+  state.agentShareError = null;
+  state.agentShareFeedback = null;
+  state.copiedShareRef = null;
+  // V13 (#33) / V14 (#34) / V15 (#35) / V16 (#36) / R16 (#64) / R17 (#65) / R18 (#66)
+  state.flowImageLastPlan = null;
+  state.flowImageEstimateError = null;
+  state.flowEditCapability = null;
+  state.flowEditFeedback = null;
+  state.flowVideoEstimate = null;
+  state.flowVideoSubmitError = null;
+  state.flowVideoSubmitStatus = null;
+  state.flowVideo5DimCheck = null;
+  state.flowVideo5DimDirty = false;
+  state.flowVideoEditR18Disclosures = [];
+  state.flowVideoMultiPreview = null;
+  state.flowVideoMultiDirty = false;
+  state.flowSceneSelectedVersionId = null;
+  state.flowSceneSelectedSceneId = null;
+  state.flowSceneFeedback = null;
+  state.flowSceneExportPreview = null;
+  // V19 (#39)
+  state.aiStudioChatSession = null;
+  state.aiStudioChatDisclosure = null;
+  state.aiStudioChatImportDrafts = {};
+  state.aiStudioChatError = null;
+  state.aiStudioChatFeedback = null;
+  // V20 (#40)
+  state.aiStudioImageInspect = null;
+  state.aiStudioImageVersions = [];
+  state.aiStudioImageSelectedVersionId = null;
+  state.aiStudioImagePreview = null;
+  state.aiStudioImageError = null;
+  state.aiStudioImageFeedback = null;
+  // V21 (#41)
+  state.aiStudioSpeechPlan = null;
+  state.aiStudioSpeechFeedback = null;
+  state.aiStudioSpeechError = null;
+  // V22 (#42)
+  state.aiStudioAudioInspection = null;
+  state.aiStudioAudioUploadDisclosure = null;
+  state.aiStudioAudioSeekMs = null;
+  state.aiStudioAudioActiveTranscript = null;
+  state.aiStudioAudioSelectedSegmentIndex = null;
+  state.aiStudioAudioError = null;
+  state.aiStudioAudioFeedback = null;
+  // V23 (#43) / R23 (#71) / R28 (#76)
+  state.aiStudioReasoningReconciled = null;
+  state.aiStudioReasoningActiveRun = null;
+  state.aiStudioReasoningFeedback = null;
+  state.aiStudioReasoningError = null;
+  state.aiStudioReasoningEligibility = null;
+  state.aiStudioReasoningMemberActiveRun = null;
+  state.aiStudioReasoningMemberHandoff = null;
+  state.aiStudioToolsR28Matrix = null;
+  state.aiStudioToolsR28ActiveRun = null;
+  state.aiStudioToolsR28Feedback = null;
+  state.aiStudioToolsR28Error = null;
+  // R31 (#79) & Colab project-scoped lists/feedback
+  state.crossPlatformNotice = null;
+  state.colabFilesEntries = [];
+  state.colabFilesListedDir = null;
+  state.colabFilesFeedback = null;
+  state.colabR10Entries = [];
+  state.colabR10ListedDir = null;
+  state.colabR10Feedback = null;
+  state.colabR11Feedback = null;
+  state.colabR12Feedback = null;
+  state.colabDailyFeedback = null;
+  state.colabVerifyFeedback = null;
+  state.colabReuseFeedback = null;
+  state.colabControlFeedback = null;
+  resetAiStudioDraftEditor(state, nextDefaultModel);
+  resetDiagnosticsUiState(state);
+}
+
 export function getNextTabByKey(current: HubTabId, key: string): HubMainTabId | null {
   const index = TAB_ORDER.indexOf(current as HubMainTabId);
   if (index === -1) {

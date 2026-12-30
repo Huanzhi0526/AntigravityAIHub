@@ -68,6 +68,7 @@ import {
   resetAiStudioDraftEditor,
   resetDiagnosticsUiState,
   resetGlobalDraftForm,
+  resetProjectScopedPanelState,
   type FlowModeId,
   type PanelViewState,
   type PolicyFormDraft,
@@ -96,6 +97,7 @@ let hasReceivedInitialSnapshot = false;
 let pollRequestSeq = 0;
 let highestAppliedPollSeq = 0;
 let highestAppliedStateVersion = -1;
+let activeScopeEpoch = 0;
 let isImeComposing = false;
 let pendingRenderAfterComposition = false;
 
@@ -364,6 +366,9 @@ function ingestSnapshotFromStructuredContent(
     liveMessage?: string;
     syncTabFromServer?: boolean;
     fromPollSeq?: number;
+    requestScopeEpoch?: number;
+    requestProjectId?: string | null;
+    isProjectSwitch?: boolean;
   } = {},
 ): boolean {
   let candidate = structuredContent;
@@ -380,6 +385,20 @@ function ingestSnapshotFromStructuredContent(
     return false;
   }
 
+  // Issue #81 Stage 01: Drop stale/out-of-order responses from a superseded project scope epoch
+  if (!options.isProjectSwitch) {
+    if (options.requestScopeEpoch !== undefined && options.requestScopeEpoch !== activeScopeEpoch) {
+      return false;
+    }
+    if (
+      options.requestProjectId !== undefined &&
+      options.requestProjectId !== null &&
+      options.requestProjectId !== state.loadedProjectId
+    ) {
+      return false;
+    }
+  }
+
   // Drop stale / out-of-order poll responses strictly by sequence counter & stateVersion
   if (options.fromPollSeq !== undefined) {
     if (options.fromPollSeq < highestAppliedPollSeq) {
@@ -391,8 +410,8 @@ function ingestSnapshotFromStructuredContent(
     highestAppliedPollSeq = options.fromPollSeq;
   } else if (
     hasReceivedInitialSnapshot &&
-    candidate.stateVersion < highestAppliedStateVersion &&
-    (candidate.activeProject?.projectId ?? null) === state.loadedProjectId
+    !options.isProjectSwitch &&
+    candidate.stateVersion < highestAppliedStateVersion
   ) {
     return false;
   }
@@ -402,54 +421,9 @@ function ingestSnapshotFromStructuredContent(
   const nextProjectId = candidate.activeProject?.projectId ?? null;
   const projectChanged = nextProjectId !== state.loadedProjectId;
   if (projectChanged) {
+    activeScopeEpoch += 1;
     state.loadedProjectId = nextProjectId;
-    state.expandedJobId = null;
-    state.expandedLogsJobId = null;
-    state.earlyStopTargetRuntimeId = null;
-    state.earlyStopAckChecked = false;
-    state.aiStudioWorkbenchOpen = false;
-    state.handoffImportDrafts = {};
-    state.handoffImportErrors = {};
-    state.copiedHandoffRef = null;
-    // V05 (#25): Isolate copy feedback & storage errors when switching workspace/project context
-    state.artifactCopyFeedback = {};
-    state.toolboxStorageError = null;
-    // V13 (#33): Isolate Flow Image zero-spend estimate when switching workspace/project context
-    state.flowImageLastPlan = null;
-    state.flowImageEstimateError = null;
-    // V19 (#39): Isolate Gemini chat session when switching workspace/project context
-    state.aiStudioChatSession = null;
-    state.aiStudioChatDisclosure = null;
-    state.aiStudioChatImportDrafts = {};
-    state.aiStudioChatError = null;
-    state.aiStudioChatFeedback = null;
-    // V20 (#40): Isolate AI Studio Nano Banana image state when switching workspace/project context
-    state.aiStudioImageInspect = null;
-    state.aiStudioImageVersions = [];
-    state.aiStudioImageSelectedVersionId = null;
-    state.aiStudioImagePreview = null;
-    state.aiStudioImageError = null;
-    state.aiStudioImageFeedback = null;
-    // V23 (#43): Isolate reasoning run state when switching workspace/project context
-    state.aiStudioReasoningReconciled = null;
-    state.aiStudioReasoningActiveRun = null;
-    state.aiStudioReasoningFeedback = null;
-    state.aiStudioReasoningError = null;
-    // V22 (#42): Isolate audio transcription state when switching workspace/project context
-    state.aiStudioAudioInspection = null;
-    state.aiStudioAudioUploadDisclosure = null;
-    state.aiStudioAudioSeekMs = null;
-    state.aiStudioAudioActiveTranscript = null;
-    state.aiStudioAudioSelectedSegmentIndex = null;
-    state.aiStudioAudioError = null;
-    state.aiStudioAudioFeedback = null;
-    // V16 (#36): Isolate Flow video scene editor state when switching workspace/project context
-    state.flowSceneSelectedVersionId = null;
-    state.flowSceneSelectedSceneId = null;
-    state.flowSceneFeedback = null;
-    state.flowSceneExportPreview = null;
-    resetAiStudioDraftEditor(state, candidate.aistudio?.selectedModel ?? "gemini-2.5-pro");
-    resetDiagnosticsUiState(state);
+    resetProjectScopedPanelState(state, candidate.aistudio?.selectedModel ?? "gemini-2.5-pro");
   }
 
   hasReceivedInitialSnapshot = true;
@@ -1079,13 +1053,23 @@ async function callAiStudioToolsR28(
   state.aiStudioToolsR28Error = null;
   state.aiStudioToolsR28Feedback = null;
   render(options?.focusAfter);
+  const requestScopeEpoch = activeScopeEpoch;
+  const requestProjectId = state.loadedProjectId;
   try {
     const projectId = state.snapshot?.activeProject?.projectId;
-    const payload = projectId ? { projectId, ...args } : { ...args };
+    const sessionId = state.snapshot?.session?.sessionId;
+    const payload = {
+      ...(sessionId ? { sessionId } : {}),
+      ...(projectId ? { projectId } : {}),
+      ...args,
+    };
     const result = await app.callServerTool({
       name: "hub_app_aistudio_tools_r28",
       arguments: payload,
     });
+    if (requestScopeEpoch !== activeScopeEpoch || requestProjectId !== state.loadedProjectId) {
+      return;
+    }
     const structured = (result.structuredContent ?? {}) as {
       ok?: boolean;
       message?: string;
@@ -1094,7 +1078,10 @@ async function callAiStudioToolsR28(
       snapshot?: HubSnapshot;
     };
     if (structured.snapshot) {
-      state.snapshot = structured.snapshot;
+      ingestSnapshotFromStructuredContent(structured.snapshot, {
+        requestScopeEpoch,
+        requestProjectId,
+      });
     }
     if (structured.matrix) {
       state.aiStudioToolsR28Matrix = structured.matrix;
@@ -2112,17 +2099,28 @@ async function callServerToolSafe(
   if (!state.canCallServerTools) return;
 
   const isPoll = options.isPoll || name === "hub_app_poll";
+  const isProjectSwitch = name === "hub_app_select_project";
+  if (isProjectSwitch) {
+    activeScopeEpoch += 1;
+  }
+  const requestScopeEpoch = activeScopeEpoch;
+  const requestProjectId = isProjectSwitch ? null : state.loadedProjectId;
   const seq = isPoll ? ++pollRequestSeq : undefined;
   if (isPoll) {
     pollInFlight = true;
   }
+
+  const forwardedArgs =
+    state.snapshot?.session?.sessionId && !("sessionId" in args)
+      ? { ...args, sessionId: state.snapshot.session.sessionId }
+      : args;
 
   if (!options.silent) {
     state.busy = true;
     render(options.focusAfter);
   }
   try {
-    const result = await app.callServerTool({ name, arguments: args });
+    const result = await app.callServerTool({ name, arguments: forwardedArgs });
     const structured = result.structuredContent;
 
     if (
@@ -2155,20 +2153,30 @@ async function callServerToolSafe(
       liveMessage: options.silent ? undefined : resultMessage ?? options.liveMessage,
       syncTabFromServer: options.syncTab ?? false,
       fromPollSeq: seq,
+      requestScopeEpoch,
+      requestProjectId,
+      isProjectSwitch,
     });
 
-    if (!updated && !options.silent && seq === undefined) {
+    if (!updated && !options.silent && seq === undefined && requestScopeEpoch === activeScopeEpoch) {
       state.connectionError = "服务端返回了无法识别的状态结构，请点击刷新重试。";
     }
 
     if (updated && name !== "hub_app_poll" && needsChallengeTokenHydration(state.snapshot)) {
       const hydrationSeq = ++pollRequestSeq;
+      const hydrationEpoch = activeScopeEpoch;
+      const hydrationProjectId = state.loadedProjectId;
       const pollRes = await app.callServerTool({
         name: "hub_app_poll",
-        arguments: { refresh: true },
+        arguments: {
+          refresh: true,
+          ...(state.snapshot?.session?.sessionId ? { sessionId: state.snapshot.session.sessionId } : {}),
+        },
       });
       ingestSnapshotFromStructuredContent(pollRes.structuredContent, {
         fromPollSeq: hydrationSeq,
+        requestScopeEpoch: hydrationEpoch,
+        requestProjectId: hydrationProjectId,
       });
     }
   } catch (error) {
@@ -2817,6 +2825,9 @@ rootEl.addEventListener("click", (event) => {
   // R18 (#66) Flow video edit / extend / local scene disclosure, resume & cancel actions
   if (action === "flow-video-edit-disclose") {
     if (!state.canCallServerTools) return;
+    const requestScopeEpoch = activeScopeEpoch;
+    const requestProjectId = state.loadedProjectId;
+    const requestSessionId = state.snapshot?.session.sessionId;
     state.busy = true;
     render("#btn-flow-r18-disclose");
     void (async () => {
@@ -2839,9 +2850,13 @@ rootEl.addEventListener("click", (event) => {
               { kind: "arrange_shots", shotOrderVersionIds: ["v0", "ext1"] },
               { kind: "export_playable_scene" },
             ],
-            sessionId: state.snapshot?.session.sessionId,
+            ...(requestSessionId ? { sessionId: requestSessionId } : {}),
+            ...(requestProjectId ? { projectId: requestProjectId } : {}),
           },
         });
+        if (requestScopeEpoch !== activeScopeEpoch || requestProjectId !== state.loadedProjectId) {
+          return;
+        }
         const structured = result.structuredContent as
           | {
               disclosures?: import("../shared/types.js").FlowVideoEditStepDisclosure[];
@@ -2850,17 +2865,25 @@ rootEl.addEventListener("click", (event) => {
             }
           | undefined;
         if (structured?.snapshot) {
-          ingestSnapshotFromStructuredContent(structured.snapshot);
+          ingestSnapshotFromStructuredContent(structured.snapshot, {
+            requestScopeEpoch,
+            requestProjectId,
+          });
         }
         if (structured?.disclosures) {
           state.flowVideoEditR18Disclosures = structured.disclosures;
         }
         state.liveMessage = structured?.message ?? "已完成视频编辑步骤与收费披露核查。";
       } catch (err) {
+        if (requestScopeEpoch !== activeScopeEpoch || requestProjectId !== state.loadedProjectId) {
+          return;
+        }
         state.liveMessage = `步骤披露核查失败：${err instanceof Error ? err.message : String(err)}`;
       } finally {
-        state.busy = false;
-        render("#btn-flow-r18-disclose");
+        if (requestScopeEpoch === activeScopeEpoch) {
+          state.busy = false;
+          render("#btn-flow-r18-disclose");
+        }
       }
     })();
     return;
@@ -2870,6 +2893,9 @@ rootEl.addEventListener("click", (event) => {
     if (!state.canCallServerTools) return;
     const pipelineId = target.dataset.pipelineId?.trim();
     if (!pipelineId) return;
+    const requestScopeEpoch = activeScopeEpoch;
+    const requestProjectId = state.loadedProjectId;
+    const requestSessionId = state.snapshot?.session.sessionId;
     state.busy = true;
     render(`[data-pipeline-id="${pipelineId}"]`);
     void (async () => {
@@ -2879,9 +2905,13 @@ rootEl.addEventListener("click", (event) => {
           arguments: {
             action: action === "flow-video-edit-resume" ? "resume_pipeline" : "cancel_pipeline",
             pipelineId,
-            sessionId: state.snapshot?.session.sessionId,
+            ...(requestSessionId ? { sessionId: requestSessionId } : {}),
+            ...(requestProjectId ? { projectId: requestProjectId } : {}),
           },
         });
+        if (requestScopeEpoch !== activeScopeEpoch || requestProjectId !== state.loadedProjectId) {
+          return;
+        }
         const structured = result.structuredContent as
           | {
               snapshot?: unknown;
@@ -2889,16 +2919,24 @@ rootEl.addEventListener("click", (event) => {
             }
           | undefined;
         if (structured?.snapshot) {
-          ingestSnapshotFromStructuredContent(structured.snapshot);
+          ingestSnapshotFromStructuredContent(structured.snapshot, {
+            requestScopeEpoch,
+            requestProjectId,
+          });
         }
         state.liveMessage =
           structured?.message ??
           (action === "flow-video-edit-resume" ? "已从断点继续执行。" : "已取消后续步骤。");
       } catch (err) {
+        if (requestScopeEpoch !== activeScopeEpoch || requestProjectId !== state.loadedProjectId) {
+          return;
+        }
         state.liveMessage = `视频编辑流水线操作失败：${err instanceof Error ? err.message : String(err)}`;
       } finally {
-        state.busy = false;
-        render();
+        if (requestScopeEpoch === activeScopeEpoch) {
+          state.busy = false;
+          render();
+        }
       }
     })();
     return;
