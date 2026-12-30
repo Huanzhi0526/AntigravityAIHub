@@ -911,11 +911,11 @@ export function renderAiStudioView(state: PanelViewState, snapshot: HubSnapshot)
       ${platErrorBanner}
       ${aiInPlaceNoticeHtml}
       ${billingHeaderHtml}
-      ${renderAiStudioFeasibilityCard(ai)}
-      ${renderAiStudioConnectionCard(ai)}
       ${riskBanner}
       ${handoffHint}
       ${catalogHtml}
+      ${renderAiStudioFeasibilityCard(ai)}
+      ${renderAiStudioConnectionCard(ai)}
       ${draftSectionHtml}
       ${autoCapHtml}
     `;
