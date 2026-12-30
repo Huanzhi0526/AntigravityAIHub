@@ -2839,6 +2839,8 @@ export interface HubSnapshot {
   flowVideoScenes?: FlowVideoScenesSnapshotSummary;
   // V24 (#44) AI Studio music, video, live & experimental availability matrix
   aistudioExperiments?: AiStudioExperimentsSummary;
+  // R27 (#75) AI Studio dual video capability status (understanding vs creation, strictly isolated from Flow)
+  aistudioVideoMemberStatus?: AiStudioVideoDualStatus;
   // R06 (#54) High-priority risk alerts shared between Overview panel & Agent hub_status/hub_open
   overviewPriorityAlerts?: OverviewPriorityAlertsView;
   warnings: string[];
@@ -5146,6 +5148,191 @@ export interface AiStudioExperimentsSummary {
   safetyGates: AiStudioExperimentSafetyGates;
   billingBoundaryLabels: Record<AiStudioBillingBoundary, string>;
   evaluatedAt: string;
+}
+
+// ============================================================
+// R27 (#75) AI Studio Dual Video Capability Types
+// (Video Understanding vs Video Creation — strictly separated & Flow-isolated)
+// ============================================================
+
+export type AiStudioVideoCapabilityId = "understand_video" | "create_video";
+
+export type AiStudioVideoChannelLocked = "aistudio_web";
+
+export type AiStudioVideoAvailabilityStatus =
+  | "r04_blocked"
+  | "paused_gate"
+  | "verified_isolated"
+  | "unavailable";
+
+export type AiStudioVideoExecutionState =
+  | "not_run"
+  | "r04_blocked"
+  | "disclosure_pending"
+  | "cancelled_zero_upload"
+  | "outcome_unknown"
+  | "completed_verified"
+  | "failed_verified"
+  | "reconciled_completed"
+  | "reconciled_not_submitted";
+
+export interface AiStudioVideoStoryboardShot {
+  shotIndex: number;
+  startMs: number | null;
+  endMs: number | null;
+  timestampStatus: "verified" | "unknown";
+  description: string;
+  contentCheckSummary: string | null;
+  validationNote: string | null;
+}
+
+export interface AiStudioVideoSpec {
+  format: "mp4" | "webm";
+  mimeType: "video/mp4" | "video/webm";
+  sizeBytes: number;
+  sha256: string;
+  durationMs: number;
+  width: number;
+  height: number;
+  fps: number | null;
+  majorBrand: string | null;
+  boxes: string[];
+}
+
+export interface AiStudioVideoUploadDisclosure {
+  fileName: string;
+  format: "mp4" | "webm";
+  sizeBytes: number;
+  durationMs: number;
+  sourceArtifactSha256: string;
+  destinationOrigin: "https://aistudio.google.com";
+  accountAlias: string;
+  summary: string;
+}
+
+export interface AiStudioVideoCreationEligibility {
+  eligible: boolean;
+  nonPaidConfirmed: boolean;
+  billingChannel: "aistudio_web_membership";
+  quotaSummary: string;
+  quotaRemaining: number | null;
+  reason: string | null;
+  checkedAt: string;
+}
+
+export interface AiStudioVideoUnderstandingStatus {
+  capabilityId: "understand_video";
+  memberGateState: AiStudioMemberConnectionState;
+  memberGateLabel: string;
+  productionUnlocked: boolean;
+  availabilityStatus: AiStudioVideoAvailabilityStatus;
+  liveOnlineStatus: "NOT_RUN";
+  channelLocked: AiStudioVideoChannelLocked;
+  disclosureRequiredBeforeUpload: true;
+  lastRunId: string | null;
+  lastRunState: AiStudioVideoExecutionState;
+  lastSourceSha256: string | null;
+  lastDurationMs: number | null;
+  verifiedShotCount: number;
+  unknownShotCount: number;
+  uploadCount: number;
+  blockedReason: string | null;
+  updatedAt: string;
+}
+
+export interface AiStudioVideoCreationStatus {
+  capabilityId: "create_video";
+  memberGateState: AiStudioMemberConnectionState;
+  memberGateLabel: string;
+  productionUnlocked: boolean;
+  availabilityStatus: AiStudioVideoAvailabilityStatus;
+  liveOnlineStatus: "NOT_RUN";
+  channelLocked: AiStudioVideoChannelLocked;
+  billingEligible: boolean;
+  nonPaidConfirmed: boolean;
+  quotaSummary: string;
+  flowCrossChargeCount: 0;
+  paidApiFallbackCount: 0;
+  lastRunId: string | null;
+  lastRunState: AiStudioVideoExecutionState;
+  lastOutputSha256: string | null;
+  lastDurationMs: number | null;
+  lastResolution: string | null;
+  pendingOutcomeUnknownCount: number;
+  blockedReason: string | null;
+  updatedAt: string;
+}
+
+export interface AiStudioVideoDualStatus {
+  ticketId: "R27-issue-75";
+  projectId: string | null;
+  platform: "aistudio";
+  channelLocked: AiStudioVideoChannelLocked;
+  r04Verdict: AiStudioFeasibilityVerdict;
+  r04BlockingReasons: string[];
+  productionUnlocked: boolean;
+  understanding: AiStudioVideoUnderstandingStatus;
+  creation: AiStudioVideoCreationStatus;
+  understandingDoesNotSubstituteCreation: true;
+  flowCrossChannelBlocked: true;
+  flowCrossChargeCount: 0;
+  paidApiFallbackCount: 0;
+  loopbackFallbackCount: 0;
+  requiresUserDeployServer: false;
+  openTcpPort: false;
+  summaryZh: string;
+  updatedAt: string;
+}
+
+export interface AiStudioVideoMemberRunRecord {
+  runId: string;
+  projectId: string;
+  capabilityId: AiStudioVideoCapabilityId;
+  requestKey: string;
+  state: AiStudioVideoExecutionState;
+  submissionPhase: SubmissionPhase;
+  channelLocked: AiStudioVideoChannelLocked;
+  accountAlias: string;
+  modelName: string | null;
+  promptText: string;
+  sourceArtifactSha256: string | null;
+  sourceDurationMs: number | null;
+  sourceFormat: "mp4" | "webm" | null;
+  sourceDisplayName: string | null;
+  uploadCalls: number;
+  storyboardShots: AiStudioVideoStoryboardShot[];
+  summaryText: string | null;
+  outputSpec: AiStudioVideoSpec | null;
+  outputFileName: string | null;
+  outputSha256: string | null;
+  remoteSessionRef: string | null;
+  remoteTaskRef: string | null;
+  flowCrossChargeCount: 0;
+  paidApiFallbackCount: 0;
+  errorCode: string | null;
+  errorMessage: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AiStudioVideoReconcileResult {
+  ok: boolean;
+  runId: string | null;
+  capabilityId: AiStudioVideoCapabilityId | null;
+  requestKey: string | null;
+  remoteSessionRef: string | null;
+  remoteTaskRef: string | null;
+  previousPhase: SubmissionPhase | null;
+  resolvedPhase: SubmissionPhase | null;
+  resolvedState: AiStudioVideoExecutionState;
+  reconcileOnlyZeroRegeneration: true;
+  resubmitBlocked: true;
+  flowCrossChargeCount: 0;
+  paidApiFallbackCount: 0;
+  outputSpec: AiStudioVideoSpec | null;
+  outputFileName: string | null;
+  summary: string;
+  updatedAt: string;
 }
 
 // ============================================================

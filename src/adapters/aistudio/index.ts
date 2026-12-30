@@ -66,6 +66,8 @@ export * from "./handoff-step-driver.js";
 export * from "./loopback-http-bridge.js";
 // V24 (#44): Music (Lyria), Video, Live & Experiments availability matrix
 export * from "./media-experiments.js";
+// R27 (#75): AI Studio dual video understanding & creation member channel (strictly Flow-isolated)
+export * from "./video-member-channel.js";
 export * from "./result-importer.js";
 export * from "./risk-evaluator.js";
 export * from "./sanitizer.js";

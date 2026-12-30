@@ -55,6 +55,15 @@ export type NativeMessageType =
   | "image_edit_result"
   | "image_reconcile"
   | "image_reconcile_result"
+  // R27 (#75): AI Studio dual video understanding / creation / reconcile-only IPC messages
+  | "video_understand"
+  | "video_understand_result"
+  | "video_create_eligibility"
+  | "video_create_eligibility_result"
+  | "video_create"
+  | "video_create_result"
+  | "video_reconcile"
+  | "video_reconcile_result"
   | "error";
 
 export interface NativeMessageEnvelope<TPayload extends Record<string, unknown> = Record<string, unknown>> {
@@ -91,6 +100,15 @@ const VALID_MESSAGE_TYPES = new Set<string>([
   "image_edit_result",
   "image_reconcile",
   "image_reconcile_result",
+  // R27 (#75)
+  "video_understand",
+  "video_understand_result",
+  "video_create_eligibility",
+  "video_create_eligibility_result",
+  "video_create",
+  "video_create_result",
+  "video_reconcile",
+  "video_reconcile_result",
   "error",
 ]);
 

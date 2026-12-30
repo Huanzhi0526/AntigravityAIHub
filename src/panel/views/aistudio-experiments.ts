@@ -1,4 +1,5 @@
 import { renderIcon } from "../icons.js";
+import { renderAiStudioVideoMemberCards } from "./aistudio-video-member.js";
 import type { PanelViewState } from "../types.js";
 import { escapeHtml, formatBytes } from "../utils.js";
 import {
@@ -384,6 +385,8 @@ export function renderAiStudioExperimentsView(
         <div class="sub-text">2. 开发者付费 API（严禁自动回退）</div>
         <div class="sub-text">3. Flow 独立积分池（${tab === "video" ? "AI Studio 视频与 Flow Veo 严格隔离，绝不自动切换" : "不与 AI Studio 跨渠道补扣"}）</div>
       </div>
+
+      ${tab === "video" ? renderAiStudioVideoMemberCards(snapshot.aistudioVideoMemberStatus) : ""}
 
       <div class="exp-entry-list" data-patch-key="aistudio-exp-matrix-${escapeHtml(tab)}" data-testid="aistudio-exp-matrix-${escapeHtml(tab)}">
         ${allEntries.map((entry) => renderEntryCard(state, entry)).join("")}
