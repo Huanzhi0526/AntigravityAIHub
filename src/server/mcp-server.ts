@@ -31,6 +31,7 @@ import {
   formatConfirmPolicyResultAsText,
   formatControlResultAsText,
   formatDiagnosticsResultAsText,
+  formatFlowSetupAsText,
   formatJobsResultAsText,
   formatPlanPreviewAsText,
   formatPolicyResultAsText,
@@ -2729,6 +2730,111 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
           result: outcome.result,
           snapshot: outcome.snapshot,
         },
+      };
+    },
+  );
+
+  // R13 (#61): Flow managed isolated setup & login (shared schema for panel & restricted Agent tool)
+  const FLOW_SETUP_INPUT_SCHEMA = z
+    .object({
+      action: z.enum([
+        "inspect",
+        "disclose",
+        "save_draft",
+        "install",
+        "retry_install",
+        "cancel",
+        "resume",
+        "login",
+        "recheck",
+        "confirm_account_switch",
+        "reject_account_switch",
+        "remove",
+      ]),
+      disclosureAcknowledged: z.boolean().optional(),
+      confirmAccountSwitch: z.boolean().optional(),
+      draft: z
+        .object({
+          draftId: z.string().min(1).max(48).optional(),
+          prompt: z.string().max(2000),
+          mode: z.enum(["image", "video", "edit"]).optional(),
+          modelId: z.string().max(64).optional(),
+          aspectRatio: z.string().max(16).optional(),
+          selectedAssets: z.array(z.string().max(256)).max(12).optional(),
+        })
+        .strict()
+        .optional(),
+      sessionId: z.string().min(1).max(64).optional(),
+      projectId: z.string().min(1).max(64).optional(),
+    })
+    .strict();
+
+  // Panel-only full guided Flow setup/login tool (visibility: ["app"])
+  registerAppTool(
+    server,
+    "hub_app_flow_setup",
+    {
+      title: "面板 Flow 按需隔离安装与登录",
+      description:
+        "仅限右侧栏界面调用：在保留原编辑草稿的前提下完成 gflow-cli 0.124.0 风险披露、隔离安装/重试/取消恢复、专用窗口登录（独立于只读白名单）、登录后自动复查、切换账号二次确认与受管目录安全移除。",
+      inputSchema: FLOW_SETUP_INPUT_SCHEMA,
+      annotations: {
+        readOnlyHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: {
+          visibility: ["app"],
+        },
+      },
+    },
+    async (args, ctx): Promise<CallToolResult> => {
+      const host = extractHostDiagnostics(server, ctx);
+      service.markPanelConnected(args.sessionId);
+      const outcome = await service.handleFlowSetup(args, host, "panel");
+      return {
+        isError: outcome.isError,
+        content: [{ type: "text", text: formatFlowSetupAsText(outcome.result) }],
+        structuredContent: {
+          ...outcome.result,
+          snapshot: outcome.snapshot,
+        } as unknown as Record<string, unknown>,
+      };
+    },
+  );
+
+  // Agent-accessible Flow setup inspection/draft/disclosure/recheck tool (user-only actions strictly blocked inside HubService)
+  registerAppTool(
+    server,
+    "hub_flow_setup",
+    {
+      title: "Flow 受管隔离准备与复查（Agent 受控入口）",
+      description:
+        "查看 Flow 受管隔离准备状态、保存草稿、发起风险披露、取消/恢复与复查；Agent 严禁跳过本人风险确认、严禁代为执行交互式登录、严禁代为确认切换账号或移除受管组件。",
+      inputSchema: FLOW_SETUP_INPUT_SCHEMA,
+      annotations: {
+        readOnlyHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: {
+          resourceUri: PANEL_RESOURCE_URI,
+          visibility: ["model", "app"],
+        },
+      },
+    },
+    async (args, ctx): Promise<CallToolResult> => {
+      const host = extractHostDiagnostics(server, ctx);
+      const outcome = await service.handleFlowSetup(args, host, "agent");
+      return {
+        isError: outcome.isError,
+        content: [{ type: "text", text: formatFlowSetupAsText(outcome.result) }],
+        structuredContent: {
+          ...outcome.result,
+          snapshot: redactSnapshotForModel(outcome.snapshot),
+        } as unknown as Record<string, unknown>,
       };
     },
   );

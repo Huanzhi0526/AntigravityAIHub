@@ -266,6 +266,9 @@ export function createInitialViewState(): PanelViewState {
     aiStudioCatalogScrollTop: 0,
     // R01 (#49)
     inPlaceNextStepNotice: null,
+    // R13 (#61)
+    flowSetupPanelOpen: false,
+    flowSetupFeedback: null,
     // V07 (#27)
     taskSourceFilter: "all",
     taskPlatformFilter: "all",

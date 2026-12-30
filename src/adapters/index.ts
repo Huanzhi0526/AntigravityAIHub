@@ -58,6 +58,25 @@ export {
   type FlowImageCommandRequest,
   type FlowVideoCommandExecutor,
   type FlowVideoCommandRequest,
+  // R13 (#61)
+  FLOW_PINNED_RELEASE,
+  FLOW_LOGIN_COMMAND_ARGV,
+  FLOW_AUTH_STATUS_REAL_ARGV,
+  FLOW_CREDITS_USER_REAL_ARGV,
+  FLOW_STRIPPED_VENDOR_ENV_KEYS,
+  buildIsolatedFlowEnv,
+  parseHonestFlowBalance,
+  sanitizeAccountAlias,
+  computeAccountFingerprint,
+  DefaultOfflineSafeFlowSetupTransport,
+  FlowManagedSetupManager,
+  type IsolatedFlowEnvResult,
+  type FlowSetupTransport,
+  type FlowSetupTransportContext,
+  type FlowSetupCompatibleEnvDetection,
+  type FlowSetupInstallResult,
+  type FlowSetupLoginResult,
+  type FlowSetupAuthCheckResult,
 } from "./flow/index.js";
 export type { FlowCommandResult } from "./flow/types.js";
 export * as flowAdapter from "./flow/index.js";

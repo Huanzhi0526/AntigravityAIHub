@@ -348,12 +348,43 @@ export function parseFlowAuthStatus(result: FlowCommandResult): FlowParsedAuthSt
     }
   }
 
-  // Fallback for plain text auth status output
+  // Fallback for plain text auth status output (gflow-cli 0.124.0 `auth status` has NO `--json` flag)
   const text = result.stdout.trim();
-  if (/(?:authenticated|logged\s+in|session\s+(?:active|valid)|status:\s*ok)/i.test(text)) {
+  const profileMatch = /(?:^|\n)\s*profile\s*[:=]\s*([^\r\n]+)/i.exec(text);
+  const accountMatch =
+    /(?:^|\n)\s*(?:account|email|user)\s*[:=]\s*([^\r\n]+)/i.exec(text) ??
+    /(?:authenticated|logged\s+in)\s+(?:as|with)\s+([^\s,;()]+)/i.exec(text);
+  const explicitUnauth =
+    /(?:^|\n)\s*status\s*[:=]\s*(?:not\s+logged\s+in|logged\s+out|unauthenticated|expired|invalid|missing)/i.test(
+      text,
+    );
+
+  if (explicitUnauth) {
+    return {
+      authenticated: false,
+      accountAlias: "未登录（会话无效）",
+      issue: {
+        kind: "auth_required",
+        detail: "gflow auth status 报告当前会话未登录或已失效。",
+      },
+    };
+  }
+
+  if (/(?:authenticated|logged\s+in|session\s+(?:active|valid)|status:\s*(?:ok|active|valid|authenticated))/i.test(text)) {
+    const rawAccount = accountMatch?.[1]?.trim();
+    const rawProfile = profileMatch?.[1]?.trim();
+    const derivedAlias =
+      rawAccount
+        ? deriveRedactedFlowAccountAlias({
+            email: rawAccount.includes("@") ? rawAccount : undefined,
+            account: rawAccount,
+          })
+        : rawProfile
+          ? deriveRedactedFlowAccountAlias({ profile: rawProfile })
+          : "已核实 Flow 账号";
     return {
       authenticated: true,
-      accountAlias: "已核实 Flow 账号",
+      accountAlias: derivedAlias,
       issue: { kind: "none", detail: "" },
     };
   }

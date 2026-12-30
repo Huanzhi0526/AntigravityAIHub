@@ -1,6 +1,7 @@
 import { renderIcon } from "../icons.js";
 import type { FlowModeId, PanelViewState } from "../types.js";
 import { escapeHtml, getPlatformSummary, safeRenderPlatformSection } from "../utils.js";
+import { renderFlowManagedSetupCard } from "./flow-setup.js";
 import type {
   FlowImageEditOperation,
   FlowImageItemView,
@@ -1363,6 +1364,7 @@ export function renderFlowView(state: PanelViewState, snapshot: HubSnapshot): st
       ${guardBadgeHtml && !connectionNotice.includes("error-flow") ? `<div class="inline-group">${guardBadgeHtml}</div>` : ""}
       ${connectionNotice}
       ${inPlaceNoticeHtml}
+      ${renderFlowManagedSetupCard(state, plat)}
       ${renderFlowCommandContractCard(plat)}
       ${contentHtml}
       ${flowDetailsHtml}

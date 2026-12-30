@@ -13,6 +13,9 @@ import {
   // V14 (#34)
   FlowImageEditor,
   type FlowImageEditDriver,
+  // R13 (#61)
+  FlowManagedSetupManager,
+  type FlowSetupTransport,
   // V19 (#39)
   GeminiChatEngine,
   // V20 (#40)
@@ -206,6 +209,9 @@ import {
   type FlowImageEditImportResult,
   type FlowImageEditOperation,
   type FlowImageVersionView,
+  // R13 (#61)
+  type FlowManagedSetupActionRequest,
+  type FlowManagedSetupActionResult,
   type GlobalDraftDetail,
   type GlobalDraftSummary,
   type HostDiagnostics,
@@ -690,6 +696,9 @@ export interface HubServiceDependencies {
   // V14 (#34)
   flowImageEditor?: FlowImageEditor;
   flowImageEditDriver?: FlowImageEditDriver;
+  // R13 (#61)
+  flowManagedSetupManager?: FlowManagedSetupManager;
+  flowSetupTransport?: FlowSetupTransport;
   supervisionConfig?: Partial<SupervisionConfig>;
   clock?: () => Date;
   trustedWorkspaceEnv?: string;
@@ -988,6 +997,8 @@ export class HubService {
   readonly colabManagedInstaller: ColabManagedInstaller;
   // V14 (#34)
   readonly flowImageEditor: FlowImageEditor;
+  // R13 (#61)
+  readonly flowManagedSetup: FlowManagedSetupManager;
   private readonly ownedAiStudioStore: AiStudioStore | null;
   private readonly adapters: AdapterRegistry;
   private readonly policy: PolicyProvider;
@@ -1055,6 +1066,19 @@ export class HubService {
       new FlowImageEditor({
         db: deps.db,
         editDriver: deps.flowImageEditDriver,
+        clock: this.clock,
+      });
+    // R13 (#61): Co-located idempotent Flow managed isolated setup manager
+    const managedFlowRootDir =
+      deps.db.dbPath === ":memory:"
+        ? path.join(os.tmpdir(), "ai-hub-ephemeral-managed-tools", "flow")
+        : path.join(path.dirname(deps.db.dbPath), "managed-tools", "flow");
+    this.flowManagedSetup =
+      deps.flowManagedSetupManager ??
+      new FlowManagedSetupManager({
+        db: deps.db,
+        managedRootDir: managedFlowRootDir,
+        transport: deps.flowSetupTransport,
         clock: this.clock,
       });
     if (deps.aiStudio) {
@@ -1386,6 +1410,29 @@ export class HubService {
       callerRole,
     });
     return { snapshot: fallback, isError: true };
+  }
+
+  // R13 (#61): Shared public HubService entry for Flow managed isolated setup, login & account-switch guard
+  async handleFlowSetup(
+    input: FlowManagedSetupActionRequest,
+    host: HostDiagnostics,
+    callerRole: "panel" | "agent" = "panel",
+  ): Promise<FlowSetupOperationOutcome> {
+    const result = await this.flowManagedSetup.performAction(input, callerRole);
+    const { snapshot } = await this.getStatus(
+      {
+        sessionId: input.sessionId,
+        projectId: input.projectId,
+        callerRole,
+        refresh: false,
+      },
+      host,
+    );
+    return {
+      isError: !result.ok,
+      result,
+      snapshot,
+    };
   }
 
   async setActiveTab(
@@ -6908,9 +6955,13 @@ export class HubService {
             plat.sampledAt,
           );
 
+        // R13 (#61): Attach managed isolated setup/login state summary
+        const flowManagedSetup = this.flowManagedSetup.getSummary();
+
         return {
           ...plat,
           flowCommandContract,
+          flowManagedSetup,
           ...(recentFlowImages.length > 0 ? { flowImageItems: recentFlowImages } : {}),
           ...(recentFlowVideos.length > 0 ? { flowVideoItems: recentFlowVideos } : {}),
           ...(flowImageVersions.length > 0 ? { flowImageVersions } : {}),
@@ -7586,6 +7637,32 @@ export function formatSnapshotAsText(snapshot: HubSnapshot): string {
           .map((f) => (f.scope && f.scope !== "*" ? `${f.token}(${f.scope})` : f.token))
           .join("、")}`,
       );
+    }
+    if (platform.flowManagedSetup) {
+      const ms = platform.flowManagedSetup;
+      lines.push(
+        `  Flow 受管隔离准备（${ms.phase} / ${ms.phaseLabel} · ${ms.release.packageName}==${ms.release.version} · Python ${ms.release.pythonVersion} · ${ms.release.license}）：${ms.note}`,
+      );
+      lines.push(
+        `    隔离策略：独立 GFLOW_CLI_HOME + 专用 browser-profile + 干净工作目录（剥离 ${ms.strippedEnvKeysCount} 个厂商/敏感环境变量，不读 .env 与日常 Chrome）；登录命令 ${ms.loginCommandLabel}（独立于只读白名单）。`,
+      );
+      if (ms.compatibleExistingDetected) {
+        lines.push(
+          `    兼容环境：已检测到（${ms.existingSourceLabel ?? "本机 gflow"}），绝不覆盖原安装且账号配置强制隔离。`,
+        );
+      }
+      lines.push(
+        `    账号与诚实余额：账号=${ms.verifiedAccountAlias ?? "未登录"}${
+          ms.pendingAccountAlias ? `（待确认切换至 ${ms.pendingAccountAlias}，旧会话与旧授权不沿用）` : ""
+        } · 总积分=${ms.balance.totalCreditsLabel} · 分池=${ms.balance.poolBreakdownLabel}`,
+      );
+      if (ms.draft) {
+        lines.push(
+          `    已保留草稿：${ms.draft.draftId}（${ms.draft.mode} · ${ms.draft.modelId} · ${ms.draft.aspectRatio}${
+            ms.draft.restoredAfterRecheck ? " · 复查后已回到原稿" : ""
+          }）`,
+        );
+      }
     }
     if (platform.flowImageItems && platform.flowImageItems.length > 0) {
       lines.push(`  Flow 逐张图片状态（共 ${platform.flowImageItems.length} 张）：`);
@@ -8864,4 +8941,53 @@ export function formatDiagnosticsResultAsText(outcome: DiagnosticsOperationOutco
   }
 
   return "已完成诊断或清理操作。";
+}
+
+// R13 (#61): Flow managed isolated setup, dedicated login, post-login recheck & account-switch confirmation
+export interface FlowSetupOperationOutcome {
+  isError: boolean;
+  result: FlowManagedSetupActionResult;
+  snapshot: HubSnapshot;
+}
+
+export function formatFlowSetupAsText(result: FlowManagedSetupActionResult): string {
+  const s = result.summary;
+  const lines: string[] = [];
+  lines.push(
+    `Flow 受管隔离准备 [${result.action}] · 状态：${s.phase}（${s.phaseLabel}）· ${result.ok ? "成功" : "待处理/受阻"}`,
+  );
+  lines.push(`说明：${result.message}`);
+  lines.push(
+    `锁定版本：${s.release.packageName}==${s.release.version}（Python ${s.release.pythonVersion} · ${s.release.license} · 非官方第三方 · 预估下载约 ${s.release.estimatedDownloadMb} MB）`,
+  );
+  lines.push(`风险引用：${s.release.riskReferences.join("；")}`);
+  lines.push(`受管位置：${s.managedRootLabel}（专用浏览器配置：${s.release.browserProfileLabel}）`);
+  lines.push(`隔离核验：干净工作目录=${s.cleanWorkingDirVerified ? "是" : "否"} · 剥离环境变量数=${s.strippedEnvKeysCount} · 禁读 .env 与日常 Chrome=是`);
+  lines.push(`移除方式：${s.release.removalInstructions}`);
+  if (s.compatibleExistingDetected) {
+    lines.push(`兼容环境：已检测到 ${s.existingSourceLabel ?? "本机 gflow"}（绝不覆盖，账号配置仍隔离）`);
+  }
+  lines.push(
+    `登录命令：${s.loginCommandLabel}（独立于只读白名单） · 契约状态=${s.contractStatus} · 已核实账号=${s.verifiedAccountAlias ?? "未登录"}`,
+  );
+  if (s.phase === "account_switch_confirm_required") {
+    lines.push(
+      `切换账号待确认：${s.previousAccountAlias ?? "原账号"} -> ${s.pendingAccountAlias ?? "新账号"}（旧会话与旧授权已冻结，不予沿用）`,
+    );
+  }
+  lines.push(
+    `诚实余额：总积分=${s.balance.totalCreditsLabel} · 分池=${s.balance.poolBreakdownLabel}`,
+  );
+  if (s.balance.poolBreakdownStatus === "unknown_unreturned") {
+    lines.push(`余额声明：${s.balance.disclaimer}`);
+  }
+  if (s.draft) {
+    lines.push(
+      `原草稿：${s.draft.draftId}（${s.draft.mode} · ${s.draft.modelId} · ${s.draft.aspectRatio}${
+        s.draft.restoredAfterRecheck ? " · 已回到原稿" : ""
+      }）`,
+    );
+  }
+  lines.push(`下一步：${result.nextStepLabel}`);
+  return lines.join("\n");
 }
