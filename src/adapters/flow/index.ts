@@ -905,3 +905,5 @@ export * from "./video-scene-editor.js";
 export * from "./reconcile-recovery.js";
 // R03 (#51): Real gflow-cli v0.124.0 command contract inspection & anti-fake guard
 export * from "./command-contract.js";
+// R13 (#61): Flow on-demand isolated managed setup, dedicated login & account-switch guard
+export * from "./managed-setup.js";

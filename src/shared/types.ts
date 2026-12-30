@@ -435,6 +435,8 @@ export interface PlatformStatusSummary {
   flowImageVersions?: FlowImageVersionView[];
   // R03 (#51): Flow real gflow-cli command contract inspection summary
   flowCommandContract?: FlowCommandContractSummary;
+  // R13 (#61): Flow managed isolated setup, dedicated login & account-switch state
+  flowManagedSetup?: FlowManagedSetupSummary;
   // V12 (#32)
   colabApprovedScripts?: ColabApprovedScriptSummary[];
   colabRuntimeHandoffs?: ColabRuntimeHandoffView[];
@@ -5074,4 +5076,153 @@ export interface FlowCommandContractSummary {
   actions: FlowContractActionCheck[];
   unsupportedActions: FlowContractActionCheck[];
   summaryNote: string;
+}
+
+// R13 (#61): Flow on-demand isolated setup, dedicated login, post-login recheck & account-switch guard
+export type FlowManagedSetupPhase =
+  | "idle"
+  | "disclosed"
+  | "installing"
+  | "installed_unauthenticated"
+  | "login_in_progress"
+  | "rechecking"
+  | "connected_verified"
+  | "account_switch_confirm_required"
+  | "network_retryable"
+  | "cancelled"
+  | "contract_drifted";
+
+export const FLOW_MANAGED_SETUP_PHASE_LABELS: Record<FlowManagedSetupPhase, string> = {
+  idle: "待准备",
+  disclosed: "已披露待确认",
+  installing: "隔离安装中",
+  installed_unauthenticated: "已装未登录",
+  login_in_progress: "专用窗口登录中",
+  rechecking: "自动复查中",
+  connected_verified: "已核实连接",
+  account_switch_confirm_required: "切换账号待确认",
+  network_retryable: "网络中断可重试",
+  cancelled: "已取消（草稿已保留）",
+  contract_drifted: "命令契约漂移",
+};
+
+export type FlowManagedSetupAction =
+  | "inspect"
+  | "disclose"
+  | "save_draft"
+  | "install"
+  | "retry_install"
+  | "cancel"
+  | "resume"
+  | "login"
+  | "recheck"
+  | "confirm_account_switch"
+  | "reject_account_switch"
+  | "remove";
+
+export interface FlowPinnedReleaseDisclosure {
+  packageName: string;
+  version: string;
+  pythonVersion: string;
+  uvVersion: string;
+  license: string;
+  isUnofficialThirdParty: true;
+  estimatedDownloadMb: number;
+  installRootLabel: string;
+  browserProfileLabel: string;
+  riskReferences: string[];
+  riskSummary: string;
+  isolationPolicy: string[];
+  compatibleEnvPolicy: string;
+  removalInstructions: string;
+  loginCommandLabel: string;
+  disclaimer: string;
+}
+
+export type FlowPoolBreakdownStatus = "verified_split" | "unknown_unreturned" | "unavailable";
+
+export interface FlowHonestBalanceSummary {
+  totalCredits: number | null;
+  totalCreditsLabel: string;
+  poolBreakdownStatus: FlowPoolBreakdownStatus;
+  poolBreakdownLabel: string;
+  dailyCredits: number | null;
+  monthlyCredits: number | null;
+  purchasedCredits: number | null;
+  imageQuotaNote: string;
+  disclaimer: string;
+  sampledAt: string | null;
+}
+
+export interface FlowManagedDraftRef {
+  draftId: string;
+  prompt: string;
+  mode: "image" | "video" | "edit";
+  modelId: string;
+  aspectRatio: string;
+  selectedAssets: string[];
+  savedAt: string;
+  restoredAfterRecheck: boolean;
+}
+
+export interface FlowManagedSetupSummary {
+  phase: FlowManagedSetupPhase;
+  phaseLabel: string;
+  updatedAt: string;
+  release: FlowPinnedReleaseDisclosure;
+  disclosureAcknowledged: boolean;
+  compatibleExistingDetected: boolean;
+  existingInstallPreserved: boolean;
+  existingSourceLabel: string | null;
+  managedInstalled: boolean;
+  managedRootLabel: string;
+  browserProfileIsolated: boolean;
+  envIsolationVerified: boolean;
+  strippedEnvKeysCount: number;
+  cleanWorkingDirVerified: boolean;
+  contractStatus: FlowCommandContractStatus | "not_checked";
+  contractDigest: string | null;
+  authVerified: boolean;
+  loginCommandLabel: string;
+  loginSeparateFromReadOnlyAllowlist: true;
+  verifiedAccountAlias: string | null;
+  previousAccountAlias: string | null;
+  pendingAccountAlias: string | null;
+  accountFingerprint: string | null;
+  pendingAccountFingerprint: string | null;
+  balance: FlowHonestBalanceSummary;
+  draft: FlowManagedDraftRef | null;
+  lastErrorCode: string | null;
+  lastErrorMessage: string | null;
+  retryCount: number;
+  cancelledFromPhase: FlowManagedSetupPhase | null;
+  liveOnlineVerified: boolean;
+  note: string;
+}
+
+export interface FlowManagedSetupActionRequest {
+  action: FlowManagedSetupAction;
+  disclosureAcknowledged?: boolean;
+  confirmAccountSwitch?: boolean;
+  draft?: {
+    draftId?: string;
+    prompt: string;
+    mode?: "image" | "video" | "edit";
+    modelId?: string;
+    aspectRatio?: string;
+    selectedAssets?: string[];
+  };
+  sessionId?: string;
+  projectId?: string;
+}
+
+export interface FlowManagedSetupActionResult {
+  ok: boolean;
+  action: FlowManagedSetupAction;
+  summary: FlowManagedSetupSummary;
+  message: string;
+  errorCode?: string;
+  restoredDraft: FlowManagedDraftRef | null;
+  requiresUserAction: boolean;
+  nextStepLabel: string;
 }

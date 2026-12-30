@@ -470,6 +470,90 @@ function ingestSnapshotFromStructuredContent(
   return true;
 }
 
+// R13 (#61): Call panel-only hub_app_flow_setup while preserving & restoring Flow draft
+function captureCurrentFlowDraft(): {
+  prompt: string;
+  mode: "image" | "video" | "edit";
+  modelId: string;
+  aspectRatio: string;
+  selectedAssets: string[];
+} {
+  const rawRefs =
+    state.flowMode === "video"
+      ? [state.flowVideoStartFramePath, state.flowVideoEndFramePath, state.flowVideoReferencePaths]
+          .join("\n")
+      : state.flowImageRefsDraft;
+  const selectedAssets = rawRefs
+    .split(/[\r\n,]+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0)
+    .slice(0, 12);
+  return {
+    prompt: state.flowPromptDraft,
+    mode: state.flowMode,
+    modelId: state.flowMode === "video" ? state.flowVideoModel : state.flowImageModel,
+    aspectRatio: state.flowMode === "video" ? state.flowVideoAspectRatio : state.flowAspectRatio,
+    selectedAssets,
+  };
+}
+
+async function callFlowSetupAction(
+  setupAction: string,
+  options: { disclosureAcknowledged?: boolean; confirmAccountSwitch?: boolean } = {},
+): Promise<void> {
+  if (!state.canCallServerTools) return;
+  state.busy = true;
+  state.flowSetupPanelOpen = true;
+  state.flowSetupFeedback = null;
+  render();
+
+  try {
+    const args: Record<string, unknown> = {
+      action: setupAction,
+      sessionId: state.snapshot?.session.sessionId,
+      draft: captureCurrentFlowDraft(),
+    };
+    if (options.disclosureAcknowledged !== undefined) {
+      args.disclosureAcknowledged = options.disclosureAcknowledged;
+    }
+    if (options.confirmAccountSwitch !== undefined) {
+      args.confirmAccountSwitch = options.confirmAccountSwitch;
+    }
+    const result = await app.callServerTool({
+      name: "hub_app_flow_setup",
+      arguments: args,
+    });
+    const structured = result.structuredContent as
+      | {
+          ok?: boolean;
+          message?: string;
+          restoredDraft?: { prompt?: string; mode?: "image" | "video" | "edit" } | null;
+          snapshot?: unknown;
+        }
+      | undefined;
+    if (structured?.snapshot) {
+      ingestSnapshotFromStructuredContent(structured.snapshot);
+    }
+    if (structured?.restoredDraft && typeof structured.restoredDraft.prompt === "string") {
+      // Restore original draft verbatim after recheck / cancel recovery
+      if (!state.flowPromptDraft && structured.restoredDraft.prompt) {
+        state.flowPromptDraft = structured.restoredDraft.prompt;
+      }
+    }
+    const ok = Boolean(structured?.ok ?? !result.isError);
+    const msg = structured?.message ?? (ok ? "Flow 准备状态已更新。" : "Flow 准备操作未完成。");
+    state.flowSetupFeedback = { ok, text: msg };
+    state.liveMessage = msg;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    state.flowSetupFeedback = { ok: false, text: `Flow 准备调用失败：${msg}` };
+    state.liveMessage = state.flowSetupFeedback.text;
+  } finally {
+    state.busy = false;
+    render();
+  }
+}
+
 async function callDiagnosticsTool(
   args: Record<string, unknown>,
   options: { liveMessage?: string; focusAfter?: string | null } = {},
@@ -2555,6 +2639,26 @@ rootEl.addEventListener("click", (event) => {
     return;
   }
 
+  // R13 (#61) Flow managed isolated setup & login actions
+  if (action === "flow-setup-toggle") {
+    state.flowSetupPanelOpen = target.dataset.open !== "false";
+    if (!state.flowSetupPanelOpen) {
+      state.flowSetupFeedback = null;
+    }
+    render();
+    return;
+  }
+
+  if (action === "flow-setup-action") {
+    const setupAction = target.dataset.setupAction ?? "inspect";
+    const ack = target.dataset.ack === "true";
+    void callFlowSetupAction(setupAction, {
+      ...(ack ? { disclosureAcknowledged: true } : {}),
+      ...(setupAction === "confirm_account_switch" ? { confirmAccountSwitch: true } : {}),
+    });
+    return;
+  }
+
   // R01 (#49) In-place next-step handler (zero diagnostics redirects, zero fake submits/spends)
   if (action === "r01-dismiss-notice") {
     state.inPlaceNextStepNotice = null;
@@ -2596,6 +2700,13 @@ rootEl.addEventListener("click", (event) => {
       detail,
     };
     state.liveMessage = `${title}：${detail}`;
+    if (platId === "flow" && (stepKind === "install_and_connect" || stepKind === "login" || stepKind === "repair")) {
+      state.flowSetupPanelOpen = true;
+      if (state.canCallServerTools && stepKind === "install_and_connect") {
+        void callFlowSetupAction("disclose");
+        return;
+      }
+    }
     render();
     return;
   }

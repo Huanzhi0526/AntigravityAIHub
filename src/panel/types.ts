@@ -320,6 +320,9 @@ export interface PanelViewState {
     title: string;
     detail: string;
   } | null;
+  // R13 (#61): In-place Flow managed setup & login panel state
+  flowSetupPanelOpen: boolean;
+  flowSetupFeedback: { ok: boolean; text: string } | null;
   flowSceneExportPreview: {
     sceneId: string;
     parityHash: string;
