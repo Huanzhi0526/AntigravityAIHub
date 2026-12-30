@@ -2827,6 +2827,8 @@ export interface HubSnapshot {
   aistudioAudioTranscripts?: AiStudioAudioTranscriptView[];
   // V21 (#41) AI Studio speech synthesis runs summary
   aistudioSpeechRuns?: AiStudioSpeechRunView[];
+  // R24 (#72) AI Studio speech member-channel gate & two-dimension acceptance status
+  aistudioSpeechMemberStatus?: AiStudioSpeechMemberStatusView;
   // V20 (#40) Compact AI Studio Nano Banana image versions summary
   aistudioImageVersions?: AiStudioImageVersionView[];
   // V23 (#43) Model-based reasoning, scoring & developer tools runs summary
@@ -4337,6 +4339,8 @@ export interface AiStudioSpeechSpeakerInput {
   roleId?: string;
   roleName: string;
   voiceId: string;
+  /** R24 (#72): Optional per-role tone / reading style prompt */
+  readingStyle?: string;
 }
 
 export interface AiStudioSpeechSpeakerAssignment {
@@ -4344,6 +4348,7 @@ export interface AiStudioSpeechSpeakerAssignment {
   roleName: string;
   voiceId: string;
   voiceDisplayName: string;
+  readingStyle?: string;
   lineCount: number;
   charCount: number;
   sampleLine: string;
@@ -4425,7 +4430,135 @@ export interface AiStudioSpeechRunView {
   paidApiFallbackCount: 0;
   thirdPartyVendorCalls: 0;
   voiceQualityAudit: AiStudioSpeechVoiceQualityAudit;
+  // R24 (#72): Optional honest two-dimension acceptance & ordering metadata
+  platformOrigin?: AiStudioSpeechPlatformOrigin;
+  fileValidityStatus?: AiStudioSpeechFileValidityStatus;
+  humanListeningEvaluation?: AiStudioSpeechHumanListeningEvaluation;
+  lineOrderPreserved?: boolean;
+  speakerMappingIntegrity?: boolean;
   createdAt: string;
+}
+
+// ============================================================
+// R24 (#72) AI Studio Single Narrator & Multi-Speaker Member Channel
+// ============================================================
+
+export type AiStudioSpeechMemberMode = "single_narrator" | "multi_speaker";
+
+export type AiStudioSpeechPlatformOrigin = "aistudio_web";
+
+export type AiStudioSpeechFileValidityStatus = "valid" | "invalid" | "not_generated";
+
+export const AI_STUDIO_SPEECH_MEMBER_MODE_LABELS: Readonly<
+  Record<AiStudioSpeechMemberMode, string>
+> = {
+  single_narrator: "单人旁白（single_narrator）",
+  multi_speaker: "多人对白（multi_speaker）",
+};
+
+export const AI_STUDIO_SPEECH_FILE_VALIDITY_LABELS: Readonly<
+  Record<AiStudioSpeechFileValidityStatus, string>
+> = {
+  valid: "文件有效性：通过（容器/时长/SHA-256 已核验）",
+  invalid: "文件有效性：失败（容器损坏或截断，未覆盖旧文件）",
+  not_generated: "文件有效性：未生成",
+};
+
+export interface AiStudioSpeechHumanListeningEvaluation {
+  naturalness: "NOT_RUN";
+  speakerDistinction: "NOT_RUN";
+  humanAudited: false;
+  note: string;
+}
+
+export interface AiStudioSpeechRoleConfig {
+  roleId: string;
+  roleName: string;
+  voiceId: string;
+  readingStyle: string;
+}
+
+export interface AiStudioSpeechScriptLine {
+  lineIndex: number;
+  roleId: string;
+  roleName: string;
+  voiceId: string;
+  readingStyle: string;
+  text: string;
+  charCount: number;
+}
+
+export interface AiStudioSpeechMemberRunView {
+  runId: string;
+  version: number;
+  projectId: string;
+  jobId: string;
+  stepId: string;
+  requestKey: string;
+  mode: AiStudioSpeechMemberMode;
+  modeLabel: string;
+  modelId: string;
+  platformOrigin: AiStudioSpeechPlatformOrigin;
+  accountAlias: string | null;
+  roles: AiStudioSpeechRoleConfig[];
+  scriptLines: AiStudioSpeechScriptLine[];
+  scriptText: string;
+  stylePrompt: string;
+  lineOrderPreserved: boolean;
+  speakerMappingIntegrity: boolean;
+  status:
+    | "succeeded"
+    | "failed"
+    | "cancelled"
+    | "account_switched"
+    | "outcome_unknown"
+    | "blocked_r04";
+  submissionPhase: SubmissionPhase;
+  resourceState: SubmissionResourceState;
+  remoteRef: string | null;
+  reconcileRequired: boolean;
+  previousRunId: string | null;
+  previousAudioSha256: string | null;
+  preservedPreviousAudio: boolean;
+  preservedInput: boolean;
+  audioPath: string | null;
+  fileName: string | null;
+  format: AiStudioSpeechAudioFormat | null;
+  durationMs: number | null;
+  sizeBytes: number | null;
+  sha256: string | null;
+  fileValidityStatus: AiStudioSpeechFileValidityStatus;
+  fileValidityReason: string;
+  humanListeningEvaluation: AiStudioSpeechHumanListeningEvaluation;
+  errorCode: string | null;
+  errorReason: string | null;
+  paidApiFallbackCount: 0;
+  thirdPartyVendorCalls: 0;
+  loopbackBridgeFallbackCount: 0;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AiStudioSpeechMemberStatusView {
+  ticketId: "R24-issue-72";
+  projectId: string | null;
+  platformOrigin: AiStudioSpeechPlatformOrigin;
+  supportedModes: AiStudioSpeechMemberMode[];
+  memberGateState: AiStudioMemberConnectionState;
+  memberGateStateLabel: string;
+  productionUnlocked: boolean;
+  r04Verdict: "adoptable" | "blocked";
+  blockingReasons: string[];
+  nonDestructiveVersionedSaving: true;
+  reconcileOnlyOnUnknownOutcome: true;
+  paidApiFallbackCount: 0;
+  thirdPartyVendorCalls: 0;
+  loopbackBridgeFallbackCount: 0;
+  defaultFileValidityStatus: AiStudioSpeechFileValidityStatus;
+  humanListeningEvaluation: AiStudioSpeechHumanListeningEvaluation;
+  latestRun: AiStudioSpeechMemberRunView | null;
+  recentRuns: AiStudioSpeechMemberRunView[];
+  updatedAt: string;
 }
 
 // ============================================================

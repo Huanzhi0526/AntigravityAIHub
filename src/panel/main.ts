@@ -5306,6 +5306,16 @@ rootEl.addEventListener("input", (event) => {
     }
     return;
   }
+  if (speechSpeakerIdxRaw !== undefined && target.dataset.speechSpeakerField === "readingStyle") {
+    const idx = Number.parseInt(speechSpeakerIdxRaw, 10);
+    if (Number.isFinite(idx) && state.aiStudioSpeechSpeakers[idx]) {
+      state.aiStudioSpeechSpeakers = state.aiStudioSpeechSpeakers.map((sp, i) =>
+        i === idx ? { ...sp, readingStyle: target.value } : sp,
+      );
+      state.aiStudioSpeechPlan = null;
+    }
+    return;
+  }
   // V23 (#43): Model-based reasoning & developer tools inputs
   if (target.id === "aistudio-reasoning-thinking-budget") {
     state.aiStudioReasoningThinkingBudget = target.value;

@@ -1758,6 +1758,32 @@ details.flat-details[open] > summary {
   min-width: 0;
 }
 
+.speech-reading-style-input {
+  flex: 1 1 100%;
+  min-width: 0;
+}
+
+.speech-badge-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.speech-audio-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.speech-audio-player {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+}
+
 .speech-run-head {
   flex-wrap: wrap;
   gap: 6px;

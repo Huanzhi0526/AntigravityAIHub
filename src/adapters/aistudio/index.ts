@@ -54,6 +54,8 @@ export * from "./gemini-chat.js";
 export * from "./audio-transcriber.js";
 // V21 (#41): Single & multi-speaker AI Studio speech synthesis engine
 export * from "./speech-studio.js";
+// R24 (#72): R20-gated member-channel single narrator & multi-speaker speech synthesis
+export * from "./speech-member-channel.js";
 // V20 (#40): AI Studio Nano Banana image generation & iterative editing
 export * from "./nano-banana-studio.js";
 // V23 (#43): Model-based reasoning, scoring & developer tools engine

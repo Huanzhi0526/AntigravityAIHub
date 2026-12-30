@@ -37,6 +37,8 @@ import {
   // V21 (#41)
   AiStudioSpeechStudio,
   type AiStudioSpeechControlledDriver,
+  // R24 (#72)
+  getSpeechMemberChannelStatus,
   listColabHardwareOptions,
   // V11 (#31)
   ColabFileBrowserService,
@@ -166,6 +168,8 @@ import {
   type AiStudioSpeechPreservedInput,
   type AiStudioSpeechRunView,
   type AiStudioSpeechSpeakerInput,
+  // R24 (#72)
+  type AiStudioSpeechMemberStatusView,
   type AiStudioDraftDetail,
   // V20 (#40)
   type AiStudioImageInspectResult,
@@ -378,6 +382,8 @@ export type AiStudioHandoffAction =
   | "speech_synthesize"
   | "speech_import_audio"
   | "speech_list_runs"
+  // R24 (#72) AI Studio speech member-channel gate & two-dimension acceptance status
+  | "speech_member_status"
   // V20 (#40) AI Studio Nano Banana image & iterative edit actions
   | "image_inspect"
   | "image_generate"
@@ -635,6 +641,8 @@ export interface AiStudioHandoffResult {
   speechRun?: AiStudioSpeechRunView;
   speechRuns?: AiStudioSpeechRunView[];
   speechPreservedInput?: AiStudioSpeechPreservedInput;
+  // R24 (#72) AI Studio speech member-channel status
+  speechMemberStatus?: AiStudioSpeechMemberStatusView;
   // V20 (#40) AI Studio Nano Banana image & iterative edit result fields
   imageInspect?: AiStudioImageInspectResult;
   imageVersion?: AiStudioImageVersionView;
@@ -3776,13 +3784,14 @@ export class HubService {
         }
       }
 
-      // V21 (#41) AI Studio single & multi-speaker speech synthesis
+      // V21 (#41) AI Studio single & multi-speaker speech synthesis + R24 (#72) member status
       if (
         input.action === "speech_catalog" ||
         input.action === "speech_preview" ||
         input.action === "speech_synthesize" ||
         input.action === "speech_import_audio" ||
-        input.action === "speech_list_runs"
+        input.action === "speech_list_runs" ||
+        input.action === "speech_member_status"
       ) {
         if (callerRole === "panel") {
           this.markPanelConnected(sessionId);
@@ -3803,6 +3812,39 @@ export class HubService {
         }
         resolvedProject = activeProj;
         const overview = this.aiStudio.getOverviewDetail(activeProj.projectId);
+
+        if (input.action === "speech_member_status") {
+          const speechMemberStatus = getSpeechMemberChannelStatus({
+            projectId: activeProj.projectId,
+            store: this.aiStudio.store,
+            memberConnector: this.aiStudio.memberConnector,
+            clock: this.clock,
+          });
+          const speechRuns = this.speechStudio.listRuns(activeProj.projectId);
+          const snapshot = await this.buildSnapshot({
+            sessionId,
+            activeProject: activeProj,
+            reusedExistingSession,
+            refresh: false,
+            host,
+            reason: `已读取 R24 语音会员通道状态（${speechMemberStatus.memberGateState} · 人工试听=NOT_RUN）。`,
+            callerRole,
+          });
+          const result: AiStudioHandoffResult = {
+            ok: true,
+            action: input.action,
+            platform: "aistudio",
+            projectId: activeProj.projectId,
+            summary: `R24 语音会员通道 [${speechMemberStatus.memberGateState}]：生产解锁=${speechMemberStatus.productionUnlocked ? "是" : "否"} · 支持模式=single_narrator/multi_speaker · 文件有效性=${speechMemberStatus.defaultFileValidityStatus} · 人工试听=NOT_RUN（humanAudited=false） · 付费 API 回退=0 · 回环桥降级=0。`,
+            aistudio: overview,
+            speechMemberStatus,
+            speechRuns,
+            counters: overview.counters,
+            snapshot,
+          };
+          assertNoSensitiveLeakage(result);
+          return { result, isError: false };
+        }
 
         if (input.action === "speech_catalog") {
           const speechCatalog = this.speechStudio.getCatalog(overview);
@@ -7230,6 +7272,13 @@ export class HubService {
             aistudioSpeechRuns: this.speechStudio.listRuns(activeProject.projectId, 20),
           }
         : {}),
+      // R24 (#72) Honest member-channel gate & two-dimension acceptance status
+      aistudioSpeechMemberStatus: getSpeechMemberChannelStatus({
+        projectId: activeProject?.projectId ?? null,
+        store: this.aiStudio.store,
+        memberConnector: this.aiStudio.memberConnector,
+        clock: this.clock,
+      }),
       // V20 (#40) Compact AI Studio Nano Banana image versions summary
       ...(activeProject
         ? (() => {
@@ -8756,7 +8805,13 @@ export function formatAiStudioHandoffAsText(result: AiStudioHandoffResult): stri
   if (result.speechRun) {
     const run = result.speechRun;
     lines.push(
-      `语音任务 [${run.runId}]（job=${run.jobId}）：${run.statusLabel} · 来源=${run.executionOriginLabel} · 可播放=${run.playableVerified ? "是" : "否"} · 路径=${run.audioPath ?? "无"} · 音质审计=NOT_RUN`,
+      `语音任务 [${run.runId}]（job=${run.jobId}）：${run.statusLabel} · 来源=${run.executionOriginLabel} · 文件有效性=${run.fileValidityStatus ?? (run.playableVerified ? "valid" : "not_generated")} · 路径=${run.audioPath ?? "无"} · 人工试听=NOT_RUN（humanAudited=false）`,
+    );
+  }
+  if (result.speechMemberStatus) {
+    const ms = result.speechMemberStatus;
+    lines.push(
+      `R24 语音会员通道：状态=${ms.memberGateStateLabel}（${ms.memberGateState}） · 生产解锁=${ms.productionUnlocked ? "是" : "否"} · 支持模式=${ms.supportedModes.join("/")} · 文件有效性=${ms.defaultFileValidityStatus} · 人工试听=NOT_RUN（自然度=${ms.humanListeningEvaluation.naturalness}，角色区分度=${ms.humanListeningEvaluation.speakerDistinction}，humanAudited=${ms.humanListeningEvaluation.humanAudited}） · 失败不覆盖旧成品与草稿=是 · 结果不明仅对账不重投=是 · 付费API回退=0 · 回环桥降级=0`,
     );
   }
 
