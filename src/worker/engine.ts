@@ -38,9 +38,11 @@ import {
   DEFAULT_COLAB_MIN_RECLAIM_MARGIN_MINUTES,
   PLATFORM_LABELS,
   UNIT_SCALES,
+  assertNotQuoteOnlyExecutionInTx,
   computeBudgetCycleKey,
   computeUnitBudgetAvailability,
   formatMinorUnits,
+  normalizeWorkspaceFingerprint,
   resolveAndValidateAttachmentFile,
   toEstimateMinorCeil,
   validatePlanOutputDir,
@@ -683,6 +685,7 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
         ? { unattendedLongTask: rawInput.unattendedLongTask }
         : {}),
       ...(isManualSingleRun ? { manualSingleRun: true } : {}),
+      ...(rawInput.grantId ? { grantId: rawInput.grantId.trim() } : {}),
       ...(rawInput.simulation ? { simulation: rawInput.simulation } : {}),
       ...(rawInput.triggerSource ? { triggerSource: rawInput.triggerSource } : {}),
     };
@@ -789,6 +792,8 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
 
       const preview = storedPlan.preview;
       const planInput = storedPlan.input;
+      // R05 (#53): Hard barrier — quote-only plans (even after setup completes) NEVER execute directly.
+      assertNotQuoteOnlyExecutionInTx(conn, projectId, planId);
       if (!planInput) {
         throw new HubError({
           code: HUB_ERROR_CODES.INVALID_INPUT,
@@ -902,6 +907,61 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
           this.policyEngine.hasConfiguredBudget(currentPolicy) &&
           preview.blockers.length > 0 &&
           preview.blockers.every(isOnlyAgentGrantBlocker));
+
+      // R05 (#53): Atomically verify & consume once/standing grant inside BEGIN IMMEDIATE
+      if (normalizedInput.grantId && effectivePlanCanDispatch && !channelMismatchFailure) {
+        const primaryStepId = preview.topologicalOrder[0];
+        const primarySpec = primaryStepId ? stepSpecMap.get(primaryStepId) : undefined;
+        const primaryChannelInfo = primaryStepId
+          ? (liveChannelList.find((c) => c.stepId === primaryStepId) ??
+            plannedChannelByStep.get(primaryStepId))
+          : undefined;
+        const storedGrant = this.policyEngine.grantManager.getGrant(
+          projectId,
+          normalizedInput.grantId,
+        );
+        const matchingUnitCost =
+          (storedGrant
+            ? preview.costSummaryByUnit.find((u) => u.unitKey === storedGrant.costUnitKey)
+            : undefined) ?? preview.costSummaryByUnit[0];
+        const primaryUnitCost = matchingUnitCost;
+        const allInputFiles = planInput.steps.flatMap((s) => s.inputs ?? []);
+        const totalEstDuration = planInput.steps.reduce(
+          (sum, s) => sum + (typeof s.maxDurationMinutes === "number" ? s.maxDurationMinutes : 0),
+          0,
+        );
+        const wsFp =
+          normalizeWorkspaceFingerprint(planInput.workspaceFingerprint) ??
+          normalizeWorkspaceFingerprint(this.db.getProjectWorkspaceRealPath(projectId));
+        const grantCheck = this.policyEngine.grantManager.consumeGrantInTx(conn, {
+          projectId,
+          grantId: normalizedInput.grantId,
+          requestKey,
+          payloadFingerprint,
+          callerRole: trustedCallerRole,
+          accountAlias: currentPolicy.accountAlias,
+          workspaceFingerprint: wsFp,
+          platform: primarySpec?.platform ?? "flow",
+          action: primarySpec?.action ?? "flow:generate_image",
+          channel:
+            primarySpec?.executionChannel ??
+            primaryChannelInfo?.channelKind ??
+            "simulated",
+          filePaths: allInputFiles,
+          estimatedCostMinor: primaryUnitCost?.estimatedUpperBoundMinor ?? 0,
+          estimatedDurationMinutes: totalEstDuration,
+          planId,
+          now,
+        });
+        if (!grantCheck.ok) {
+          channelMismatchFailure = {
+            stepId: primaryStepId ?? null!,
+            code: grantCheck.hubErrorCode,
+            reason: `[${grantCheck.code}] ${grantCheck.reason}`,
+            nextAction: grantCheck.nextAction,
+          };
+        }
+      }
 
       // If the plan itself failed preflight OR live channel re-verification failed, persist a zero-spend blocked job
       if (!effectivePlanCanDispatch || channelMismatchFailure) {

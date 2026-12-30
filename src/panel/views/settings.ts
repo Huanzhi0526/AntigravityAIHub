@@ -1,6 +1,7 @@
 import { renderIcon } from "../icons.js";
 import type { PanelViewState, SettingsSectionId } from "../types.js";
 import { escapeHtml, formatShortTimeWithSeconds } from "../utils.js";
+import { renderAuthorizationGrantsSection } from "./budget-grants.js";
 import {
   GLOBAL_TOOLBOX_PROJECT_ID,
   PROJECT_SCOPE_KIND_LABELS,
@@ -315,6 +316,7 @@ function renderBudgetSection(state: PanelViewState, snapshot: HubSnapshot): stri
       ${dirsHtml ? `<div class="section-group section-split"><h3>允许外发目录</h3>${dirsHtml}</div>` : ""}
       ${scriptsHtml ? `<div class="section-group section-split"><h3>已核准脚本</h3>${scriptsHtml}</div>` : ""}
       ${plansHtml}
+      ${renderAuthorizationGrantsSection(state, snapshot)}
       ${historyHtml ? `<div class="section-group section-split"><h3>变更历史</h3>${historyHtml}</div>` : ""}
       ${verdictHtml}
     </section>

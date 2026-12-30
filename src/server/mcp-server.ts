@@ -37,6 +37,10 @@ import {
   formatSnapshotAsText,
   formatSubmitResultAsText,
 } from "./snapshot.js";
+import {
+  redactGrantForModel,
+  redactGrantSummaryForModel,
+} from "../policy/index.js";
 import { normalizeHubTab } from "../storage/index.js";
 
 const TAB_ENUM = z.enum(["overview", "colab", "flow", "aistudio", "tasks", "settings", "budget"]);
@@ -127,13 +131,41 @@ const POLICY_CHANGES_SCHEMA = z
   })
   .strict();
 
+const GRANT_SPEC_INPUT_SCHEMA = z
+  .object({
+    grantMode: z.enum(["once", "standing"]),
+    accountAlias: z.string().min(1).max(64),
+    workspaceFingerprint: z.string().min(1).max(256).optional(),
+    platform: PLATFORM_ENUM,
+    allowedActions: z.array(PLAN_ACTION_ENUM).min(1).max(10),
+    allowedChannels: z.array(z.string().min(1).max(48)).min(1).max(10),
+    allowedFilePaths: z.array(z.string().min(1).max(512)).max(50).optional(),
+    maxUses: z.number().int().min(1).max(10000).optional(),
+    maxDurationMinutes: z.number().positive().max(10080).optional(),
+    maxSingleCostMinor: z.number().int().min(0).max(1_000_000_000),
+    maxCumulativeCostMinor: z.number().int().min(0).max(1_000_000_000),
+    costUnitKey: z.string().min(1).max(48),
+    costScale: z.number().int().min(1).max(10000).optional(),
+    costUnitLabel: z.string().min(1).max(24),
+    quotedBaselineMinor: z.number().int().min(0).max(1_000_000_000).optional(),
+    boundPlanId: z.string().min(1).max(64).optional(),
+    expiresAt: z.string().min(1).max(64),
+    reason: z.string().min(1).max(200).optional(),
+  })
+  .strict();
+
 const HUB_POLICY_INPUT_SCHEMA = z
   .object({
-    action: z.enum(["get", "propose", "tighten", "revoke"]).optional(),
+    action: z
+      .enum(["get", "propose", "tighten", "revoke", "list_grants", "propose_grant", "revoke_grant"])
+      .optional(),
     projectId: z.string().min(1).max(64).optional(),
     sessionId: z.string().min(1).max(64).optional(),
     reason: z.string().min(1).max(300).optional(),
     changes: POLICY_CHANGES_SCHEMA.optional(),
+    // R05 (#53): Once / standing grant operations (propose & revoke only; confirm is panel-only!)
+    grantId: z.string().min(1).max(64).optional(),
+    grantSpec: GRANT_SPEC_INPUT_SCHEMA.optional(),
   })
   .strict();
 
@@ -141,8 +173,9 @@ const HUB_APP_CONFIRM_POLICY_INPUT_SCHEMA = z
   .object({
     projectId: z.string().min(1).max(64).optional(),
     sessionId: z.string().min(1).max(64).optional(),
-    proposalId: z.string().min(1).max(64),
-    basePolicyVersion: z.number().int().min(0),
+    proposalId: z.string().min(1).max(64).optional(),
+    basePolicyVersion: z.number().int().min(0).optional(),
+    grantId: z.string().min(1).max(64).optional(),
     decision: z.enum(["approve", "reject"]),
     challengeToken: z.string().min(1).max(128).optional(),
   })
@@ -263,6 +296,10 @@ const HUB_PLAN_INPUT_SCHEMA = z
     stopConditions: z.array(z.string().min(1).max(160)).max(10).optional(),
     expandPerImage: z.boolean().optional(),
     expandPerVideo: z.boolean().optional(),
+    // R05 (#53)
+    quoteOnly: z.boolean().optional(),
+    awaitingSetup: z.boolean().optional(),
+    workspaceFingerprint: z.string().min(1).max(256).optional(),
     // V05 (#25)
     taskWorkspaceBinding: TASK_WORKSPACE_BINDING_INPUT_SCHEMA.optional(),
   })
@@ -336,6 +373,8 @@ const HUB_SUBMIT_INPUT_SCHEMA = z
     requestKey: z.string().min(1).max(128),
     dispatchMode: z.enum(["sync", "async"]).optional(),
     unattendedLongTask: z.boolean().optional(),
+    // R05 (#53): Optional authorization grant ID (once or standing)
+    grantId: z.string().min(1).max(64).optional(),
     // V07 (#27)
     source: z.enum(["agent", "panel"]).optional(),
     simulation: z
@@ -586,14 +625,21 @@ function redactProposalForModel(
 }
 
 function redactSnapshotForModel(snapshot: HubSnapshot): HubSnapshot {
-  if (snapshot.policy.pendingProposals.length === 0) {
+  const hasProposals = snapshot.policy.pendingProposals.length > 0;
+  const hasGrants = Boolean(snapshot.policy.grantSummary && snapshot.policy.grantSummary.grants.length > 0);
+  if (!hasProposals && !hasGrants) {
     return snapshot;
   }
   return {
     ...snapshot,
     policy: {
       ...snapshot.policy,
-      pendingProposals: snapshot.policy.pendingProposals.map(redactProposalForModel),
+      ...(hasProposals
+        ? { pendingProposals: snapshot.policy.pendingProposals.map(redactProposalForModel) }
+        : {}),
+      ...(hasGrants && snapshot.policy.grantSummary
+        ? { grantSummary: redactGrantSummaryForModel(snapshot.policy.grantSummary) }
+        : {}),
     },
   };
 }
@@ -1575,7 +1621,146 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
     },
     async (args, ctx): Promise<CallToolResult> => {
       const host = extractHostDiagnostics(server, ctx);
-      const outcome = await service.handlePolicy(args, "agent", host);
+      // R05 (#53): Grant listing / proposal / revocation through hub_policy (confirm is panel-only!)
+      if (args.action === "list_grants") {
+        const readOut = await service.handlePolicy(
+          { action: "get", projectId: args.projectId, sessionId: args.sessionId },
+          "agent",
+          host,
+        );
+        const modelSafeSnapshot = redactSnapshotForModel(readOut.snapshot);
+        const grantSummary = modelSafeSnapshot.policy.grantSummary;
+        return {
+          isError: readOut.isError,
+          content: [
+            {
+              type: "text",
+              text: grantSummary
+                ? `授权清单：共 ${grantSummary.totalGrants} 条（生效 ${grantSummary.activeCount} / 待确认 ${grantSummary.pendingCount} / 已用尽 ${grantSummary.exhaustedCount} / 已撤销 ${grantSummary.revokedCount} / 已过期 ${grantSummary.expiredCount}）。${grantSummary.notice}`
+                : "当前暂无授权记录。",
+            },
+          ],
+          structuredContent: {
+            ...(grantSummary ? { grantSummary } : {}),
+            ...(readOut.error ? { error: readOut.error } : {}),
+            snapshot: modelSafeSnapshot,
+          },
+        };
+      }
+      if (args.action === "propose_grant") {
+        if (!args.grantSpec) {
+          const readOut = await service.handlePolicy(
+            { action: "get", projectId: args.projectId, sessionId: args.sessionId },
+            "agent",
+            host,
+          );
+          return {
+            isError: true,
+            content: [{ type: "text", text: "propose_grant 需要提供结构化的 grantSpec 参数。" }],
+            structuredContent: {
+              error: {
+                code: "INVALID_INPUT",
+                message: "propose_grant 需要提供结构化的 grantSpec 参数。",
+                retryable: false,
+                possibleCharge: false,
+                nextAction: "请传入包含 grantMode、accountAlias、platform、allowedActions、allowedChannels 与上限的 grantSpec。",
+              },
+              snapshot: redactSnapshotForModel(readOut.snapshot),
+            },
+          };
+        }
+        const propOut = await service.proposeGrant(
+          {
+            ...args.grantSpec,
+            projectId: args.projectId,
+            sessionId: args.sessionId,
+            ...(args.reason && !args.grantSpec.reason ? { reason: args.reason } : {}),
+          },
+          "agent",
+          host,
+        );
+        const modelSafeSnapshot = redactSnapshotForModel(propOut.snapshot);
+        const safeGrant = propOut.grant ? redactGrantForModel(propOut.grant) : undefined;
+        return {
+          isError: propOut.isError,
+          content: [
+            {
+              type: "text",
+              text: propOut.isError
+                ? (propOut.error?.message ?? "授权提案创建失败。")
+                : `已生成待本人确认的${safeGrant?.grantModeLabel ?? "授权"}提案 ${safeGrant?.grantId ?? ""}（尚未生效）。请本人在右侧栏核对范围与上限后确认。`,
+            },
+          ],
+          structuredContent: {
+            ...(safeGrant ? { grant: safeGrant } : {}),
+            ...(propOut.error ? { error: propOut.error } : {}),
+            snapshot: modelSafeSnapshot,
+          },
+        };
+      }
+      if (args.action === "revoke_grant") {
+        if (!args.grantId) {
+          const readOut = await service.handlePolicy(
+            { action: "get", projectId: args.projectId, sessionId: args.sessionId },
+            "agent",
+            host,
+          );
+          return {
+            isError: true,
+            content: [{ type: "text", text: "revoke_grant 需要提供 grantId。" }],
+            structuredContent: {
+              error: {
+                code: "INVALID_INPUT",
+                message: "revoke_grant 需要提供 grantId。",
+                retryable: false,
+                possibleCharge: false,
+                nextAction: "请指定要撤销的授权编号 grantId。",
+              },
+              snapshot: redactSnapshotForModel(readOut.snapshot),
+            },
+          };
+        }
+        const revOut = await service.revokeGrant(
+          {
+            projectId: args.projectId,
+            sessionId: args.sessionId,
+            grantId: args.grantId,
+            reason: args.reason,
+          },
+          "agent",
+          host,
+        );
+        const modelSafeSnapshot = redactSnapshotForModel(revOut.snapshot);
+        const safeGrant = revOut.grant ? redactGrantForModel(revOut.grant) : undefined;
+        return {
+          isError: revOut.isError,
+          content: [
+            {
+              type: "text",
+              text: revOut.isError
+                ? (revOut.error?.message ?? "撤销授权失败。")
+                : `已立即撤销授权 ${safeGrant?.grantId ?? args.grantId}，后续提交已停止。`,
+            },
+          ],
+          structuredContent: {
+            ...(safeGrant ? { grant: safeGrant } : {}),
+            ...(revOut.error ? { error: revOut.error } : {}),
+            snapshot: modelSafeSnapshot,
+          },
+        };
+      }
+
+      const outcome = await service.handlePolicy(
+        {
+          action: args.action,
+          projectId: args.projectId,
+          sessionId: args.sessionId,
+          reason: args.reason,
+          changes: args.changes,
+        },
+        "agent",
+        host,
+      );
       const modelSafeSnapshot = redactSnapshotForModel(outcome.snapshot);
       const modelSafeResult = outcome.result
         ? {
@@ -1619,7 +1804,70 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
     },
     async (args, ctx): Promise<CallToolResult> => {
       const host = extractHostDiagnostics(server, ctx);
-      const outcome = await service.confirmPolicyProposal(args, host);
+      // R05 (#53): Panel-only human confirmation/rejection for once/standing authorization grants
+      if (args.grantId) {
+        const grantOut = await service.confirmGrant(
+          {
+            projectId: args.projectId,
+            sessionId: args.sessionId,
+            grantId: args.grantId,
+            decision: args.decision,
+            challengeToken: args.challengeToken,
+          },
+          "panel",
+          host,
+        );
+        return {
+          isError: grantOut.isError,
+          content: [
+            {
+              type: "text",
+              text: grantOut.isError
+                ? (grantOut.error?.message ?? "确认授权失败。")
+                : args.decision === "approve"
+                  ? `本人已确认生效${grantOut.grant?.grantModeLabel ?? "授权"} ${grantOut.grant?.grantId ?? args.grantId}。`
+                  : `本人已拒绝授权提案 ${grantOut.grant?.grantId ?? args.grantId}。`,
+            },
+          ],
+          structuredContent: {
+            ...(grantOut.grant ? { grant: grantOut.grant } : {}),
+            ...(grantOut.error ? { error: grantOut.error } : {}),
+            snapshot: grantOut.snapshot,
+          },
+        };
+      }
+      if (!args.proposalId || args.basePolicyVersion === undefined) {
+        const readOut = await service.handlePolicy(
+          { action: "get", projectId: args.projectId, sessionId: args.sessionId },
+          "panel",
+          host,
+        );
+        return {
+          isError: true,
+          content: [{ type: "text", text: "确认提案需要提供 proposalId 与 basePolicyVersion，或提供 grantId。" }],
+          structuredContent: {
+            error: {
+              code: "INVALID_INPUT",
+              message: "确认提案需要提供 proposalId 与 basePolicyVersion，或提供 grantId。",
+              retryable: false,
+              possibleCharge: false,
+              nextAction: "请直接从右侧栏点击对应确认按钮。",
+            },
+            snapshot: readOut.snapshot,
+          },
+        };
+      }
+      const outcome = await service.confirmPolicyProposal(
+        {
+          projectId: args.projectId,
+          sessionId: args.sessionId,
+          proposalId: args.proposalId,
+          basePolicyVersion: args.basePolicyVersion,
+          decision: args.decision,
+          challengeToken: args.challengeToken,
+        },
+        host,
+      );
       return {
         isError: outcome.isError,
         content: [{ type: "text", text: formatConfirmPolicyResultAsText(outcome) }],

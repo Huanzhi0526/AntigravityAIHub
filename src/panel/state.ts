@@ -273,6 +273,8 @@ export function createInitialViewState(): PanelViewState {
     taskListError: null,
     // V06 (#26)
     showQuickPreviewForm: false,
+    // R05 (#53)
+    showGrantForm: false,
     quickPreviewPlatform: "flow",
     quickPreviewGoal: "快速零消费预检",
     quickPreviewCount: "2",

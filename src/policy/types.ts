@@ -298,6 +298,10 @@ export interface HubPlanInput {
   stopConditions?: string[];
   expandPerImage?: boolean;
   expandPerVideo?: boolean;
+  // R05 (#53): Quote-only task barrier & workspace fingerprint
+  quoteOnly?: boolean;
+  awaitingSetup?: boolean;
+  workspaceFingerprint?: string;
 }
 
 export interface StepQuoteRequest {

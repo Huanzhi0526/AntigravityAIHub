@@ -447,6 +447,8 @@ export interface HubSubmitInput {
   triggerSource?: JobTriggerSource;
   // V06 (#26): one-shot manual execution flag — ONLY accepted from trusted panel caller role!
   manualSingleRun?: boolean;
+  // R05 (#53): Optional authorization grant ID (once or standing) checked & consumed atomically
+  grantId?: string;
 }
 
 export interface HubSubmitResult {

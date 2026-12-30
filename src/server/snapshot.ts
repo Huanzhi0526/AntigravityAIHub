@@ -86,12 +86,16 @@ import {
 import { buildLifecycleSnapshotSummary } from "../lifecycle/uninstall-guard.js";
 import {
   PolicyEngine,
+  markPlanSetupCompleted,
+  type AuthorizationGrantManager,
+  type ConfirmGrantInput,
   type ConfirmPolicyResult,
   type HubPolicyActionResult,
   type HubPolicyRequestInput,
   type PlanQuoteProvider,
   type PlanStepInput,
   type PolicyProvider,
+  type ProposeGrantInput,
 } from "../policy/index.js";
 import {
   CAPABILITY_LEVEL_LABELS,
@@ -1523,6 +1527,163 @@ export class HubService {
     }
   }
 
+  // R05 (#53): Shared Hub grant continuation APIs (used by both panel & MCP stdio)
+  getGrantManager(): AuthorizationGrantManager {
+    return this.policyEngine.grantManager;
+  }
+
+  async proposeGrant(
+    input: Omit<ProposeGrantInput, "projectId"> & { projectId?: string; sessionId?: string },
+    actor: "agent" | "panel",
+    host: HostDiagnostics,
+  ): Promise<{
+    isError: boolean;
+    grant?: import("../shared/index.js").AuthorizationGrantView;
+    error?: HubErrorPayload;
+    snapshot: HubSnapshot;
+  }> {
+    const sessionId = normalizeSessionId(input.sessionId);
+    const resolvedProjectId =
+      this.resolveTargetProjectId(input.projectId, sessionId) ??
+      this.db.ensureGlobalToolboxProject().projectId;
+    const activeProject = this.db.getProjectById(resolvedProjectId);
+    try {
+      const grant = this.policyEngine.grantManager.proposeGrant(
+        { ...input, projectId: resolvedProjectId },
+        actor,
+      );
+      const snapshot = await this.buildSnapshot({
+        sessionId,
+        activeProject,
+        reusedExistingSession: Boolean(this.db.getSession(sessionId)?.openCount),
+        refresh: false,
+        host,
+        reason: `已生成待本人确认的${grant.grantModeLabel}提案 ${grant.grantId}（尚未生效）。`,
+      });
+      return { isError: false, grant, snapshot };
+    } catch (error) {
+      const payload = this.toErrorPayload(error);
+      const snapshot = await this.buildSnapshot({
+        sessionId,
+        activeProject,
+        reusedExistingSession: Boolean(this.db.getSession(sessionId)?.openCount),
+        refresh: false,
+        host,
+        reason: payload.message,
+        error: payload,
+      });
+      return { isError: true, error: payload, snapshot };
+    }
+  }
+
+  async confirmGrant(
+    input: Omit<ConfirmGrantInput, "projectId"> & { projectId?: string; sessionId?: string },
+    trustedCallerRole: "agent" | "panel",
+    host: HostDiagnostics,
+  ): Promise<{
+    isError: boolean;
+    grant?: import("../shared/index.js").AuthorizationGrantView;
+    error?: HubErrorPayload;
+    snapshot: HubSnapshot;
+  }> {
+    const sessionId = normalizeSessionId(input.sessionId);
+    if (trustedCallerRole === "panel") {
+      this.markPanelConnected(sessionId);
+    }
+    const resolvedProjectId =
+      this.resolveTargetProjectId(input.projectId, sessionId) ??
+      this.db.ensureGlobalToolboxProject().projectId;
+    const activeProject = this.db.getProjectById(resolvedProjectId);
+    try {
+      const grant = this.policyEngine.grantManager.confirmGrant(
+        {
+          projectId: resolvedProjectId,
+          grantId: input.grantId,
+          decision: input.decision,
+          challengeToken: input.challengeToken,
+        },
+        trustedCallerRole,
+      );
+      const snapshot = await this.buildSnapshot({
+        sessionId,
+        activeProject,
+        reusedExistingSession: Boolean(this.db.getSession(sessionId)?.openCount),
+        refresh: false,
+        host,
+        reason:
+          input.decision === "approve"
+            ? `本人已确认生效${grant.grantModeLabel} ${grant.grantId}。`
+            : `本人已拒绝授权提案 ${grant.grantId}。`,
+      });
+      return { isError: false, grant, snapshot };
+    } catch (error) {
+      const payload = this.toErrorPayload(error);
+      const snapshot = await this.buildSnapshot({
+        sessionId,
+        activeProject,
+        reusedExistingSession: Boolean(this.db.getSession(sessionId)?.openCount),
+        refresh: false,
+        host,
+        reason: payload.message,
+        error: payload,
+      });
+      return { isError: true, error: payload, snapshot };
+    }
+  }
+
+  async revokeGrant(
+    input: { projectId?: string; sessionId?: string; grantId: string; reason?: string },
+    actor: "agent" | "panel",
+    host: HostDiagnostics,
+  ): Promise<{
+    isError: boolean;
+    grant?: import("../shared/index.js").AuthorizationGrantView;
+    error?: HubErrorPayload;
+    snapshot: HubSnapshot;
+  }> {
+    const sessionId = normalizeSessionId(input.sessionId);
+    const resolvedProjectId =
+      this.resolveTargetProjectId(input.projectId, sessionId) ??
+      this.db.ensureGlobalToolboxProject().projectId;
+    const activeProject = this.db.getProjectById(resolvedProjectId);
+    try {
+      const grant = this.policyEngine.grantManager.revokeGrant(
+        resolvedProjectId,
+        input.grantId,
+        input.reason,
+        actor,
+      );
+      const snapshot = await this.buildSnapshot({
+        sessionId,
+        activeProject,
+        reusedExistingSession: Boolean(this.db.getSession(sessionId)?.openCount),
+        refresh: false,
+        host,
+        reason: `已立即撤销授权 ${grant.grantId}，后续提交已停止。`,
+      });
+      return { isError: false, grant, snapshot };
+    } catch (error) {
+      const payload = this.toErrorPayload(error);
+      const snapshot = await this.buildSnapshot({
+        sessionId,
+        activeProject,
+        reusedExistingSession: Boolean(this.db.getSession(sessionId)?.openCount),
+        refresh: false,
+        host,
+        reason: payload.message,
+        error: payload,
+      });
+      return { isError: true, error: payload, snapshot };
+    }
+  }
+
+  completePlanSetup(
+    projectId: string,
+    planId: string,
+  ): { planId: string; quoteOnlyPreserved: boolean; autoSubmitted: false; setupCompletedAt: string } {
+    return markPlanSetupCompleted(this.db, projectId, planId, this.policyEngine.getClock()());
+  }
+
   async previewPlan(
     input: {
       projectId?: string;
@@ -1533,6 +1694,10 @@ export class HubService {
       stopConditions?: string[];
       expandPerImage?: boolean;
       expandPerVideo?: boolean;
+      // R05 (#53)
+      quoteOnly?: boolean;
+      awaitingSetup?: boolean;
+      workspaceFingerprint?: string;
       // V05 (#25) optional per-task trusted workspace binding
       taskWorkspaceBinding?: TaskWorkspaceBindingInput;
     },
@@ -1595,6 +1760,11 @@ export class HubService {
         stopConditions: input.stopConditions,
         expandPerImage: input.expandPerImage,
         expandPerVideo: input.expandPerVideo,
+        ...(input.quoteOnly !== undefined ? { quoteOnly: input.quoteOnly } : {}),
+        ...(input.awaitingSetup !== undefined ? { awaitingSetup: input.awaitingSetup } : {}),
+        ...(input.workspaceFingerprint !== undefined
+          ? { workspaceFingerprint: input.workspaceFingerprint }
+          : {}),
       });
 
       // V05 (#25): Persist binding strictly for this single planId (never mutates global default mode or other tasks).
@@ -1651,6 +1821,8 @@ export class HubService {
       triggerSource?: JobTriggerSource;
       // V06 (#26)
       manualSingleRun?: boolean;
+      // R05 (#53)
+      grantId?: string;
     },
     host: HostDiagnostics,
     trustedCallerRole: "agent" | "panel" = "agent",
@@ -1709,6 +1881,7 @@ export class HubService {
             ? { unattendedLongTask: input.unattendedLongTask }
             : {}),
           ...(input.manualSingleRun !== undefined ? { manualSingleRun: input.manualSingleRun } : {}),
+          ...(input.grantId !== undefined ? { grantId: input.grantId } : {}),
           ...(input.simulation ? { simulation: input.simulation } : {}),
           triggerSource: effectiveTriggerSource,
         },

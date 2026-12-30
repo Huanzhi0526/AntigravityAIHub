@@ -74,6 +74,13 @@ import {
 } from "./budget-math.js";
 import { DefaultReadOnlyQuoteProvider } from "./quote.js";
 import {
+  AuthorizationGrantManager,
+  ensureAuthorizationGrantsSchema,
+  getPlanExecutionGateInTx,
+  markPlanQuoteOnlyInTx,
+  normalizeWorkspaceFingerprint,
+} from "./grant-continuation.js";
+import {
   assertNoPromptInjection,
   assertNoSpoofedConfirmationKeys,
   computeBudgetCycleKey,
@@ -336,12 +343,18 @@ export class PolicyEngine implements PolicyProvider {
   private readonly quoteProvider: PlanQuoteProvider;
   private channelInspector?: StepChannelInspector;
   private readonly clock: () => Date;
+  readonly grantManager: AuthorizationGrantManager;
 
   constructor(options: PolicyEngineOptions) {
     this.db = options.db;
     this.quoteProvider = options.quoteProvider ?? new DefaultReadOnlyQuoteProvider();
     this.channelInspector = options.channelInspector;
     this.clock = options.clock ?? (() => new Date());
+    ensureAuthorizationGrantsSchema(this.db);
+    this.grantManager = new AuthorizationGrantManager({
+      db: this.db,
+      clock: this.clock,
+    });
   }
 
   setChannelInspector(inspector: StepChannelInspector | undefined): void {
@@ -450,6 +463,8 @@ export class PolicyEngine implements PolicyProvider {
         );
         this.db.bumpStateVersionInTx();
       });
+      // R05 (#53): Immediately revoke all active/pending authorization grants on policy revoke.
+      this.grantManager.revokeAllProjectGrants(projectId, reason, actor);
 
       const overview = this.buildPolicyOverview(revokedState, now);
       return {
@@ -1579,7 +1594,7 @@ export class PolicyEngine implements PolicyProvider {
               stepId,
               message: `步骤「${step.title}」请求独立启动 Colab 运行时，但当前 Windows 执行渠道尚未核验（windowsExecutionVerified=false），当前保持只读并已拦截真实开机。`,
               nextAction:
-                "请保持只读模式，或在「设置 → 预算」由本人确认允许硬件、最小预算与 windowsExecutionVerified 后先执行受监督最小校准验证。",
+                "请保持只读模式，或在当前任务面板由本人确认允许硬件、最小预算与 windowsExecutionVerified 后先执行受监督最小校准验证。",
             });
           }
 
@@ -2515,6 +2530,8 @@ export class PolicyEngine implements PolicyProvider {
     const canDispatch = allBlockers.length === 0;
     const planId = `plan_${crypto.randomBytes(6).toString("hex")}`;
 
+    const isQuoteOnly = input.quoteOnly === true || input.awaitingSetup === true;
+    const workspaceFingerprint = normalizeWorkspaceFingerprint(input.workspaceFingerprint);
     const planResult: PlanPreviewResult = {
       planId,
       projectId,
@@ -2523,14 +2540,29 @@ export class PolicyEngine implements PolicyProvider {
       goal,
       outputDir: outputValidation.normalized,
       createdAt: nowIso,
-      canDispatch,
+      canDispatch: isQuoteOnly ? false : canDispatch,
       topologicalOrder,
       edges,
       steps: stepPreviews,
       costSummaryByUnit,
       unknownItems,
-      stopConditions,
-      blockers: allBlockers,
+      stopConditions: isQuoteOnly
+        ? [
+            ...stopConditions,
+            "仅预估保护（quoteOnly=true）：完成安装/登录/连接准备后仍停在预估，绝不自动提交。",
+          ]
+        : stopConditions,
+      blockers: isQuoteOnly
+        ? [
+            ...allBlockers,
+            {
+              code: HUB_ERROR_CODES.CONFIRMATION_REQUIRED,
+              message:
+                "当前计划为仅预估模式（QUOTE_ONLY_PLAN_LOCKED）：完成安装或连接准备后仍停留在预估，绝不自动开始提交。",
+              nextAction: "确认预估结果后，请重新发起明确的执行计划并完成本人授权核查。",
+            },
+          ]
+        : allBlockers,
       zeroSpendAudit: {
         jobCreated: false,
         reservedDelta: 0,
@@ -2545,12 +2577,14 @@ export class PolicyEngine implements PolicyProvider {
       },
       executionTruth,
       ...(workflowSummary ? { workflowSummary } : {}),
+      ...(isQuoteOnly ? { quoteOnly: true } : {}),
+      ...(input.awaitingSetup === true ? { awaitingSetup: true } : {}),
+      ...(workspaceFingerprint ? { workspaceFingerprint } : {}),
     };
 
     // Persist zero-spend draft plan ONLY (NO job created, NO reservation mutated!)
-    this.db.runInTransaction(() => {
-      this.db
-        .getConnection()
+    this.db.runInTransaction((conn) => {
+      conn
         .prepare(
           `INSERT INTO task_plans (
             plan_id, project_id, policy_version, goal, output_dir, can_dispatch, plan_json, plan_input_json, created_at
@@ -2562,7 +2596,7 @@ export class PolicyEngine implements PolicyProvider {
           policy.policyVersion,
           goal,
           outputValidation.normalized,
-          canDispatch ? 1 : 0,
+          planResult.canDispatch ? 1 : 0,
           JSON.stringify(planResult),
           JSON.stringify({
             projectId,
@@ -2571,17 +2605,39 @@ export class PolicyEngine implements PolicyProvider {
             steps: effectiveSteps,
             stopConditions: input.stopConditions,
             ...(input.expandPerImage !== undefined ? { expandPerImage: input.expandPerImage } : {}),
+            ...(input.quoteOnly !== undefined ? { quoteOnly: input.quoteOnly } : {}),
+            ...(input.awaitingSetup !== undefined ? { awaitingSetup: input.awaitingSetup } : {}),
+            ...(workspaceFingerprint ? { workspaceFingerprint } : {}),
             // V06 (#26): record previewed account alias for drift protection at submit time
             _previewAccountAlias: policy.accountAlias,
           }),
           nowIso,
         );
 
+      if (isQuoteOnly || workspaceFingerprint) {
+        const primaryUnit = costSummaryByUnit[0];
+        markPlanQuoteOnlyInTx(conn, {
+          projectId,
+          planId,
+          quoteOnly: isQuoteOnly,
+          awaitingSetup: input.awaitingSetup === true,
+          accountAlias: policy.accountAlias,
+          workspaceFingerprint,
+          quotedTotalMinor: primaryUnit ? primaryUnit.estimatedUpperBoundMinor : null,
+          costUnitKey: primaryUnit ? primaryUnit.unitKey : null,
+          nowIso,
+        });
+      }
+
       this.db.appendProjectEventInTx(
         projectId,
         "plan_previewed",
         `已生成零消费预检计划 ${planId}（策略 v${policy.policyVersion} · ${
-          canDispatch ? "核验通过可派发" : `已拦截（${allBlockers.length} 项阻塞）`
+          isQuoteOnly
+            ? "仅预估锁定（不自动提交）"
+            : planResult.canDispatch
+              ? "核验通过可派发"
+              : `已拦截（${allBlockers.length} 项阻塞）`
         } · 预留 0）。`,
         nowIso,
       );
@@ -3912,6 +3968,7 @@ export class PolicyEngine implements PolicyProvider {
       pendingProposals,
       changeHistory,
       recentPlans,
+      grantSummary: this.grantManager.buildGrantSummary(state.projectId),
     };
   }
 
@@ -4079,8 +4136,8 @@ export class PolicyEngine implements PolicyProvider {
   }
 
   private listRecentPlans(projectId: string, limit: number): PlanPreviewResult[] {
-    const rows = this.db
-      .getConnection()
+    const conn = this.db.getConnection();
+    const rows = conn
       .prepare(
         `SELECT plan_json FROM task_plans WHERE project_id = ? ORDER BY created_at DESC LIMIT ?`,
       )
@@ -4090,6 +4147,13 @@ export class PolicyEngine implements PolicyProvider {
     for (const row of rows) {
       const parsed = safeJsonParse<PlanPreviewResult | null>(row.plan_json, null);
       if (parsed && parsed.projectId === projectId) {
+        const gate = getPlanExecutionGateInTx(conn, projectId, parsed.planId);
+        if (gate) {
+          if (gate.quoteOnly) parsed.quoteOnly = true;
+          parsed.awaitingSetup = gate.awaitingSetup;
+          parsed.setupCompletedAt = gate.setupCompletedAt;
+          if (gate.workspaceFingerprint) parsed.workspaceFingerprint = gate.workspaceFingerprint;
+        }
         plans.push(parsed);
       }
     }
