@@ -1,6 +1,7 @@
 import { renderIcon } from "../icons.js";
 import type { FlowModeId, PanelViewState } from "../types.js";
 import { escapeHtml, getPlatformSummary, safeRenderPlatformSection } from "../utils.js";
+import { renderFlowAssetsRecoveryCard } from "./flow-assets-recovery.js";
 import { renderFlowImageQuotaCard } from "./flow-image-quota.js";
 import { renderFlowManagedSetupCard } from "./flow-setup.js";
 import { renderFlowVideoLimitsCard } from "./flow-video-limits.js";
@@ -1373,6 +1374,7 @@ export function renderFlowView(state: PanelViewState, snapshot: HubSnapshot): st
       ${renderFlowManagedSetupCard(state, plat)}
       ${renderFlowCommandContractCard(plat)}
       ${contentHtml}
+      ${renderFlowAssetsRecoveryCard(plat)}
       ${flowDetailsHtml}
     `;
   });

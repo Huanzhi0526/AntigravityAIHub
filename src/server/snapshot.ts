@@ -26,6 +26,8 @@ import {
   FlowRealTextToVideoRunner,
   buildFlowVideoContractSummary,
   type FlowRealCliExecutor,
+  // R19 (#67)
+  FlowRealAssetRecoveryService,
   // V19 (#39)
   GeminiChatEngine,
   // R21 (#69): Member-channel continuous Gemini chat
@@ -268,6 +270,8 @@ import {
   // R16 (#64)
   type FlowVideoT2vActionRequest,
   type FlowVideoT2vActionResult,
+  type FlowAssetsR19ActionRequest,
+  type FlowAssetsR19ActionResult,
   type GlobalDraftDetail,
   type GlobalDraftSummary,
   type HostDiagnostics,
@@ -825,6 +829,10 @@ export interface HubServiceDependencies {
   flowVideoCliExecutablePath?: string | null;
   // R14 (#62)
   flowImageQuotaManager?: FlowImageQuotaManager;
+  // R19 (#67)
+  flowAssetRecoveryService?: FlowRealAssetRecoveryService;
+  flowAssetCliExecutor?: FlowRealCliExecutor;
+  flowAssetCliExecutablePath?: string | null;
   supervisionConfig?: Partial<SupervisionConfig>;
   clock?: () => Date;
   trustedWorkspaceEnv?: string;
@@ -1140,6 +1148,8 @@ export class HubService {
   readonly flowVideoT2vRunner: FlowRealTextToVideoRunner;
   // R14 (#62)
   readonly flowImageQuota: FlowImageQuotaManager;
+  // R19 (#67)
+  readonly flowAssetRecovery: FlowRealAssetRecoveryService;
   private readonly ownedAiStudioStore: AiStudioStore | null;
   private readonly adapters: AdapterRegistry;
   private readonly policy: PolicyProvider;
@@ -1264,6 +1274,21 @@ export class HubService {
       new FlowImageQuotaManager({
         db: deps.db,
         now: this.clock,
+      });
+    // R19 (#67): Flow account-scoped asset catalog, reusable characters & zero-regen recovery
+    const flowAssetsR19Dir =
+      deps.db.dbPath === ":memory:"
+        ? path.join(os.tmpdir(), "ai-hub-r19-ephemeral-assets")
+        : path.join(path.dirname(deps.db.dbPath), "artifacts", "flow-assets-r19");
+    this.flowAssetRecovery =
+      deps.flowAssetRecoveryService ??
+      new FlowRealAssetRecoveryService({
+        db: deps.db,
+        artifactsRootDir: flowAssetsR19Dir,
+        managedRootDir: managedFlowRootDir,
+        executablePath: deps.flowAssetCliExecutablePath ?? deps.flowVideoCliExecutablePath ?? null,
+        executor: deps.flowAssetCliExecutor ?? deps.flowVideoCliExecutor,
+        clock: this.clock,
       });
     if (deps.aiStudio) {
       this.aiStudio = deps.aiStudio;
@@ -1742,6 +1767,200 @@ export class HubService {
         paidApiFallbackCount: 0,
         duplicateGenerationCount: 0,
         liveOnlineVerified: runResult.liveOnlineVerified,
+      };
+    }
+
+    const { snapshot } = await this.getStatus(
+      {
+        sessionId: input.sessionId,
+        projectId: input.projectId,
+        callerRole,
+        refresh: false,
+      },
+      host,
+    );
+
+    return {
+      isError: !result.ok,
+      result,
+      snapshot,
+    };
+  }
+
+  // R19 (#67): Shared public HubService entry for account-scoped Flow assets, reusable characters & zero-regen recovery
+  private resolveFlowR19AccountId(explicitAccountId?: string | null): string {
+    const trimmed = explicitAccountId?.trim();
+    if (trimmed) return trimmed;
+    const setupAccount = this.flowManagedSetup.getSummary().verifiedAccountAlias?.trim();
+    if (setupAccount && setupAccount !== "未登录" && setupAccount !== "未绑定") {
+      return setupAccount;
+    }
+    return "local-default";
+  }
+
+  async handleFlowAssetsR19(
+    input: FlowAssetsR19ActionRequest,
+    host: HostDiagnostics,
+    callerRole: "panel" | "agent" = "panel",
+  ): Promise<FlowAssetsR19OperationOutcome> {
+    if (callerRole === "panel") {
+      this.markPanelConnected(input.sessionId);
+    }
+    const accountId = this.resolveFlowR19AccountId(input.accountId);
+    let result: FlowAssetsR19ActionResult;
+
+    try {
+      if (input.action === "upsert_asset") {
+        if (!input.jobId?.trim()) {
+          throw new HubError({
+            code: HUB_ERROR_CODES.INVALID_INPUT,
+            message: "持久化素材记录必须提供 jobId。",
+            retryable: false,
+            possibleCharge: false,
+            nextAction: "请传入任务编号 jobId 后重试。",
+          });
+        }
+        const asset = this.flowAssetRecovery.upsertAssetRecord({
+          assetId: input.assetId,
+          accountId,
+          profile: input.profile,
+          jobId: input.jobId,
+          mediaId: input.mediaId,
+          requestKey: input.requestKey,
+          assetKind: input.assetKind ?? "video",
+          title: input.title,
+          aspectRatio: input.aspectRatio,
+          modelId: input.modelId,
+          relativePath: input.relativePath,
+          expectedSizeBytes: input.expectedSizeBytes,
+          expectedSha256: input.expectedSha256,
+          remoteUrl: input.remoteUrl,
+          submissionPhase: input.submissionPhase,
+          reusable: input.reusable,
+        });
+        result = {
+          ok: true,
+          action: "upsert_asset",
+          accountId,
+          summary: this.flowAssetRecovery.getSummary(accountId),
+          asset,
+          localRequestKeyIsNotRemoteDedupProof: true,
+          regenerateCalls: 0,
+          message: `已按账号 ${accountId} 持久化素材 ${asset.assetId}（jobId=${asset.jobId} · mediaId=${asset.mediaId ?? "无"}）。`,
+        };
+      } else if (input.action === "register_character") {
+        const character = this.flowAssetRecovery.registerReusableCharacter({
+          characterId: input.characterId,
+          accountId,
+          name: input.name ?? input.title ?? "",
+          description: input.description,
+          sourceJobId: input.sourceJobId ?? input.jobId ?? "",
+          sourceMediaId: input.sourceMediaId ?? input.mediaId ?? "",
+          referenceRelativePath: input.referenceRelativePath ?? input.relativePath,
+          referenceSha256: input.referenceSha256 ?? input.expectedSha256,
+          tags: input.tags,
+        });
+        result = {
+          ok: true,
+          action: "register_character",
+          accountId,
+          summary: this.flowAssetRecovery.getSummary(accountId),
+          character,
+          localRequestKeyIsNotRemoteDedupProof: true,
+          regenerateCalls: 0,
+          message: `已在账号 ${accountId} 注册可复用角色「${character.name}」（源任务 ${character.sourceJobId} · 源媒体 ${character.sourceMediaId}）。`,
+        };
+      } else if (input.action === "preview_scope") {
+        const preview = this.flowAssetRecovery.previewSelectedAssetScope({
+          accountId,
+          assetIds: input.assetIds,
+          characterIds: input.characterIds,
+          throwOnCrossAccount: false,
+        });
+        result = {
+          ok: preview.ok,
+          action: "preview_scope",
+          accountId,
+          summary: this.flowAssetRecovery.getSummary(accountId),
+          preview,
+          localRequestKeyIsNotRemoteDedupProof: true,
+          regenerateCalls: 0,
+          errorCode: preview.ok ? null : HUB_ERROR_CODES.POLICY_CONFLICT,
+          message: preview.message,
+        };
+      } else if (input.action === "recover_media") {
+        const recovery = await this.flowAssetRecovery.recoverMediaByOriginalId({
+          accountId,
+          profile: input.profile,
+          assetId: input.assetId,
+          jobId: input.jobId,
+          mediaId: input.mediaId,
+          requestKey: input.requestKey,
+          assetKind: input.assetKind,
+          submissionPhase: input.submissionPhase,
+          targetRelativePath: input.relativePath,
+          expectedSizeBytes: input.expectedSizeBytes,
+          expectedSha256: input.expectedSha256,
+        });
+        result = {
+          ok: recovery.ok,
+          action: "recover_media",
+          accountId,
+          summary: this.flowAssetRecovery.getSummary(accountId),
+          recovery,
+          commandsExecuted: recovery.commandsExecuted,
+          localRequestKeyIsNotRemoteDedupProof: true,
+          regenerateCalls: 0,
+          errorCode: recovery.ok
+            ? null
+            : recovery.outcome === "cross_account_blocked"
+              ? HUB_ERROR_CODES.POLICY_CONFLICT
+              : recovery.outcome === "pending_reconcile"
+                ? HUB_ERROR_CODES.SUBMISSION_UNKNOWN
+                : null,
+          message: recovery.reason,
+        };
+      } else if (input.action === "sync_catalog") {
+        const sync = await this.flowAssetRecovery.syncCatalogFromCli({
+          accountId,
+          profile: input.profile,
+          kind: input.syncKind ?? "both",
+          limit: input.limit,
+        });
+        result = {
+          ok: sync.ok,
+          action: "sync_catalog",
+          accountId,
+          summary: this.flowAssetRecovery.getSummary(accountId),
+          syncedCount: sync.syncedCount,
+          commandsExecuted: sync.commandsExecuted,
+          localRequestKeyIsNotRemoteDedupProof: true,
+          regenerateCalls: 0,
+          message: sync.message,
+        };
+      } else {
+        const summary = this.flowAssetRecovery.getSummary(accountId);
+        result = {
+          ok: true,
+          action: input.action,
+          accountId,
+          summary,
+          localRequestKeyIsNotRemoteDedupProof: true,
+          regenerateCalls: 0,
+          message: `已按账号 ${accountId} 读取 Flow 素材目录：图片 ${summary.totalImages} · 视频 ${summary.totalVideos} · 可复用角色 ${summary.totalCharacters} · 待核对 ${summary.pendingReconcileCount}（零重新生成）。`,
+        };
+      }
+    } catch (err) {
+      const hubErr = err instanceof HubError ? err : null;
+      result = {
+        ok: false,
+        action: input.action,
+        accountId,
+        summary: this.flowAssetRecovery.getSummary(accountId),
+        localRequestKeyIsNotRemoteDedupProof: true,
+        regenerateCalls: 0,
+        errorCode: hubErr?.code ?? HUB_ERROR_CODES.INVALID_INPUT,
+        message: hubErr?.message ?? (err instanceof Error ? err.message : String(err)),
       };
     }
 
@@ -8184,6 +8403,10 @@ export class HubService {
         );
         // R14 (#62): Attach official 0-credit per-model rolling 24h quota & retained queue summary
         const flowImageQuota = this.flowImageQuota.getSummary();
+        // R19 (#67): Attach account-scoped Flow assets, reusable characters & zero-regen recovery summary
+        const flowAssetsRecoverySummary = this.flowAssetRecovery.getSummary(
+          this.resolveFlowR19AccountId(null),
+        );
 
         return {
           ...plat,
@@ -8191,6 +8414,7 @@ export class HubService {
           flowManagedSetup,
           flowVideoContractSummary,
           flowImageQuota,
+          flowAssetsRecoverySummary,
           ...(recentFlowImages.length > 0 ? { flowImageItems: recentFlowImages } : {}),
           ...(recentFlowVideos.length > 0 ? { flowVideoItems: recentFlowVideos } : {}),
           ...(flowImageVersions.length > 0 ? { flowImageVersions } : {}),
@@ -9175,6 +9399,14 @@ export function formatSnapshotAsText(snapshot: HubSnapshot): string {
           }`,
         );
       }
+    }
+    if (platform.flowAssetsRecoverySummary) {
+      const fa = platform.flowAssetsRecoverySummary;
+      lines.push(
+        `  Flow 素材与补下载（账号 ${fa.accountId} · gflow-cli ${fa.cliContractVersion}）：图片 ${fa.totalImages} · 视频 ${fa.totalVideos} · 可复用角色 ${fa.totalCharacters} · 待核对 ${fa.pendingReconcileCount}（零重新生成）。`,
+      );
+      lines.push(`    请求键诚实边界：${fa.localRequestKeyHonestyNotice}`);
+      lines.push(`    图片与视频差异：${fa.imageDownloadUnsupportedNotice}`);
     }
     if (platform.flowImageItems && platform.flowImageItems.length > 0) {
       lines.push(`  Flow 逐张图片状态（共 ${platform.flowImageItems.length} 张）：`);
@@ -10677,6 +10909,43 @@ export function formatFlowVideoT2vAsText(result: FlowVideoT2vActionResult): stri
     const rec = result.inspectedLifecycle;
     lines.push(
       `原记录核对：${rec.jobId}/${rec.stepId} · ${rec.submissionPhase}（${rec.submissionPhaseLabel}）· remoteRef=${rec.remoteRef ?? "无"}`,
+    );
+  }
+  return lines.join("\n");
+}
+
+// R19 (#67)
+export interface FlowAssetsR19OperationOutcome {
+  isError: boolean;
+  result: FlowAssetsR19ActionResult;
+  snapshot: HubSnapshot;
+}
+
+export function formatFlowAssetsR19AsText(result: FlowAssetsR19ActionResult): string {
+  const lines: string[] = [];
+  lines.push(
+    `Flow 素材与补下载 [${result.action}] · 账号 ${result.accountId} · ${result.ok ? "通过/成功" : `拦截/待核对${result.errorCode ? ` [${result.errorCode}]` : ""}`}`,
+  );
+  lines.push(`说明：${result.message}`);
+  lines.push(
+    `汇总：图片 ${result.summary.totalImages} · 视频 ${result.summary.totalVideos} · 可复用角色 ${result.summary.totalCharacters} · 待核对 ${result.summary.pendingReconcileCount} · 重新生成次数=${result.regenerateCalls}`,
+  );
+  lines.push("诚实边界：本机 requestKey 非远端去重凭据（localRequestKeyIsNotRemoteDedupProof=true）。");
+  if (result.recovery) {
+    const r = result.recovery;
+    lines.push(
+      `补取结果：${r.statusLabel}（outcome=${r.outcome} · jobId=${r.jobId} · mediaId=${r.mediaId ?? "无"} · regenerateCalls=${r.regenerateCalls} · preservedExistingFile=${r.preservedExistingFile ? "是" : "否"}）`,
+    );
+    if (r.commandsExecuted.length > 0) {
+      lines.push(`已执行命令：${r.commandsExecuted.join(" ; ")}`);
+    }
+    if (r.savedPath) {
+      lines.push(`已验证保存路径：${r.savedPath}（SHA-256 ${r.verifiedSha256?.slice(0, 12) ?? "无"}）`);
+    }
+  }
+  if (result.preview) {
+    lines.push(
+      `范围预览：素材 ${result.preview.assets.length} 项 · 角色 ${result.preview.characters.length} 个 · 跨账号拦截 ${result.preview.crossAccountBlockedCount} 项`,
     );
   }
   return lines.join("\n");

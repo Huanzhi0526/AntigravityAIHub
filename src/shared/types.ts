@@ -444,6 +444,8 @@ export interface PlatformStatusSummary {
   flowVideoContractSummary?: FlowVideoContractSummary;
   // R14 (#62): Flow official 0-credit per-model rolling 24h quota & retained queue summary
   flowImageQuota?: FlowImageQuotaSummary;
+  // R19 (#67): Flow account-scoped asset catalog, reusable characters & zero-regen recovery
+  flowAssetsRecoverySummary?: FlowAssetsRecoverySummary;
   // V12 (#32)
   colabApprovedScripts?: ColabApprovedScriptSummary[];
   colabRuntimeHandoffs?: ColabRuntimeHandoffView[];
@@ -6913,4 +6915,199 @@ export interface FlowImageQuotaSummary {
   autoFallbackGeminiApiAllowed: false;
   extraPurchasePathAvailable: false;
   noExtraPurchaseNote: string;
+}
+
+// ---------------------------------------------------------------------------
+// R19 (#67): Flow account-scoped asset catalog, reusable characters & recovery
+// ---------------------------------------------------------------------------
+
+export type FlowAssetKindR19 = "image" | "video" | "character";
+
+export type FlowAssetRecoveryStatusR19 =
+  | "saved_verified"
+  | "missing_local"
+  | "corrupted_local"
+  | "expired_remote"
+  | "pending_reconcile"
+  | "redownload_recovered"
+  | "image_download_unsupported"
+  | "preserved_existing";
+
+export const FLOW_ASSET_RECOVERY_STATUS_LABELS_R19: Record<FlowAssetRecoveryStatusR19, string> = {
+  saved_verified: "已保存并校验",
+  missing_local: "本地缺失原件",
+  corrupted_local: "本地文件损坏",
+  expired_remote: "远端已过期",
+  pending_reconcile: "待核对",
+  redownload_recovered: "已零重生成补取",
+  image_download_unsupported: "图片暂不支持补下载",
+  preserved_existing: "已保留完好原件",
+};
+
+export interface FlowAssetCatalogEntryR19 {
+  assetId: string;
+  accountId: string;
+  profile: string | null;
+  jobId: string;
+  mediaId: string | null;
+  requestKey: string | null;
+  assetKind: FlowAssetKindR19;
+  title: string;
+  aspectRatio: string | null;
+  modelId: string | null;
+  relativePath: string | null;
+  expectedSizeBytes: number | null;
+  expectedSha256: string | null;
+  remoteUrl: string | null;
+  remoteStatus: string | null;
+  submissionPhase: SubmissionPhase;
+  recoveryStatus: FlowAssetRecoveryStatusR19;
+  recoveryStatusLabel: string;
+  characterId: string | null;
+  reusable: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface FlowReusableCharacterR19 {
+  characterId: string;
+  accountId: string;
+  name: string;
+  description: string;
+  sourceJobId: string;
+  sourceMediaId: string;
+  referenceRelativePath: string | null;
+  referenceSha256: string | null;
+  tags: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface FlowAssetScopePreviewR19 {
+  ok: boolean;
+  accountId: string;
+  requestedAssetIds: string[];
+  requestedCharacterIds: string[];
+  assets: FlowAssetCatalogEntryR19[];
+  characters: FlowReusableCharacterR19[];
+  crossAccountBlockedCount: number;
+  blockedAccountIds: string[];
+  localRequestKeyIsNotRemoteDedupProof: true;
+  message: string;
+}
+
+export type FlowAssetRecoveryOutcomeR19 =
+  | "recovered"
+  | "preserved_existing"
+  | "pending_reconcile"
+  | "image_download_unsupported"
+  | "expired_remote"
+  | "missing_remote"
+  | "corrupt_rejected"
+  | "download_failed"
+  | "cross_account_blocked";
+
+export interface FlowAssetRecoveryResultR19 {
+  ok: boolean;
+  outcome: FlowAssetRecoveryOutcomeR19;
+  status: FlowAssetRecoveryStatusR19;
+  statusLabel: string;
+  assetKind: FlowAssetKindR19;
+  accountId: string;
+  assetId: string | null;
+  jobId: string;
+  mediaId: string | null;
+  requestKey: string | null;
+  localRequestKeyIsNotRemoteDedupProof: true;
+  regenerateCalls: 0;
+  commandsExecuted: string[];
+  usedFakeCommand: false;
+  imageDownloadUnsupportedHonest: boolean;
+  preservedExistingFile: boolean;
+  savedPath: string | null;
+  partFileCleaned: boolean;
+  verifiedFormat: string | null;
+  verifiedSha256: string | null;
+  sizeBytes: number | null;
+  remoteCheckPayload: Record<string, unknown> | null;
+  reason: string;
+  nextAction: string;
+}
+
+export interface FlowAssetsRecoverySummary {
+  accountId: string;
+  totalImages: number;
+  totalVideos: number;
+  totalCharacters: number;
+  savedCount: number;
+  pendingReconcileCount: number;
+  imageDownloadUnsupportedCount: number;
+  imageDownloadUnsupportedNotice: string;
+  localRequestKeyHonestyNotice: string;
+  localRequestKeyIsNotRemoteDedupProof: true;
+  zeroRegenerationPolicy: true;
+  cliContractVersion: string;
+  assets: FlowAssetCatalogEntryR19[];
+  characters: FlowReusableCharacterR19[];
+  lastRecoveryResult: FlowAssetRecoveryResultR19 | null;
+}
+
+export type FlowAssetsR19Action =
+  | "summary"
+  | "list_assets"
+  | "register_character"
+  | "upsert_asset"
+  | "preview_scope"
+  | "recover_media"
+  | "sync_catalog";
+
+export interface FlowAssetsR19ActionRequest {
+  action: FlowAssetsR19Action;
+  accountId?: string;
+  profile?: string | null;
+  assetKind?: FlowAssetKindR19;
+  assetId?: string;
+  assetIds?: string[];
+  characterId?: string;
+  characterIds?: string[];
+  jobId?: string;
+  mediaId?: string | null;
+  requestKey?: string | null;
+  title?: string;
+  name?: string;
+  description?: string;
+  aspectRatio?: string | null;
+  modelId?: string | null;
+  relativePath?: string | null;
+  expectedSizeBytes?: number | null;
+  expectedSha256?: string | null;
+  remoteUrl?: string | null;
+  submissionPhase?: SubmissionPhase;
+  reusable?: boolean;
+  tags?: string[];
+  sourceJobId?: string;
+  sourceMediaId?: string;
+  referenceRelativePath?: string | null;
+  referenceSha256?: string | null;
+  syncKind?: "images" | "videos" | "both";
+  limit?: number;
+  projectId?: string;
+  sessionId?: string;
+}
+
+export interface FlowAssetsR19ActionResult {
+  ok: boolean;
+  action: FlowAssetsR19Action;
+  accountId: string;
+  summary: FlowAssetsRecoverySummary;
+  preview?: FlowAssetScopePreviewR19;
+  recovery?: FlowAssetRecoveryResultR19;
+  asset?: FlowAssetCatalogEntryR19;
+  character?: FlowReusableCharacterR19;
+  syncedCount?: number;
+  commandsExecuted?: string[];
+  localRequestKeyIsNotRemoteDedupProof: true;
+  regenerateCalls: 0;
+  errorCode?: string | null;
+  message: string;
 }

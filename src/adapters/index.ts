@@ -128,6 +128,19 @@ export {
   type FlowImageModelQuotaRule,
   type BuildRealFlowImageArgvInput,
   type FlowImageQuotaManagerOptions,
+  // R19 (#67)
+  FLOW_ASSETS_R19_CLI_VERSION,
+  FLOW_ASSETS_R19_IMAGE_DOWNLOAD_LIMITATION,
+  FLOW_ASSETS_R19_REQUEST_KEY_HONESTY,
+  ensureFlowAssetsR19Schema,
+  buildRealFlowDataListArgv,
+  buildRealFlowDataMediaCheckArgv,
+  buildRealFlowDataDownloadArgv,
+  FlowRealAssetRecoveryService,
+  type UpsertFlowAssetR19Input,
+  type RegisterReusableCharacterR19Input,
+  type FlowRealAssetRecoveryServiceOptions,
+  type RecoverMediaByOriginalIdInput,
 } from "./flow/index.js";
 export type { FlowCommandResult } from "./flow/types.js";
 export * as flowAdapter from "./flow/index.js";

@@ -33,6 +33,7 @@ import {
   formatDiagnosticsResultAsText,
   formatFlowSetupAsText,
   formatFlowVideoT2vAsText,
+  formatFlowAssetsR19AsText,
   formatJobsResultAsText,
   formatPlanPreviewAsText,
   formatPolicyResultAsText,
@@ -3205,6 +3206,121 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
       return {
         isError: outcome.isError,
         content: [{ type: "text", text: formatFlowVideoT2vAsText(outcome.result) }],
+        structuredContent: {
+          ...outcome.result,
+          snapshot: redactSnapshotForModel(outcome.snapshot),
+        } as unknown as Record<string, unknown>,
+      };
+    },
+  );
+
+  // R19 (#67): Account-scoped Flow asset catalog, reusable characters & zero-regen recovery
+  const FLOW_ASSETS_R19_INPUT_SCHEMA = z
+    .object({
+      action: z.enum([
+        "summary",
+        "list_assets",
+        "register_character",
+        "upsert_asset",
+        "preview_scope",
+        "recover_media",
+        "sync_catalog",
+      ]),
+      accountId: z.string().min(1).max(120).optional(),
+      profile: z.string().min(1).max(64).nullable().optional(),
+      assetKind: z.enum(["image", "video", "character"]).optional(),
+      assetId: z.string().min(1).max(120).optional(),
+      assetIds: z.array(z.string().min(1).max(120)).max(50).optional(),
+      characterId: z.string().min(1).max(120).optional(),
+      characterIds: z.array(z.string().min(1).max(120)).max(50).optional(),
+      jobId: z.string().min(1).max(120).optional(),
+      mediaId: z.string().min(1).max(160).nullable().optional(),
+      requestKey: z.string().min(1).max(120).nullable().optional(),
+      title: z.string().max(120).optional(),
+      name: z.string().max(80).optional(),
+      description: z.string().max(240).optional(),
+      aspectRatio: z.string().max(24).nullable().optional(),
+      modelId: z.string().max(64).nullable().optional(),
+      relativePath: z.string().max(260).nullable().optional(),
+      expectedSizeBytes: z.number().int().min(0).nullable().optional(),
+      expectedSha256: z.string().max(128).nullable().optional(),
+      remoteUrl: z.string().max(500).nullable().optional(),
+      submissionPhase: z
+        .enum(["unsubmitted", "outcome_unknown", "accepted", "saved", "pending_settlement"])
+        .optional(),
+      reusable: z.boolean().optional(),
+      tags: z.array(z.string().max(32)).max(12).optional(),
+      sourceJobId: z.string().max(120).optional(),
+      sourceMediaId: z.string().max(160).optional(),
+      referenceRelativePath: z.string().max(260).nullable().optional(),
+      referenceSha256: z.string().max(128).nullable().optional(),
+      syncKind: z.enum(["images", "videos", "both"]).optional(),
+      limit: z.number().int().min(1).max(200).optional(),
+      projectId: z.string().min(1).max(64).optional(),
+      sessionId: z.string().min(1).max(64).optional(),
+    })
+    .strict();
+
+  registerAppTool(
+    server,
+    "hub_app_flow_assets_r19",
+    {
+      title: "面板 Flow 素材、可复用角色与零重生成补下载",
+      description:
+        "仅限右侧栏界面调用：按账号隔离查询图片、视频与可复用角色素材，预览所选范围并完整展示 jobId/mediaId；视频补下载使用真实 data download（先写 .part 校验格式与 SHA-256），图片诚实标注上游暂不支持补下载；无 mediaId 且结果不明时保持待核对，本机 requestKey 非远端去重凭据，全程零重新生成。",
+      inputSchema: FLOW_ASSETS_R19_INPUT_SCHEMA,
+      annotations: {
+        readOnlyHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: {
+          visibility: ["app"],
+        },
+      },
+    },
+    async (args, ctx): Promise<CallToolResult> => {
+      const host = extractHostDiagnostics(server, ctx);
+      service.markPanelConnected(args.sessionId);
+      const outcome = await service.handleFlowAssetsR19(args, host, "panel");
+      return {
+        isError: outcome.isError,
+        content: [{ type: "text", text: formatFlowAssetsR19AsText(outcome.result) }],
+        structuredContent: {
+          ...outcome.result,
+          snapshot: outcome.snapshot,
+        } as unknown as Record<string, unknown>,
+      };
+    },
+  );
+
+  registerAppTool(
+    server,
+    "hub_flow_assets_r19",
+    {
+      title: "Flow 素材、可复用角色与零重生成补下载（Agent 入口）",
+      description:
+        "与右侧栏共用同一 Hub 能力：按账号隔离查询图片、视频与可复用角色素材，拒绝跨账号混用；使用真实 gflow-cli 0.124.0 data list / data media --check / data download --out（仅视频）；诚实标注本机 requestKey 非远端去重凭据与图片暂不支持补下载；全程零重新生成且不覆盖已有完好原件。",
+      inputSchema: FLOW_ASSETS_R19_INPUT_SCHEMA,
+      annotations: {
+        readOnlyHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: {
+          resourceUri: PANEL_RESOURCE_URI,
+          visibility: ["model", "app"],
+        },
+      },
+    },
+    async (args, ctx): Promise<CallToolResult> => {
+      const host = extractHostDiagnostics(server, ctx);
+      const outcome = await service.handleFlowAssetsR19(args, host, "agent");
+      return {
+        isError: outcome.isError,
+        content: [{ type: "text", text: formatFlowAssetsR19AsText(outcome.result) }],
         structuredContent: {
           ...outcome.result,
           snapshot: redactSnapshotForModel(outcome.snapshot),
