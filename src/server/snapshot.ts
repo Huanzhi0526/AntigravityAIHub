@@ -368,6 +368,9 @@ import {
   type FlowVideoSceneView,
   type FlowVideoScenesSnapshotSummary,
   type FlowVideoVersionView,
+  // R31 (#79): Cross-platform controlled video assembly pipeline
+  type CrossPlatformVideoR31ActionRequest,
+  type CrossPlatformVideoR31ActionResult,
   type HubErrorPayload,
   type HubScopeMode,
   type HubSnapshot,
@@ -384,6 +387,7 @@ import {
   type PlatformStatusSummary,
 } from "../shared/index.js";
 import { HubDatabase, normalizeHubTab } from "../storage/index.js";
+import { CrossPlatformVideoR31Service } from "../workflow/cross-platform-video-r31.js";
 // V05 (#25) Global storage, one-time copy & per-task workspace binding
 import {
   attachBindingToJob,
@@ -958,6 +962,8 @@ export interface HubServiceDependencies {
   flowAssetRecoveryService?: FlowRealAssetRecoveryService;
   flowAssetCliExecutor?: FlowRealCliExecutor;
   flowAssetCliExecutablePath?: string | null;
+  // R31 (#79)
+  crossPlatformVideoR31Service?: CrossPlatformVideoR31Service;
   supervisionConfig?: Partial<SupervisionConfig>;
   clock?: () => Date;
   trustedWorkspaceEnv?: string;
@@ -1276,6 +1282,8 @@ export class HubService {
   readonly colabScriptNotebookRunner: ColabScriptNotebookRunner;
   // R12 (#60)
   readonly colabReuseLongJobService: ColabReuseLongJobService;
+  // R31 (#79)
+  readonly crossPlatformVideoR31Service: CrossPlatformVideoR31Service;
   // V14 (#34)
   readonly flowImageEditor: FlowImageEditor;
   // R13 (#61)
@@ -1554,6 +1562,14 @@ export class HubService {
       this.ownedAiStudioStore = new AiStudioStore(storeDir);
       this.aiStudio = new AiStudioAdapter(this.ownedAiStudioStore);
     }
+    // R31 (#79) Cross-platform controlled video assembly pipeline
+    this.crossPlatformVideoR31Service =
+      deps.crossPlatformVideoR31Service ??
+      new CrossPlatformVideoR31Service({
+        db: deps.db,
+        memberConnector: this.aiStudio.memberConnector,
+        clock: this.clock,
+      });
     // V19 (#39): Co-located idempotent multi-turn Gemini chat engine
     this.geminiChat = new GeminiChatEngine(this.aiStudio.store, { clock: this.clock });
     // R21 (#69): Member-channel continuous Gemini chat (strict R04/R20 gate + R06 guard)
@@ -10384,8 +10400,52 @@ export class HubService {
         this.db,
         activeProject?.projectId ?? null,
       ),
+      // R31 (#79) Cross-platform controlled video assembly pipeline summary
+      crossPlatformVideoR31: this.crossPlatformVideoR31Service.getSummary(
+        activeProject && !isGlobalToolboxId(activeProject.projectId)
+          ? activeProject.projectId
+          : null,
+        10,
+      ),
       warnings,
       ...(params.error ? { error: params.error } : {}),
+    };
+  }
+
+  /**
+   * R31 (#79): Shared panel + Agent entry point for cross-platform controlled video assembly.
+   */
+  async handleCrossPlatformVideoR31(
+    input: CrossPlatformVideoR31ActionRequest,
+    host: HostDiagnostics,
+    actor: "panel" | "agent",
+  ): Promise<CrossPlatformVideoR31OperationOutcome> {
+    if (actor === "panel") {
+      this.markPanelConnected(input.sessionId);
+    }
+    const result = await this.crossPlatformVideoR31Service.handleAction(input, actor);
+    const sessionId = normalizeSessionId(input.sessionId);
+    const existingSession = this.db.getSession(sessionId);
+    const projectId =
+      input.projectId ??
+      result.pipeline?.projectId ??
+      existingSession?.activeProjectId ??
+      GLOBAL_TOOLBOX_PROJECT_ID;
+    const activeProject =
+      this.db.getProjectById(projectId) ?? this.db.ensureGlobalToolboxProject();
+    const snapshot = await this.buildSnapshot({
+      sessionId,
+      activeProject,
+      reusedExistingSession: Boolean(existingSession),
+      refresh: false,
+      host,
+      reason: result.message,
+      callerRole: actor,
+    });
+    return {
+      isError: !result.ok,
+      result,
+      snapshot,
     };
   }
 
@@ -13556,6 +13616,50 @@ export function formatFlowVideoEditR18AsText(result: FlowVideoEditR18ActionResul
     if (p.exportedDeliverablePath) {
       lines.push(`本机成片导出：${p.exportedDeliverablePath}（SHA-256 ${p.exportedDeliverableSha256?.slice(0, 12) ?? "无"}）`);
     }
+  }
+  return lines.join("\n");
+}
+
+// R31 (#79): Shared public outcome & text formatter for cross-platform controlled video assembly
+export interface CrossPlatformVideoR31OperationOutcome {
+  isError: boolean;
+  result: CrossPlatformVideoR31ActionResult;
+  snapshot: HubSnapshot;
+}
+
+export function formatCrossPlatformVideoR31AsText(
+  result: CrossPlatformVideoR31ActionResult,
+): string {
+  const lines: string[] = [];
+  lines.push(
+    `跨平台成片 [${result.action}] · ${result.ok ? "成功/就绪" : `已阻断/暂停${result.errorCode ? ` [${result.errorCode}]` : ""}`}`,
+  );
+  lines.push(`说明：${result.message}`);
+  lines.push(`真实线上执行：${result.liveOnlineExecution} · 移交扩权：false`);
+  if (result.skippedCompletedStages && result.skippedCompletedStages.length > 0) {
+    lines.push(`已跳过完成阶段（零重复提交）：${result.skippedCompletedStages.join(", ")}`);
+  }
+  if (result.pipeline) {
+    const p = result.pipeline;
+    lines.push(
+      `流水线 ${p.pipelineId} · 账号=${p.accountAlias} · 层级=${p.executionTier} · 状态=${p.statusLabel}（${p.completedStageCount}/4）`,
+    );
+    lines.push(
+      `提交统计：选图移交=${p.usageSummary.flowImageSubmissions} · 旁白=${p.usageSummary.narrationSubmissions} · 配音=${p.usageSummary.ttsSubmissions} · Colab合成=${p.usageSummary.colabRunAttempts} · 付费API回退=0 · 回环桥回退=0`,
+    );
+    lines.push(
+      `资源回收：${p.reclaimReceipt.dispositionStatus}（stopIssued=${String(p.reclaimReceipt.stopCommandIssued)} · releasePending=${String(p.reclaimReceipt.releasePendingAlert)}）`,
+    );
+    if (p.finalVideoFileName) {
+      lines.push(
+        `成片：${p.finalVideoFileName}（MP4可打开=${String(p.finalVideoOpenable)} · SHA-256=${p.finalVideoSha256?.slice(0, 12) ?? "无"}）`,
+      );
+    }
+  }
+  if (result.copiedFileName) {
+    lines.push(
+      `已单次复制到工作区：${result.copiedFileName}（SHA-256=${result.copiedSha256?.slice(0, 12) ?? "无"}）`,
+    );
   }
   return lines.join("\n");
 }

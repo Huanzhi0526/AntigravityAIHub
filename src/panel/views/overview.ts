@@ -8,6 +8,7 @@ import { renderIcon, type IconName } from "../icons.js";
 import type { PanelViewState } from "../types.js";
 import { renderOverviewGrantSummaryStrip } from "./budget-grants.js";
 import { renderOverviewPriorityAlerts } from "./overview-alerts.js";
+import { renderOverviewCrossPlatformVideoSection } from "./overview-cross-platform-r31.js";
 import {
   escapeHtml,
   formatShortTime,
@@ -534,6 +535,7 @@ export function renderOverviewView(state: PanelViewState, snapshot: HubSnapshot)
           ${detectedWorkspaceHtml}
         </section>
         ${capabilitySearchHtml}
+        ${renderOverviewCrossPlatformVideoSection(snapshot, state)}
         ${recentToolsHtml}
         ${globalDraftsHtml}
         ${agentTipHtml}
