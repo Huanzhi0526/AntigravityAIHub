@@ -464,6 +464,8 @@ export interface PlatformStatusSummary {
   colabSupervisedVerify?: ColabSupervisedVerifySummary;
   // R09 (#57): Daily Colab runtime launch, recovery & verified release management
   colabDailyRuntime?: ColabDailyRuntimeSummary;
+  // R11 (#59): Approved Python script & Notebook execution with live logs and post-run disposition
+  colabScriptR11?: ColabScriptNotebookSummaryR11;
   // R10 (#58): Real 0.8.1 Colab plain-text file listing, safe roundtrip & independent Drive auth
   colabFileRoundtrip?: ColabRealFileRoundtripSummary;
 }
@@ -1369,6 +1371,191 @@ export interface ColabRealFileRoundtripOperationResult {
   localFilePath?: string | null;
   driveArchiveBlocked?: boolean;
   localTransferStillAvailable?: boolean;
+}
+
+// ============================================================================
+// R11 (#59): Colab Approved Script (.py) & Notebook (.ipynb) Runner Types
+// ============================================================================
+
+export type ColabScriptKindR11 = "python_script" | "notebook_ipynb";
+
+export const COLAB_SCRIPT_KIND_LABELS_R11: Record<ColabScriptKindR11, string> = {
+  python_script: "Python 脚本 (.py)",
+  notebook_ipynb: "Notebook (.ipynb)",
+};
+
+export type ColabScriptDispositionR11 = "release_after_run" | "keep_for_user";
+
+export const COLAB_SCRIPT_DISPOSITION_LABELS_R11: Record<ColabScriptDispositionR11, string> = {
+  release_after_run: "运行后安全释放",
+  keep_for_user: "保留实例供继续使用",
+};
+
+export type ColabScriptRunStatusR11 =
+  | "pending"
+  | "running"
+  | "succeeded"
+  | "failed"
+  | "cancelled"
+  | "download_failed"
+  | "blocked_precheck";
+
+export const COLAB_SCRIPT_RUN_STATUS_LABELS_R11: Record<ColabScriptRunStatusR11, string> = {
+  pending: "准备中",
+  running: "运行中",
+  succeeded: "已完成",
+  failed: "执行失败",
+  cancelled: "已停止",
+  download_failed: "结果取回失败",
+  blocked_precheck: "预检已拦截",
+};
+
+export type ColabScriptDispositionStatusR11 =
+  | "not_started"
+  | "released_verified"
+  | "release_pending"
+  | "kept_for_user"
+  | "skipped_blocked"
+  | "blocked_external";
+
+export const COLAB_SCRIPT_DISPOSITION_STATUS_LABELS_R11: Record<
+  ColabScriptDispositionStatusR11,
+  string
+> = {
+  not_started: "待处置",
+  released_verified: "已释放并核实",
+  release_pending: "待确认释放",
+  kept_for_user: "已按约定保留实例",
+  skipped_blocked: "未开机或未进入处置",
+  blocked_external: "已保护外部实例未触碰",
+};
+
+export const COLAB_SCRIPT_R11_ERROR_CODES = {
+  SCRIPT_NOT_APPROVED: "SCRIPT_NOT_APPROVED",
+  SCRIPT_HASH_MISMATCH: "SCRIPT_HASH_MISMATCH",
+  INVALID_NOTEBOOK: "INVALID_NOTEBOOK",
+  INPUT_PATH_FORBIDDEN: "INPUT_PATH_FORBIDDEN",
+  OUTPUT_DIR_FORBIDDEN: "OUTPUT_DIR_FORBIDDEN",
+  RUNTIME_NOT_VERIFIED: "RUNTIME_NOT_VERIFIED",
+  RUNTIME_OWNERSHIP_FORBIDDEN: "RUNTIME_OWNERSHIP_FORBIDDEN",
+  RUNTIME_DURATION_INSUFFICIENT: "RUNTIME_DURATION_INSUFFICIENT",
+  RUNTIME_HARDWARE_MISMATCH: "RUNTIME_HARDWARE_MISMATCH",
+  CLI_UNAVAILABLE: "CLI_UNAVAILABLE",
+  EXECUTION_FAILED: "EXECUTION_FAILED",
+  EXECUTION_CANCELLED: "EXECUTION_CANCELLED",
+  DOWNLOAD_FAILED: "DOWNLOAD_FAILED",
+  RELEASE_PENDING: "RELEASE_PENDING",
+} as const;
+
+export type ColabScriptR11ErrorCode =
+  (typeof COLAB_SCRIPT_R11_ERROR_CODES)[keyof typeof COLAB_SCRIPT_R11_ERROR_CODES];
+
+export interface ColabApprovedScriptEntryR11 {
+  scriptId: string;
+  projectId: string;
+  label: string;
+  kind: ColabScriptKindR11;
+  kindLabel: string;
+  fileName: string;
+  sha256: string;
+  shortSha256: string;
+  cellCount: number | null;
+  approvedAt: string;
+  approvedBy: string;
+  status: "approved" | "revoked";
+}
+
+export interface ColabScriptLogLineR11 {
+  seq: number;
+  timestamp: string;
+  stream: "stdout" | "stderr" | "system";
+  stepLabel: string | null;
+  cellIndex: number | null;
+  text: string;
+}
+
+export interface ColabScriptOutputArtifactR11 {
+  fileName: string;
+  remotePath: string;
+  relativePath: string;
+  sizeBytes: number;
+  sha256: string;
+  shortSha256: string;
+  remoteSha256: string | null;
+  digestMatched: boolean;
+  mimeType: string;
+  formatVerified: boolean;
+  savedAt: string;
+  note: string;
+}
+
+export interface ColabScriptRunViewR11 {
+  runId: string;
+  projectId: string;
+  runtimeId: string;
+  sessionName: string;
+  endpoint: string | null;
+  hardware: string;
+  scriptId: string;
+  scriptLabel: string;
+  scriptKind: ColabScriptKindR11;
+  scriptKindLabel: string;
+  scriptSha256: string;
+  scriptShortSha256: string;
+  disposition: ColabScriptDispositionR11;
+  dispositionLabel: string;
+  status: ColabScriptRunStatusR11;
+  statusLabel: string;
+  dispositionStatus: ColabScriptDispositionStatusR11;
+  dispositionStatusLabel: string;
+  currentStep: string;
+  progressPercent: number;
+  totalCells: number | null;
+  failedStep: string | null;
+  failedCellIndex: number | null;
+  errorExcerpt: string | null;
+  logs: ColabScriptLogLineR11[];
+  logCount: number;
+  outputs: ColabScriptOutputArtifactR11[];
+  uploadedInputCount: number;
+  blockedExtraUploadCount: number;
+  stopCommandCount: number;
+  releaseVerified: boolean;
+  externalSessionsProtectedCount: number;
+  outputDirLabel: string;
+  errorCode: string | null;
+  startedAt: string;
+  finishedAt: string | null;
+  updatedAt: string;
+  summary: string;
+}
+
+export interface ColabScriptNotebookSummaryR11 {
+  approvedScripts: ColabApprovedScriptEntryR11[];
+  recentRuns: ColabScriptRunViewR11[];
+  activeRunId: string | null;
+  pendingReleaseCount: number;
+  nextAction: string;
+  updatedAt: string;
+}
+
+export type ColabScriptR11Action =
+  | "status"
+  | "approve"
+  | "revoke"
+  | "run"
+  | "stop"
+  | "get_run"
+  | "verify_release";
+
+export interface ColabScriptR11OperationResult {
+  action: ColabScriptR11Action;
+  ok: boolean;
+  summary: ColabScriptNotebookSummaryR11;
+  approvedScript?: ColabApprovedScriptEntryR11 | null;
+  run?: ColabScriptRunViewR11 | null;
+  errorCode?: string;
+  message: string;
 }
 
 export type ProjectResolution = "resolved" | "selection_required";

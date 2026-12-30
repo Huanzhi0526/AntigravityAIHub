@@ -3161,6 +3161,124 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
     },
   );
 
+  // R11 (#59): Shared schema & dual MCP tools for approved Python script (.py) & Notebook (.ipynb) runner
+  const COLAB_SCRIPT_R11_INPUT_SCHEMA = z
+    .object({
+      action: z.enum([
+        "status",
+        "approve",
+        "revoke",
+        "run",
+        "stop",
+        "get_run",
+        "verify_release",
+      ]),
+      scriptId: z.string().min(1).max(64).optional(),
+      label: z.string().min(1).max(120).optional(),
+      filePath: z.string().min(1).max(512).optional(),
+      allowedScriptDirs: z.array(z.string().min(1).max(512)).max(16).optional(),
+      runId: z.string().min(1).max(64).optional(),
+      runtimeId: z.string().min(1).max(64).optional(),
+      runtimeRef: z
+        .object({
+          runtimeId: z.string().min(1).max(64),
+          sessionName: z.string().min(1).max(64),
+          endpoint: z.string().max(128).nullable(),
+          hardware: z.string().min(1).max(32),
+          ownership: z.enum(["hub_owned", "external_owned"]),
+          status: z.string().min(1).max(32),
+          remainingSeconds: z.number().int().min(0),
+          reclaimMarginSeconds: z.number().int().min(0).optional(),
+          externalBaselineSessionNames: z.array(z.string()).max(64).optional(),
+          sourceTable: z
+            .enum(["colab_daily_runtimes", "colab_standalone_runtimes", "explicit"])
+            .optional(),
+        })
+        .optional(),
+      authorizedInputDirs: z.array(z.string().min(1).max(512)).max(16).optional(),
+      inputPaths: z.array(z.string().min(1).max(512)).max(32).optional(),
+      outputDir: z.string().min(1).max(512).optional(),
+      expectedOutputs: z
+        .array(
+          z.object({
+            remotePath: z.string().min(1).max(240),
+            localFileName: z.string().min(1).max(120).optional(),
+            sha256: z.string().min(64).max(64).nullable().optional(),
+            sizeBytes: z.number().int().min(1).nullable().optional(),
+            mimeType: z.string().min(1).max(64).optional(),
+          }),
+        )
+        .max(20)
+        .optional(),
+      estimatedRunSeconds: z.number().int().min(0).max(86400).optional(),
+      expectedHardware: z.string().min(1).max(32).optional(),
+      disposition: z.enum(["release_after_run", "keep_for_user"]).optional(),
+      sessionId: z.string().min(1).max(64).optional(),
+      projectId: z.string().min(1).max(64).optional(),
+    })
+    .strict();
+
+  registerAppTool(
+    server,
+    "hub_app_colab_script_r11",
+    {
+      title: "面板 Colab 脚本与 Notebook 运行",
+      description:
+        "仅限右侧栏界面调用：批准与运行已核准 Python 脚本（.py）或 Notebook（.ipynb），强制核对 SHA-256 指纹、授权输入清单、目标实例状态与剩余时长；提供实时脱敏日志、错误步骤/单元格定位、主动停止、落盘结果校验与全路径资源去向处置（release_after_run / keep_for_user）。",
+      inputSchema: COLAB_SCRIPT_R11_INPUT_SCHEMA,
+      annotations: {
+        readOnlyHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: {
+          visibility: ["app"],
+        },
+      },
+    },
+    async (args, ctx): Promise<CallToolResult> => {
+      const host = extractHostDiagnostics(server, ctx);
+      service.markPanelConnected(args.sessionId);
+      const outcome = await service.handleColabScriptR11(args, host, "panel");
+      return {
+        isError: outcome.isError,
+        content: [{ type: "text", text: outcome.result.message }],
+        structuredContent: {
+          result: outcome.result,
+          snapshot: outcome.snapshot,
+        },
+      };
+    },
+  );
+
+  server.registerTool(
+    "hub_colab_script_r11",
+    {
+      title: "Colab 脚本与 Notebook 运行（Agent 与面板共用）",
+      description:
+        "在已批准范围内运行 Python 脚本（.py）或 Notebook（.ipynb），与右侧栏共用同一 Hub 执行、实时脱敏日志、错误定位、主动停止、产物 SHA-256 校验与资源去向处置能力。",
+      inputSchema: COLAB_SCRIPT_R11_INPUT_SCHEMA,
+      annotations: {
+        readOnlyHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    async (args, ctx): Promise<CallToolResult> => {
+      const host = extractHostDiagnostics(server, ctx);
+      const outcome = await service.handleColabScriptR11(args, host, "agent");
+      return {
+        isError: outcome.isError,
+        content: [{ type: "text", text: outcome.result.message }],
+        structuredContent: {
+          result: outcome.result,
+          snapshot: outcome.snapshot,
+        },
+      };
+    },
+  );
+
   // R13 (#61): Flow managed isolated setup & login (shared schema for panel & restricted Agent tool)
   const FLOW_SETUP_INPUT_SCHEMA = z
     .object({
@@ -4068,7 +4186,6 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
     },
   );
 
-
   // R10 (#58): Real google-colab-cli 0.8.1 plain-text ls, safe roundtrip & independent Drive auth
   const HUB_COLAB_FILES_R10_INPUT_SCHEMA = z
     .object({
@@ -4167,7 +4284,6 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
       };
     },
   );
-
 
   return server;
 }

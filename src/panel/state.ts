@@ -364,6 +364,10 @@ export function createInitialViewState(): PanelViewState {
     colabDailyEarlyReleaseId: null,
     colabDailyUnsavedAckChecked: false,
     colabDailyFeedback: null,
+    // R11 (#59)
+    colabR11ScriptId: "",
+    colabR11Disposition: "release_after_run",
+    colabR11Feedback: null,
     // V11 (#31)
     colabFilesRuntimeId: "",
     colabFilesRemoteDir: "/content",

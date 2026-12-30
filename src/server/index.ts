@@ -16,6 +16,8 @@ import {
   ColabSupervisedVerifyService,
   // R09 (#57)
   ColabDailyRuntimeManager,
+  // R11 (#59)
+  ColabScriptNotebookRunner,
   // V10 (#30)
   ColabStandaloneRuntimeDriver,
   // V11 (#31)
@@ -327,6 +329,18 @@ async function main(): Promise<void> {
     runtimeLedger: colabRuntimeLedger,
     controlTimeoutMs: parseOptionalPositiveIntEnv("AI_HUB_COLAB_CONTROL_TIMEOUT_MS"),
     provisionTimeoutMs: parseOptionalPositiveIntEnv("AI_HUB_COLAB_PROVISION_TIMEOUT_MS"),
+    stopTimeoutMs: parseOptionalPositiveIntEnv("AI_HUB_COLAB_STOP_TIMEOUT_MS"),
+    clock,
+  });
+
+  // R11 (#59): Approved Python script (.py) & Notebook (.ipynb) runner with live logs & mandatory disposition.
+  const colabScriptNotebookRunner = new ColabScriptNotebookRunner({
+    db,
+    runner: colabExecRunner,
+    runtimeLedger: colabRuntimeLedger,
+    controlTimeoutMs: parseOptionalPositiveIntEnv("AI_HUB_COLAB_CONTROL_TIMEOUT_MS"),
+    transferTimeoutMs: parseOptionalPositiveIntEnv("AI_HUB_COLAB_TRANSFER_TIMEOUT_MS"),
+    execTimeoutMs: parseOptionalPositiveIntEnv("AI_HUB_COLAB_EXEC_TIMEOUT_MS"),
     stopTimeoutMs: parseOptionalPositiveIntEnv("AI_HUB_COLAB_STOP_TIMEOUT_MS"),
     clock,
   });
@@ -797,6 +811,8 @@ async function main(): Promise<void> {
     colabSupervisedVerifyService,
     // R09 (#57)
     colabDailyRuntimeManager,
+    // R11 (#59)
+    colabScriptNotebookRunner,
     clock,
     trustedWorkspaceEnv: process.env.AI_HUB_TRUSTED_WORKSPACE,
     getFlowVideoDisabledState: () => ({
