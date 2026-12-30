@@ -45,7 +45,7 @@ import { ensureReconcileSchema } from "../../src/worker/reconcile.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..", "..");
-const distZipPath = path.join(repoRoot, "dist", "ai-hub-0.2.0.zip");
+const distZipPath = path.join(repoRoot, "dist", "ai-hub-0.3.0.zip");
 
 function createTempDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), `ai-hub-r30-unit-${prefix}-`));
@@ -729,7 +729,7 @@ describe("R30 (#78) 组件维护、隔离清理与升级回退单元测试", () 
   });
 
   it("迁移失败触发 MIGRATION_LOCKDOWN、严禁旧备份盲覆盖、安全回退并重开自动对账（零重投）", async () => {
-    assert.equal(fs.existsSync(distZipPath), true, "必须先运行 npm run build 生成 dist/ai-hub-0.2.0.zip");
+    assert.equal(fs.existsSync(distZipPath), true, "必须先运行 npm run build 生成 dist/ai-hub-0.3.0.zip");
     const tmp = createTempDir("migration-rollback");
     const pluginsDir = path.join(tmp, "plugins");
     const dataDir = path.join(tmp, "data");

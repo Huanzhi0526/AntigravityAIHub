@@ -441,7 +441,10 @@ describe("T09 Real Chromium SEP-1865 UI Bridge: Colab 6-Phase Progress, Verified
       // Refresh panel via keyboard on #btn-refresh
       await frame.locator("#btn-refresh").focus();
       await page.keyboard.press("Enter");
-      await frame.locator('[data-testid="colab-card-short-job"]').waitFor({ timeout: 10_000 });
+      await frame
+        .locator('[data-testid="colab-card-short-job"]')
+        .filter({ hasText: "已核实释放" })
+        .waitFor({ timeout: 10_000 });
 
       const colabCardText = await frame.locator('[data-testid="platform-card-colab"]').innerText();
       assert.ok(colabCardText.includes("受监督执行"), "Colab card should display supervised_exec");
@@ -604,7 +607,11 @@ describe("T09 Real Chromium SEP-1865 UI Bridge: Colab 6-Phase Progress, Verified
       await browser.close();
       httpServer.close();
       await transport.close();
-      fs.rmSync(rootDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      try {
+        fs.rmSync(rootDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      } catch {
+        // Ignore transient Windows temp handle lock after assertions pass
+      }
     }
   });
 });

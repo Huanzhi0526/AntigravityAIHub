@@ -32,7 +32,7 @@ import { HubDatabase, type Migration } from "../../src/storage/index.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..", "..");
-const distZipPath = path.join(repoRoot, "dist", "ai-hub-0.2.0.zip");
+const distZipPath = path.join(repoRoot, "dist", "ai-hub-0.3.0.zip");
 const lifecycleCliPath = path.join(repoRoot, "scripts", "lifecycle-cli.mjs");
 
 function buildOfflineServerEnv(sandboxDir: string): Record<string, string> {
@@ -95,7 +95,7 @@ function buildSyntheticV030Zip(baseZipPath: string, outZipPath: string): string 
 }
 
 describe("T18 Full Isolated Lifecycle E2E (install zip -> run -> upgrade fail lockdown -> non-replaying rollback -> guarded uninstall)", () => {
-  it("executes the complete isolated lifecycle against the real packaged dist/ai-hub-0.2.0.zip and standalone MCP server subprocess", async () => {
+  it("executes the complete isolated lifecycle against the real packaged dist/ai-hub-0.3.0.zip and standalone MCP server subprocess", async () => {
     const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), "ai-hub-t18-e2e-"));
     const pluginsDir = path.join(sandbox, "isolated-plugins");
     const dataDir = path.join(sandbox, "isolated-data");
@@ -108,14 +108,14 @@ describe("T18 Full Isolated Lifecycle E2E (install zip -> run -> upgrade fail lo
     let activeSession: { client: Client; close: () => Promise<void> } | null = null;
     try {
       // ------------------------------------------------------------------
-      // STAGE 1: Isolated install from dist/ai-hub-0.2.0.zip & agy strict validate
+      // STAGE 1: Isolated install from dist/ai-hub-0.3.0.zip & agy strict validate
       // ------------------------------------------------------------------
       const installResult = installPluginIsolated({
         zipPath: distZipPath,
         pluginsDir,
       });
       assert.equal(installResult.pluginName, "ai-hub");
-      assert.equal(installResult.pluginVersion, "0.2.0");
+      assert.equal(installResult.pluginVersion, "0.3.0");
       assert.ok(fs.existsSync(installResult.serverEntryPath));
 
       const agyStdout = execFileSync(
@@ -368,7 +368,7 @@ describe("T18 Full Isolated Lifecycle E2E (install zip -> run -> upgrade fail lo
       activeSession = null;
 
       // ------------------------------------------------------------------
-      // STAGE 5: Safe rollback to compatible v0.2.0 (zero blind overwrite) + startup reconcile
+      // STAGE 5: Safe rollback to compatible v0.3.0 (zero blind overwrite) + startup reconcile
       // ------------------------------------------------------------------
       const rbRes = rollbackAfterFailedUpgrade({
         pluginsDir,
@@ -376,7 +376,7 @@ describe("T18 Full Isolated Lifecycle E2E (install zip -> run -> upgrade fail lo
         backupDir: prep.backupDir,
       });
       assert.equal(rbRes.ok, true);
-      assert.equal(rbRes.restoredVersion, "0.2.0");
+      assert.equal(rbRes.restoredVersion, "0.3.0");
       assert.equal(rbRes.blindOverwriteAvoided, true);
       assert.ok(rbRes.preservedPendingJobIds.includes(job2.jobId));
 

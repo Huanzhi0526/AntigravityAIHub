@@ -1131,7 +1131,7 @@ export function buildOverviewPriorityAlerts(
       category: "waiting_human",
       severity: "warn",
       priorityRank: 3,
-      title: `等待本人处理：网页接手（${sanitizeDisplayText(h.targetModel || "AI Studio", 32)}）`,
+      title: `等待网页接手：待本人处理（${sanitizeDisplayText(h.targetModel || "AI Studio", 32)}）`,
       detail: `凭据 ${h.handoffRef} 等待复制提示词并在校验后导入结果。`,
       actionLabel: "前往接手",
       actionTarget: "handoff",

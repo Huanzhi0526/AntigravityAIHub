@@ -88,7 +88,7 @@ if (!rootElNode) {
 const rootEl: HTMLElement = rootElNode;
 
 const state: PanelViewState = createInitialViewState();
-const app = new App({ name: "ai-hub-panel", version: "0.2.0" }, {});
+const app = new App({ name: "ai-hub-panel", version: "0.3.0" }, {});
 
 let pollTimer: number | null = null;
 let pollInFlight = false;

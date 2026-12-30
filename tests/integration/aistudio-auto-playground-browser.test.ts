@@ -632,7 +632,7 @@ describe("T14 Local Headless Chromium Offline Mock Playground DOM E2E (127.0.0.1
       assert.equal(aiStep.verificationSource, "playground_auto_verified");
       assert.equal(aiStep.countSource, "local_counter");
       assert.equal(aiStep.completedAt, "2026-12-29T10:05:00.000Z");
-      assert.equal(aiStore.getLocalCounter(proj.projectId, "gemini-2.5-pro").count, 1);
+      assert.equal(aiStore.getLocalCounter(proj.projectId, "gemini-2.5-pro", "2026-12-29").count, 1);
 
       const aiArt = sub.job.artifacts.find((a) => a.stepId === "s_ai")!;
       const diskPath = path.join(ws, ...aiArt.relativePath.split("/"));

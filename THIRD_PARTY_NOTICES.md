@@ -1,13 +1,13 @@
 # 第三方开源组件与许可声明（THIRD_PARTY_NOTICES）
 
-本文件记录 Antigravity AI Hub 当前锁定的第三方开源依赖版本、许可类型及用途。所有版本均与根目录 `package.json` 及 `package-lock.json` 保持一致。
+本文件记录 Antigravity AI Hub `v0.3.0` 当前锁定的第三方开源依赖版本、许可类型、上游核对事实及外部工具边界。所有 npm 依赖版本均与根目录 `package.json` 及 `package-lock.json` 保持一致。
 
 ## 运行时与内置能力说明
 
-2026-12-29 复核。下表 `@modelcontextprotocol/ext-apps@2.2.0` 的 MIT 来自包元数据。安装包内 `node_modules/@modelcontextprotocol/ext-apps/LICENSE` 与[上游声明](https://github.com/modelcontextprotocol/ext-apps/blob/main/LICENSE)另载 MIT 向 Apache-2.0 过渡及不同贡献的说明。发布前应按锁定版本核对并保留适用的完整许可与声明。0.2 离线体验稿未引入新依赖。
+2026-12-30 复核（0.3.0 收口核验）。下表 `@modelcontextprotocol/ext-apps@2.2.0` 的 MIT 来自包元数据；安装包内 `node_modules/@modelcontextprotocol/ext-apps/LICENSE` 与[上游声明](https://github.com/modelcontextprotocol/ext-apps/blob/main/LICENSE)另载 MIT 向 Apache-2.0 过渡及不同贡献的说明，发布前应按锁定版本保留完整许可文本。0.1（18/18）、0.2（27/27）与 0.3（32/32，Issues `#49–#80`）全量实现均**零新增第三方运行时 npm 依赖**。
 
-- **Node.js `node:sqlite`**（Node.js v24+ 内置模块）：用于本地 SQLite 账本与状态持久化，以及升级前基于 `backup()` 的事务一致性账本备份，避免 Windows 平台引入原生 C++ 编译链依赖。
-- **Node.js `node:http` / `node:crypto` / `node:fs` / `node:child_process`**（Node.js v24+ 内置模块）：用于原子文件落盘（`.part` + SHA-256 + rename）、确定性打包清单校验、受控隔离 CLI 子进程调用以及严格锁定 `127.0.0.1` 的多进程离线测试桥接（生产默认 `bridge: null`）。0.1（18/18 工单）与 0.2（27/27 工单 `V01–V27`）全量实现均保持零额外第三方运行时 npm 依赖。
+- **Node.js `node:sqlite`**（Node.js v24+ 内置模块）：用于本地 SQLite 账本与状态持久化（主库保持 `schemaVersion = 5`，0.3 扩展表幂等自举），以及升级前基于 `backup()` 的事务一致性备份，避免 Windows 引入原生 C++ 编译链。
+- **Node.js `node:net` / `node:http` / `node:crypto` / `node:fs` / `node:child_process`**（Node.js v24+ 内置模块）：用于原子文件落盘（`.part` + SHA-256 + rename）、确定性打包清单校验、受控隔离 CLI 子进程调用、以及 R20 零自建服务器本机 Windows Named Pipe / POSIX IPC + Chrome 32 位 Native Messaging 协议帧通信。
 
 ## 打包至插件运行时的直接与传递依赖
 
@@ -45,15 +45,17 @@
 | `@esbuild/*`（各平台二进制包） | `0.28.2` | MIT | `esbuild` 可选平台原生编译二进制 |
 | `fsevents`（可选 macOS 依赖） | `2.3.3` | MIT | `tsx` / 文件监听可选平台依赖 |
 
-> 说明：上游 `@modelcontextprotocol/sdk` 在 2.x 架构中拆分为 `@modelcontextprotocol/core`、`@modelcontextprotocol/server` 与 `@modelcontextprotocol/client`；本项目选用 `@modelcontextprotocol/ext-apps@2.2.0` 与对应的官方 MCP 2.6.0 包组，以匹配[技术选型与复用依据](./方案附件/技术选型与复用依据.md)中的评估基线并避免 peerDependencies 冲突。
+## 外部本机 CLI 与按需受管组件复用说明（不随插件包分发）
 
-## 外部本机 CLI 适配器复用说明（不随插件包分发）
+以下外部 CLI 工具与可选受管运行环境**不打包进 `build/plugin/` 或 `dist/ai-hub-0.3.0.zip`**，亦不复制其源码；仅在用户明确触发对应平台首次按需安装或本机复用检查时按锁定版本调用。
 
-以下外部 CLI 工具由用户在本机环境按需安装与登录，插件分开管理只读查询与受控执行，**不打包进 `build/plugin/` 或 `dist/*.zip`**，亦不复制其源码。
+**2026-12-30（0.3.0 实测契约复核）**：
+1. **`google-colab-cli 0.8.1`**（Apache-2.0，PyPI SHA-256 `ea7cb8a6a2ec33ac02394dc7be8acd11ca1f31444e1fa529813e8298a1d0b29e`）：本机 Windows 已通过 R02 严格只读实测（`colab version`、`colab usage`、`colab sessions`，`--version` 退出码 2 不可用）。文件浏览真实命令为顶层 `colab ls -s <session> <path>`，输出纯文本（目录以 `/` 结尾），缺失文件大小/哈希/软链接状态一律诚实标未知（R10）。上游未列出 Windows 官方支持承诺，真实云端开停与写入执行仍为 `NOT_RUN`。
+2. **`gflow-cli 0.124.0`**（MIT）：R03 已在独立隔离环境中通过 `uv` + CPython 3.13.16 实跑未登录真实 `gflow-cli 0.124.0 --help --json` 并落盘脱敏契约样本（`tests/fixtures/gflow-0.124.0-help-sample.json`）。核实事实：`auth status` 无 `--json`；不存在 `image quote` / `video quote`、`--pool`、`--item-index`、`--idempotency-key`、`--provider`；`image` 无 `--max-credits`；视频模型为 `omni-1.2-flash` / `omni-1.2` / `veo-lite` / `veo-lite-lp`、分辨率 `360p`/`720p`、画幅 `9:16`/`16:9`；`scene` 为顶层命令；补下载为 `data media <id> --check --json` 与 `data download <id> --out <dir> --json`（限视频，不含图片）。0.3 全量 Flow 代码已按此真实契约校正，真实登录与在线消费仍为 `NOT_RUN`。
+3. **AI Studio Chrome 扩展与 Native Messaging 宿主规格（R04 / R20）**：仅在仓库内提供协议定义、Manifest 规格与本地零服务器 IPC 连接器（不随插件包自动注册或安装浏览器扩展）。R04 生产门禁保持 `overallVerdict = "blocked"`，待条款合规、Chrome Web Store 分发与 7 项最小在线验证通过后再行评估。
 
-**2026-12-29 兼容性补充**。下表记录 Hub 侧设计与受控测试范围。[Colab CLI 0.8.1](https://github.com/googlecolab/google-colab-cli/blob/v0.8.1/README.md) 上游没有列出 Windows 支持，本机 Windows 已通过版本、用量与会话只读实测，执行和开停仍待验。[gflow-cli 0.124.0](https://github.com/ffroliva/gflow-cli/blob/v0.124.0/docs/USAGE.md) 图片命令不接受 `--max-credits`，图片及视频独立报价命令也未在该版注册代码中找到。实际兼容性待验证。详见[首次使用方案](./AI-Hub-0.3-首次使用与连接方案.md)，其中提议的 uv 安装管理、Chrome 扩展与原生消息组件、Google Auth Library 备选路线均未加入发行包。Gemini API CLI、JS SDK 和 FlowPilot 仅作比较，未接入。
-
-| 工具名 | 评估/固定版本 | SPDX 许可证 | 复用范围与边界 |
+| 工具名 | 锁定/评估版本 | SPDX 许可证 | 复用范围与边界 |
 |---|---:|---|---|
-| `google-colab-cli`（[上游仓库](https://github.com/googlecolab/google-colab-cli)） | `0.8.1` | Apache-2.0 | T02/V09 只读查询 `version`/`usage`/`sessions`/`status`/`whoami`（含最多 48 点真实采样缓存）；T09/T10/V10–V12 在本人确认开启 `windowsExecutionVerified` 后允许受控无脚本独立开停、文件校验传输（Drive 独立授权）、手动实例复用（`reuseRuntimeId`）、短/长任务检查点监管与全路径强制释放核验，绝不触碰非自建实例；硬禁登录与未核准命令 |
-| `gflow-cli`（[上游仓库](https://github.com/ffroliva/gflow-cli)） | `0.124.0` | MIT | T03 只读查询 `--version`/`auth status --json`/`credits user --json`；T11/T12/V13–V17 受控按张生图与原图谱系改图路由、四维独立报价生视频（`specKey`）、本机/网页/云端场景分层与失联补下载白名单（`--provider flow`、`--count 1`、`--max-credits` / `GFLOW_CLI_MAX_CREDITS` 与 `media status`/`media download` 补取原文件）；硬禁未核实编辑/整批重跑命令、图片报价复用给视频、自动续期与替代付费渠道 |
+| `google-colab-cli`（[上游仓库](https://github.com/googlecolab/google-colab-cli)） | `0.8.1` | Apache-2.0 | 优先复用本机兼容版本；R07 锁定 `0.8.1` 受管隔离安装；R02 只读实测通过；R08–R12 覆盖首次受监督开停验证、日常开停、真实 `0.8.1` `ls -s` 文件往返、已批准 `.py`/`.ipynb` 运行、指定实例复用与长任务断点恢复；硬禁未授权命令与误删外部实例 |
+| `gflow-cli`（[上游仓库](https://github.com/ffroliva/gflow-cli)） | `0.124.0` | MIT | R03 隔离未登录真实 `--help --json` 契约已验证；R13 锁定 `0.124.0` 与隔离 `GFLOW_CLI_HOME`（剥离供应商 Key 与 `.env`）；R14–R19 严格按真实 0.124.0 契约实现按模型限次生图/改图放大、四模式生视频、顶层 `scene` 编排与 `data media`/`data download` 补下载 |
+| `uv`（[Astral uv](https://github.com/astral-sh/uv)） | 按本机/受管隔离按需调用 | Apache-2.0 / MIT | 仅作为 Windows 干净环境受管隔离安装 `google-colab-cli==0.8.1` / `gflow-cli==0.124.0` 的受控工具链候选，不随插件包分发，不修改用户全局 PATH 或既有 Python 环境 |
