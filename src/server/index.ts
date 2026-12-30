@@ -10,6 +10,7 @@ import {
   ColabCombinedStepDriver,
   ColabLongJobDriver,
   ColabManagedInstaller,
+  ColabReadOnlyAdapter,
   ColabRuntimeLedger,
   ColabShortJobDriver,
   ColabStartEligibilityEvaluator,
@@ -39,6 +40,7 @@ import {
   createLoopbackPlaygroundBridgeFromEnv,
   createNodeFlowRealEditDriver,
   createNodeFlowVideoEditCloudExecutor,
+  evaluateFlowVideoLimitAndPoolGuard,
   locateColabCli,
   resolveColabLocatorOptions,
 } from "../adapters/index.js";
@@ -248,14 +250,16 @@ async function main(): Promise<void> {
         })
       : null;
 
+  const colabAdapter = createColabAdapter({
+    runner: colabReadOnlyRunner,
+    ownedRuntimeLookup: colabRuntimeLedger.asOwnedRuntimeLookup(),
+    cacheFilePath: path.join(config.dataDir, "colab-readonly-cache.json"),
+    freshTtlMs: explicitColabCliPath ? 0 : undefined,
+    platform: targetPlatform,
+  });
+
   const adapters = new AdapterRegistry([
-    createColabAdapter({
-      runner: colabReadOnlyRunner,
-      ownedRuntimeLookup: colabRuntimeLedger.asOwnedRuntimeLookup(),
-      cacheFilePath: path.join(config.dataDir, "colab-readonly-cache.json"),
-      freshTtlMs: explicitColabCliPath ? 0 : undefined,
-      platform: targetPlatform,
-    }),
+    colabAdapter,
     createFlowAdapter({
       locator: flowCommandSelector,
       contractMode: flowCommandSelector.contractMode,
@@ -432,6 +436,7 @@ async function main(): Promise<void> {
     db,
     policyEngine,
     locator: flowCommandSelector,
+    contractMode: flowCommandSelector.contractMode,
     now: clock,
   });
 
@@ -526,6 +531,11 @@ async function main(): Promise<void> {
         }
         const liveLocated = locateColabCli(sharedColabLocateOptions);
         const cliDetected = liveLocated.found || initialColabLocate.found || forceColabCliDriver || Boolean(explicitColabCliPath);
+        const colabExecPath = (liveLocated.found ? liveLocated.executablePath : null) ?? explicitColabCliPath ?? null;
+        const observedVer =
+          colabAdapter instanceof ColabReadOnlyAdapter
+            ? colabAdapter.getLastObservedVersion(colabExecPath)
+            : { probed: false, version: null };
         const elig = colabEligibilityEvaluator.evaluateSync({
           projectId,
           requiredAction: "colab:provision_runtime",
@@ -534,9 +544,10 @@ async function main(): Promise<void> {
           locatedCli: cliDetected
             ? {
                 found: true,
-                executablePath: (liveLocated.found ? liveLocated.executablePath : null) ?? explicitColabCliPath ?? null,
+                executablePath: colabExecPath,
                 source: liveLocated.found ? liveLocated.source : null,
-                version: null,
+                version: observedVer.probed ? observedVer.version : null,
+                versionProbeAttempted: observedVer.probed,
               }
             : { found: false, executablePath: null, source: null, version: null },
         });
@@ -629,6 +640,11 @@ async function main(): Promise<void> {
             checkedAt,
           };
         }
+        const colabExecPath = (liveLocated.found ? liveLocated.executablePath : null) ?? explicitColabCliPath ?? null;
+        const observedVer =
+          colabAdapter instanceof ColabReadOnlyAdapter
+            ? colabAdapter.getLastObservedVersion(colabExecPath)
+            : { probed: false, version: null };
         const elig = colabEligibilityEvaluator.evaluateSync({
           projectId,
           requiredAction: "colab:run_script",
@@ -636,9 +652,10 @@ async function main(): Promise<void> {
           legacyWindowsBooleanFlag: Boolean(policy?.colab.windowsExecutionVerified),
           locatedCli: {
             found: true,
-            executablePath: (liveLocated.found ? liveLocated.executablePath : null) ?? explicitColabCliPath ?? null,
+            executablePath: colabExecPath,
             source: liveLocated.found ? liveLocated.source : null,
-            version: null,
+            version: observedVer.probed ? observedVer.version : null,
+            versionProbeAttempted: observedVer.probed,
           },
         });
         if (!elig.canLaunchNormal) {
@@ -701,6 +718,53 @@ async function main(): Promise<void> {
           };
         }
         if (subDriver.isConfigured() && routedToPlatformDriver) {
+          // Issue #81 Codex review 03: Generic flow:generate_video MUST NOT claim canDispatch=true
+          // when default gflow_0_124_0 cannot guarantee cost/model/pool (and legacy video quote is forbidden).
+          if (isVideo && flowCommandSelector.contractMode === "gflow_0_124_0") {
+            const modeMap: Record<string, string> = {
+              text_to_video: "t2v",
+              image_to_video: "i2v",
+              first_last_frame: "i2v",
+              reference_assets: "r2v",
+            };
+            const limitCheck = evaluateFlowVideoLimitAndPoolGuard(
+              {
+                model: step.modelId ?? "omni-1.2-flash",
+                durationSeconds: step.durationSeconds ?? 5,
+                resolution: step.resolution ?? "720p",
+                count: step.count ?? 1,
+                inputMode: modeMap[step.videoInputMode ?? "text_to_video"] ?? "t2v",
+                aspect: step.aspectRatio ?? "16:9",
+                prompt: step.prompt ?? undefined,
+                authorizedMaxCredits: step.creditsPerItemUpperBound ?? null,
+                onlyPool: step.creditPool ?? null,
+              },
+              clock ? clock() : new Date(),
+            );
+            const blockCode = !limitCheck.ok
+              ? (limitCheck.hubErrorCode ?? HUB_ERROR_CODES.COST_UNKNOWN)
+              : HUB_ERROR_CODES.COST_UNKNOWN;
+            const blockReason = !limitCheck.ok
+              ? (limitCheck.reason ??
+                  "gflow-cli 0.124.0 无法核实当前视频规格费用或分池隔离（禁止发送旧版 video quote）。")
+              : "通用 flow:generate_video 任务尚未接入 gflow-cli 0.124.0 在线实时报价命令（禁止发送旧版 video quote），请改用专用工具 hub_flow_video_t2v / hub_flow_video_multi 先预览并确认。";
+            return {
+              stepId: step.stepId,
+              platform: step.platform,
+              action: step.action,
+              channelKind: "real_exec",
+              channelLabel: EXECUTION_CHANNEL_KIND_LABELS.real_exec,
+              driverId: "flow_gflow_cli",
+              possibleCharge: false,
+              chargeSummary: blockReason,
+              channelVerified: false,
+              identityVerified: hasPolicyAccount,
+              billingVerified: false,
+              blockingCode: blockCode,
+              blockingReason: blockReason,
+              checkedAt,
+            };
+          }
           const isDriverSimulated = subDriver.mode === "simulated";
           return {
             stepId: step.stepId,
@@ -918,6 +982,7 @@ async function main(): Promise<void> {
     // R11 (#59)
     colabScriptNotebookRunner,
     // Issue #81 Stage 03: Default packaged formal Flow 0.124.0 wiring (R14-R19)
+    flowCommandSelector,
     flowImageQuotaManager,
     flowVideoCliExecutablePath: flowRealExePath,
     flowVideoCliExecutor: flowRealCliExecutor,

@@ -147,6 +147,7 @@ function setupVideoTestEnv(options: {
     db,
     policyEngine,
     executor: options.videoExecutor,
+    contractMode: "legacy_0_2",
     disabled: options.videoDisabled,
     pollIntervalMs: options.pollIntervalMs ?? 15,
     maxPolls: options.maxPolls ?? 4,

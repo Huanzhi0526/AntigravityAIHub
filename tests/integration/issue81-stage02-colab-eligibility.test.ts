@@ -34,6 +34,7 @@ function createFakeColabRunner(options: {
     activeSessions.set(ext, { hardware: "T4", endpoint: `m-s-ext-${ext}` });
   }
   let currentVersion = options.version ?? "0.8.1";
+  let versionMode: "ok" | "timeout" | "unparseable" = "ok";
   let currentAccount = options.accountAlias ?? "acct#a1b2";
   let currentPath = options.executablePath;
   let usageCu = 25.0;
@@ -52,6 +53,12 @@ function createFakeColabRunner(options: {
       const cmd = args[0];
       const base = { args: [...args], durationMs: 1 };
       if (cmd === "version") {
+        if (versionMode === "timeout") {
+          return { ...base, exitCode: null, stdout: "", stderr: "version probe timed out", timedOut: true };
+        }
+        if (versionMode === "unparseable") {
+          return { ...base, exitCode: 0, stdout: "colab output unreadable\n", stderr: "", timedOut: false };
+        }
         return { ...base, exitCode: 0, stdout: `google-colab-cli ${currentVersion}\n`, stderr: "", timedOut: false };
       }
       if (cmd === "whoami") {
@@ -110,7 +117,8 @@ function createFakeColabRunner(options: {
     newCalls,
     stopCalls,
     activeSessions,
-    setVersion: (v: string) => { currentVersion = v; },
+    setVersion: (v: string) => { currentVersion = v; versionMode = "ok"; },
+    setVersionMode: (m: "ok" | "timeout" | "unparseable") => { versionMode = m; },
     setAccount: (a: string) => { currentAccount = a; },
     setPath: (p: string) => { currentPath = p; },
     setUsageCu: (cu: number) => { usageCu = cu; },
@@ -464,6 +472,155 @@ describe("Issue #81 Stage 02: Unified Colab runtime start eligibility (6-case ma
       assert.ok(fake.activeSessions.has("user-external-nb"), "External session must NEVER be stopped");
       assert.equal(fake.stopCalls.includes("user-external-nb"), false);
       assert.ok(computeColabCliPathFingerprint(fakeBin).length === 12);
+    } finally {
+      db.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("Issue #81 Codex review 02: blocks launch on version timeout or unparseable output while keeping reconcile/release allowed", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ai-hub-stage02-verfail-"));
+    const fakeBin = path.join(tmpDir, "fake-colab-081.mjs");
+    fs.writeFileSync(fakeBin, "// fake colab marker\n", "utf-8");
+
+    const db = new HubDatabase(path.join(tmpDir, "hub.sqlite"));
+    const projectId = db.ensureGlobalToolboxProject().projectId;
+    const ledger = new ColabRuntimeLedger(db);
+    const fake = createFakeColabRunner({
+      executablePath: fakeBin,
+      version: "0.8.1",
+      accountAlias: "acct#a1b2",
+      existingExternalSessions: ["user-external-nb"],
+    });
+    const policyEngine = new PolicyEngine({ db });
+    const prop = policyEngine.handlePolicyRequest(
+      {
+        action: "propose",
+        projectId,
+        reason: "seed policy for version fail test",
+        changes: {
+          accountAlias: "acct#a1b2",
+          allowedPlatforms: ["colab"],
+          allowedActions: ["colab:inspect", "colab:provision_runtime", "colab:run_script"],
+          colab: {
+            allowedHardware: ["cpu", "t4"],
+            windowsExecutionVerified: false,
+            cu: { accountCycleLimit: 50, projectLimit: 50, taskLimit: 10, safetyMargin: 0 },
+            durationMinutes: { accountCycleLimit: 300, projectLimit: 300, taskLimit: 60, safetyMargin: 0 },
+            maxConcurrentRuntimes: 2,
+            minReclaimMarginMinutes: 2,
+          },
+        },
+      },
+      "panel",
+    );
+    const confirmed = policyEngine.confirmPolicyProposal({
+      projectId,
+      proposalId: prop.proposal!.proposalId,
+      decision: "approve",
+      basePolicyVersion: prop.policy.policyVersion,
+      challengeToken: prop.proposal!.challengeToken,
+    });
+
+    const evalIso = new ColabStartEligibilityEvaluator({
+      db,
+      policyEngine,
+      runner: fake.runner,
+      allowControlledTestEvidence: true,
+    });
+    const verifySvc = new ColabSupervisedVerifyService({
+      db,
+      runner: fake.runner,
+      runtimeLedger: ledger,
+      targetPlatform: "win32",
+      verificationMode: "controlled_fake_cli",
+    });
+    const standaloneIso = new ColabStandaloneRuntimeDriver({
+      db,
+      policyEngine,
+      runtimeLedger: ledger,
+      eligibilityEvaluator: evalIso,
+      runner: fake.runner,
+      targetPlatform: "win32",
+    });
+    const dailyIso = new ColabDailyRuntimeManager({
+      db,
+      runner: fake.runner,
+      supervisedVerifyService: verifySvc,
+      policyEngine,
+      eligibilityEvaluator: evalIso,
+      runtimeLedger: ledger,
+    });
+
+    recordControlledVerificationEvidenceForTest(db, {
+      projectId,
+      accountAlias: "acct#a1b2",
+      executablePath: fakeBin,
+      cliVersion: "0.8.1",
+      hardware: "t4",
+      verificationMode: "controlled_fake_cli",
+    });
+
+    try {
+      for (const mode of ["timeout", "unparseable"] as const) {
+        fake.setVersionMode(mode);
+
+        const elig = await evalIso.evaluate({
+          projectId,
+          requiredAction: "colab:provision_runtime",
+          requestedHardware: "t4",
+          liveAccountAlias: "acct#a1b2",
+        });
+        assert.equal(elig.canLaunchNormal, false, `mode=${mode}: job creation eligibility must be blocked`);
+        assert.equal(elig.canReconcileOrReleaseOwned, true, `mode=${mode}: reconcile/release must remain allowed`);
+        assert.equal(elig.verificationEvidence.applicability, "env_drifted");
+        assert.match(elig.verificationEvidence.reason, /无法核实当前 Colab CLI 版本/);
+
+        const s = await standaloneIso.executeStep(
+          makeStandaloneCtx(projectId, "acct#a1b2", confirmed.policy.policyVersion),
+        );
+        assert.equal(s.outcome, "failed_before_submit", `mode=${mode}: standalone must fail before submit`);
+        assert.equal(s.code, HUB_ERROR_CODES.READ_ONLY_BLOCKED);
+
+        const d = await dailyIso.launchDailyRuntime({
+          projectId,
+          hardware: "t4",
+          memoryTier: "standard",
+          durationMinutes: 15,
+          accountAlias: "acct#a1b2",
+          callerRole: "panel",
+          requestKey: `verfail-${mode}`,
+        });
+        assert.equal(d.ok, false, `mode=${mode}: daily launch must be blocked`);
+        assert.equal(d.errorCode, HUB_ERROR_CODES.READ_ONLY_BLOCKED);
+        assert.equal(fake.newCalls.length, 0, `mode=${mode}: must create 0 VMs`);
+      }
+
+      // Restore version probe -> release of owned session still works without mutating external session
+      fake.setVersionMode("ok");
+      const okLaunch = await dailyIso.launchDailyRuntime({
+        projectId,
+        hardware: "t4",
+        memoryTier: "standard",
+        durationMinutes: 15,
+        accountAlias: "acct#a1b2",
+        callerRole: "panel",
+        requestKey: "verfail-restored",
+      });
+      assert.equal(okLaunch.ok, true);
+      assert.equal(fake.newCalls.length, 1);
+
+      fake.setVersionMode("timeout");
+      const rel = await dailyIso.requestEarlyOrDueRelease({
+        projectId,
+        runtimeId: okLaunch.runtime!.runtimeId,
+        trigger: "early",
+        callerRole: "panel",
+        acknowledgeUnsavedFiles: true,
+      });
+      assert.equal(rel.ok, true, "Owned-resource release must stay allowed even when version probe times out");
+      assert.ok(fake.activeSessions.has("user-external-nb"));
+      assert.equal(fake.stopCalls.includes("user-external-nb"), false);
     } finally {
       db.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });

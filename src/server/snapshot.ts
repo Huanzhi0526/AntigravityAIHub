@@ -49,7 +49,11 @@ import {
   buildFlowMultiAssetVideoSummary,
   type FlowMultiAssetUploader,
   // R19 (#67)
+  FLOW_ASSETS_R19_CLI_VERSION,
+  FLOW_ASSETS_R19_IMAGE_DOWNLOAD_LIMITATION,
+  FLOW_ASSETS_R19_REQUEST_KEY_HONESTY,
   FlowRealAssetRecoveryService,
+  type FlowCommandSelector,
   // V19 (#39)
   GeminiChatEngine,
   // R21 (#69): Member-channel continuous Gemini chat
@@ -160,6 +164,7 @@ import { buildLifecycleSnapshotSummary } from "../lifecycle/uninstall-guard.js";
 import {
   PolicyEngine,
   markPlanSetupCompleted,
+  resolveAndValidateAttachmentFile,
   type AuthorizationGrantManager,
   type ConfirmGrantInput,
   type ConfirmPolicyResult,
@@ -957,6 +962,7 @@ export interface HubServiceDependencies {
   flowSetupTransport?: FlowSetupTransport;
   // R16 (#64)
   flowVideoT2vRunner?: FlowRealTextToVideoRunner;
+  flowCommandSelector?: FlowCommandSelector;
   flowVideoCliExecutor?: FlowRealCliExecutor;
   flowVideoCliExecutablePath?: string | null;
   // R18 (#66)
@@ -1309,6 +1315,7 @@ export class HubService {
   readonly flowImageEditR15: FlowRealImageEditRunner;
   // R19 (#67)
   readonly flowAssetRecovery: FlowRealAssetRecoveryService;
+  private readonly flowCommandSelector?: FlowCommandSelector;
   private readonly ownedAiStudioStore: AiStudioStore | null;
   private readonly adapters: AdapterRegistry;
   private readonly policy: PolicyProvider;
@@ -1576,6 +1583,7 @@ export class HubService {
         executor: deps.flowAssetCliExecutor ?? deps.flowVideoCliExecutor,
         clock: this.clock,
       });
+    this.flowCommandSelector = deps.flowCommandSelector;
     if (deps.aiStudio) {
       this.aiStudio = deps.aiStudio;
       this.ownedAiStudioStore = null;
@@ -2249,6 +2257,175 @@ export class HubService {
     };
   }
 
+  /**
+   * Issue #81 Codex review 03 / 05: Authoritative pre-execution guard shared by BOTH
+   * panel & Agent entries for Flow video execution (`hub_flow_video_t2v` / `hub_flow_video_multi`).
+   * MUST run BEFORE any upload, CLI spawn, or R06 idempotency lock!
+   */
+  private async evaluateFlowVideoExecutionGates(params: {
+    projectId: string;
+    requiredSubcommand: "t2v" | "i2v" | "r2v";
+    authorizedMaxCredits?: number | null;
+    assetPaths?: readonly string[];
+  }): Promise<{ ok: true } | { ok: false; code: string; message: string }> {
+    const statuses = await this.adapters.collectAllStatuses({
+      projectId: params.projectId,
+      refresh: false,
+    });
+    const flowPlat = statuses.find((p) => p.id === "flow");
+    if (!flowPlat) {
+      return {
+        ok: false,
+        code: HUB_ERROR_CODES.ADAPTER_UNAVAILABLE,
+        message: "Flow 适配器不可用，已阻止视频派发（上传=0、生成=0）。",
+      };
+    }
+
+    const contract = flowPlat.flowCommandContract ?? null;
+    const videoDisabled = this.getFlowVideoDisabledState?.().disabled === true;
+    if (videoDisabled) {
+      return {
+        ok: false,
+        code: HUB_ERROR_CODES.ADAPTER_UNAVAILABLE,
+        message:
+          this.getFlowVideoDisabledState?.().reason ??
+          "Flow 视频渠道已被禁用，已阻止派发（上传=0、生成=0）。",
+      };
+    }
+
+    if (contract) {
+      if (contract.status === "drifted") {
+        return {
+          ok: false,
+          code: "CONTRACT_DRIFTED",
+          message: `Flow 命令契约与基线存在漂移（${contract.driftDetails[0] ?? "命令缺失或参数不一致"}），已阻止视频派发（未锁定幂等键、上传=0、生成=0）。`,
+        };
+      }
+      if (contract.status !== "verified") {
+        return {
+          ok: false,
+          code: HUB_ERROR_CODES.ADAPTER_UNAVAILABLE,
+          message: `Flow 命令契约尚未核实（当前：${contract.status}），已阻止视频派发（未锁定幂等键、上传=0、生成=0）。`,
+        };
+      }
+      const subCmdPath = `video ${params.requiredSubcommand}`;
+      const subCheck = contract.actions.find(
+        (a) => a.commandPath === subCmdPath || a.commandPath === `gflow ${subCmdPath}`,
+      );
+      if (subCheck && subCheck.status !== "supported") {
+        return {
+          ok: false,
+          code: "CONTRACT_DRIFTED",
+          message: `当前 CLI 契约不支持命令「${subCmdPath}」（状态：${subCheck.status}），已阻止派发（未锁定幂等键、上传=0、生成=0）。`,
+        };
+      }
+    } else {
+      return {
+        ok: false,
+        code: HUB_ERROR_CODES.ADAPTER_UNAVAILABLE,
+        message: "Flow 命令契约缺失，已阻止视频派发（未锁定幂等键、上传=0、生成=0）。",
+      };
+    }
+
+    if (this.flowCommandSelector) {
+      const readinessMap = this.flowCommandSelector.evaluateActionReadiness({
+        contract,
+        videoDisabled,
+      });
+      const readinessKey = params.requiredSubcommand === "t2v" ? "video_t2v" : "video_multi_asset";
+      const entry = readinessMap[readinessKey];
+      if (!entry.ready) {
+        return {
+          ok: false,
+          code: entry.blockingCode ?? HUB_ERROR_CODES.ADAPTER_UNAVAILABLE,
+          message: `${entry.reason}（未锁定幂等键、上传=0、生成=0）。`,
+        };
+      }
+    }
+
+    if (
+      flowPlat.error?.code === HUB_ERROR_CODES.AUTH_REQUIRED ||
+      flowPlat.connectionStatus === "unconfigured" ||
+      flowPlat.connectionStatus === "disconnected"
+    ) {
+      return {
+        ok: false,
+        code: HUB_ERROR_CODES.AUTH_REQUIRED,
+        message: "Flow 当前未登录或连接尚未核实，已阻止视频派发（未锁定幂等键、上传=0、生成=0）。",
+      };
+    }
+    if (flowPlat.connectionStatus === "degraded" && flowPlat.error) {
+      return {
+        ok: false,
+        code: flowPlat.error.code,
+        message: `Flow 当前连接受限（${flowPlat.error.message}），已阻止视频派发（未锁定幂等键、上传=0、生成=0）。`,
+      };
+    }
+
+    const policy = this.policyEngine.getStoredPolicyState(params.projectId, this.clock());
+    if (!policy || policy.policyVersion <= 0 || Boolean(policy.revokedAt)) {
+      return {
+        ok: false,
+        code: HUB_ERROR_CODES.AUTH_REQUIRED,
+        message:
+          "当前项目尚未批准有效的 Flow 授权与预算策略，已阻止视频派发（未锁定幂等键、上传=0、生成=0）。",
+      };
+    }
+    if (
+      !policy.allowedPlatforms.includes("flow") ||
+      !policy.allowedActions.includes("flow:generate_video")
+    ) {
+      return {
+        ok: false,
+        code: HUB_ERROR_CODES.AUTH_REQUIRED,
+        message:
+          "当前项目策略未授权 Flow 视频生成（flow:generate_video），已阻止派发（未锁定幂等键、上传=0、生成=0）。",
+      };
+    }
+    if (this.workerEngine.control.getProjectControl(params.projectId).dispatchPaused) {
+      return {
+        ok: false,
+        code: HUB_ERROR_CODES.POLICY_CONFLICT,
+        message: "当前项目已暂停新派发，已阻止 Flow 视频提交（未锁定幂等键、上传=0、生成=0）。",
+      };
+    }
+
+    const maxCredits = params.authorizedMaxCredits;
+    if (maxCredits === null || maxCredits === undefined || !Number.isFinite(maxCredits)) {
+      return {
+        ok: false,
+        code: HUB_ERROR_CODES.COST_UNKNOWN,
+        message: "缺少明确的积分上限授权（authorizedMaxCredits），已阻止视频派发。",
+      };
+    }
+    if (
+      policy.flow.flowCredits.taskLimitMinor !== null &&
+      maxCredits > policy.flow.flowCredits.taskLimitMinor
+    ) {
+      return {
+        ok: false,
+        code: HUB_ERROR_CODES.BUDGET_BLOCKED,
+        message: `请求的积分上限（${maxCredits}）超过项目单任务限额（${policy.flow.flowCredits.taskLimitMinor}），已阻止派发。`,
+      };
+    }
+
+    // Caller-supplied authorizedInputDirs MUST NOT bypass project policy.allowedInputDirs!
+    if (params.assetPaths && params.assetPaths.length > 0) {
+      for (const rawAssetPath of params.assetPaths) {
+        const check = resolveAndValidateAttachmentFile(rawAssetPath, policy.allowedInputDirs);
+        if (!check.allowed) {
+          return {
+            ok: false,
+            code: HUB_ERROR_CODES.PATH_FORBIDDEN,
+            message: `素材文件「${check.label}」未在项目策略授权输入目录内：${check.reason}（未锁定幂等键、上传=0、生成=0）。`,
+          };
+        }
+      }
+    }
+
+    return { ok: true };
+  }
+
   // R16 (#64): Shared public HubService entry for 5-dim Flow text-to-video check/run/inspect
   async handleFlowVideoT2v(
     input: FlowVideoT2vActionRequest,
@@ -2342,36 +2519,53 @@ export class HubService {
         };
       }
     } else {
-      const runResult = await this.flowVideoT2vRunner.runTextToVideo({
+      const gate = await this.evaluateFlowVideoExecutionGates({
         projectId,
-        jobId: input.jobId,
-        stepId: input.stepId,
-        requestKey: input.requestKey,
-        prompt: input.prompt ?? "",
-        model: input.model ?? "omni-1.2-flash",
-        durationSeconds: input.durationSeconds ?? 5,
-        resolution: input.resolution ?? "720p",
-        count: input.count ?? 1,
-        aspect: input.aspect ?? "16:9",
+        requiredSubcommand: "t2v",
         authorizedMaxCredits: input.authorizedMaxCredits,
-        onlyPool: input.onlyPool,
-        poolIsolationProven: input.poolIsolationProven,
-        availableTotalCredits: input.availableTotalCredits,
-        lastCheckedSpecFingerprint: input.lastCheckedSpecFingerprint,
       });
-      result = {
-        ok: runResult.ok,
-        action: "run_t2v",
-        limitCheck: runResult.limitCheck,
-        runResult,
-        message: runResult.ok
-          ? `视频已生成并校验可播放（${runResult.containerFormat?.toUpperCase() ?? "MP4"} · 时长 ${String(runResult.durationVerifiedSeconds ?? "未知")}s · 分辨率 ${runResult.resolutionVerified ?? "未知"} · mediaId=${runResult.mediaId ?? "未返回"} · 结算=${runResult.settlementStatus}）。`
-          : runResult.errorMessage ?? "视频提交未完成。",
-        errorCode: runResult.errorCode ?? undefined,
-        paidApiFallbackCount: 0,
-        duplicateGenerationCount: 0,
-        liveOnlineVerified: runResult.liveOnlineVerified,
-      };
+      if (!gate.ok) {
+        result = {
+          ok: false,
+          action: "run_t2v",
+          message: gate.message,
+          errorCode: gate.code,
+          paidApiFallbackCount: 0,
+          duplicateGenerationCount: 0,
+          liveOnlineVerified: false,
+        };
+      } else {
+        const runResult = await this.flowVideoT2vRunner.runTextToVideo({
+          projectId,
+          jobId: input.jobId,
+          stepId: input.stepId,
+          requestKey: input.requestKey,
+          prompt: input.prompt ?? "",
+          model: input.model ?? "omni-1.2-flash",
+          durationSeconds: input.durationSeconds ?? 5,
+          resolution: input.resolution ?? "720p",
+          count: input.count ?? 1,
+          aspect: input.aspect ?? "16:9",
+          authorizedMaxCredits: input.authorizedMaxCredits,
+          onlyPool: input.onlyPool,
+          poolIsolationProven: input.poolIsolationProven,
+          availableTotalCredits: input.availableTotalCredits,
+          lastCheckedSpecFingerprint: input.lastCheckedSpecFingerprint,
+        });
+        result = {
+          ok: runResult.ok,
+          action: "run_t2v",
+          limitCheck: runResult.limitCheck,
+          runResult,
+          message: runResult.ok
+            ? `视频已生成并校验可播放（${runResult.containerFormat?.toUpperCase() ?? "MP4"} · 时长 ${String(runResult.durationVerifiedSeconds ?? "未知")}s · 分辨率 ${runResult.resolutionVerified ?? "未知"} · mediaId=${runResult.mediaId ?? "未返回"} · 结算=${runResult.settlementStatus}）。`
+            : runResult.errorMessage ?? "视频提交未完成。",
+          errorCode: runResult.errorCode ?? undefined,
+          paidApiFallbackCount: 0,
+          duplicateGenerationCount: 0,
+          liveOnlineVerified: runResult.liveOnlineVerified,
+        };
+      }
     }
 
     const snapshot = await this.buildSnapshotForScope(scope, host, {
@@ -2835,47 +3029,71 @@ export class HubService {
         };
       }
     } else {
-      const runResult = await this.flowVideoMultiAssetRunner.runMultiAssetVideo({
+      const requiredSub: "i2v" | "r2v" = (input.mode ?? "i2v") === "r2v" ? "r2v" : "i2v";
+      const gate = await this.evaluateFlowVideoExecutionGates({
         projectId,
-        accountAlias:
-          this.policyEngine.getStoredPolicyState(projectId, this.clock())?.accountAlias ?? null,
-        previewId: input.previewId,
-        jobId: input.jobId,
-        stepId: input.stepId,
-        requestKey: input.requestKey,
-        mode: input.mode ?? "i2v",
-        draftId: input.draftId ?? "default-draft",
-        prompt: input.prompt ?? "",
-        assets: input.assets ?? [],
-        authorizedInputDirs: input.authorizedInputDirs ?? [],
-        model: input.model ?? "omni-1.2-flash",
-        durationSeconds: input.durationSeconds ?? 5,
-        resolution: input.resolution ?? "720p",
-        aspect: input.aspect ?? "16:9",
-        count: input.count ?? 1,
+        requiredSubcommand: requiredSub,
         authorizedMaxCredits: input.authorizedMaxCredits,
-        onlyPool: input.onlyPool,
-        poolIsolationProven: input.poolIsolationProven,
-        availableTotalCredits: input.availableTotalCredits,
-        lastCheckedSpecFingerprint: input.lastCheckedSpecFingerprint,
-        referenceEntityIds: input.referenceEntityIds,
-        referenceEntityNames: input.referenceEntityNames,
+        assetPaths: (input.assets ?? []).map((a) => a.filePath),
       });
-      result = {
-        ok: runResult.ok,
-        action: "run",
-        preview: runResult.preview,
-        runResult,
-        message: runResult.ok
-          ? `多素材视频 [${runResult.mode} -> video ${runResult.cliSubcommand}] 已生成并校验可播放（${runResult.containerFormat?.toUpperCase() ?? "MP4"} · ${String(runResult.durationVerifiedSeconds ?? "未知")}s · ${runResult.resolutionVerified ?? "未知"} · mediaId=${runResult.mediaId ?? "未返回"} · 输入引用=${runResult.referencedInputSha256s.length} · 未降级为文生视频）。`
-          : runResult.errorMessage ?? "多素材视频提交未完成。",
-        errorCode: runResult.errorCode ?? undefined,
-        downgradedToT2v: runResult.downgradedToT2v,
-        generateCalls: runResult.generateCalls,
-        paidApiFallbackCount: 0,
-        duplicateGenerationCount: 0,
-        liveOnlineVerified: runResult.liveOnlineVerified,
-      };
+      if (!gate.ok) {
+        result = {
+          ok: false,
+          action: "run",
+          message: gate.message,
+          errorCode: gate.code,
+          downgradedToT2v: false,
+          generateCalls: 0,
+          paidApiFallbackCount: 0,
+          duplicateGenerationCount: 0,
+          liveOnlineVerified: false,
+        };
+      } else {
+        const runResult = await this.flowVideoMultiAssetRunner.runMultiAssetVideo({
+          projectId,
+          accountAlias:
+            this.policyEngine.getStoredPolicyState(projectId, this.clock())?.accountAlias ?? null,
+          previewId: input.previewId,
+          costConfirmed: input.costConfirmed,
+          executionApproved: input.executionApproved,
+          requireBoundPreview: true,
+          jobId: input.jobId,
+          stepId: input.stepId,
+          requestKey: input.requestKey,
+          mode: input.mode ?? "i2v",
+          draftId: input.draftId ?? "default-draft",
+          prompt: input.prompt ?? "",
+          assets: input.assets ?? [],
+          authorizedInputDirs: input.authorizedInputDirs ?? [],
+          model: input.model ?? "omni-1.2-flash",
+          durationSeconds: input.durationSeconds ?? 5,
+          resolution: input.resolution ?? "720p",
+          aspect: input.aspect ?? "16:9",
+          count: input.count ?? 1,
+          authorizedMaxCredits: input.authorizedMaxCredits,
+          onlyPool: input.onlyPool,
+          poolIsolationProven: input.poolIsolationProven,
+          availableTotalCredits: input.availableTotalCredits,
+          lastCheckedSpecFingerprint: input.lastCheckedSpecFingerprint,
+          referenceEntityIds: input.referenceEntityIds,
+          referenceEntityNames: input.referenceEntityNames,
+        });
+        result = {
+          ok: runResult.ok,
+          action: "run",
+          preview: runResult.preview,
+          runResult,
+          message: runResult.ok
+            ? `多素材视频 [${runResult.mode} -> video ${runResult.cliSubcommand}] 已生成并校验可播放（${runResult.containerFormat?.toUpperCase() ?? "MP4"} · ${String(runResult.durationVerifiedSeconds ?? "未知")}s · ${runResult.resolutionVerified ?? "未知"} · mediaId=${runResult.mediaId ?? "未返回"} · 输入引用=${runResult.referencedInputSha256s.length} · 未降级为文生视频）。`
+            : runResult.errorMessage ?? "多素材视频提交未完成。",
+          errorCode: runResult.errorCode ?? undefined,
+          downgradedToT2v: runResult.downgradedToT2v,
+          generateCalls: runResult.generateCalls,
+          paidApiFallbackCount: 0,
+          duplicateGenerationCount: 0,
+          liveOnlineVerified: runResult.liveOnlineVerified,
+        };
+      }
     }
 
     const snapshot = await this.buildSnapshotForScope(scope, host, {
@@ -9470,7 +9688,7 @@ export class HubService {
     const effectiveDraftAccountAlias =
       params.accountAlias !== undefined ? params.accountAlias : (policy.accountAlias ?? undefined);
     const globalDrafts =
-      scopeMode === "global"
+      activeProject && scopeMode === "global"
         ? this.db.listGlobalDrafts({
             sessionId: params.sessionId,
             callerRole,
@@ -9567,30 +9785,48 @@ export class HubService {
 
         // R13 (#61): Attach managed isolated setup/login state summary
         const flowManagedSetup = this.flowManagedSetup.getSummary();
-        // R16 (#64): Attach 5-dim real-contract text-to-video guard summary
+        // R16 (#64): Attach 5-dim real-contract text-to-video guard summary (strictly empty when projectId is null)
         const flowVideoContractSummary = buildFlowVideoContractSummary(
-          this.flowVideoT2vRunner.getLastCheckResult(),
+          projectId ? this.flowVideoT2vRunner.getLastCheckResult() : null,
         );
-        // R17 (#65) & Issue #81 Stage 05: Strictly scoped multi-asset video preview summary
+        // R17 (#65) & Issue #81 Stage 05 + review 01: Strictly empty on scope error (projectId === null)
         const scopedAccountAlias = projectId
           ? (this.policyEngine.getStoredPolicyState(projectId, this.clock())?.accountAlias ?? null)
           : null;
         const flowMultiAssetVideoSummary = buildFlowMultiAssetVideoSummary(
-          this.flowVideoMultiAssetRunner.getLastPreview({
-            projectId,
-            accountAlias: scopedAccountAlias,
-          }),
+          projectId
+            ? this.flowVideoMultiAssetRunner.getLastPreview({
+                projectId,
+                accountAlias: scopedAccountAlias,
+              })
+            : null,
         );
         // R14 (#62): Attach official 0-credit per-model rolling 24h quota & retained queue summary
         const flowImageQuota = this.flowImageQuota.getSummary();
-        // R18 (#66): Attach real gflow-cli 0.124.0 Flow video edit/extend/scene checkpoint pipeline summary
-        const flowVideoEditPipelineSummary = this.flowVideoEditPipeline.getSummary(projectId ?? undefined);
+        // R18 (#66) & Issue #81 review 01: MUST pass null (never undefined) so scope-error snapshots return []
+        const flowVideoEditPipelineSummary = this.flowVideoEditPipeline.getSummary(projectId);
         // R15 (#63): Attach verified 0.124.0 image edit support matrix, locality & lineage
         const flowImageEditMatrix = this.flowImageEditR15.buildMatrixSummary(projectId);
-        // R19 (#67): Attach account-scoped Flow assets, reusable characters & zero-regen recovery summary
-        const flowAssetsRecoverySummary = this.flowAssetRecovery.getSummary(
-          this.resolveFlowR19AccountId(null),
-        );
+        // R19 (#67) & Issue #81 review 01: Never leak account assets/characters on scope-error snapshots
+        const flowAssetsRecoverySummary = projectId
+          ? this.flowAssetRecovery.getSummary(this.resolveFlowR19AccountId(null))
+          : {
+              accountId: "unscoped",
+              totalImages: 0,
+              totalVideos: 0,
+              totalCharacters: 0,
+              savedCount: 0,
+              pendingReconcileCount: 0,
+              imageDownloadUnsupportedCount: 0,
+              imageDownloadUnsupportedNotice: FLOW_ASSETS_R19_IMAGE_DOWNLOAD_LIMITATION,
+              localRequestKeyHonestyNotice: FLOW_ASSETS_R19_REQUEST_KEY_HONESTY,
+              localRequestKeyIsNotRemoteDedupProof: true as const,
+              zeroRegenerationPolicy: true as const,
+              cliContractVersion: FLOW_ASSETS_R19_CLI_VERSION,
+              assets: [],
+              characters: [],
+              lastRecoveryResult: null,
+            };
 
         return {
           ...plat,
@@ -9618,54 +9854,11 @@ export class HubService {
 
       if (plat.id !== "colab" || !projectId) {
         if (plat.id === "colab") {
-          const globalVerify = this.colabSupervisedVerifyService.getSummary(
-            GLOBAL_TOOLBOX_PROJECT_ID,
-          );
-          const globalVerifyAlerts =
-            this.colabSupervisedVerifyService.listReleasePendingAlertsForProject(
-              GLOBAL_TOOLBOX_PROJECT_ID,
-            );
-          const globalDaily = this.colabDailyRuntimeManager.getSummary(
-            GLOBAL_TOOLBOX_PROJECT_ID,
-          );
-          const globalDailyAlerts =
-            this.colabDailyRuntimeManager.listReleasePendingAlertsForProject(
-              GLOBAL_TOOLBOX_PROJECT_ID,
-            );
-          const globalScriptR11 = this.colabScriptNotebookRunner.getSummary(
-            GLOBAL_TOOLBOX_PROJECT_ID,
-          );
-          const globalScriptR11Alerts =
-            this.colabScriptNotebookRunner.listReleasePendingAlertsForProject(
-              GLOBAL_TOOLBOX_PROJECT_ID,
-            );
-          const globalLongJobR12 = this.colabReuseLongJobService.getSummary(
-            GLOBAL_TOOLBOX_PROJECT_ID,
-          );
-          const globalLongJobR12Alerts =
-            this.colabReuseLongJobService.listReleasePendingAlertsForProject(
-              GLOBAL_TOOLBOX_PROJECT_ID,
-            );
-          const seenGlobalSessions = new Set(globalVerifyAlerts.map((a) => a.sessionName));
-          const mergedGlobalAlerts = [
-            ...globalVerifyAlerts,
-            ...globalDailyAlerts.filter((a) => !seenGlobalSessions.has(a.sessionName)),
-            ...globalScriptR11Alerts.filter((a) => !seenGlobalSessions.has(a.sessionName)),
-            ...globalLongJobR12Alerts.filter((a) => !seenGlobalSessions.has(a.sessionName)),
-          ];
+          // Issue #81 Codex review 01: On scope-error snapshots (projectId === null),
+          // NEVER fall back to GLOBAL_TOOLBOX_PROJECT_ID data!
           return {
             ...plat,
             colabManagedInstall: this.colabManagedInstaller.getStatus(),
-            colabSupervisedVerify: globalVerify,
-            colabDailyRuntime: globalDaily,
-            colabFileRoundtrip: this.colabFileRoundtripService.getSummary(
-              GLOBAL_TOOLBOX_PROJECT_ID,
-            ),
-            colabScriptR11: globalScriptR11,
-            colabLongJobR12: globalLongJobR12,
-            ...(mergedGlobalAlerts.length > 0
-              ? { colabReleasePendingAlerts: mergedGlobalAlerts }
-              : {}),
           };
         }
         return plat;
@@ -9735,7 +9928,7 @@ export class HubService {
                 found: true,
                 executablePath: null,
                 source: null,
-                version: plat.dependency?.detectedVersion ?? null,
+                version: plat.dependency?.detectedVersion ?? plat.dependency?.version ?? null,
               }
             : null,
       });

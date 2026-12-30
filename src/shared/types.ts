@@ -8108,6 +8108,8 @@ export interface FlowVideoT2vActionRequest {
   poolIsolationProven?: boolean;
   availableTotalCredits?: number | null;
   lastCheckedSpecFingerprint?: string | null;
+  costConfirmed?: boolean;
+  executionApproved?: boolean;
   requestKey?: string;
   jobId?: string;
   stepId?: string;
@@ -8139,7 +8141,8 @@ export type FlowMultiAssetVideoErrorCode =
   | "DRAFT_BLEED_BLOCKED"
   | "ASSET_UNAUTHORIZED"
   | "UPLOAD_FAILED"
-  | "DOWNGRADE_DETECTED";
+  | "DOWNGRADE_DETECTED"
+  | "CONFIRMATION_REQUIRED";
 
 export interface FlowMultiAssetInputCandidate {
   role: FlowMultiAssetRole;
@@ -8319,6 +8322,8 @@ export interface FlowMultiAssetVideoActionRequest {
   referenceEntityNames?: string[];
   requestKey?: string;
   previewId?: string;
+  costConfirmed?: boolean;
+  executionApproved?: boolean;
   accountAlias?: string | null;
   jobId?: string;
   stepId?: string;

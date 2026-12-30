@@ -86,6 +86,16 @@ export interface PolicyFormDraft {
   reason: string;
 }
 
+export interface FlowVideoMultiFormDraft {
+  mode: import("../shared/types.js").FlowMultiAssetVideoMode;
+  authorizedDir: string;
+  startFramePath: string;
+  endFramePath: string;
+  refPathsText: string;
+  preview: import("../shared/types.js").FlowMultiAssetVideoPreviewResult | null;
+  dirty: boolean;
+}
+
 export interface PanelViewState {
   snapshot: HubSnapshot | null;
   activeTab: HubTabId;
@@ -256,6 +266,7 @@ export interface PanelViewState {
   aliasDraft: string;
   policyForm: PolicyFormDraft;
   loadedProjectId: string | null;
+  loadedAccountAlias: string | null;
   aiStudioWorkbenchOpen: boolean;
   aiStudioEditorOpen: boolean;
   editingDraftId: string | null;
@@ -409,6 +420,9 @@ export interface PanelViewState {
   flowVideoMultiRefPathsText: string;
   flowVideoMultiPreview: import("../shared/types.js").FlowMultiAssetVideoPreviewResult | null;
   flowVideoMultiDirty: boolean;
+  // Issue #81 Stage 05: Per-(project, account, draftId) isolated form state
+  flowVideoMultiDraftsByScope: Record<string, FlowVideoMultiFormDraft>;
+  flowVideoMultiActiveDraftKey: string;
   // Issue #81 Stage 05: Race-proof client tracker binding draft edits & preview responses
   flowVideoMultiTracker: import("../shared/flow-video-draft.js").FlowVideoDraftClientTracker;
   // R08 (#56) one-time supervised Colab first-launch verification UI state

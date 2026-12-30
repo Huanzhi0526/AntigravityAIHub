@@ -30,6 +30,7 @@ function buildIsolatedEnv(
     clean[k] = v;
   }
   clean.AI_HUB_DATA_DIR = dataDir;
+  clean.AI_HUB_FLOW_LEGACY_COMPAT_MODE = "legacy_0_2";
   clean.AI_HUB_FLOW_VIDEO_CLI_SCRIPT = fakeCliScript;
   clean.AI_HUB_FLOW_VIDEO_POLL_INTERVAL_MS = "15";
   clean.AI_HUB_FLOW_VIDEO_MAX_POLLS = "2";

@@ -752,6 +752,9 @@ export interface FlowMultiAssetVideoRunInput extends FlowMultiAssetVideoPreviewR
   stepId?: string;
   requestKey?: string;
   previewId?: string;
+  costConfirmed?: boolean;
+  executionApproved?: boolean;
+  requireBoundPreview?: boolean;
 }
 
 export const DEFAULT_FLOW_VIDEO_PREVIEW_TTL_MS = 15 * 60 * 1000;
@@ -950,12 +953,16 @@ export class FlowMultiAssetVideoRunner {
     accountAlias: string;
     inputFingerprint: string;
     assetsSha256: string[];
+    previewPassed: boolean;
+    costConfirmed: boolean;
+    executionApproved: boolean;
     expiresAt: string;
   } | null {
     const row = this.db
       .getConnection()
       .prepare(
-        `SELECT project_id, account_alias, input_fingerprint, assets_sha256_json, preview_json, expires_at
+        `SELECT project_id, account_alias, input_fingerprint, assets_sha256_json, preview_json,
+                preview_passed, cost_confirmed, execution_approved, expires_at
          FROM flow_video_draft_previews
          WHERE preview_id = ?`,
       )
@@ -966,6 +973,9 @@ export class FlowMultiAssetVideoRunner {
           input_fingerprint: string;
           assets_sha256_json: string;
           preview_json: string;
+          preview_passed: number;
+          cost_confirmed: number;
+          execution_approved: number;
           expires_at: string;
         }
       | undefined;
@@ -977,6 +987,9 @@ export class FlowMultiAssetVideoRunner {
         accountAlias: row.account_alias,
         inputFingerprint: row.input_fingerprint,
         assetsSha256: JSON.parse(row.assets_sha256_json) as string[],
+        previewPassed: row.preview_passed === 1,
+        costConfirmed: row.cost_confirmed === 1,
+        executionApproved: row.execution_approved === 1,
         expiresAt: row.expires_at,
       };
     } catch {
@@ -1118,10 +1131,21 @@ export class FlowMultiAssetVideoRunner {
       });
     }
 
-    // 1b. Issue #81 Stage 05: Verify bound previewId (project/account/fingerprint/file SHA-256/expiry)
-    //     BEFORE acquiring any idempotency lock!
-    if (input.previewId) {
-      const bound = this.getPreviewById(input.previewId);
+    // 1b. Issue #81 Stage 05 + Codex review 03/05: Enforce valid bound previewId, cost confirmation,
+    //     and execution approval BEFORE acquiring any idempotency lock or calling CLI!
+    const trimmedPreviewId = input.previewId?.trim() || "";
+    if (input.requireBoundPreview === true && !trimmedPreviewId) {
+      return makeResult({
+        ok: false,
+        submissionPhase: "unsubmitted",
+        jobId: candidateJobId,
+        errorCode: "CONFIRMATION_REQUIRED",
+        errorMessage: "缺少有效的上传清单预览编号（previewId），已阻止提交（未锁定幂等键、上传=0、生成=0）。",
+        nextAction: "请先调用 preview 获取 previewId 并确认费用与执行后再提交。",
+      });
+    }
+    if (trimmedPreviewId) {
+      const bound = this.getPreviewById(trimmedPreviewId);
       const expectedAccount = (input.accountAlias ?? "").trim();
       const expectedFingerprint = this.computeFingerprintForRequest(
         input,
@@ -1135,8 +1159,18 @@ export class FlowMultiAssetVideoRunner {
           submissionPhase: "unsubmitted",
           jobId: candidateJobId,
           errorCode: "INVALID_INPUT",
-          errorMessage: `未找到指定的预览记录（${sanitizeDisplayText(input.previewId, 48)}），已阻止提交且未锁定幂等键。`,
+          errorMessage: `未找到指定的预览记录（${sanitizeDisplayText(trimmedPreviewId, 48)}），已阻止提交且未锁定幂等键。`,
           nextAction: "请重新点击「预览上传清单」后再提交。",
+        });
+      }
+      if (!bound.previewPassed || !bound.preview.ok) {
+        return makeResult({
+          ok: false,
+          submissionPhase: "unsubmitted",
+          jobId: candidateJobId,
+          errorCode: "POLICY_CONFLICT",
+          errorMessage: "指定的预览记录未通过校验，已阻止提交（未锁定幂等键、上传=0、生成=0）。",
+          nextAction: "请修正参数并重新预览通过后再提交。",
         });
       }
       if (bound.projectId !== input.projectId || (expectedAccount && bound.accountAlias && bound.accountAlias !== expectedAccount)) {
@@ -1171,6 +1205,30 @@ export class FlowMultiAssetVideoRunner {
           errorMessage: "草稿参数、素材顺序或文件内容 SHA-256 与已预览记录不一致，已阻止提交。",
           nextAction: "请重新预览上传清单后再提交。",
         });
+      }
+      if (input.requireBoundPreview === true) {
+        const isCostConfirmed = input.costConfirmed === true || bound.costConfirmed;
+        const isExecApproved = input.executionApproved === true || bound.executionApproved;
+        if (!isCostConfirmed) {
+          return makeResult({
+            ok: false,
+            submissionPhase: "unsubmitted",
+            jobId: candidateJobId,
+            errorCode: "CONFIRMATION_REQUIRED",
+            errorMessage: "费用上限尚未明确确认（costConfirmed=true），已阻止提交（未锁定幂等键、上传=0、生成=0）。",
+            nextAction: "请确认预估费用上限后携带 costConfirmed=true 提交。",
+          });
+        }
+        if (!isExecApproved) {
+          return makeResult({
+            ok: false,
+            submissionPhase: "unsubmitted",
+            jobId: candidateJobId,
+            errorCode: "CONFIRMATION_REQUIRED",
+            errorMessage: "执行尚未获得明确批准（executionApproved=true），已阻止提交（未锁定幂等键、上传=0、生成=0）。",
+            nextAction: "请明确批准执行后携带 executionApproved=true 提交。",
+          });
+        }
       }
     }
 

@@ -100,6 +100,7 @@ let pollRequestSeq = 0;
 let highestAppliedPollSeq = 0;
 let highestAppliedStateVersion = -1;
 let activeScopeEpoch = 0;
+let lastRenderedScopeEpoch = 0;
 let isImeComposing = false;
 let pendingRenderAfterComposition = false;
 
@@ -134,7 +135,11 @@ function render(options: RenderOptions | string | null = {}): void {
   const opts: RenderOptions =
     typeof options === "string" || options === null ? { focusSelector: options } : options;
 
-  if (opts.background && isImeComposing) {
+  const scopeChangedSinceLastRender = activeScopeEpoch !== lastRenderedScopeEpoch;
+  lastRenderedScopeEpoch = activeScopeEpoch;
+  const effectiveBackground = Boolean(opts.background) && !scopeChangedSinceLastRender;
+
+  if (effectiveBackground && isImeComposing) {
     pendingRenderAfterComposition = true;
     return;
   }
@@ -144,8 +149,8 @@ function render(options: RenderOptions | string | null = {}): void {
     preserveScroll: !opts.resetScroll,
     preserveFocus: true,
     focusSelector: opts.focusSelector,
-    isComposing: opts.background ? isImeComposing : false,
-    protectFocusedSubtree: Boolean(opts.background),
+    isComposing: effectiveBackground ? isImeComposing : false,
+    protectFocusedSubtree: effectiveBackground,
   });
 
   if (opts.resetScroll) {
@@ -421,11 +426,23 @@ function ingestSnapshotFromStructuredContent(
   highestAppliedStateVersion = Math.max(highestAppliedStateVersion, candidate.stateVersion);
 
   const nextProjectId = candidate.activeProject?.projectId ?? null;
+  const nextAccountAliasRaw =
+    typeof candidate.policy?.accountAlias === "string"
+      ? candidate.policy.accountAlias.trim()
+      : "";
+  const nextAccountAlias = nextAccountAliasRaw || null;
   const projectChanged = nextProjectId !== state.loadedProjectId;
-  if (projectChanged) {
+  const accountChanged =
+    state.loadedAccountAlias !== null &&
+    nextAccountAlias !== null &&
+    nextAccountAlias !== state.loadedAccountAlias;
+  if (projectChanged || accountChanged) {
     activeScopeEpoch += 1;
     state.loadedProjectId = nextProjectId;
+    state.loadedAccountAlias = nextAccountAlias;
     resetProjectScopedPanelState(state, candidate.aistudio?.selectedModel ?? "gemini-2.5-pro");
+  } else if (nextAccountAlias !== null) {
+    state.loadedAccountAlias = nextAccountAlias;
   }
 
   hasReceivedInitialSnapshot = true;
@@ -3023,10 +3040,16 @@ rootEl.addEventListener("click", (event) => {
     render("#btn-flow-video-multi-preview");
     void (async () => {
       try {
+        const requestProjectId =
+          draftKey.projectId ??
+          state.loadedProjectId ??
+          state.snapshot?.activeProject?.projectId ??
+          null;
         const result = await app.callServerTool({
           name: "hub_app_flow_video_multi",
           arguments: {
             action: "preview",
+            ...(requestProjectId ? { projectId: requestProjectId } : {}),
             mode: draftKey.mode,
             draftId: draftKey.draftId,
             prompt: draftKey.prompt,
@@ -3050,16 +3073,44 @@ rootEl.addEventListener("click", (event) => {
               message?: string;
             }
           | undefined;
-        if (structured?.snapshot) {
-          ingestSnapshotFromStructuredContent(structured.snapshot);
+        const currentProjectId =
+          state.loadedProjectId ?? state.snapshot?.activeProject?.projectId ?? "global_toolbox";
+        const responseSnapProjectId =
+          structured?.snapshot &&
+          typeof structured.snapshot === "object" &&
+          "activeProject" in structured.snapshot
+            ? (structured.snapshot as { activeProject?: { projectId?: string | null } })
+                .activeProject?.projectId ?? null
+            : null;
+        const previewProjectIdRaw =
+          structured?.preview && typeof structured.preview === "object" && "projectId" in structured.preview
+            ? (structured.preview as { projectId?: unknown }).projectId
+            : null;
+        const previewProjectId =
+          typeof previewProjectIdRaw === "string" ? previewProjectIdRaw.trim() || null : null;
+        const tokenMatchesCurrentProject =
+          !token.projectId || token.projectId === currentProjectId;
+        const snapMatchesCurrentProject =
+          !responseSnapProjectId || responseSnapProjectId === currentProjectId;
+        const previewMatchesCurrentProject =
+          !previewProjectId || previewProjectId === currentProjectId;
+        if (structured?.snapshot && tokenMatchesCurrentProject && snapMatchesCurrentProject) {
+          ingestSnapshotFromStructuredContent(structured.snapshot, {
+            requestProjectId: token.projectId,
+          });
         }
-        if (structured?.preview) {
+        if (structured?.preview && tokenMatchesCurrentProject && previewMatchesCurrentProject) {
           const outcome = state.flowVideoMultiTracker.applyPreviewResponse(token, structured.preview);
           if (outcome.accepted) {
             state.flowVideoMultiPreview = structured.preview;
             state.flowVideoMultiDirty = false;
             state.liveMessage = structured?.message ?? "已完成多素材视频上传清单预览。";
           }
+        } else if (
+          structured?.preview &&
+          (!tokenMatchesCurrentProject || !previewMatchesCurrentProject)
+        ) {
+          state.flowVideoMultiTracker.applyPreviewError(token);
         } else if (token.requestSeq === state.flowVideoMultiTracker.getLatestRequestSeq()) {
           state.flowVideoMultiTracker.applyPreviewError(token);
           state.liveMessage = structured?.message ?? "多素材预览未返回有效清单。";
@@ -6537,7 +6588,52 @@ rootEl.addEventListener("input", (event) => {
   // R17 (#65)
   const multiInput = target.dataset.flowMultiInput;
   if (multiInput) {
-    if (multiInput === "draftId") state.flowVideoMultiDraftId = target.value;
+    if (multiInput === "draftId") {
+      const projectScope =
+        state.loadedProjectId ?? state.snapshot?.activeProject?.projectId ?? "global_toolbox";
+      const accountScope = (
+        state.loadedAccountAlias ?? state.snapshot?.policy.accountAlias ?? ""
+      ).trim();
+      const outgoingDraftId = state.flowVideoMultiDraftId.trim() || "draft-1";
+      const outgoingKey =
+        state.flowVideoMultiActiveDraftKey || `${projectScope}\0${accountScope}\0${outgoingDraftId}`;
+      state.flowVideoMultiDraftsByScope[outgoingKey] = {
+        mode: state.flowVideoMultiMode,
+        authorizedDir: state.flowVideoMultiAuthorizedDir,
+        startFramePath: state.flowVideoMultiStartFramePath,
+        endFramePath: state.flowVideoMultiEndFramePath,
+        refPathsText: state.flowVideoMultiRefPathsText,
+        preview: state.flowVideoMultiPreview,
+        dirty: state.flowVideoMultiDirty,
+      };
+      state.flowVideoMultiDraftId = target.value;
+      const incomingDraftId = target.value.trim() || "draft-1";
+      const incomingKey = `${projectScope}\0${accountScope}\0${incomingDraftId}`;
+      state.flowVideoMultiActiveDraftKey = incomingKey;
+      const saved = state.flowVideoMultiDraftsByScope[incomingKey];
+      if (saved) {
+        state.flowVideoMultiMode = saved.mode;
+        state.flowVideoMultiAuthorizedDir = saved.authorizedDir;
+        state.flowVideoMultiStartFramePath = saved.startFramePath;
+        state.flowVideoMultiEndFramePath = saved.endFramePath;
+        state.flowVideoMultiRefPathsText = saved.refPathsText;
+        state.flowVideoMultiPreview = saved.preview;
+        const edit = state.flowVideoMultiTracker.markEdited(buildFlowVideoMultiDraftKey(state));
+        state.flowVideoMultiDirty = saved.dirty || edit.dirty;
+      } else {
+        state.flowVideoMultiAuthorizedDir = "";
+        state.flowVideoMultiStartFramePath = "";
+        state.flowVideoMultiEndFramePath = "";
+        state.flowVideoMultiRefPathsText = "";
+        state.flowVideoMultiPreview = null;
+        const edit = state.flowVideoMultiTracker.markEdited(buildFlowVideoMultiDraftKey(state));
+        state.flowVideoMultiDirty = edit.dirty;
+      }
+      if (!isImeComposing) {
+        render("#flow-multi-draft-id");
+      }
+      return;
+    }
     if (multiInput === "authorizedDir") state.flowVideoMultiAuthorizedDir = target.value;
     if (multiInput === "startFramePath") state.flowVideoMultiStartFramePath = target.value;
     if (multiInput === "endFramePath") state.flowVideoMultiEndFramePath = target.value;

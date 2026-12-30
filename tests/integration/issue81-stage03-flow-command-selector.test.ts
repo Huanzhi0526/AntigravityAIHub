@@ -475,4 +475,154 @@ describe("Issue #81 Stage 03: Unified Flow 0.124.0 command selector & packaged d
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it("Issue #81 Codex review 03: blocks generic flow:generate_video in default gflow_0_124_0 mode with zero video quote and zero spawn EFTYPE", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "ai-hub-s03-vidblock-"));
+    const dataDir = path.join(tmp, "data");
+    const workspace = path.join(tmp, "ws");
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.mkdirSync(workspace, { recursive: true });
+    const traceFile = path.join(tmp, "trace.jsonl");
+    const recorderScript = writeIsolated0124Recorder(tmp, traceFile);
+
+    const env: Record<string, string> = {};
+    for (const [k, v] of Object.entries(process.env)) {
+      if (v !== undefined && !k.toUpperCase().startsWith("AI_HUB_FLOW_") && !k.toUpperCase().startsWith("AI_HUB_GFLOW_")) {
+        env[k] = v;
+      }
+    }
+    env.AI_HUB_FLOW_CLI_SCRIPT = recorderScript;
+    env.AI_HUB_FLOW_DISABLE_PATH_LOOKUP = "true";
+
+    const transport = new StdioClientTransport({
+      command: process.execPath,
+      args: [serverEntryPath, `--data-dir=${dataDir}`],
+      cwd: tmp,
+      env,
+      stderr: "pipe",
+    });
+    const client = new Client({ name: "issue81-s03-vidblock", version: "1.0.0" });
+    try {
+      await client.connect(transport);
+      const openRes = await client.callTool({
+        name: "hub_open",
+        arguments: {
+          sessionId: "s03-vid-sess",
+          workspacePath: workspace,
+          projectAlias: "Stage03-Video-Block",
+          refresh: true,
+        },
+      });
+      assert.equal(openRes.isError, false);
+      const openSnap = openRes.structuredContent as unknown as HubSnapshot;
+      const projectId = openSnap.activeProject!.projectId;
+
+      const propRes = await client.callTool({
+        name: "hub_policy",
+        arguments: {
+          action: "propose",
+          sessionId: "s03-vid-sess",
+          projectId,
+          reason: "Stage 03 generic video block check",
+          changes: {
+            accountAlias: "Flow测试主号",
+            allowedPlatforms: ["flow"],
+            allowedActions: ["flow:generate_video"],
+            flow: {
+              flowCredits: { accountCycleLimit: 50, projectLimit: 50, taskLimit: 30 },
+              videoCount: { accountCycleLimit: 5, projectLimit: 5, taskLimit: 2 },
+              allowedCreditPools: ["daily_flow_credits"],
+            },
+          },
+        },
+      });
+      const propData = propRes.structuredContent as {
+        result: { proposal: { proposalId: string; basePolicyVersion: number } };
+      };
+      const pollRes = await client.callTool({
+        name: "hub_app_poll",
+        arguments: { sessionId: "s03-vid-sess", refresh: false },
+      });
+      const pollSnap = ((pollRes.structuredContent as { snapshot?: HubSnapshot }).snapshot ??
+        pollRes.structuredContent) as HubSnapshot;
+      const tok = pollSnap.policy.pendingProposals.find(
+        (p) => p.proposalId === propData.result.proposal.proposalId,
+      )!.challengeToken!;
+      const confRes = await client.callTool({
+        name: "hub_app_confirm_policy",
+        arguments: {
+          sessionId: "s03-vid-sess",
+          projectId,
+          proposalId: propData.result.proposal.proposalId,
+          basePolicyVersion: propData.result.proposal.basePolicyVersion,
+          challengeToken: tok,
+          decision: "approve",
+        },
+      });
+      const policyVersion = (confRes.structuredContent as { result: { policyVersion: number } }).result.policyVersion;
+
+      const planRes = await client.callTool({
+        name: "hub_plan",
+        arguments: {
+          projectId,
+          goal: "通用 video 阻塞验证",
+          steps: [
+            {
+              stepId: "s_vid",
+              title: "通用视频步骤",
+              platform: "flow",
+              action: "flow:generate_video",
+              modelId: "omni-1.2-flash",
+              durationSeconds: 5,
+              resolution: "720p",
+              aspectRatio: "16:9",
+              count: 1,
+              creditsPerItemUpperBound: 20,
+              promptText: "calm ocean wave",
+            },
+          ],
+        },
+      });
+      const planSc = planRes.structuredContent as { plan: { planId: string; canDispatch: boolean } };
+      assert.equal(planSc.plan.canDispatch, false, "Generic flow:generate_video must NOT report canDispatch=true under gflow_0_124_0");
+
+      const submitRes = await client.callTool({
+        name: "hub_submit",
+        arguments: {
+          projectId,
+          planId: planSc.plan.planId,
+          policyVersion,
+          requestKey: "s03-generic-video-blocked",
+        },
+      });
+      const submitSc = submitRes.structuredContent as {
+        result?: { job?: { status?: string; blockedCode?: string; steps?: Array<{ status?: string }> } };
+        error?: { code?: string };
+      };
+      const jobStatus = submitSc.result?.job?.status;
+      assert.ok(
+        submitRes.isError === true ||
+          jobStatus === "blocked" ||
+          jobStatus === "failed" ||
+          jobStatus === "failed_before_submit",
+        `hub_submit must block undispatchable generic flow:generate_video plan; got isError=${submitRes.isError}, status=${jobStatus}, error=${JSON.stringify(submitSc.error)}`,
+      );
+      assert.notEqual(jobStatus, "completed");
+
+      const recorded = readTrace(traceFile).map((a) => a.join(" "));
+      assert.equal(
+        recorded.some((j) => j.startsWith("video ")),
+        false,
+        `Must NEVER emit forbidden legacy video quote or unverified video command; got: ${JSON.stringify(recorded)}`,
+      );
+
+      // Server connection MUST remain healthy (no Windows spawn EFTYPE crash)
+      const health = await client.callTool({ name: "hub_status", arguments: { sessionId: "s03-vid-sess" } });
+      assert.equal(Boolean(health.isError), false);
+    } finally {
+      await client.close();
+      await transport.close();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

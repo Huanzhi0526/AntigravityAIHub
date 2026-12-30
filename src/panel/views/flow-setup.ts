@@ -135,15 +135,33 @@ export function renderFlowManagedSetupCard(
       `
       : "";
 
+  const canDownload = setup.transportCapabilities?.downloadAvailable ?? true;
+  const canInteractiveLogin = setup.transportCapabilities?.interactiveLoginAvailable ?? true;
+  const capabilityNoticeHtml =
+    (!canDownload &&
+      (setup.phase === "idle" ||
+        setup.phase === "disclosed" ||
+        setup.phase === "network_retryable")) ||
+    (!canInteractiveLogin && setup.phase === "installed_unauthenticated")
+      ? `<div class="notice notice-warn" role="status" data-testid="flow-setup-capability-unavailable">${escapeHtml(
+          setup.transportCapabilities?.reason ??
+            "当前构建未内置真实下载/安装或交互式登录传输，相关操作已禁用，请在受控本机环境准备后重新检查。",
+        )}</div>`
+      : "";
+
   let actionsHtml = "";
   if (setup.phase === "idle") {
     actionsHtml = `
-      <button type="button" class="btn-solid" data-action="flow-setup-action" data-setup-action="disclose" data-testid="flow-setup-disclose-btn" ${disabledAttr}>查看风险披露并准备</button>
+      ${
+        canDownload
+          ? `<button type="button" class="btn-solid" data-action="flow-setup-action" data-setup-action="disclose" data-testid="flow-setup-disclose-btn" ${disabledAttr}>查看风险披露并准备</button>`
+          : `<button type="button" class="btn-outline" data-action="r01-in-place-next-step" data-platform="flow" data-cap-id="flow:image" data-step-kind="blocked_explain" data-testid="flow-setup-guide-btn">查看本机接入说明</button>`
+      }
       <button type="button" class="btn-outline" data-action="flow-setup-toggle" data-open="false" data-testid="flow-setup-close-btn">收起</button>
     `;
   } else if (setup.phase === "disclosed") {
     actionsHtml = `
-      <button type="button" class="btn-solid" data-action="flow-setup-action" data-setup-action="install" data-ack="true" data-testid="flow-setup-install-btn" ${disabledAttr}>确认风险并隔离安装</button>
+      <button type="button" class="btn-solid" data-action="flow-setup-action" data-setup-action="install" data-ack="true" data-testid="flow-setup-install-btn" ${disabledAttr || (!canDownload ? "disabled" : "")}>确认风险并隔离安装</button>
       <button type="button" class="btn-outline" data-action="flow-setup-action" data-setup-action="cancel" data-testid="flow-setup-cancel-btn" ${disabledAttr}>取消并保留草稿</button>
     `;
   } else if (setup.phase === "installing") {
@@ -152,7 +170,7 @@ export function renderFlowManagedSetupCard(
     `;
   } else if (setup.phase === "network_retryable") {
     actionsHtml = `
-      <button type="button" class="btn-solid" data-action="flow-setup-action" data-setup-action="retry_install" data-ack="true" data-testid="flow-setup-retry-btn" ${disabledAttr}>重试安装</button>
+      <button type="button" class="btn-solid" data-action="flow-setup-action" data-setup-action="retry_install" data-ack="true" data-testid="flow-setup-retry-btn" ${disabledAttr || (!canDownload ? "disabled" : "")}>重试安装</button>
       <button type="button" class="btn-outline" data-action="flow-setup-action" data-setup-action="cancel" data-testid="flow-setup-cancel-btn" ${disabledAttr}>取消并保留草稿</button>
     `;
   } else if (setup.phase === "cancelled") {
@@ -162,7 +180,7 @@ export function renderFlowManagedSetupCard(
     `;
   } else if (setup.phase === "installed_unauthenticated") {
     actionsHtml = `
-      <button type="button" class="btn-solid" data-action="flow-setup-action" data-setup-action="login" data-testid="flow-setup-login-btn" ${disabledAttr}>在专用窗口登录 Flow</button>
+      <button type="button" class="btn-solid" data-action="flow-setup-action" data-setup-action="login" data-testid="flow-setup-login-btn" ${disabledAttr || (!canInteractiveLogin ? "disabled" : "")}>在专用窗口登录 Flow</button>
       <button type="button" class="btn-outline" data-action="flow-setup-action" data-setup-action="recheck" data-testid="flow-setup-recheck-btn" ${disabledAttr}>自动复查</button>
       <button type="button" class="btn-outline" data-action="flow-setup-action" data-setup-action="remove" data-testid="flow-setup-remove-btn" ${disabledAttr}>移除受管组件</button>
     `;
@@ -197,6 +215,7 @@ export function renderFlowManagedSetupCard(
       </div>
       <div class="sub-text" data-testid="flow-setup-note">${escapeHtml(setup.note)}</div>
       <div class="sub-text" data-testid="flow-setup-isolation-line">登录命令：<code>${escapeHtml(setup.loginCommandLabel)}</code>（独立于只读白名单） · 干净工作目录 · 不读 .env / 日常 Chrome 凭据</div>
+      ${capabilityNoticeHtml}
       <div data-patch-key="flow-setup-compatible-slot">${compatibleHtml}</div>
       <div data-patch-key="flow-setup-feedback-slot">${feedbackHtml}</div>
       <div data-patch-key="flow-setup-error-slot">${errorHtml}</div>

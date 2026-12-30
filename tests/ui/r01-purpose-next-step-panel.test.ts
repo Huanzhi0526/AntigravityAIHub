@@ -318,17 +318,34 @@ describe("R01 (#49) Playwright SEP-1865 右栏面板：五态一致、零虚假�
         "查看本机接入说明",
       );
 
-      // 3. 点击「安装并连接 Flow」原地进入 Flow，绝不跳转设置/诊断页，无虚假发送按钮
+      // 3. 点击「查看本机接入说明」原地进入 Flow，绝不跳转设置/诊断页，无虚假发送或离线安装按钮
       await frame.locator('[data-testid="overview-cap-action-flow:image"]').click();
       await frame.locator('[data-testid="flow-setup-notice"]').waitFor();
       await frame.locator('[data-testid="flow-in-place-guidance"]').waitFor();
+      assert.equal(
+        await frame.locator('[data-testid="flow-setup-notice"]').getAttribute("data-readiness-state"),
+        "capability_unavailable",
+      );
       assert.equal(await frame.locator('[data-testid="btn-flow-image-generate"]').count(), 0);
-      assert.equal(await frame.locator('[data-testid="flow-install-connect-btn"]').count(), 1);
+      assert.equal(await frame.locator('[data-testid="flow-install-connect-btn"]').count(), 0);
+      assert.ok((await frame.locator('[data-testid="flow-setup-guide-btn"]').count()) >= 1);
       assert.equal(await frame.locator('[data-action="open-settings-section"][data-section="diagnostics"]').count(), 0);
+      const enabledFlowInstallButtons = await frame.locator('button:visible').evaluateAll((els) =>
+        els
+          .filter((el) => /安装|隔离安装|重试安装|登录 Flow/.test(el.textContent ?? "") && !(el as HTMLButtonElement).disabled)
+          .map((el) => (el.textContent ?? "").trim()),
+      );
+      assert.deepEqual(enabledFlowInstallButtons, []);
 
       // 在 Flow 编辑中切页不丢输入草稿
       await frame.locator("#flow-prompt-input").fill("赛博雨夜海报草稿");
       await frame.locator("#tab-colab").click();
+      const enabledColabInstallButtons = await frame.locator('button:visible').evaluateAll((els) =>
+        els
+          .filter((el) => /安装并连接|并行准备受管|重试受管安装|开始受管安装/.test(el.textContent ?? "") && !(el as HTMLButtonElement).disabled)
+          .map((el) => (el.textContent ?? "").trim()),
+      );
+      assert.deepEqual(enabledColabInstallButtons, []);
 
       // 4. Colab 只读：无虚假启动按钮，原地提供「首次受监督开停验证」
       await frame.locator('[data-testid="colab-win-unverified-block"]').waitFor();

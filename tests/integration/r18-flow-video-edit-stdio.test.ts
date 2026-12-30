@@ -271,6 +271,7 @@ describe("R18 (#66) Flow video edit dual-entry parity over MCP stdio & shared Hu
     try {
       const globalProj = db.ensureGlobalToolboxProject();
       const projA = db.upsertAliasProject({ projectAlias: "Project-A-Scope" });
+      const projB = db.upsertAliasProject({ projectAlias: "Project-B-Scope" });
       const registry = new AdapterRegistry([
         createColabAdapter({ runner: NOT_INSTALLED_COLAB_RUNNER }),
         new FlowReadOnlyAdapter({ disabled: true }),
@@ -280,6 +281,7 @@ describe("R18 (#66) Flow video edit dual-entry parity over MCP stdio & shared Hu
 
       const origMp4G = encodeValidMp4({ seed: 11, durationSeconds: 4 });
       const origMp4A = encodeValidMp4({ seed: 22, durationSeconds: 5 });
+      const origMp4B = encodeValidMp4({ seed: 33, durationSeconds: 6 });
       service.flowVideoEditPipeline.createPipeline({
         pipelineId: "pipe_global_g",
         projectId: globalProj.projectId,
@@ -297,6 +299,15 @@ describe("R18 (#66) Flow video edit dual-entry parity over MCP stdio & shared Hu
         originalVersionId: "v0_a",
         originalDurationSeconds: 5,
         steps: [{ stepId: "s1", kind: "extract_frame", sourceVersionId: "v0_a", framePosition: "first" }],
+      });
+      service.flowVideoEditPipeline.createPipeline({
+        pipelineId: "pipe_proj_b",
+        projectId: projB.projectId,
+        title: "项目任务 B",
+        originalBytes: origMp4B,
+        originalVersionId: "v0_b",
+        originalDurationSeconds: 6,
+        steps: [{ stepId: "s1", kind: "extract_frame", sourceVersionId: "v0_b", framePosition: "first" }],
       });
 
       const sessionId = "sess_scope_test";
@@ -376,12 +387,43 @@ describe("R18 (#66) Flow video edit dual-entry parity over MCP stdio & shared Hu
           "explicit Global query must not overwrite session's selected Project A",
         );
 
-        // Invalid projectId -> explicit error, zero silent fallback
-        const badProj = await agentClient.callTool({
-          name: "hub_flow_video_edit_r18",
-          arguments: { action: "list_pipelines", sessionId, projectId: "proj_deadbeef0000" },
-        });
-        assert.equal(badProj.isError, true);
+        // Invalid projectId -> explicit error on BOTH entries, zero silent fallback AND zero cross-project data leakage
+        for (const [label, client, toolName] of [
+          ["agent", agentClient, "hub_flow_video_edit_r18"],
+          ["panel", panelClient, "hub_app_flow_video_edit_r18"],
+        ] as const) {
+          const badProj = await client.callTool({
+            name: toolName,
+            arguments: { action: "list_pipelines", sessionId, projectId: "proj_deadbeef0000" },
+          });
+          assert.equal(badProj.isError, true, `${label} invalid projectId must return isError=true`);
+          const badPayload = badProj.structuredContent as {
+            errorCode?: string;
+            snapshot: HubSnapshot;
+          };
+          assert.equal(badPayload.errorCode, "PROJECT_NOT_FOUND", `${label} must return PROJECT_NOT_FOUND`);
+          const badFlow = badPayload.snapshot.platforms.find((p) => p.id === "flow");
+          assert.deepEqual(
+            badFlow?.flowVideoEditPipelineSummary?.pipelines ?? [],
+            [],
+            `${label} error snapshot must NOT leak G/A/B pipelines`,
+          );
+          const serializedBad = JSON.stringify(badPayload);
+          for (const leaked of [
+            "pipe_global_g",
+            "pipe_proj_a",
+            "pipe_proj_b",
+            "全局任务 G",
+            "项目任务 A",
+            "项目任务 B",
+          ]) {
+            assert.equal(
+              serializedBad.includes(leaked),
+              false,
+              `${label} error payload leaked forbidden token: ${leaked}`,
+            );
+          }
+        }
 
         // Unbound session -> G/G
         const unbound = await agentClient.callTool({

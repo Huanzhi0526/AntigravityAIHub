@@ -933,25 +933,43 @@ export function renderColabView(state: PanelViewState, snapshot: HubSnapshot): s
 
     const isColabNotInstalled = plat.dependency?.installed === false;
     const isColabVersionIncompatible = plat.colabRecognition?.status === "version_incompatible";
+    const colabCaps = plat.colabManagedInstall?.transportCapabilities;
+    const canDownloadColab = colabCaps?.downloadAvailable ?? true;
+    const isColabCapabilityUnavailable =
+      (isColabNotInstalled || isColabVersionIncompatible) && !canDownloadColab;
     const unconfiguredGuide =
       isColabNotInstalled || isColabVersionIncompatible || plat.connectionStatus === "unconfigured"
-        ? `
-          <div class="notice" data-testid="colab-setup-notice" data-readiness-state="${isColabNotInstalled ? "not_installed" : isColabVersionIncompatible ? "version_incompatible" : "login_required"}">
-            <div class="row-nowrap">
-              <div class="priority-title">${isColabNotInstalled ? "未检测到 Colab CLI" : isColabVersionIncompatible ? "检测到不兼容的 Colab CLI 版本" : "Colab 尚未登录"}</div>
-              <span class="tag tag-warn" data-testid="colab-readiness-badge">${isColabNotInstalled ? "未装" : isColabVersionIncompatible ? "版本不兼容" : "需登录"}</span>
+        ? isColabCapabilityUnavailable
+          ? `
+            <div class="notice notice-warn" data-testid="colab-setup-notice" data-readiness-state="capability_unavailable">
+              <div class="row-nowrap">
+                <div class="priority-title">当前构建未内置 Colab 受管下载/安装器</div>
+                <span class="tag tag-warn" data-testid="colab-readiness-badge">能力不可用</span>
+              </div>
+              <p class="sub-text">${escapeHtml(colabCaps?.reason ?? "当前离线/受限构建不包含真实下载与受管安装能力，原有 CLI（如有）将完整保留；请在本机手动安装官方 google-colab-cli 0.8.1 后点击重新检查。")}</p>
+              <div class="action-row" style="flex-wrap:wrap;">
+                <button type="button" class="btn-outline" data-action="r01-in-place-next-step" data-platform="colab" data-cap-id="colab:runtime" data-step-kind="blocked_explain" data-testid="colab-setup-guide-btn">查看本机接入说明</button>
+                <button type="button" class="btn-outline" data-action="refresh" data-testid="colab-recheck-btn" ${state.busy ? "disabled" : ""}>重新检查</button>
+              </div>
             </div>
-            <p class="sub-text">${isColabNotInstalled ? "请在当前 Colab 页安装并连接官方 google-colab-cli 0.8.1 后再核对算力与运行时（安装前展示来源、SHA-256、68 个包预演证据与风险）。" : isColabVersionIncompatible ? "将保留您原有 CLI，可在隔离受管目录并行准备官方 0.8.1 版本。" : "已定位 Colab CLI，请在当前页完成账号登录后点击「我已完成登录，重新检查」。"}</p>
-            <div class="action-row" style="flex-wrap:wrap;">
-              ${
-                isColabNotInstalled || isColabVersionIncompatible
-                  ? `<button type="button" class="btn-solid" data-action="colab-setup-plan" data-testid="colab-install-connect-btn">${isColabVersionIncompatible ? "并行准备受管 0.8.1" : "安装并连接 Colab"}</button>`
-                  : `<button type="button" class="btn-solid" data-action="colab-setup-recheck" data-testid="colab-install-connect-btn">我已完成登录，重新检查</button>`
-              }
-              <button type="button" class="btn-outline" data-action="refresh" ${state.busy ? "disabled" : ""}>重新检查</button>
+          `
+          : `
+            <div class="notice" data-testid="colab-setup-notice" data-readiness-state="${isColabNotInstalled ? "not_installed" : isColabVersionIncompatible ? "version_incompatible" : "login_required"}">
+              <div class="row-nowrap">
+                <div class="priority-title">${isColabNotInstalled ? "未检测到 Colab CLI" : isColabVersionIncompatible ? "检测到不兼容的 Colab CLI 版本" : "Colab 尚未登录"}</div>
+                <span class="tag tag-warn" data-testid="colab-readiness-badge">${isColabNotInstalled ? "未装" : isColabVersionIncompatible ? "版本不兼容" : "需登录"}</span>
+              </div>
+              <p class="sub-text">${isColabNotInstalled ? "请在当前 Colab 页安装并连接官方 google-colab-cli 0.8.1 后再核对算力与运行时（安装前展示来源、SHA-256、68 个包预演证据与风险）。" : isColabVersionIncompatible ? "将保留您原有 CLI，可在隔离受管目录并行准备官方 0.8.1 版本。" : "已定位 Colab CLI，请在当前页完成账号登录后点击「我已完成登录，重新检查」。"}</p>
+              <div class="action-row" style="flex-wrap:wrap;">
+                ${
+                  isColabNotInstalled || isColabVersionIncompatible
+                    ? `<button type="button" class="btn-solid" data-action="colab-setup-plan" data-testid="colab-install-connect-btn">${isColabVersionIncompatible ? "并行准备受管 0.8.1" : "安装并连接 Colab"}</button>`
+                    : `<button type="button" class="btn-solid" data-action="colab-setup-recheck" data-testid="colab-install-connect-btn">我已完成登录，重新检查</button>`
+                }
+                <button type="button" class="btn-outline" data-action="refresh" ${state.busy ? "disabled" : ""}>重新检查</button>
+              </div>
             </div>
-          </div>
-        `
+          `
         : "";
     const colabSetupCardHtml = renderColabSetupSection(state, plat.colabManagedInstall);
     const colabVerifyCardHtml = renderColabVerifySection(state, plat.colabSupervisedVerify);

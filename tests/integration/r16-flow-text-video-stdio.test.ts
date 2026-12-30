@@ -15,6 +15,12 @@ import {
   type ColabCliRunner,
   type FlowRealCliExecutor,
 } from "../../src/adapters/index.js";
+import {
+  evaluateFlowCommandContract,
+  parseGflowHelpJson,
+  type FlowCommandContractInspector,
+} from "../../src/adapters/flow/index.js";
+import { PolicyEngine } from "../../src/policy/index.js";
 import { createHubMcpServer } from "../../src/server/mcp-server.js";
 import { HubService } from "../../src/server/snapshot.js";
 import { detectSensitivePatterns, type HubSnapshot } from "../../src/shared/index.js";
@@ -44,6 +50,60 @@ function getTextContent(result: { content?: unknown }): string {
       typeof b === "object" && b !== null && (b as { type?: string }).type === "text",
   );
   return textBlock?.text ?? "";
+}
+
+const helpFixturePath = path.join(repoRoot, "tests", "fixtures", "gflow-0.124.0-help-sample.json");
+const helpFixtureRaw = fs.readFileSync(helpFixturePath, "utf-8");
+
+function createMockFlowAdapterForR16(opts: { authenticated: boolean; removeT2v?: boolean }): FlowReadOnlyAdapter {
+  const parsedRaw = JSON.parse(helpFixtureRaw) as { version: string; commands: Array<{ path: string[] }> };
+  const sampleJson = opts.removeT2v
+    ? JSON.stringify({
+        ...parsedRaw,
+        commands: parsedRaw.commands.filter((c) => !(c.path[0] === "video" && c.path[1] === "t2v")),
+      })
+    : helpFixtureRaw;
+  const parsed = parseGflowHelpJson(sampleJson)!;
+  const contractInspector: FlowCommandContractInspector = {
+    async inspect() {
+      return evaluateFlowCommandContract(parsed, {
+        checkedAt: "2026-12-30T02:10:00.000Z",
+        isolatedHomeUsed: true,
+      });
+    },
+  };
+  return new FlowReadOnlyAdapter({
+    allowPathFallback: false,
+    locator: {
+      locate: () => ({
+        found: true,
+        disabled: false,
+        executablePath: "gflow-mock",
+        source: "option_bin",
+        locationLabel: "隔离测试 mock",
+      }),
+    },
+    executor: {
+      async run(req) {
+        if (req.action === "version") {
+          return { exitCode: 0, stdout: "gflow, version 0.124.0\n", stderr: "", timedOut: false };
+        }
+        if (!opts.authenticated) {
+          return { exitCode: 1, stdout: "", stderr: "not logged in: session missing", timedOut: false };
+        }
+        if (req.action === "auth_status") {
+          return { exitCode: 0, stdout: "Status: authenticated\nProfile: default\n", stderr: "", timedOut: false };
+        }
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify({ provider: "flow", credits: 200, profile: "default" }),
+          stderr: "",
+          timedOut: false,
+        };
+      },
+    },
+    contractInspector,
+  });
 }
 
 describe("R16 (#64) Flow text-to-video dual-entry parity over MCP stdio & shared HubService", () => {
@@ -170,9 +230,37 @@ describe("R16 (#64) Flow text-to-video dual-entry parity over MCP stdio & shared
         },
       };
 
+      const projectId = db.ensureGlobalToolboxProject().projectId;
+      const policyEngine = new PolicyEngine({ db });
+      const prop = policyEngine.handlePolicyRequest(
+        {
+          action: "propose",
+          projectId,
+          reason: "R16 parity test policy",
+          changes: {
+            accountAlias: "Flow测试账号",
+            allowedPlatforms: ["flow"],
+            allowedActions: ["flow:generate_video"],
+            flow: {
+              flowCredits: { accountCycleLimit: 500, projectLimit: 500, taskLimit: 50 },
+              videoCount: { accountCycleLimit: 20, projectLimit: 20, taskLimit: 10 },
+              allowedCreditPools: ["daily_flow_credits"],
+            },
+          },
+        },
+        "panel",
+      );
+      policyEngine.confirmPolicyProposal({
+        projectId,
+        proposalId: prop.proposal!.proposalId,
+        decision: "approve",
+        basePolicyVersion: prop.policy.policyVersion,
+        challengeToken: prop.proposal!.challengeToken,
+      });
+
       const adapters = new AdapterRegistry([
         createColabAdapter({ runner: NOT_INSTALLED_COLAB_RUNNER }),
-        new FlowReadOnlyAdapter({ allowPathFallback: false }),
+        createMockFlowAdapterForR16({ authenticated: true }),
         createAiStudioAdapter(),
       ]);
       const service = new HubService({
@@ -312,6 +400,91 @@ describe("R16 (#64) Flow text-to-video dual-entry parity over MCP stdio & shared
     } finally {
       db.close();
       fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("blocks t2v dispatch when contract drifted, unauthenticated, or policy unapproved (zero CLI calls)", async () => {
+    for (const scenario of [
+      { name: "drifted", authenticated: true, removeT2v: true, approve: true, code: "CONTRACT_DRIFTED" },
+      { name: "unauth", authenticated: false, removeT2v: false, approve: true, code: "AUTH_REQUIRED" },
+      { name: "unapproved", authenticated: true, removeT2v: false, approve: false, code: "AUTH_REQUIRED" },
+    ] as const) {
+      const db = new HubDatabase(":memory:");
+      let execCount = 0;
+      const projectId = db.ensureGlobalToolboxProject().projectId;
+      if (scenario.approve) {
+        const policyEngine = new PolicyEngine({ db });
+        const prop = policyEngine.handlePolicyRequest(
+          {
+            action: "propose",
+            projectId,
+            reason: `R16 ${scenario.name}`,
+            changes: {
+              accountAlias: "Flow测试账号",
+              allowedPlatforms: ["flow"],
+              allowedActions: ["flow:generate_video"],
+              flow: {
+                flowCredits: { accountCycleLimit: 500, projectLimit: 500, taskLimit: 50 },
+                videoCount: { accountCycleLimit: 20, projectLimit: 20, taskLimit: 10 },
+                allowedCreditPools: ["daily_flow_credits"],
+              },
+            },
+          },
+          "panel",
+        );
+        policyEngine.confirmPolicyProposal({
+          projectId,
+          proposalId: prop.proposal!.proposalId,
+          decision: "approve",
+          basePolicyVersion: prop.policy.policyVersion,
+          challengeToken: prop.proposal!.challengeToken,
+        });
+      }
+      const service = new HubService({
+        db,
+        adapters: new AdapterRegistry([
+          createColabAdapter({ runner: NOT_INSTALLED_COLAB_RUNNER }),
+          createMockFlowAdapterForR16({ authenticated: scenario.authenticated, removeT2v: scenario.removeT2v }),
+          createAiStudioAdapter(),
+        ]),
+        flowVideoCliExecutablePath: "gflow-mock",
+        flowVideoCliExecutor: {
+          async run() {
+            execCount += 1;
+            return { exitCode: 1, stdout: "", stderr: "must not run", timedOut: false };
+          },
+        },
+      });
+      const server = createHubMcpServer({ service });
+      const [ct, st] = InMemoryTransport.createLinkedPair();
+      const client = new Client({ name: `r16-${scenario.name}`, version: "1.0.0" }, {});
+      await server.connect(st);
+      await client.connect(ct);
+      try {
+        for (const tool of ["hub_flow_video_t2v", "hub_app_flow_video_t2v"] as const) {
+          const res = await client.callTool({
+            name: tool,
+            arguments: {
+              action: "run_t2v",
+              model: "omni-1.2-flash",
+              durationSeconds: 5,
+              resolution: "720p",
+              aspect: "16:9",
+              count: 1,
+              prompt: "must not run",
+              authorizedMaxCredits: 30,
+              requestKey: `r16-neg-${scenario.name}`,
+            },
+          });
+          assert.equal(res.isError, true, `${scenario.name}/${tool} must fail`);
+          assert.equal((res.structuredContent as { errorCode?: string }).errorCode, scenario.code);
+        }
+        assert.equal(execCount, 0, `${scenario.name} must invoke CLI 0 times`);
+      } finally {
+        await client.close();
+        await server.close();
+        db.close();
+      }
     }
   });
 });

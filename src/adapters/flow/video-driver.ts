@@ -61,10 +61,16 @@ import {
   computeFlowVideoSpecKey,
   type FlowVideoInputMode,
 } from "./constants.js";
+import {
+  FLOW_CLI_SCRIPT_ENV_KEY,
+  resolveFlowContractMode,
+  type FlowContractMode,
+} from "./command-selector.js";
 import type { FlowImageStepDriver } from "./image-driver.js";
 import { DefaultFlowExecutableLocator } from "./locator.js";
 import { classifyFlowCommandIssue } from "./parser.js";
 import type { FlowCommandResult, FlowExecutableLocator } from "./types.js";
+import { evaluateFlowVideoLimitAndPoolGuard } from "./video-contract-driver.js";
 import {
   inspectFlowVideoBytes,
   type FlowVideoInspectionResult,
@@ -120,6 +126,7 @@ export interface FlowVideoStepDriverOptions {
   locator?: FlowExecutableLocator;
   executor?: FlowVideoCommandExecutor;
   cliScriptPath?: string;
+  contractMode?: FlowContractMode;
   disabled?: boolean;
   disabledReason?: string;
   timeoutMs?: number;
@@ -961,10 +968,14 @@ export class NodeFlowVideoCommandExecutor implements FlowVideoCommandExecutor {
   async run(request: FlowVideoCommandRequest): Promise<FlowCommandResult> {
     assertFlowVideoCommandArgv(request.argv);
 
-    const execBinary = request.nodeScriptPath ? process.execPath : request.executablePath;
+    const isNodeScriptPath =
+      Boolean(request.nodeScriptPath) || /\.(?:mjs|js|cjs)$/i.test(request.executablePath);
+    const execBinary = isNodeScriptPath ? process.execPath : request.executablePath;
     const execArgs = request.nodeScriptPath
       ? [request.nodeScriptPath, ...request.argv]
-      : [...request.argv];
+      : isNodeScriptPath
+        ? [request.executablePath, ...request.argv]
+        : [...request.argv];
 
     return new Promise<FlowCommandResult>((resolve) => {
       execFile(
@@ -1219,6 +1230,7 @@ export class FlowVideoStepDriver implements StepExecutionDriver {
   private readonly executor: FlowVideoCommandExecutor;
   private readonly hasInjectedExecutor: boolean;
   private readonly env: NodeJS.ProcessEnv;
+  private readonly contractMode: FlowContractMode;
   private readonly explicitDisabled?: boolean;
   private readonly explicitCliScriptPath?: string;
   private readonly timeoutMs: number;
@@ -1234,6 +1246,7 @@ export class FlowVideoStepDriver implements StepExecutionDriver {
     this.policyEngine = options.policyEngine;
     this.ledger = options.ledger ?? new FlowVideoLedger(options.db);
     this.env = options.env ?? process.env;
+    this.contractMode = resolveFlowContractMode(this.env, options.contractMode);
     this.explicitDisabled = options.disabled;
     if (options.disabledReason) {
       this.runtimeVideoDisabledReason = options.disabledReason;
@@ -1270,8 +1283,10 @@ export class FlowVideoStepDriver implements StepExecutionDriver {
   }
 
   private resolveCliScript(): string | null {
-    return resolveSafeCliScriptPath(
-      this.explicitCliScriptPath ?? this.env[FLOW_ENV_KEYS.VIDEO_CLI_SCRIPT],
+    return (
+      resolveSafeCliScriptPath(
+        this.explicitCliScriptPath ?? this.env[FLOW_ENV_KEYS.VIDEO_CLI_SCRIPT],
+      ) ?? resolveSafeCliScriptPath(this.env[FLOW_CLI_SCRIPT_ENV_KEY])
     );
   }
 
@@ -1377,6 +1392,14 @@ export class FlowVideoStepDriver implements StepExecutionDriver {
         code: HUB_ERROR_CODES.ADAPTER_UNAVAILABLE,
         reason: "未检测到隔离版 gflow-cli（目标 v0.124.0），无法执行 Flow 视频生成。",
         nextAction: `请在隔离环境中安装固定版本 gflow-cli==0.124.0，或前往 Flow 官方网页（${FLOW_OFFICIAL_URL}）手动操作。`,
+      };
+    }
+
+    if (/\.(?:mjs|js|cjs)$/i.test(probe.executablePath)) {
+      return {
+        ok: true,
+        executablePath: process.execPath,
+        nodeScriptPath: probe.executablePath,
       };
     }
 
@@ -1645,7 +1668,60 @@ export class FlowVideoStepDriver implements StepExecutionDriver {
       };
     }
 
-    // 5. Independent spec-bound video quote via CLI (NEVER reuses image quote or other video spec!)
+    // 5. Issue #81 Codex review 03: Under default gflow_0_124_0, NEVER emit legacy `video quote`!
+    if (this.contractMode === "gflow_0_124_0") {
+      const modeMap: Record<string, string> = {
+        text_to_video: "t2v",
+        image_to_video: "i2v",
+        first_last_frame: "i2v",
+        reference_assets: "r2v",
+      };
+      const limitCheck = evaluateFlowVideoLimitAndPoolGuard(
+        {
+          model: validated.params.modelId,
+          durationSeconds: validated.params.durationSeconds,
+          resolution: validated.params.resolution,
+          count: validated.params.count,
+          inputMode: modeMap[validated.params.videoInputMode] ?? "t2v",
+          aspect: validated.params.aspectRatio,
+          prompt: validated.params.prompt ?? undefined,
+          authorizedMaxCredits: ctx.step.creditsPerItemUpperBound ?? null,
+          onlyPool: ctx.step.creditPool ?? null,
+        },
+        this.now(),
+      );
+      if (!limitCheck.ok) {
+        const blockCode = limitCheck.hubErrorCode ?? HUB_ERROR_CODES.COST_UNKNOWN;
+        const reason =
+          limitCheck.reason ??
+          "gflow-cli 0.124.0 无法核实当前视频规格费用或分池隔离（禁止发送旧版 video quote）。";
+        recordBlocked(blockCode, reason);
+        return {
+          known: false,
+          flowCreditsPerItem: null,
+          blockCode,
+          blockReason: reason,
+          blockNextAction:
+            limitCheck.nextAction ??
+            "请核实 0.124.0 支持的视频参数与总量上限，或改用专用工具 hub_flow_video_t2v / hub_flow_video_multi。",
+          note: reason,
+        };
+      }
+      const blockedReason =
+        "通用 flow:generate_video 任务尚未接入 gflow-cli 0.124.0 在线实时报价命令（禁止发送旧版 video quote），已提前拦截以防误扣费。";
+      recordBlocked(HUB_ERROR_CODES.COST_UNKNOWN, blockedReason);
+      return {
+        known: false,
+        flowCreditsPerItem: null,
+        blockCode: HUB_ERROR_CODES.COST_UNKNOWN,
+        blockReason: blockedReason,
+        blockNextAction:
+          "请改用已验证 0.124.0 契约的专用工具（hub_flow_video_t2v / hub_flow_video_multi）先完成预览与授权确认。",
+        note: blockedReason,
+      };
+    }
+
+    // 5 (legacy_0_2 opt-in only). Independent spec-bound video quote via CLI
     const quoteArgv = buildFlowVideoQuoteArgv({
       modelId: validated.params.modelId,
       durationSeconds: validated.params.durationSeconds,
@@ -2015,6 +2091,17 @@ export class FlowVideoStepDriver implements StepExecutionDriver {
           refCheck.code === HUB_ERROR_CODES.INVALID_INPUT
             ? "请仅提供可读的 PNG / JPEG / WebP 图片文件作为视频输入。"
             : "请仅引用项目已授权目录内的参考图文件。",
+      };
+    }
+
+    if (this.contractMode === "gflow_0_124_0") {
+      return {
+        outcome: "failed_before_submit",
+        code: HUB_ERROR_CODES.COST_UNKNOWN,
+        reason:
+          "默认 gflow-cli 0.124.0 模式下禁止通过旧版通用参数（--provider/--pool/--input-mode）派发视频生成，未发出任何外部命令。",
+        nextAction:
+          "请改用专用工具 hub_flow_video_t2v / hub_flow_video_multi 完成契约校验、预览与授权确认后执行。",
       };
     }
 

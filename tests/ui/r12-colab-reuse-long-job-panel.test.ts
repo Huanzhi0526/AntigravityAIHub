@@ -41,7 +41,8 @@ function findLocalChromiumExecutable(): string {
   throw new Error("未在本机找到 Chrome 或 Edge 可执行文件。");
 }
 
-function buildSimulatedHostHtml(): string {
+function buildSimulatedHostHtml(initialPayload: unknown = null): string {
+  const serializedInitial = JSON.stringify(initialPayload).replace(/</g, "\\u003c");
   return `<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -55,7 +56,7 @@ function buildSimulatedHostHtml(): string {
 <body>
   <iframe id="mcp-app-frame" src="/panel.html"></iframe>
   <script>
-    window.__hostBridge = { pendingInitialResult: null };
+    window.__hostBridge = { pendingInitialResult: ${serializedInitial} };
     window.addEventListener("message", async (event) => {
       const frame = document.getElementById("mcp-app-frame");
       if (!frame || event.source !== frame.contentWindow) return;
@@ -180,6 +181,11 @@ describe("R12 (#60) right-sidebar panel UI — reuse handoff, heartbeat, checkpo
     const client = new Client({ name: "r12-ui-test", version: "1.0.0" });
     await client.connect(clientTransport);
 
+    const initial = await client.callTool({
+      name: "hub_open",
+      arguments: { tab: "colab", sessionId: "sess_r12_ui" },
+    });
+
     const panelHtml = fs.readFileSync(builtPanelHtmlPath, "utf-8");
     const httpServer = http.createServer((req, res) => {
       if (req.url === "/panel.html") {
@@ -188,15 +194,10 @@ describe("R12 (#60) right-sidebar panel UI — reuse handoff, heartbeat, checkpo
         return;
       }
       res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-      res.end(buildSimulatedHostHtml());
+      res.end(buildSimulatedHostHtml(initial));
     });
     await new Promise<void>((resolve) => httpServer.listen(0, "127.0.0.1", resolve));
     const port = (httpServer.address() as AddressInfo).port;
-
-    const initial = await client.callTool({
-      name: "hub_open",
-      arguments: { tab: "colab", sessionId: "sess_r12_ui" },
-    });
 
     const browser = await chromium.launch({
       executablePath: findLocalChromiumExecutable(),
@@ -214,10 +215,6 @@ describe("R12 (#60) right-sidebar panel UI — reuse handoff, heartbeat, checkpo
       );
 
       await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: "domcontentloaded" });
-      await page.evaluate((payload) => {
-        const w = window as unknown as { __hostBridge: { pendingInitialResult: unknown } };
-        w.__hostBridge.pendingInitialResult = payload;
-      }, initial);
 
       const frame = page.frameLocator("#mcp-app-frame");
       await frame.locator('[data-testid="colab-r12-card"]').waitFor({ state: "visible", timeout: 10000 });

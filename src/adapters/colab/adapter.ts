@@ -130,6 +130,19 @@ export class ColabReadOnlyAdapter implements PlatformAdapter {
   private readonly readFileBytes?: (filePath: string) => Buffer;
   private readonly now: () => Date;
   private readonly versionCache = new Map<string, string | null>();
+  private readonly lastObservedVersion = new Map<string, string | null>();
+
+  getLastObservedVersion(executablePath?: string | null): { probed: boolean; version: string | null } {
+    if (executablePath && this.lastObservedVersion.has(executablePath)) {
+      return { probed: true, version: this.lastObservedVersion.get(executablePath) ?? null };
+    }
+    if (!executablePath) {
+      for (const [, version] of this.lastObservedVersion.entries()) {
+        return { probed: true, version };
+      }
+    }
+    return { probed: false, version: null };
+  }
 
   constructor(options: ColabReadOnlyAdapterOptions = {}) {
     this.platform = options.platform ?? process.platform;
@@ -621,6 +634,7 @@ export class ColabReadOnlyAdapter implements PlatformAdapter {
       versionRes.spawnErrorCode,
     );
     if (logErr.isLogNotWritable) {
+      this.lastObservedVersion.set(executablePath, null);
       return {
         version: null,
         logNotWritable: { reason: logErr.reason, nextAction: logErr.nextAction },
@@ -633,6 +647,7 @@ export class ColabReadOnlyAdapter implements PlatformAdapter {
       versionRes.exitCode,
     );
     if (authErr.isAuthError) {
+      this.lastObservedVersion.set(executablePath, null);
       return {
         version: null,
         authFailure: { reason: authErr.reason, nextAction: authErr.nextAction },
@@ -645,6 +660,7 @@ export class ColabReadOnlyAdapter implements PlatformAdapter {
       versionRes.exitCode,
     );
     if (cmdIncompat.isCommandIncompatible) {
+      this.lastObservedVersion.set(executablePath, null);
       return {
         version: null,
         commandIncompatible: { reason: cmdIncompat.reason },
@@ -654,6 +670,7 @@ export class ColabReadOnlyAdapter implements PlatformAdapter {
     if (!versionRes.timedOut && versionRes.exitCode === 0) {
       const parsed = parseColabVersionOutput(versionRes.stdout, versionRes.stderr);
       if (parsed) {
+        this.lastObservedVersion.set(executablePath, parsed);
         if (this.freshTtlMs > 0) {
           this.versionCache.set(executablePath, parsed);
         }
@@ -670,6 +687,7 @@ export class ColabReadOnlyAdapter implements PlatformAdapter {
       helpRes.spawnErrorCode,
     );
     if (helpLogErr.isLogNotWritable) {
+      this.lastObservedVersion.set(executablePath, null);
       return {
         version: null,
         logNotWritable: { reason: helpLogErr.reason, nextAction: helpLogErr.nextAction },
@@ -677,12 +695,14 @@ export class ColabReadOnlyAdapter implements PlatformAdapter {
     }
     if (!helpRes.timedOut && helpRes.exitCode === 0) {
       const parsed = parseColabVersionOutput(helpRes.stdout, helpRes.stderr);
+      this.lastObservedVersion.set(executablePath, parsed ?? null);
       if (this.freshTtlMs > 0) {
         this.versionCache.set(executablePath, parsed);
       }
       return { version: parsed };
     }
 
+    this.lastObservedVersion.set(executablePath, null);
     return { version: null };
   }
 

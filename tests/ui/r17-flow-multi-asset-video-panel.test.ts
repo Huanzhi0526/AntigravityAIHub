@@ -158,6 +158,7 @@ describe("R17 (#65) Flow multi-asset video panel UI (Playwright SEP-1865)", () =
     );
     const initialToolResult = await client.callTool({ name: "hub_status", arguments: {} });
 
+    const previewRequests: Array<Record<string, unknown>> = [];
     const httpServer = http.createServer(async (req, res) => {
       if (req.method === "GET" && req.url === "/") {
         res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
@@ -176,6 +177,12 @@ describe("R17 (#65) Flow multi-asset video panel UI (Playwright SEP-1865)", () =
           name: string;
           arguments?: Record<string, unknown>;
         };
+        if (
+          body.name === "hub_app_flow_video_multi" &&
+          body.arguments?.action === "preview"
+        ) {
+          previewRequests.push(body.arguments);
+        }
         const out = await client.callTool({ name: body.name, arguments: body.arguments ?? {} });
         res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
         res.end(JSON.stringify(out));
@@ -454,6 +461,7 @@ describe("R17 (#65) Flow multi-asset video panel UI (Playwright SEP-1865)", () =
       arguments: { projectId: projA.projectId },
     });
 
+    const previewRequests: Array<Record<string, unknown>> = [];
     const httpServer = http.createServer(async (req, res) => {
       if (req.method === "GET" && req.url === "/") {
         res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
@@ -472,6 +480,12 @@ describe("R17 (#65) Flow multi-asset video panel UI (Playwright SEP-1865)", () =
           name: string;
           arguments?: Record<string, unknown>;
         };
+        if (
+          body.name === "hub_app_flow_video_multi" &&
+          body.arguments?.action === "preview"
+        ) {
+          previewRequests.push(body.arguments);
+        }
         const out = await client.callTool({ name: body.name, arguments: body.arguments ?? {} });
         res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
         res.end(JSON.stringify(out));
@@ -502,10 +516,11 @@ describe("R17 (#65) Flow multi-asset video panel UI (Playwright SEP-1865)", () =
       await frame.locator('[data-testid="flow-multi-auth-dir"]').fill(authDir);
       await frame.locator('[data-testid="flow-multi-start-path"]').fill(startImg);
 
-      // Valid preview in project A
+      // Valid preview in project A (must explicitly send projectId)
       await frame.locator('[data-testid="btn-flow-video-multi-preview"]').click();
       await frame.locator('[data-testid="flow-multi-preview-result"]').waitFor({ state: "visible" });
       assert.equal(await frame.locator('[data-testid="flow-multi-dirty-warning"]').isVisible(), false);
+      assert.equal(previewRequests[0]?.projectId, projA.projectId, "preview request must send explicit projectId");
 
       // Budget edit invalidates immediately
       await frame.locator('[data-testid="flow-t2v-max-credits"]').fill("80");
@@ -517,13 +532,23 @@ describe("R17 (#65) Flow multi-asset video panel UI (Playwright SEP-1865)", () =
       await frame.locator('[data-flow-prompt="true"]').fill("slow drone reveal");
       await frame.locator('[data-testid="flow-multi-dirty-warning"]').waitFor({ state: "visible" });
 
-      // Re-preview clears dirty, then draft switch invalidates immediately
+      // Re-preview clears dirty, then draft switch invalidates & isolates draft inputs
       await frame.locator('[data-testid="btn-flow-video-multi-preview"]').click();
       await frame.locator('[data-testid="flow-multi-dirty-warning"]').waitFor({ state: "hidden" });
       await frame.locator('[data-testid="flow-multi-draft-id"]').fill("draft-2");
       await frame.locator('[data-testid="flow-multi-dirty-warning"]').waitFor({ state: "visible" });
+      assert.equal(await frame.locator('[data-testid="flow-multi-auth-dir"]').inputValue(), "");
+      assert.equal(await frame.locator('[data-testid="flow-multi-start-path"]').inputValue(), "");
 
-      // Re-preview in projA, then push a snapshot for projB -> preview must NOT leak across projects
+      // Switching back to draft-1 restores draft-1 inputs
+      await frame.locator('[data-testid="flow-multi-draft-id"]').fill("draft-1");
+      assert.equal(await frame.locator('[data-testid="flow-multi-auth-dir"]').inputValue(), authDir);
+      assert.equal(await frame.locator('[data-testid="flow-multi-start-path"]').inputValue(), startImg);
+
+      // Switch to draft-2, fill inputs, preview cleanly, then push projB snapshot
+      await frame.locator('[data-testid="flow-multi-draft-id"]').fill("draft-2");
+      await frame.locator('[data-testid="flow-multi-auth-dir"]').fill(authDir);
+      await frame.locator('[data-testid="flow-multi-start-path"]').fill(startImg);
       await frame.locator('[data-testid="btn-flow-video-multi-preview"]').click();
       await frame.locator('[data-testid="flow-multi-dirty-warning"]').waitFor({ state: "hidden" });
       const projBSnap = await client.callTool({
@@ -542,6 +567,9 @@ describe("R17 (#65) Flow multi-asset video panel UI (Playwright SEP-1865)", () =
         );
       }, projBSnap);
       await frame.locator('[data-testid="flow-multi-preview-result"]').waitFor({ state: "hidden" });
+      assert.equal(await frame.locator('[data-testid="flow-multi-draft-id"]').inputValue(), "draft-1");
+      assert.equal(await frame.locator('[data-testid="flow-multi-auth-dir"]').inputValue(), "");
+      assert.equal(await frame.locator('[data-testid="flow-multi-start-path"]').inputValue(), "");
     } finally {
       await browser.close();
       httpServer.close();

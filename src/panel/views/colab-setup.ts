@@ -34,6 +34,9 @@ export function renderColabSetupSection(
   const plan = summary.pendingPlan;
   const receipt = summary.activeReceipt;
   const draft = summary.preservedDraft;
+  const canDownload = summary.transportCapabilities?.downloadAvailable ?? true;
+  const isCapabilityUnavailable =
+    !canDownload || summary.lastFailureKind === "capability_unavailable";
   const badgeClass =
     summary.status === "installed_readonly_ready" ||
     summary.status === "skipped_existing_compatible"
@@ -86,7 +89,7 @@ export function renderColabSetupSection(
           <span>我已阅读来源、SHA-256、权限范围与风险说明，同意在受管隔离目录准备官方 google-colab-cli 0.8.1</span>
         </label>
         <div class="action-row" style="flex-wrap:wrap;">
-          <button type="button" class="btn-solid" data-action="colab-setup-confirm" data-plan-id="${escapeHtml(plan.planId)}" data-confirm-token="${escapeHtml(plan.confirmationToken)}" data-testid="btn-colab-setup-confirm" ${state.colabSetupConfirmChecked && state.canCallServerTools && !state.busy ? "" : "disabled"}>确认并开始受管安装</button>
+          <button type="button" class="btn-solid" data-action="colab-setup-confirm" data-plan-id="${escapeHtml(plan.planId)}" data-confirm-token="${escapeHtml(plan.confirmationToken)}" data-testid="btn-colab-setup-confirm" ${canDownload && state.colabSetupConfirmChecked && state.canCallServerTools && !state.busy ? "" : "disabled"}>确认并开始受管安装</button>
           <button type="button" class="btn-outline" data-action="colab-setup-cancel" data-testid="btn-colab-setup-cancel" ${state.canCallServerTools && !state.busy ? "" : "disabled"}>取消并保留草稿</button>
         </div>
       </div>
@@ -100,9 +103,15 @@ export function renderColabSetupSection(
           <div><strong>已安全回滚</strong>（原因：<code>${escapeHtml(summary.lastFailureKind ?? "unknown")}</code> · 暂存目录已清理：${summary.lastRollbackCleanedStaging ? "是" : "否"}）</div>
           <div class="sub-text">${escapeHtml(summary.lastFailureMessage ?? summary.nextAction)}</div>
           <div class="sub-text">原有 CLI 已保留：${summary.userCliPreserved ? "是" : "否"} · 原任务草稿已保留：${draft ? "是" : "无"} · 执行已解锁：否</div>
-          <div class="action-row" style="flex-wrap:wrap;">
-            <button type="button" class="btn-outline" data-action="colab-setup-retry" data-testid="btn-colab-setup-retry" ${state.canCallServerTools && !state.busy ? "" : "disabled"}>重试受管安装</button>
-          </div>
+          ${
+            isCapabilityUnavailable
+              ? `<div class="sub-text" data-testid="colab-setup-capability-unavailable">${escapeHtml(summary.transportCapabilities?.reason ?? "当前构建未内置真实下载与受管安装能力，暂不可重试安装。")}</div>`
+              : `
+                <div class="action-row" style="flex-wrap:wrap;">
+                  <button type="button" class="btn-outline" data-action="colab-setup-retry" data-testid="btn-colab-setup-retry" ${state.canCallServerTools && !state.busy ? "" : "disabled"}>重试受管安装</button>
+                </div>
+              `
+          }
         </div>
       `
       : "";

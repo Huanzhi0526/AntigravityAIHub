@@ -1350,7 +1350,10 @@ export class FlowVideoEditPipelineEngine {
     };
   }
 
-  listPipelines(projectId?: string): FlowVideoEditPipelineView[] {
+  listPipelines(projectId?: string | null): FlowVideoEditPipelineView[] {
+    if (projectId === null || (typeof projectId === "string" && projectId.trim() === "")) {
+      return [];
+    }
     const conn = this.getConn();
     const rows = (
       projectId
@@ -1362,7 +1365,7 @@ export class FlowVideoEditPipelineEngine {
     return rows.map((r) => this.getPipeline(r.pipeline_id)).filter((p): p is FlowVideoEditPipelineView => Boolean(p));
   }
 
-  getSummary(projectId?: string): FlowVideoEditPipelineSummary {
+  getSummary(projectId?: string | null): FlowVideoEditPipelineSummary {
     const pipelines = this.listPipelines(projectId);
     return {
       cliVersion: GFLOW_BASELINE_VERSION,

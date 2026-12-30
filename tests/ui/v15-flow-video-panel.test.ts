@@ -157,6 +157,7 @@ describe("V15 (#35) Real Chromium UI Bridge: Flow Video Spec-Bound Estimate, 4 I
       cleanEnv[k] = v;
     }
     cleanEnv.AI_HUB_DATA_DIR = dataDir;
+    cleanEnv.AI_HUB_FLOW_LEGACY_COMPAT_MODE = "legacy_0_2";
     cleanEnv.AI_HUB_FLOW_VIDEO_CLI_SCRIPT = cliScript;
     cleanEnv.AI_HUB_FLOW_VIDEO_POLL_INTERVAL_MS = "15";
     cleanEnv.AI_HUB_FLOW_VIDEO_MAX_POLLS = "2";

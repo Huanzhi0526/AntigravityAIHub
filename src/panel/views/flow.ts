@@ -350,7 +350,29 @@ function renderFlowImageComposer(
             >预估用量</button>
             ${
               isFlowUnready
-                ? `<button
+                ? (() => {
+                    const flowCaps = plat.flowManagedSetup?.transportCapabilities;
+                    const canDownload = flowCaps?.downloadAvailable ?? true;
+                    const canInteractiveLogin = flowCaps?.interactiveLoginAvailable ?? true;
+                    const isNotInstalled = plat.dependency?.installed === false;
+                    const stepKind = isNotInstalled
+                      ? canDownload
+                        ? "install_and_connect"
+                        : "blocked_explain"
+                      : plat.connectionStatus === "unconfigured"
+                        ? canInteractiveLogin
+                          ? "login"
+                          : "blocked_explain"
+                        : "repair";
+                    const label =
+                      stepKind === "install_and_connect"
+                        ? "安装并连接 Flow"
+                        : stepKind === "login"
+                          ? "登录账号"
+                          : stepKind === "blocked_explain"
+                            ? "查看本机接入说明"
+                            : "修复连接";
+                    return `<button
                     type="button"
                     class="btn-outline"
                     id="btn-flow-image-in-place-step"
@@ -358,8 +380,9 @@ function renderFlowImageComposer(
                     data-action="r01-in-place-next-step"
                     data-platform="flow"
                     data-cap-id="flow:image"
-                    data-step-kind="${plat.dependency?.installed === false ? "install_and_connect" : plat.connectionStatus === "unconfigured" ? "login" : "repair"}"
-                  >${plat.dependency?.installed === false ? "安装并连接 Flow" : plat.connectionStatus === "unconfigured" ? "登录账号" : "修复连接"}</button>`
+                    data-step-kind="${stepKind}"
+                  >${label}</button>`;
+                  })()
                 : `<button
                     type="button"
                     class="btn-solid"
@@ -592,7 +615,29 @@ function renderFlowVideoComposerSection(
               (plat.dependency?.installed === false ||
                 plat.connectionStatus === "unconfigured" ||
                 plat.connectionStatus === "disconnected")
-                ? `<button
+                ? (() => {
+                    const flowCaps = plat.flowManagedSetup?.transportCapabilities;
+                    const canDownload = flowCaps?.downloadAvailable ?? true;
+                    const canInteractiveLogin = flowCaps?.interactiveLoginAvailable ?? true;
+                    const isNotInstalled = plat.dependency?.installed === false;
+                    const stepKind = isNotInstalled
+                      ? canDownload
+                        ? "install_and_connect"
+                        : "blocked_explain"
+                      : plat.connectionStatus === "unconfigured"
+                        ? canInteractiveLogin
+                          ? "login"
+                          : "blocked_explain"
+                        : "repair";
+                    const label =
+                      stepKind === "install_and_connect"
+                        ? "安装并连接 Flow"
+                        : stepKind === "login"
+                          ? "登录账号"
+                          : stepKind === "blocked_explain"
+                            ? "查看本机接入说明"
+                            : "修复连接";
+                    return `<button
                     type="button"
                     class="btn-outline"
                     id="btn-flow-video-in-place-step"
@@ -600,8 +645,9 @@ function renderFlowVideoComposerSection(
                     data-action="r01-in-place-next-step"
                     data-platform="flow"
                     data-cap-id="flow:video"
-                    data-step-kind="${plat.dependency?.installed === false ? "install_and_connect" : plat.connectionStatus === "unconfigured" ? "login" : "repair"}"
-                  >${plat.dependency?.installed === false ? "安装并连接 Flow" : plat.connectionStatus === "unconfigured" ? "登录账号" : "修复连接"}</button>`
+                    data-step-kind="${stepKind}"
+                  >${label}</button>`;
+                  })()
                 : `<button type="button" class="btn-solid" id="btn-flow-video-generate" data-testid="btn-flow-video-generate" data-action="flow-video-generate" ${
                     plat.flowVideoDisabled || state.busy || !est || !est.canDispatch ? "disabled" : ""
                   }>${renderIcon("send")}<span>生成视频</span></button>`
@@ -1225,6 +1271,12 @@ export function renderFlowView(state: PanelViewState, snapshot: HubSnapshot): st
         : "";
 
     const isFlowNotInstalled = plat.dependency?.installed === false;
+    const flowCaps = plat.flowManagedSetup?.transportCapabilities;
+    const canDownloadFlow = flowCaps?.downloadAvailable ?? true;
+    const canInteractiveLoginFlow = flowCaps?.interactiveLoginAvailable ?? true;
+    const isFlowCapabilityUnavailable = isFlowNotInstalled
+      ? !canDownloadFlow
+      : plat.connectionStatus === "unconfigured" && !canInteractiveLoginFlow;
     const connectionNotice =
       plat.error && plat.connectionStatus === "disconnected"
         ? `
@@ -1245,19 +1297,33 @@ export function renderFlowView(state: PanelViewState, snapshot: HubSnapshot): st
             </div>
           `
           : isFlowNotInstalled || plat.connectionStatus === "unconfigured"
-          ? `
-            <div class="notice" data-testid="flow-setup-notice" data-readiness-state="${isFlowNotInstalled ? "not_installed" : "login_required"}">
-              <div class="row-nowrap">
-                <div class="priority-title">${isFlowNotInstalled ? "未安装隔离版 gflow-cli" : "Flow 尚未登录"}</div>
-                <span class="tag tag-warn" data-testid="flow-readiness-badge">${isFlowNotInstalled ? "未装" : "需登录"}</span>
+          ? isFlowCapabilityUnavailable
+            ? `
+              <div class="notice notice-warn" data-testid="flow-setup-notice" data-readiness-state="capability_unavailable">
+                <div class="row-nowrap">
+                  <div class="priority-title">${isFlowNotInstalled ? "当前构建未内置 Flow 下载/安装器" : "当前构建未内置交互式 Flow 登录"}</div>
+                  <span class="tag tag-warn" data-testid="flow-readiness-badge">能力不可用</span>
+                </div>
+                <p class="sub-text">${escapeHtml(flowCaps?.reason ?? (isFlowNotInstalled ? "输入内容可继续编辑保存；当前离线/受限构建不包含真实下载与安装能力，请在受控本机环境准备兼容 gflow-cli 后点击重新检查。" : "已检测到 Flow 组件，但当前离线/受限构建不包含专用窗口登录能力，请在本机完成登录后重新检查。"))}</p>
+                <div class="action-row">
+                  <button type="button" class="btn-outline" data-action="r01-in-place-next-step" data-platform="flow" data-cap-id="flow:image" data-step-kind="blocked_explain" data-testid="flow-setup-guide-btn">查看本机接入说明</button>
+                  <button type="button" class="btn-outline" data-action="refresh" data-testid="flow-recheck-btn" ${state.busy ? "disabled" : ""}>重新检查</button>
+                </div>
               </div>
-              <p class="sub-text">${isFlowNotInstalled ? "输入内容可继续编辑保存；安装并连接 Flow 后才会开放生成。此版本不执行真实下载或登录。" : "已检测到 Flow 组件，请在当前任务原处完成账号登录后再核对可用限额。"}</p>
-              <div class="action-row">
-                <button type="button" class="btn-solid" data-action="r01-in-place-next-step" data-platform="flow" data-cap-id="flow:image" data-step-kind="${isFlowNotInstalled ? "install_and_connect" : "login"}" data-testid="flow-install-connect-btn">${isFlowNotInstalled ? "安装并连接 Flow" : "登录账号"}</button>
-                <button type="button" class="btn-outline" data-action="refresh" data-testid="flow-recheck-btn" ${state.busy ? "disabled" : ""}>重新检查</button>
+            `
+            : `
+              <div class="notice" data-testid="flow-setup-notice" data-readiness-state="${isFlowNotInstalled ? "not_installed" : "login_required"}">
+                <div class="row-nowrap">
+                  <div class="priority-title">${isFlowNotInstalled ? "未安装隔离版 gflow-cli" : "Flow 尚未登录"}</div>
+                  <span class="tag tag-warn" data-testid="flow-readiness-badge">${isFlowNotInstalled ? "未装" : "需登录"}</span>
+                </div>
+                <p class="sub-text">${isFlowNotInstalled ? "输入内容可继续编辑保存；安装并连接 Flow 后才会开放生成。此版本不执行真实下载或登录。" : "已检测到 Flow 组件，请在当前任务原处完成账号登录后再核对可用限额。"}</p>
+                <div class="action-row">
+                  <button type="button" class="btn-solid" data-action="r01-in-place-next-step" data-platform="flow" data-cap-id="flow:image" data-step-kind="${isFlowNotInstalled ? "install_and_connect" : "login"}" data-testid="flow-install-connect-btn">${isFlowNotInstalled ? "安装并连接 Flow" : "登录账号"}</button>
+                  <button type="button" class="btn-outline" data-action="refresh" data-testid="flow-recheck-btn" ${state.busy ? "disabled" : ""}>重新检查</button>
+                </div>
               </div>
-            </div>
-          `
+            `
           : "";
 
     const flowDetailsHtml = `

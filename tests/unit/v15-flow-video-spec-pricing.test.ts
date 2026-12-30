@@ -271,6 +271,7 @@ function setupTestEnv(options?: {
     db,
     policyEngine,
     executor,
+    contractMode: "legacy_0_2",
     now: clock,
     pollIntervalMs: 5,
     maxPolls: 3,

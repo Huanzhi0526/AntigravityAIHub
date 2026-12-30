@@ -93,6 +93,8 @@ export interface ColabStartEligibilityInput {
     executablePath?: string | null;
     version?: string | null;
     source?: string | null;
+    /** False only during synchronous planning when no version probe has run yet. */
+    versionProbeAttempted?: boolean;
   } | null;
   /** Optional explicit legacy boolean flag override (defaults to policy.colab.windowsExecutionVerified). */
   legacyWindowsBooleanFlag?: boolean;
@@ -495,6 +497,7 @@ export class ColabStartEligibilityEvaluator {
       isFakeTestBinary,
       hasLocatedCli: Boolean(input.locatedCli?.found),
       cliVersion,
+      versionProbeAttempted: input.locatedCli?.versionProbeAttempted,
       cliPathFingerprint,
       currentAccountAlias: effectiveAccountAlias,
     });
@@ -599,19 +602,23 @@ export class ColabStartEligibilityEvaluator {
       }
     }
     if (locatedCli?.found && locatedCli.executablePath && !locatedCli.version && this.runner) {
+      const probedExecPath = locatedCli.executablePath;
+      locatedCli = { ...locatedCli, versionProbeAttempted: true };
       try {
-        const verRes = await this.runner.exec(locatedCli.executablePath, ["version"], {
+        const verRes = await this.runner.exec(probedExecPath, ["version"], {
           timeoutMs: 5_000,
         });
         if (!verRes.timedOut && verRes.exitCode === 0) {
           const parsedVer = parseColabVersionOutput(verRes.stdout, verRes.stderr);
           if (parsedVer) {
-            locatedCli = { ...locatedCli, version: parsedVer };
+            locatedCli = { ...locatedCli, version: parsedVer, versionProbeAttempted: true };
           }
         }
       } catch {
-        // Leave version null if non-mutating version probe fails
+        // Leave version null (versionProbeAttempted=true) so evaluateEvidence fails closed
       }
+    } else if (locatedCli?.found) {
+      locatedCli = { ...locatedCli, versionProbeAttempted: true };
     }
     return this.evaluateSync({ ...input, locatedCli });
   }
@@ -632,6 +639,7 @@ export class ColabStartEligibilityEvaluator {
     isFakeTestBinary: boolean;
     hasLocatedCli: boolean;
     cliVersion: string | null;
+    versionProbeAttempted?: boolean;
     cliPathFingerprint: string | null;
     currentAccountAlias: string | null;
   }): ColabStartEligibilityEvaluation["verificationEvidence"] {
@@ -752,6 +760,26 @@ export class ColabStartEligibilityEvaluator {
     }
 
     // Environment drift check (CLI path fingerprint & version)
+    // Issue #81 Codex review 02: Fail-closed when current CLI version cannot be verified (timeout/error/unparseable)!
+    if (
+      params.hasLocatedCli &&
+      completeRow.cli_version &&
+      !params.cliVersion &&
+      params.versionProbeAttempted !== false
+    ) {
+      return {
+        valid: false,
+        evidenceId: completeRow.evidence_id,
+        verificationMode: completeRow.verification_mode,
+        applicability: "env_drifted",
+        legacyWindowsBooleanFlag: params.legacyWindowsBooleanFlag,
+        manualBooleanBypassDetected: false,
+        cliVersion: completeRow.cli_version,
+        cliPathFingerprint: completeRow.cli_path_fingerprint,
+        accountAlias: completeRow.account_alias,
+        reason: `无法核实当前 Colab CLI 版本（探测超时、失败或输出不可解析；证据版本=${completeRow.cli_version}），已阻止普通开机，请重新检查（仍可核对与释放自建实例）。`,
+      };
+    }
     if (
       params.cliPathFingerprint &&
       completeRow.cli_path_fingerprint &&

@@ -255,6 +255,7 @@ export function createInitialViewState(): PanelViewState {
     aliasDraft: "",
     policyForm: createInitialPolicyFormDraft(),
     loadedProjectId: null,
+    loadedAccountAlias: null,
     aiStudioWorkbenchOpen: false,
     aiStudioEditorOpen: false,
     editingDraftId: null,
@@ -312,6 +313,8 @@ export function createInitialViewState(): PanelViewState {
     flowVideoMultiRefPathsText: "",
     flowVideoMultiPreview: null,
     flowVideoMultiDirty: false,
+    flowVideoMultiDraftsByScope: {},
+    flowVideoMultiActiveDraftKey: "",
     flowVideoMultiTracker: new FlowVideoDraftClientTracker(),
     // V07 (#27)
     taskSourceFilter: "all",
@@ -509,8 +512,20 @@ export function resetProjectScopedPanelState(
   state.flowVideo5DimCheck = null;
   state.flowVideo5DimDirty = false;
   state.flowVideoEditR18Disclosures = [];
+  state.flowPromptDraft = "";
+  state.flowVideoStartFramePath = "";
+  state.flowVideoEndFramePath = "";
+  state.flowVideoReferencePaths = "";
+  state.flowVideoMultiMode = "i2v";
+  state.flowVideoMultiDraftId = "draft-1";
+  state.flowVideoMultiAuthorizedDir = "";
+  state.flowVideoMultiStartFramePath = "";
+  state.flowVideoMultiEndFramePath = "";
+  state.flowVideoMultiRefPathsText = "";
   state.flowVideoMultiPreview = null;
   state.flowVideoMultiDirty = false;
+  state.flowVideoMultiDraftsByScope = {};
+  state.flowVideoMultiActiveDraftKey = "";
   state.flowVideoMultiTracker.resetForScopeChange(state.loadedProjectId ?? "global_toolbox");
   state.flowSceneSelectedVersionId = null;
   state.flowSceneSelectedSceneId = null;

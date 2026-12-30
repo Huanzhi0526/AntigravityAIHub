@@ -31,7 +31,7 @@ function writeFakeColabCli(dir: string, logPath: string): string {
       `const logPath = ${JSON.stringify(logPath)};`,
       'fs.appendFileSync(logPath, JSON.stringify({ argv: process.argv.slice(2), ts: new Date().toISOString() }) + "\\n", "utf-8");',
       'const args = process.argv.slice(2);',
-      'if (args.includes("--version")) { console.log("colab-cli 0.9.0-test"); process.exit(0); }',
+      'if (args.includes("--version") || args[0] === "version") { console.log("Version: 0.9.0-test"); process.exit(0); }',
       'if (args[0] === "sessions" || args.includes("list")) { console.log(JSON.stringify({ sessions: [] })); process.exit(0); }',
       'if (args[0] === "usage") { console.log(JSON.stringify({ compute_units_remaining: 50, burn_rate_cu_per_hour: 0 })); process.exit(0); }',
       'console.log(JSON.stringify({ ok: true }));',
