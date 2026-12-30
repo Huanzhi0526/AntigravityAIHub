@@ -454,6 +454,8 @@ export interface PlatformStatusSummary {
   colabManagedInstall?: ColabManagedInstallSummary;
   // R08 (#56): One-time supervised first-launch verification & separate evidence ledger
   colabSupervisedVerify?: ColabSupervisedVerifySummary;
+  // R09 (#57): Daily Colab runtime launch, recovery & verified release management
+  colabDailyRuntime?: ColabDailyRuntimeSummary;
 }
 
 // V11 (#31): Verified Colab runtime file browser & transfer types
@@ -1052,6 +1054,170 @@ export interface ColabVerifyOperationResult {
   verification?: ColabSupervisedVerifyProposalView | null;
   evidence?: ColabVerificationEvidenceView | null;
   executionUnlocked: boolean;
+  message: string;
+  errorCode?: string;
+}
+
+// ============================================================================
+// R09 (#57): Colab Daily Runtime Launch, Recovery & Verified Release
+// ============================================================================
+
+export type ColabMemoryTier = "standard" | "high_mem";
+
+export const COLAB_MEMORY_TIER_LABELS: Record<ColabMemoryTier, string> = {
+  standard: "标准内存",
+  high_mem: "高内存",
+};
+
+export type ColabDailyRuntimeStatus =
+  | "creating"
+  | "active"
+  | "reconciling"
+  | "due_for_release"
+  | "stopping"
+  | "released_verified"
+  | "release_pending"
+  | "failed_mismatch_stopped"
+  | "not_created";
+
+export const COLAB_DAILY_RUNTIME_STATUS_LABELS: Record<ColabDailyRuntimeStatus, string> = {
+  creating: "正在创建",
+  active: "运行中",
+  reconciling: "正在核对会话",
+  due_for_release: "已到期，待回收核实",
+  stopping: "正在释放",
+  released_verified: "已确认释放",
+  release_pending: "待确认释放（可能仍在计费）",
+  failed_mismatch_stopped: "规格或费率不符，已安全停止",
+  not_created: "未创建实例",
+};
+
+export type ColabDailyRecoveryReason =
+  | "timeout"
+  | "host_exit"
+  | "sleep_jump"
+  | "disconnect"
+  | "reopen"
+  | "manual_reconcile";
+
+export interface ColabDailyHardwareOption {
+  hardware: ColabHardware;
+  label: string;
+  cliSupported: boolean;
+  accountEligible: boolean;
+  highMemSupported: boolean;
+  standardCuRateUpperBound: number | null;
+  highMemCuRateUpperBound: number | null;
+  available: boolean;
+  reason: string;
+}
+
+export interface ColabDailyLaunchPrecheckView {
+  allowed: boolean;
+  requiresScript: false;
+  evidenceReady: boolean;
+  manualBooleanBypassRejected: boolean;
+  releasePendingLocked: boolean;
+  accountAlias: string;
+  hardware: ColabHardware;
+  requestedMemoryTier: ColabMemoryTier;
+  effectiveMemoryTier: ColabMemoryTier;
+  highMemAutoDisabled: boolean;
+  highMemNotice: string | null;
+  durationMinutes: number;
+  maxAllowedDurationMinutes: number;
+  reclaimMarginMinutes: number;
+  cuRateUpperBound: number | null;
+  estimatedCuUpperBound: number | null;
+  usageBeforeCu: number | null;
+  allowedHardwareRange: ColabHardware[];
+  serverSideHardTimeoutAvailable: false;
+  unattendedLongTaskDisabled: true;
+  unattendedDisabledReason: string;
+  cliCommandPreview: string | null;
+  blockReason: string | null;
+  nextAction: string;
+  hardwareOptions: ColabDailyHardwareOption[];
+}
+
+export interface ColabDailyRuntimeView {
+  runtimeId: string;
+  projectId: string;
+  requestKey: string;
+  sessionName: string;
+  serverEndpoint: string | null;
+  accountAlias: string;
+  requestedHardware: ColabHardware;
+  actualHardware: string | null;
+  requestedMemoryTier: ColabMemoryTier;
+  effectiveMemoryTier: ColabMemoryTier;
+  ownership: "hub_owned";
+  status: ColabDailyRuntimeStatus;
+  statusLabel: string;
+  durationMinutes: number;
+  reclaimMarginMinutes: number;
+  cuRateUpperBound: number;
+  actualBurnRateCuPerHour: number | null;
+  estimatedCuUpperBound: number;
+  usageBeforeCu: number | null;
+  usageAfterCu: number | null;
+  hardwareMatched: boolean | null;
+  rateWithinCap: boolean | null;
+  ownershipVerified: boolean | null;
+  releaseConfirmed: boolean;
+  unattendedLongTaskDisabled: true;
+  unattendedDisabledReason: string;
+  recoveredFromReason: ColabDailyRecoveryReason | null;
+  reconciledCount: number;
+  newCommandCount: number;
+  stopCommandCount: number;
+  externalSessionsProtectedCount: number;
+  startedAt: string;
+  scheduledStopAt: string;
+  remainingSeconds: number;
+  releasedAt: string | null;
+  lastError: string | null;
+  nextAction: string;
+  updatedAt: string;
+}
+
+export interface ColabDailyRuntimeSummary {
+  evidenceReady: boolean;
+  manualBooleanBypassRejected: boolean;
+  releasePendingLocked: boolean;
+  requiresScript: false;
+  serverSideHardTimeoutAvailable: false;
+  unattendedLongTaskDisabled: true;
+  unattendedDisabledReason: string;
+  reclaimMarginMinutes: number;
+  maxAllowedDurationMinutes: number;
+  allowedHardwareRange: ColabHardware[];
+  hardwareOptions: ColabDailyHardwareOption[];
+  activeRuntimes: ColabDailyRuntimeView[];
+  recentRuntimes: ColabDailyRuntimeView[];
+  pendingReleaseCount: number;
+  nextAction: string;
+  updatedAt: string;
+}
+
+export type ColabDailyRuntimeAction =
+  | "status"
+  | "precheck"
+  | "launch"
+  | "reconcile"
+  | "release"
+  | "tick_due";
+
+export interface ColabDailyRuntimeOperationResult {
+  action: ColabDailyRuntimeAction;
+  ok: boolean;
+  summary: ColabDailyRuntimeSummary;
+  precheck?: ColabDailyLaunchPrecheckView | null;
+  runtime?: ColabDailyRuntimeView | null;
+  reconciledRuntimes?: ColabDailyRuntimeView[];
+  releasedRuntimes?: ColabDailyRuntimeView[];
+  requiresUnsavedAck?: boolean;
+  duplicateNewPrevented?: boolean;
   message: string;
   errorCode?: string;
 }

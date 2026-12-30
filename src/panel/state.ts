@@ -341,6 +341,13 @@ export function createInitialViewState(): PanelViewState {
     colabVerifyCuCap: "0.5",
     colabVerifyAckChecked: false,
     colabVerifyFeedback: null,
+    // R09 (#57)
+    colabDailyHardware: "t4",
+    colabDailyMemoryTier: "standard",
+    colabDailyDurationMinutes: "30",
+    colabDailyEarlyReleaseId: null,
+    colabDailyUnsavedAckChecked: false,
+    colabDailyFeedback: null,
     // V11 (#31)
     colabFilesRuntimeId: "",
     colabFilesRemoteDir: "/content",

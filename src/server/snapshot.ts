@@ -9,6 +9,8 @@ import {
   ColabRuntimeLedger,
   // R08 (#56)
   ColabSupervisedVerifyService,
+  // R09 (#57)
+  ColabDailyRuntimeManager,
   ProcessColabExecRunner,
   resolveColabLocatorOptions,
   // V10 (#30)
@@ -251,6 +253,11 @@ import {
   type ColabSupervisedVerifySummary,
   type ColabVerifyAction,
   type ColabVerifyOperationResult,
+  // R09 (#57)
+  type ColabDailyRecoveryReason,
+  type ColabDailyRuntimeAction,
+  type ColabDailyRuntimeOperationResult,
+  type ColabMemoryTier,
   type ColabPreservedTaskDraft,
   type ColabSetupAction,
   type ColabSetupOperationResult,
@@ -813,6 +820,8 @@ export interface HubServiceDependencies {
   colabManagedInstaller?: ColabManagedInstaller;
   // R08 (#56)
   colabSupervisedVerifyService?: ColabSupervisedVerifyService;
+  // R09 (#57)
+  colabDailyRuntimeManager?: ColabDailyRuntimeManager;
   // V14 (#34)
   flowImageEditor?: FlowImageEditor;
   flowImageEditDriver?: FlowImageEditDriver;
@@ -1132,6 +1141,8 @@ export class HubService {
   readonly colabManagedInstaller: ColabManagedInstaller;
   // R08 (#56)
   readonly colabSupervisedVerifyService: ColabSupervisedVerifyService;
+  // R09 (#57)
+  readonly colabDailyRuntimeManager: ColabDailyRuntimeManager;
   // V14 (#34)
   readonly flowImageEditor: FlowImageEditor;
   // R13 (#61)
@@ -1220,6 +1231,23 @@ export class HubService {
           process.env.AI_HUB_COLAB_VERIFY_MODE?.trim().toLowerCase() === "controlled_fake_cli"
             ? "controlled_fake_cli"
             : "real_live_verified",
+        clock: this.clock,
+      });
+    // R09 (#57) Daily Colab runtime launch, recovery & verified release manager
+    this.colabDailyRuntimeManager =
+      deps.colabDailyRuntimeManager ??
+      new ColabDailyRuntimeManager({
+        db: deps.db,
+        runner: new ProcessColabExecRunner({
+          locateOptions: resolveColabLocatorOptions({
+            env: process.env,
+            platform: this.colabTargetPlatform,
+            explicitExecutablePath: process.env.AI_HUB_COLAB_CLI_PATH?.trim() || undefined,
+          }),
+          readOnlyStrict: false,
+        }),
+        supervisedVerifyService: this.colabSupervisedVerifyService,
+        runtimeLedger: this.colabRuntimeLedger,
         clock: this.clock,
       });
     // V14 (#34)
@@ -8214,12 +8242,25 @@ export class HubService {
             this.colabSupervisedVerifyService.listReleasePendingAlertsForProject(
               GLOBAL_TOOLBOX_PROJECT_ID,
             );
+          const globalDaily = this.colabDailyRuntimeManager.getSummary(
+            GLOBAL_TOOLBOX_PROJECT_ID,
+          );
+          const globalDailyAlerts =
+            this.colabDailyRuntimeManager.listReleasePendingAlertsForProject(
+              GLOBAL_TOOLBOX_PROJECT_ID,
+            );
+          const seenGlobalSessions = new Set(globalVerifyAlerts.map((a) => a.sessionName));
+          const mergedGlobalAlerts = [
+            ...globalVerifyAlerts,
+            ...globalDailyAlerts.filter((a) => !seenGlobalSessions.has(a.sessionName)),
+          ];
           return {
             ...plat,
             colabManagedInstall: this.colabManagedInstaller.getStatus(),
             colabSupervisedVerify: globalVerify,
-            ...(globalVerifyAlerts.length > 0
-              ? { colabReleasePendingAlerts: globalVerifyAlerts }
+            colabDailyRuntime: globalDaily,
+            ...(mergedGlobalAlerts.length > 0
+              ? { colabReleasePendingAlerts: mergedGlobalAlerts }
               : {}),
           };
         }
@@ -8232,13 +8273,22 @@ export class HubService {
       });
       const verifyReleasePendingAlerts =
         this.colabSupervisedVerifyService.listReleasePendingAlertsForProject(projectId);
+      const dailyReleasePendingAlerts =
+        this.colabDailyRuntimeManager.listReleasePendingAlertsForProject(projectId);
+      const colabDailyRuntime = this.colabDailyRuntimeManager.getSummary(projectId, {
+        allowedHardware: policy.colabAllowedHardware,
+        legacyWindowsBooleanFlag: winVerified,
+      });
       const ledgerReleasePendingAlerts =
         this.colabRuntimeLedger.listReleasePendingForProject(projectId);
       const seenPendingSessions = new Set(ledgerReleasePendingAlerts.map((a) => a.sessionName));
-      const releasePendingAlerts = [
-        ...ledgerReleasePendingAlerts,
-        ...verifyReleasePendingAlerts.filter((a) => !seenPendingSessions.has(a.sessionName)),
-      ];
+      const releasePendingAlerts = [...ledgerReleasePendingAlerts];
+      for (const a of [...verifyReleasePendingAlerts, ...dailyReleasePendingAlerts]) {
+        if (!seenPendingSessions.has(a.sessionName)) {
+          seenPendingSessions.add(a.sessionName);
+          releasePendingAlerts.push(a);
+        }
+      }
       const recentShortJob = this.colabRuntimeLedger.getLatestForProject(projectId);
       const activeLongJob = this.colabRuntimeLedger.getLatestLongJobForProject(projectId);
       // V10 (#30): Standalone runtimes & hardware availability options
@@ -8324,6 +8374,8 @@ export class HubService {
         colabManagedInstall: this.colabManagedInstaller.getStatus(),
         // R08 (#56)
         colabSupervisedVerify,
+        // R09 (#57)
+        colabDailyRuntime,
         // V10 (#30)
         colabStandaloneRuntimes,
         colabHardwareOptions,
@@ -8764,6 +8816,157 @@ export class HubService {
         sessionId: input.sessionId,
         projectId: input.projectId,
         refresh: input.action === "approve_and_run" || input.action === "reconcile_and_stop",
+        callerRole,
+      },
+      host,
+    );
+    return {
+      isError: !result.ok,
+      result,
+      snapshot,
+    };
+  }
+
+  /**
+   * R09 (#57): Shared daily Colab runtime launch, recovery & verified release entry
+   * used identically by right-sidebar panel (`hub_app_colab_daily_runtime`) and Agent (`hub_status`).
+   */
+  async handleColabDailyRuntime(
+    input: {
+      action: ColabDailyRuntimeAction;
+      hardware?: ColabHardware;
+      memoryTier?: ColabMemoryTier;
+      durationMinutes?: number;
+      requestKey?: string;
+      runtimeId?: string;
+      trigger?: "early" | "due" | "verify_only";
+      acknowledgeUnsavedFiles?: boolean;
+      allowUnattended?: boolean;
+      reason?: ColabDailyRecoveryReason;
+      sessionId?: string;
+      projectId?: string;
+    },
+    host: HostDiagnostics,
+    callerRole: "panel" | "agent",
+  ): Promise<{
+    isError: boolean;
+    result: ColabDailyRuntimeOperationResult;
+    snapshot: HubSnapshot;
+  }> {
+    const existingSession = this.db.getSession(normalizeSessionId(input.sessionId));
+    const projectId =
+      input.projectId ??
+      existingSession?.activeProjectId ??
+      GLOBAL_TOOLBOX_PROJECT_ID;
+
+    let legacyWindowsBooleanFlag = false;
+    let accountAlias: string | null = null;
+    let allowedHardware: ColabHardware[] | undefined;
+    try {
+      const storedPolicy = this.policyEngine.getStoredPolicyState(projectId, this.clock());
+      legacyWindowsBooleanFlag = Boolean(storedPolicy.colab.windowsExecutionVerified);
+      accountAlias = storedPolicy.accountAlias ?? null;
+      if (storedPolicy.colab.allowedHardware && storedPolicy.colab.allowedHardware.length > 0) {
+        allowedHardware = storedPolicy.colab.allowedHardware;
+      }
+    } catch {
+      legacyWindowsBooleanFlag = false;
+    }
+
+    const commonOpts = {
+      projectId,
+      accountAlias,
+      allowedHardware,
+      legacyWindowsBooleanFlag,
+    };
+
+    let result: ColabDailyRuntimeOperationResult;
+    switch (input.action) {
+      case "status": {
+        const summary = this.colabDailyRuntimeManager.getSummary(projectId, {
+          allowedHardware,
+          legacyWindowsBooleanFlag,
+        });
+        result = {
+          action: "status",
+          ok: true,
+          summary,
+          message: summary.nextAction,
+        };
+        break;
+      }
+      case "precheck": {
+        const precheck = await this.colabDailyRuntimeManager.buildDailyLaunchPrecheck({
+          ...commonOpts,
+          hardware: input.hardware,
+          memoryTier: input.memoryTier,
+          durationMinutes: input.durationMinutes,
+        });
+        const summary = this.colabDailyRuntimeManager.getSummary(projectId, {
+          allowedHardware,
+          legacyWindowsBooleanFlag,
+        });
+        result = {
+          action: "precheck",
+          ok: true,
+          summary,
+          precheck,
+          message: precheck.blockReason ?? precheck.nextAction,
+        };
+        break;
+      }
+      case "launch": {
+        result = await this.colabDailyRuntimeManager.launchDailyRuntime({
+          ...commonOpts,
+          hardware: input.hardware,
+          memoryTier: input.memoryTier,
+          durationMinutes: input.durationMinutes,
+          requestKey: input.requestKey,
+          allowUnattended: input.allowUnattended,
+          callerRole,
+        });
+        break;
+      }
+      case "reconcile": {
+        result = await this.colabDailyRuntimeManager.reconcileDailyRuntimeOnRecovery({
+          projectId,
+          runtimeId: input.runtimeId,
+          requestKey: input.requestKey,
+          reason: input.reason ?? "reopen",
+          legacyWindowsBooleanFlag,
+        });
+        break;
+      }
+      case "release": {
+        result = await this.colabDailyRuntimeManager.requestEarlyOrDueRelease({
+          projectId,
+          runtimeId: input.runtimeId ?? "",
+          trigger: input.trigger ?? "early",
+          callerRole,
+          acknowledgeUnsavedFiles: Boolean(input.acknowledgeUnsavedFiles),
+          legacyWindowsBooleanFlag,
+        });
+        break;
+      }
+      case "tick_due": {
+        result = await this.colabDailyRuntimeManager.tickScheduledReclaims(
+          projectId,
+          callerRole,
+          legacyWindowsBooleanFlag,
+        );
+        break;
+      }
+    }
+
+    const { snapshot } = await this.getStatus(
+      {
+        sessionId: input.sessionId,
+        projectId: input.projectId,
+        refresh:
+          input.action === "launch" ||
+          input.action === "reconcile" ||
+          input.action === "release" ||
+          input.action === "tick_due",
         callerRole,
       },
       host,

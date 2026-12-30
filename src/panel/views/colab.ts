@@ -2,6 +2,7 @@ import { renderIcon } from "../icons.js";
 import type { PanelViewState } from "../types.js";
 import { renderColabSetupSection } from "./colab-setup.js";
 import { renderColabVerifySection } from "./colab-verify.js";
+import { renderColabDailyRuntimeSection } from "./colab-daily-runtime.js";
 import {
   escapeHtml,
   formatShortTime,
@@ -951,6 +952,7 @@ export function renderColabView(state: PanelViewState, snapshot: HubSnapshot): s
         : "";
     const colabSetupCardHtml = renderColabSetupSection(state, plat.colabManagedInstall);
     const colabVerifyCardHtml = renderColabVerifySection(state, plat.colabSupervisedVerify);
+    const colabDailyCardHtml = renderColabDailyRuntimeSection(state, plat.colabDailyRuntime);
 
     const colabInPlaceNoticeHtml =
       state.inPlaceNextStepNotice && state.inPlaceNextStepNotice.platform === "colab"
@@ -1035,6 +1037,7 @@ export function renderColabView(state: PanelViewState, snapshot: HubSnapshot): s
       ${unconfiguredGuide}
       ${colabSetupCardHtml}
       ${colabVerifyCardHtml}
+      ${colabDailyCardHtml}
       ${colabInPlaceNoticeHtml}
       ${renderStandaloneLaunchSection(
         state,
