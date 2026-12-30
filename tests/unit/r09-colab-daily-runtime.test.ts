@@ -61,12 +61,11 @@ class ControlledDailyFakeRunner implements ColabCliRunner {
     const sub = (args[0] ?? "").toLowerCase();
 
     if (sub === "version") {
-      return { exitCode: 0, stdout: "Version: 0.8.1\n", stderr: "", timedOut: false, durationMs: 5 };
+      return { args: [...args], exitCode: 0, stdout: "Version: 0.8.1\n", stderr: "", timedOut: false, durationMs: 5 };
     }
     if (sub === "whoami") {
       const email = ["demo", "example.invalid"].join("@");
-      return {
-        exitCode: 0,
+      return { args: [...args], exitCode: 0,
         stdout: [
           "Auth provider: oauth2",
           `Email: ${email}`,
@@ -81,8 +80,7 @@ class ControlledDailyFakeRunner implements ColabCliRunner {
       };
     }
     if (sub === "usage") {
-      return {
-        exitCode: 0,
+      return { args: [...args], exitCode: 0,
         stdout: [
           `Current balance: ${this.totalCu.toFixed(2)} compute units`,
           `Usage rate: ${this.burnRate.toFixed(2)}/hr`,
@@ -95,19 +93,17 @@ class ControlledDailyFakeRunner implements ColabCliRunner {
     }
     if (sub === "sessions") {
       if (this.failSessionsQuery) {
-        return { exitCode: 1, stdout: "", stderr: "network error", timedOut: true, durationMs: 10 };
+        return { args: [...args], exitCode: 1, stdout: "", stderr: "network error", timedOut: true, durationMs: 10 };
       }
       if (this.sessions.length === 0) {
-        return {
-          exitCode: 0,
+        return { args: [...args], exitCode: 0,
           stdout: "[colab] No active sessions found on server.\n",
           stderr: "",
           timedOut: false,
           durationMs: 5,
         };
       }
-      return {
-        exitCode: 0,
+      return { args: [...args], exitCode: 0,
         stdout: this.sessions
           .map(
             (s) =>
@@ -139,7 +135,7 @@ class ControlledDailyFakeRunner implements ColabCliRunner {
           this.burnRate = this.nextNewBurnRateOverride ?? 1.96;
           this.nextNewBurnRateOverride = null;
         }
-        return { exitCode: null, stdout: "", stderr: "timeout", timedOut: true, durationMs: 50 };
+        return { args: [...args], exitCode: null, stdout: "", stderr: "timeout", timedOut: true, durationMs: 50 };
       }
 
       this.sessions.push({ sessionName, endpoint, hardware: actualHw });
@@ -156,8 +152,7 @@ class ControlledDailyFakeRunner implements ColabCliRunner {
                   ? 13.0
                   : 5.0;
       this.nextNewBurnRateOverride = null;
-      return {
-        exitCode: 0,
+      return { args: [...args], exitCode: 0,
         stdout: `Created session ${sessionName} (${endpoint})\n`,
         stderr: "",
         timedOut: false,
@@ -171,7 +166,7 @@ class ControlledDailyFakeRunner implements ColabCliRunner {
       }
       if (this.failNextStop) {
         this.failNextStop = false;
-        return { exitCode: 1, stdout: "", stderr: "stop failed", timedOut: true, durationMs: 10 };
+        return { args: [...args], exitCode: 1, stdout: "", stderr: "stop failed", timedOut: true, durationMs: 10 };
       }
       const sIdx = args.indexOf("-s");
       const sessionName = sIdx >= 0 ? (args[sIdx + 1] ?? "") : "";
@@ -179,9 +174,9 @@ class ControlledDailyFakeRunner implements ColabCliRunner {
         this.sessions = this.sessions.filter((s) => s.sessionName !== sessionName);
         this.burnRate = this.sessions.length === 0 ? 0.0 : 0.07;
       }
-      return { exitCode: 0, stdout: `Stopped ${sessionName}\n`, stderr: "", timedOut: false, durationMs: 5 };
+      return { args: [...args], exitCode: 0, stdout: `Stopped ${sessionName}\n`, stderr: "", timedOut: false, durationMs: 5 };
     }
-    return { exitCode: 2, stdout: "", stderr: `unexpected: ${args.join(" ")}`, timedOut: false, durationMs: 5 };
+    return { args: [...args], exitCode: 2, stdout: "", stderr: `unexpected: ${args.join(" ")}`, timedOut: false, durationMs: 5 };
   }
 }
 

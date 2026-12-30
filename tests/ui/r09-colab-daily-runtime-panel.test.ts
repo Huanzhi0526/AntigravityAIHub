@@ -131,12 +131,11 @@ class UiDailyFakeRunner implements ColabCliRunner {
   ): Promise<ColabCliExecResult> {
     const sub = (args[0] ?? "").toLowerCase();
     if (sub === "version") {
-      return { exitCode: 0, stdout: "Version: 0.8.1\n", stderr: "", timedOut: false, durationMs: 5 };
+      return { args: [...args], exitCode: 0, stdout: "Version: 0.8.1\n", stderr: "", timedOut: false, durationMs: 5 };
     }
     if (sub === "whoami") {
       const email = ["demo", "example.invalid"].join("@");
-      return {
-        exitCode: 0,
+      return { args: [...args], exitCode: 0,
         stdout: `Auth provider: oauth2\nEmail: ${email}\nExpires in: 3600s\nScopes:\n- https://www.googleapis.com/auth/colaboratory\n`,
         stderr: "",
         timedOut: false,
@@ -144,8 +143,7 @@ class UiDailyFakeRunner implements ColabCliRunner {
       };
     }
     if (sub === "usage") {
-      return {
-        exitCode: 0,
+      return { args: [...args], exitCode: 0,
         stdout: `Current balance: 25.00 compute units\nUsage rate: 0.00/hr\nActive assignments: ${this.sessions.length}\n`,
         stderr: "",
         timedOut: false,
@@ -154,10 +152,9 @@ class UiDailyFakeRunner implements ColabCliRunner {
     }
     if (sub === "sessions") {
       if (this.sessions.length === 0) {
-        return { exitCode: 0, stdout: "[colab] No active sessions found on server.\n", stderr: "", timedOut: false, durationMs: 5 };
+        return { args: [...args], exitCode: 0, stdout: "[colab] No active sessions found on server.\n", stderr: "", timedOut: false, durationMs: 5 };
       }
-      return {
-        exitCode: 0,
+      return { args: [...args], exitCode: 0,
         stdout: this.sessions
           .map((s) => `[${s.sessionName}] ${s.endpoint} | Hardware: ${s.hardware} | Shape: Standard | Variant: DEFAULT`)
           .join("\n"),
@@ -175,7 +172,7 @@ class UiDailyFakeRunner implements ColabCliRunner {
       const hw = gpuIdx >= 0 ? (args[gpuIdx + 1] ?? "T4") : tpuIdx >= 0 ? (args[tpuIdx + 1] ?? "v6e1") : "CPU";
       const endpoint = `m-s-ui-daily-${this.seq}`;
       this.sessions.push({ sessionName: name, endpoint, hardware: hw });
-      return { exitCode: 0, stdout: `Created ${name} (${endpoint})\n`, stderr: "", timedOut: false, durationMs: 5 };
+      return { args: [...args], exitCode: 0, stdout: `Created ${name} (${endpoint})\n`, stderr: "", timedOut: false, durationMs: 5 };
     }
     if (sub === "stop") {
       const sIdx = args.indexOf("-s");
@@ -183,9 +180,9 @@ class UiDailyFakeRunner implements ColabCliRunner {
       if (!this.leaveAliveOnStop) {
         this.sessions = this.sessions.filter((s) => s.sessionName !== name);
       }
-      return { exitCode: 0, stdout: `Stopped ${name}\n`, stderr: "", timedOut: false, durationMs: 5 };
+      return { args: [...args], exitCode: 0, stdout: `Stopped ${name}\n`, stderr: "", timedOut: false, durationMs: 5 };
     }
-    return { exitCode: 2, stdout: "", stderr: "unexpected", timedOut: false, durationMs: 5 };
+    return { args: [...args], exitCode: 2, stdout: "", stderr: "unexpected", timedOut: false, durationMs: 5 };
   }
 }
 
@@ -226,8 +223,8 @@ describe("R09 (#57) Colab daily runtime panel UI (Playwright SEP-1865 bridge)", 
 
     const registry = new AdapterRegistry([
       new ColabReadOnlyAdapter({ runner: fakeRunner }),
-      createFlowAdapter({ mode: "unconfigured" }),
-      createAiStudioAdapter({ mode: "unconfigured" }),
+      createFlowAdapter(),
+      createAiStudioAdapter(),
     ]);
     const service = new HubService({
       db,
