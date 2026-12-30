@@ -399,6 +399,10 @@ export interface PanelViewState {
   colabDailyEarlyReleaseId: string | null;
   colabDailyUnsavedAckChecked: boolean;
   colabDailyFeedback: { ok: boolean; text: string } | null;
+  // R11 (#59) approved script (.py) & Notebook (.ipynb) runner UI state
+  colabR11ScriptId: string;
+  colabR11Disposition: "release_after_run" | "keep_for_user";
+  colabR11Feedback: { ok: boolean; text: string } | null;
 }
 
 export interface AiStudioToolDef {

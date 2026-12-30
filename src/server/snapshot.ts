@@ -11,6 +11,10 @@ import {
   ColabSupervisedVerifyService,
   // R09 (#57)
   ColabDailyRuntimeManager,
+  // R11 (#59)
+  ColabScriptNotebookRunner,
+  type ExpectedOutputSpecR11,
+  type TargetRuntimeDescriptorR11,
   ProcessColabExecRunner,
   resolveColabLocatorOptions,
   // V10 (#30)
@@ -280,6 +284,10 @@ import {
   type ColabDailyRecoveryReason,
   type ColabDailyRuntimeAction,
   type ColabDailyRuntimeOperationResult,
+  // R11 (#59)
+  type ColabScriptDispositionR11,
+  type ColabScriptR11Action,
+  type ColabScriptR11OperationResult,
   type ColabMemoryTier,
   type ColabPreservedTaskDraft,
   type ColabSetupAction,
@@ -856,6 +864,8 @@ export interface HubServiceDependencies {
   colabSupervisedVerifyService?: ColabSupervisedVerifyService;
   // R09 (#57)
   colabDailyRuntimeManager?: ColabDailyRuntimeManager;
+  // R11 (#59)
+  colabScriptNotebookRunner?: ColabScriptNotebookRunner;
   // V14 (#34)
   flowImageEditor?: FlowImageEditor;
   flowImageEditDriver?: FlowImageEditDriver;
@@ -1184,6 +1194,8 @@ export class HubService {
   readonly colabSupervisedVerifyService: ColabSupervisedVerifyService;
   // R09 (#57)
   readonly colabDailyRuntimeManager: ColabDailyRuntimeManager;
+  // R11 (#59)
+  readonly colabScriptNotebookRunner: ColabScriptNotebookRunner;
   // V14 (#34)
   readonly flowImageEditor: FlowImageEditor;
   // R13 (#61)
@@ -1290,6 +1302,22 @@ export class HubService {
           readOnlyStrict: false,
         }),
         supervisedVerifyService: this.colabSupervisedVerifyService,
+        runtimeLedger: this.colabRuntimeLedger,
+        clock: this.clock,
+      });
+    // R11 (#59) Approved Python script (.py) & Notebook (.ipynb) runner
+    this.colabScriptNotebookRunner =
+      deps.colabScriptNotebookRunner ??
+      new ColabScriptNotebookRunner({
+        db: deps.db,
+        runner: new ProcessColabExecRunner({
+          locateOptions: resolveColabLocatorOptions({
+            env: process.env,
+            platform: this.colabTargetPlatform,
+            explicitExecutablePath: process.env.AI_HUB_COLAB_CLI_PATH?.trim() || undefined,
+          }),
+          readOnlyStrict: false,
+        }),
         runtimeLedger: this.colabRuntimeLedger,
         clock: this.clock,
       });
@@ -9095,16 +9123,25 @@ export class HubService {
             this.colabDailyRuntimeManager.listReleasePendingAlertsForProject(
               GLOBAL_TOOLBOX_PROJECT_ID,
             );
+          const globalScriptR11 = this.colabScriptNotebookRunner.getSummary(
+            GLOBAL_TOOLBOX_PROJECT_ID,
+          );
+          const globalScriptR11Alerts =
+            this.colabScriptNotebookRunner.listReleasePendingAlertsForProject(
+              GLOBAL_TOOLBOX_PROJECT_ID,
+            );
           const seenGlobalSessions = new Set(globalVerifyAlerts.map((a) => a.sessionName));
           const mergedGlobalAlerts = [
             ...globalVerifyAlerts,
             ...globalDailyAlerts.filter((a) => !seenGlobalSessions.has(a.sessionName)),
+            ...globalScriptR11Alerts.filter((a) => !seenGlobalSessions.has(a.sessionName)),
           ];
           return {
             ...plat,
             colabManagedInstall: this.colabManagedInstaller.getStatus(),
             colabSupervisedVerify: globalVerify,
             colabDailyRuntime: globalDaily,
+            colabScriptR11: globalScriptR11,
             ...(mergedGlobalAlerts.length > 0
               ? { colabReleasePendingAlerts: mergedGlobalAlerts }
               : {}),
@@ -9125,11 +9162,14 @@ export class HubService {
         allowedHardware: policy.colabAllowedHardware,
         legacyWindowsBooleanFlag: winVerified,
       });
+      const scriptR11Alerts =
+        this.colabScriptNotebookRunner.listReleasePendingAlertsForProject(projectId);
+      const colabScriptR11 = this.colabScriptNotebookRunner.getSummary(projectId);
       const ledgerReleasePendingAlerts =
         this.colabRuntimeLedger.listReleasePendingForProject(projectId);
       const seenPendingSessions = new Set(ledgerReleasePendingAlerts.map((a) => a.sessionName));
       const releasePendingAlerts = [...ledgerReleasePendingAlerts];
-      for (const a of [...verifyReleasePendingAlerts, ...dailyReleasePendingAlerts]) {
+      for (const a of [...verifyReleasePendingAlerts, ...dailyReleasePendingAlerts, ...scriptR11Alerts]) {
         if (!seenPendingSessions.has(a.sessionName)) {
           seenPendingSessions.add(a.sessionName);
           releasePendingAlerts.push(a);
@@ -9222,6 +9262,8 @@ export class HubService {
         colabSupervisedVerify,
         // R09 (#57)
         colabDailyRuntime,
+        // R11 (#59)
+        colabScriptR11,
         // V10 (#30)
         colabStandaloneRuntimes,
         colabHardwareOptions,
@@ -9832,6 +9874,148 @@ export class HubService {
           input.action === "reconcile" ||
           input.action === "release" ||
           input.action === "tick_due",
+        callerRole,
+      },
+      host,
+    );
+    return {
+      isError: !result.ok,
+      result,
+      snapshot,
+    };
+  }
+
+  /**
+   * R11 (#59): Shared approved Python script (.py) & Notebook (.ipynb) runner entry
+   * used identically by right-sidebar panel (`hub_app_colab_script_r11`) and Agent (`hub_colab_script_r11`).
+   */
+  async handleColabScriptR11(
+    input: {
+      action: ColabScriptR11Action;
+      scriptId?: string;
+      label?: string;
+      filePath?: string;
+      allowedScriptDirs?: string[];
+      runId?: string;
+      runtimeId?: string;
+      runtimeRef?: TargetRuntimeDescriptorR11;
+      authorizedInputDirs?: string[];
+      inputPaths?: string[];
+      outputDir?: string;
+      expectedOutputs?: ExpectedOutputSpecR11[];
+      estimatedRunSeconds?: number;
+      expectedHardware?: string;
+      disposition?: ColabScriptDispositionR11;
+      sessionId?: string;
+      projectId?: string;
+    },
+    host: HostDiagnostics,
+    callerRole: "panel" | "agent",
+  ): Promise<{
+    isError: boolean;
+    result: ColabScriptR11OperationResult;
+    snapshot: HubSnapshot;
+  }> {
+    const existingSession = this.db.getSession(normalizeSessionId(input.sessionId));
+    const projectId =
+      input.projectId ??
+      existingSession?.activeProjectId ??
+      GLOBAL_TOOLBOX_PROJECT_ID;
+
+    let result: ColabScriptR11OperationResult;
+    switch (input.action) {
+      case "status": {
+        const summary = this.colabScriptNotebookRunner.getSummary(projectId);
+        result = {
+          action: "status",
+          ok: true,
+          summary,
+          message: summary.nextAction,
+        };
+        break;
+      }
+      case "approve": {
+        const res = this.colabScriptNotebookRunner.approveScript({
+          projectId,
+          scriptId: input.scriptId,
+          label: input.label ?? "",
+          filePath: input.filePath ?? "",
+          approvedBy: callerRole === "panel" ? "panel_user" : "agent_request",
+          allowedScriptDirs: input.allowedScriptDirs,
+        });
+        result = {
+          action: "approve",
+          ok: res.ok,
+          summary: this.colabScriptNotebookRunner.getSummary(projectId),
+          approvedScript: res.entry ?? null,
+          ...(res.errorCode ? { errorCode: res.errorCode } : {}),
+          message: res.message,
+        };
+        break;
+      }
+      case "revoke": {
+        const revoked = this.colabScriptNotebookRunner.revokeScript(
+          projectId,
+          input.scriptId ?? "",
+        );
+        result = {
+          action: "revoke",
+          ok: revoked,
+          summary: this.colabScriptNotebookRunner.getSummary(projectId),
+          message: revoked ? "已撤销该脚本或 Notebook 的执行批准。" : "未找到对应的已批准脚本记录。",
+        };
+        break;
+      }
+      case "run": {
+        result = await this.colabScriptNotebookRunner.runScriptOrNotebook({
+          projectId,
+          runId: input.runId,
+          scriptId: input.scriptId ?? "",
+          runtimeId: input.runtimeId,
+          runtimeRef: input.runtimeRef,
+          authorizedInputDirs: input.authorizedInputDirs,
+          inputPaths: input.inputPaths,
+          outputDir: input.outputDir ?? "",
+          expectedOutputs: input.expectedOutputs,
+          estimatedRunSeconds: input.estimatedRunSeconds,
+          expectedHardware: input.expectedHardware,
+          disposition: input.disposition ?? "release_after_run",
+          callerRole,
+        });
+        break;
+      }
+      case "stop": {
+        result = await this.colabScriptNotebookRunner.stopExecution(
+          projectId,
+          input.runId ?? "",
+        );
+        break;
+      }
+      case "get_run": {
+        const run = this.colabScriptNotebookRunner.getRun(projectId, input.runId ?? "");
+        result = {
+          action: "get_run",
+          ok: Boolean(run),
+          summary: this.colabScriptNotebookRunner.getSummary(projectId),
+          run,
+          message: run ? run.summary : "未找到对应的运行记录。",
+        };
+        break;
+      }
+      case "verify_release": {
+        result = await this.colabScriptNotebookRunner.verifyReleaseForRun(
+          projectId,
+          input.runId ?? "",
+        );
+        break;
+      }
+    }
+
+    const { snapshot } = await this.getStatus(
+      {
+        sessionId: input.sessionId,
+        projectId: input.projectId,
+        refresh: false,
         callerRole,
       },
       host,

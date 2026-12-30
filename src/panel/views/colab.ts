@@ -3,6 +3,7 @@ import type { PanelViewState } from "../types.js";
 import { renderColabSetupSection } from "./colab-setup.js";
 import { renderColabVerifySection } from "./colab-verify.js";
 import { renderColabDailyRuntimeSection } from "./colab-daily-runtime.js";
+import { renderColabScriptNotebookSection } from "./colab-script-notebook.js";
 import {
   escapeHtml,
   formatShortTime,
@@ -953,6 +954,7 @@ export function renderColabView(state: PanelViewState, snapshot: HubSnapshot): s
     const colabSetupCardHtml = renderColabSetupSection(state, plat.colabManagedInstall);
     const colabVerifyCardHtml = renderColabVerifySection(state, plat.colabSupervisedVerify);
     const colabDailyCardHtml = renderColabDailyRuntimeSection(state, plat.colabDailyRuntime);
+    const colabScriptR11CardHtml = renderColabScriptNotebookSection(state, plat.colabScriptR11);
 
     const colabInPlaceNoticeHtml =
       state.inPlaceNextStepNotice && state.inPlaceNextStepNotice.platform === "colab"
@@ -1038,6 +1040,7 @@ export function renderColabView(state: PanelViewState, snapshot: HubSnapshot): s
       ${colabSetupCardHtml}
       ${colabVerifyCardHtml}
       ${colabDailyCardHtml}
+      ${colabScriptR11CardHtml}
       ${colabInPlaceNoticeHtml}
       ${renderStandaloneLaunchSection(
         state,

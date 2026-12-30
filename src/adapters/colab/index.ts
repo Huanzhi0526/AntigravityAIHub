@@ -15,6 +15,8 @@ export * from "./managed-installer.js";
 export * from "./supervised-verify.js";
 // R09 (#57)
 export * from "./daily-runtime.js";
+// R11 (#59)
+export * from "./script-notebook-runner.js";
 export * from "./adapter.js";
 export * from "./checkpoint-inspector.js";
 export * from "./short-job-driver.js";

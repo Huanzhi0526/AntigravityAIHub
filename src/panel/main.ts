@@ -3588,6 +3588,70 @@ rootEl.addEventListener("click", (event) => {
     return;
   }
 
+  // R11 (#59): Approved Python script (.py) & Notebook (.ipynb) runner handlers
+  const invokeColabR11 = async (
+    payload: Record<string, unknown>,
+    focusSelector: string | null = null,
+  ): Promise<void> => {
+    if (state.busy || !state.canCallServerTools) return;
+    state.busy = true;
+    state.colabR11Feedback = null;
+    render(focusSelector);
+    try {
+      const result = await app.callServerTool({
+        name: "hub_app_colab_script_r11",
+        arguments: payload,
+      });
+      const structured = result.structuredContent as
+        | { result?: { ok?: boolean; message?: string }; snapshot?: unknown }
+        | undefined;
+      if (structured?.snapshot) {
+        ingestSnapshotFromStructuredContent(structured.snapshot);
+      }
+      const ok = Boolean(structured?.result?.ok && !result.isError);
+      const msg =
+        structured?.result?.message ?? (ok ? "操作已完成。" : "操作未完成，请查看运行记录与原因。");
+      state.colabR11Feedback = { ok, text: msg };
+      state.liveMessage = msg;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "调用脚本与 Notebook 运行接口失败。";
+      state.colabR11Feedback = { ok: false, text: msg };
+      state.liveMessage = msg;
+    } finally {
+      state.busy = false;
+      render(focusSelector);
+    }
+  };
+
+  if (action === "colab-r11-run") {
+    const plat = state.snapshot?.platforms.find((p) => p.id === "colab");
+    const scriptId =
+      state.colabR11ScriptId || plat?.colabScriptR11?.approvedScripts[0]?.scriptId || "";
+    void invokeColabR11({
+      action: "run",
+      scriptId,
+      disposition: state.colabR11Disposition,
+    });
+    return;
+  }
+
+  if (action === "colab-r11-stop") {
+    const runId = target.dataset.runId ?? "";
+    void invokeColabR11({ action: "stop", runId });
+    return;
+  }
+
+  if (action === "colab-r11-verify-release") {
+    const runId = target.dataset.runId ?? "";
+    void invokeColabR11({ action: "verify_release", runId });
+    return;
+  }
+
+  if (action === "colab-r11-refresh") {
+    void invokeColabR11({ action: "status" });
+    return;
+  }
+
   // V10 (#30): Standalone Colab runtime preview, launch, early-stop, and verify_release handlers
   if (action === "colab-preview-runtime") {
     if (state.busy || !state.canCallServerTools) return;
@@ -6617,6 +6681,18 @@ rootEl.addEventListener("change", (event) => {
     if (target.dataset.field === "colab-daily-memory") {
       state.colabDailyMemoryTier = target.value === "high_mem" ? "high_mem" : "standard";
       render("#colab-daily-memory");
+      return;
+    }
+    // R11 (#59): Script/Notebook & disposition selectors
+    if (target.dataset.field === "colab-r11-script") {
+      state.colabR11ScriptId = target.value;
+      render("#colab-r11-script");
+      return;
+    }
+    if (target.dataset.field === "colab-r11-disposition") {
+      state.colabR11Disposition =
+        target.value === "keep_for_user" ? "keep_for_user" : "release_after_run";
+      render("#colab-r11-disposition");
       return;
     }
     if (target.dataset.field === "colab-reuse-runtime") {
