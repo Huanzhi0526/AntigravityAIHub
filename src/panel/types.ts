@@ -261,6 +261,8 @@ export interface PanelViewState {
   taskListError: string | null;
   // V06 (#26): sidebar zero-spend preview form state & platform editor tab
   showQuickPreviewForm: boolean;
+  // R05 (#53): sidebar once/standing grant proposal form toggle
+  showGrantForm: boolean;
   quickPreviewPlatform: "flow" | "colab" | "aistudio";
   quickPreviewGoal: string;
   quickPreviewCount: string;

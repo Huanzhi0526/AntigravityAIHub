@@ -6,6 +6,7 @@ import {
 } from "../../capabilities/index.js";
 import { renderIcon, type IconName } from "../icons.js";
 import type { PanelViewState } from "../types.js";
+import { renderOverviewGrantSummaryStrip } from "./budget-grants.js";
 import {
   escapeHtml,
   formatShortTime,
@@ -523,6 +524,7 @@ export function renderOverviewView(state: PanelViewState, snapshot: HubSnapshot)
     <div id="panel-overview" role="tabpanel" aria-labelledby="tab-overview" class="view-grid view-grid-overview" data-patch-key="panel-overview">
       <div class="view-col">
         ${priorityHtml}
+        ${renderOverviewGrantSummaryStrip(snapshot)}
         <section class="section-group" aria-label="常用操作" data-patch-key="overview-platforms">
           <h2>常用操作</h2>
           <div class="slot-list">${slotsHtml}</div>

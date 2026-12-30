@@ -308,7 +308,13 @@ function buildPolicyChangesFromForm(draft: PolicyFormDraft): Record<string, unkn
 
 function needsChallengeTokenHydration(snapshot: HubSnapshot | null): boolean {
   if (!snapshot) return false;
-  return snapshot.policy.pendingProposals.some((p) => !p.challengeToken);
+  const proposalNeeds = snapshot.policy.pendingProposals.some((p) => !p.challengeToken);
+  const grantNeeds = Boolean(
+    snapshot.policy.grantSummary?.grants.some(
+      (g) => g.status === "pending_confirmation" && !g.challengeToken,
+    ),
+  );
+  return proposalNeeds || grantNeeds;
 }
 
 function applyDraftDetailToEditor(draft: AiStudioDraftDetail): void {
@@ -3746,6 +3752,50 @@ rootEl.addEventListener("click", (event) => {
     return;
   }
 
+  // R05 (#53): Once / standing authorization grant controls
+  if (action === "toggle-grant-form") {
+    state.showGrantForm = !state.showGrantForm;
+    render(state.showGrantForm ? "#grant-mode-select" : "#btn-toggle-grant-form");
+    return;
+  }
+
+  if (action === "confirm-grant") {
+    const grantId = target.dataset.grantId;
+    const challengeToken = target.dataset.challengeToken;
+    if (grantId && challengeToken) {
+      void callServerToolSafe(
+        "hub_app_confirm_policy",
+        { grantId, challengeToken, decision: "approve" },
+        { liveMessage: `已本人确认生效授权 ${grantId}。` },
+      );
+    }
+    return;
+  }
+
+  if (action === "reject-grant") {
+    const grantId = target.dataset.grantId;
+    if (grantId) {
+      void callServerToolSafe(
+        "hub_app_confirm_policy",
+        { grantId, decision: "reject" },
+        { liveMessage: `已拒绝授权提案 ${grantId}。` },
+      );
+    }
+    return;
+  }
+
+  if (action === "revoke-grant") {
+    const grantId = target.dataset.grantId;
+    if (grantId) {
+      void callServerToolSafe(
+        "hub_policy",
+        { action: "revoke_grant", grantId, reason: "用户在右侧栏立即撤销授权" },
+        { liveMessage: `已立即撤销授权 ${grantId}。` },
+      );
+    }
+    return;
+  }
+
   if (action === "confirm-proposal") {
     const proposalId = target.dataset.proposalId;
     const baseVersionRaw = target.dataset.baseVersion;
@@ -5554,6 +5604,63 @@ rootEl.addEventListener("submit", (event) => {
   if (form.id === "policy-proposal-form") {
     event.preventDefault();
     void submitPolicyAction("propose");
+    return;
+  }
+
+  if (form.id === "grant-proposal-form") {
+    event.preventDefault();
+    const fd = new FormData(form);
+    const grantMode = String(fd.get("grantMode") || "once") === "standing" ? "standing" : "once";
+    const actionVal = String(fd.get("action") || "flow:generate_image") as
+      | "flow:generate_image"
+      | "flow:generate_video"
+      | "colab:run_script"
+      | "colab:provision_runtime"
+      | "aistudio:analyze";
+    const platform = actionVal.startsWith("colab:")
+      ? "colab"
+      : actionVal.startsWith("aistudio:")
+        ? "aistudio"
+        : "flow";
+    const accountAlias = String(fd.get("accountAlias") || "").trim();
+    const channel = String(fd.get("channel") || "simulated").trim();
+    const maxUsesRaw = Number.parseInt(String(fd.get("maxUses") || "1"), 10);
+    const maxUses = grantMode === "once" ? 1 : Math.max(1, Number.isFinite(maxUsesRaw) ? maxUsesRaw : 1);
+    const maxSingle = Math.max(0, Number.parseInt(String(fd.get("maxSingleCostMinor") || "0"), 10) || 0);
+    const maxCum = Math.max(maxSingle, Number.parseInt(String(fd.get("maxCumulativeCostMinor") || "0"), 10) || 0);
+    const hours = Math.max(1, Number.parseInt(String(fd.get("expiryHours") || "24"), 10) || 24);
+    const expiresAt = new Date(Date.now() + hours * 3600 * 1000).toISOString();
+    const costUnitKey =
+      platform === "colab" ? "cu" : platform === "aistudio" ? "model:default" : "flow_credits";
+    const costUnitLabel =
+      platform === "colab" ? "CU" : platform === "aistudio" ? "次" : "积分";
+    void callServerToolSafe(
+      "hub_policy",
+      {
+        action: "propose_grant",
+        grantSpec: {
+          grantMode,
+          accountAlias,
+          platform,
+          allowedActions: [actionVal],
+          allowedChannels: [channel],
+          maxUses,
+          maxSingleCostMinor: maxSingle,
+          maxCumulativeCostMinor: maxCum,
+          costUnitKey,
+          costScale: platform === "colab" ? 100 : 1,
+          costUnitLabel,
+          expiresAt,
+          reason: `用户在右侧栏发起 ${grantMode === "once" ? "一次性" : "持续"}授权提案`,
+        },
+      },
+      { liveMessage: "已生成待确认授权提案，请在列表中本人确认生效。" },
+    ).then(() => {
+      if (!state.snapshot?.error) {
+        state.showGrantForm = false;
+        render("#btn-toggle-grant-form");
+      }
+    });
     return;
   }
 

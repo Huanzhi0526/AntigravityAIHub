@@ -1177,6 +1177,91 @@ export interface PlanPreviewResult {
   workflowSummary?: ThreePlatformWorkflowPreviewSummary;
   // V05 (#25)
   taskWorkspaceBinding?: TaskWorkspaceBindingView | null;
+  // R05 (#53) Quote-only barrier & workspace binding fingerprint
+  quoteOnly?: boolean;
+  awaitingSetup?: boolean;
+  setupCompletedAt?: string | null;
+  workspaceFingerprint?: string | null;
+}
+
+// R05 (#53): Once / standing authorization grants & pre-submit re-check codes
+export type GrantMode = "once" | "standing";
+
+export type GrantStatus =
+  | "pending_confirmation"
+  | "active"
+  | "exhausted"
+  | "revoked"
+  | "expired"
+  | "rejected";
+
+export type GrantBlockReasonCode =
+  | "ACCOUNT_MISMATCH"
+  | "WORKSPACE_MISMATCH"
+  | "GRANT_EXPIRED"
+  | "GRANT_EXHAUSTED"
+  | "GRANT_REVOKED"
+  | "QUOTE_INCREASED"
+  | "CHANNEL_CHANGED"
+  | "FILE_SCOPE_VIOLATION"
+  | "PAID_CHANNEL_FORBIDDEN"
+  | "GRANT_NOT_ACTIVE"
+  | "GRANT_NOT_FOUND"
+  | "QUOTE_ONLY_PLAN_LOCKED"
+  | "GRANT_ACTION_DENIED";
+
+export interface AuthorizationGrantView {
+  grantId: string;
+  projectId: string;
+  grantMode: GrantMode;
+  grantModeLabel: string;
+  status: GrantStatus;
+  statusLabel: string;
+  accountAlias: string;
+  workspaceFingerprint: string | null;
+  platform: PlatformId;
+  allowedActions: PlanAction[];
+  allowedChannels: string[];
+  allowedFileLabels: string[];
+  allowedFileCount: number;
+  maxUses: number;
+  usedCount: number;
+  remainingUses: number;
+  maxDurationMinutes: number | null;
+  usedDurationMinutes: number;
+  maxSingleCostMinor: number;
+  maxCumulativeCostMinor: number;
+  usedCostMinor: number;
+  remainingCostMinor: number;
+  costUnitKey: string;
+  costScale: number;
+  costUnitLabel: string;
+  quotedBaselineMinor: number | null;
+  boundPlanId: string | null;
+  expiresAt: string;
+  createdBy: "agent" | "panel";
+  confirmedBy: "human_panel" | null;
+  challengeToken: string;
+  reason: string;
+  revokedReason: string | null;
+  createdAt: string;
+  updatedAt: string;
+  confirmedAt: string | null;
+  revokedAt: string | null;
+}
+
+export interface AuthorizationGrantSummary {
+  totalGrants: number;
+  activeCount: number;
+  pendingCount: number;
+  exhaustedCount: number;
+  revokedCount: number;
+  expiredCount: number;
+  grants: AuthorizationGrantView[];
+  paidChannelAutoFallbackBlocked: true;
+  handoffEscalationBlocked: true;
+  grantsNewSpendAuth: 0;
+  notice: string;
 }
 
 export interface PolicyOverviewSummary {
@@ -1208,6 +1293,8 @@ export interface PolicyOverviewSummary {
   pendingProposals: PendingPolicyProposalView[];
   changeHistory: PolicyChangeHistoryEntry[];
   recentPlans: PlanPreviewResult[];
+  // R05 (#53)
+  grantSummary?: AuthorizationGrantSummary;
 }
 
 export type JobStatus =

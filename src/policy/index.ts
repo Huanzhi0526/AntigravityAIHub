@@ -72,4 +72,5 @@ export * from "./types.js";
 export * from "./security.js";
 export * from "./budget-math.js";
 export * from "./quote.js";
+export * from "./grant-continuation.js";
 export * from "./engine.js";
