@@ -2,6 +2,18 @@
 
 只用于追溯。当前状态看 [项目交接](../HANDOFF.md)，日常开发约定看 [AGENTS](../AGENTS.md)。
 
+## 0.3.x 架构重构（Issue #81 · 01–06 阶段） · 2026-12-30
+
+- 按顺序完成 [Issue #81](https://github.com/Huanzhi0526/AntigravityAIHub/issues/81) 全部六阶段重构（基线 `4f55bd2` → 实现 `fd420b6`，本地未推送），SQLite 保持 **Schema v5**：
+  - `0656b39`（01）：统一 `project-scope.ts` 请求项目解析与按 ID 归属核验。
+  - `3870067`（02）：统一 `start-eligibility.ts` Colab 开机资格、7 表未释放核查与 `ACCOUNT_MISMATCH` 映射。
+  - `5504b4b`（03）：统一 `command-selector.ts` 默认 `gflow_0_124_0` 命令选择与打包入口默认接线，修复 `image-driver.ts` 首次在途锁自拦截缺陷。
+  - `b3d0c21`（04）：统一 `readiness.ts` 就绪评估与 `capability_unavailable` 如实提示，封堵 Flow 安装/拒换号两处 Agent 绕过。
+  - `2d81644`（05）：新增浏览器安全 `flow-video-draft.ts`、`flow_video_draft_previews` 与 `previewId` 校验，消除迟到预览覆盖与跨项目污染。
+  - `5100a03`（06）：拆分统一 `audio-service.ts`、共享 `AISTUDIO_AUDIO_SHARED_FIELDS` 与 `writeAudioArtifactNoOverwrite`（`-v2`/`fail`），收窄 Agent 自断言授权并统一回填纪要元数据。
+  - `ecf9258` / `fd420b6`：修复旧假 CLI 探针计数、V26 显式 `legacy_0_2` 声明及受控 Colab 测试证据种子。
+- 验证结果：全量 `npm test` **576/576 通过**（248 套件，0 失败 / 0 跳过 / 0 取消），严格插件校验与敏感扫描 0 命中，双 `core.autocrlf` 克隆复制 `node_modules` 构建 ZIP SHA-256 一致（`1a3b9de8f6a33fb8...`），隔离生命周期演练与本机只读 `colab 0.8.1` 对照均通过。详见 [重构验收报告 #81](./REFACTOR_ACCEPTANCE_ISSUE_81.md)。真实线上消费、完整桌面走查、人工试听与 5 人试用仍为 `NOT_RUN`，AI Studio R04/R20 保持 `BLOCKED`。
+
 ## 0.3.0 · 2026-12-30
 
 - [规格 #48](https://github.com/Huanzhi0526/AntigravityAIHub/issues/48) 的 32 张子工单均有实现与报告。0.3.0 代码基线为 `fa5a47e`。用户已安装试用，正式发布仍受阻。
