@@ -826,6 +826,9 @@ const AISTUDIO_HANDOFF_ACTION_ENUM = z.enum([
   "experiment_prepare",
   "experiment_import_result",
   "experiment_list_records",
+  // R27 (#75) AI Studio dual video understanding & creation member status / reconcile-only
+  "video_member_status",
+  "video_member_reconcile",
   // R04 (#52) AI Studio member web access feasibility & R20 production gate
   "feasibility_status",
   // R20 (#68) Zero-server Native Messaging + per-user IPC member connection
@@ -1168,6 +1171,9 @@ const HUB_HANDOFF_INPUT_SCHEMA = z
     autoDeployOrPublish: z.boolean().optional(),
     treatLinkAsDirectVerified: z.boolean().optional(),
     claimDirectFromUrlOnly: z.boolean().optional(),
+    // R27 (#75) AI Studio dual video member reconcile fields
+    videoCapabilityId: z.enum(["understand_video", "create_video"]).optional(),
+    videoRunId: z.string().min(1).max(64).optional(),
   })
   .strict();
 
@@ -1277,6 +1283,9 @@ const HUB_APP_AGENT_SHARE_INPUT_SCHEMA = z
     autoDeployOrPublish: z.boolean().optional(),
     treatLinkAsDirectVerified: z.boolean().optional(),
     claimDirectFromUrlOnly: z.boolean().optional(),
+    // R27 (#75) AI Studio dual video member reconcile fields
+    videoCapabilityId: z.enum(["understand_video", "create_video"]).optional(),
+    videoRunId: z.string().min(1).max(64).optional(),
   })
   .strict();
 

@@ -47,6 +47,9 @@ import {
   runMemberAudioTranscription,
   // V24 (#44)
   AiStudioExperimentsEngine,
+  // R27 (#75)
+  getAiStudioVideoDualStatus,
+  reconcileMemberVideoRun,
   // R04 (#52)
   AI_STUDIO_CHECK_LIVE_STATUS_LABELS,
   AI_STUDIO_OFFLINE_STATUS_LABELS,
@@ -204,6 +207,10 @@ import {
   type AiStudioSpeechSpeakerInput,
   // R24 (#72)
   type AiStudioSpeechMemberStatusView,
+  // R27 (#75)
+  type AiStudioVideoCapabilityId,
+  type AiStudioVideoDualStatus,
+  type AiStudioVideoReconcileResult,
   type AiStudioDraftDetail,
   // V20 (#40)
   type AiStudioImageInspectResult,
@@ -476,6 +483,9 @@ export type AiStudioHandoffAction =
   | "experiment_prepare"
   | "experiment_import_result"
   | "experiment_list_records"
+  // R27 (#75) AI Studio dual video understanding & creation member status / reconcile-only
+  | "video_member_status"
+  | "video_member_reconcile"
   // R04 (#52) AI Studio member web access feasibility & R20 production gate
   | "feasibility_status"
   // R20 (#68) Zero-server Native Messaging + per-user IPC member connection
@@ -671,6 +681,9 @@ export interface AiStudioHandoffInput {
   autoDeployOrPublish?: boolean;
   treatLinkAsDirectVerified?: boolean;
   claimDirectFromUrlOnly?: boolean;
+  // R27 (#75) AI Studio dual video member reconcile fields
+  videoCapabilityId?: AiStudioVideoCapabilityId;
+  videoRunId?: string;
 }
 
 export interface AiStudioHandoffResult {
@@ -779,6 +792,9 @@ export interface AiStudioHandoffResult {
   experimentRecord?: AiStudioExperimentRecordView;
   experimentRecords?: AiStudioExperimentRecordView[];
   experimentSummary?: AiStudioExperimentsSummary;
+  // R27 (#75) AI Studio dual video member status & R06 reconcile results
+  videoMemberStatus?: AiStudioVideoDualStatus;
+  videoMemberReconcile?: AiStudioVideoReconcileResult;
   // R04 (#52) AI Studio member web access feasibility & R20 production gate
   feasibility?: AiStudioFeasibilityAssessment;
   // R20 (#68) Zero-server Native Messaging + per-user IPC member connection
@@ -6541,6 +6557,109 @@ export class HubService {
         return { result, isError: false };
       }
 
+      // R27 (#75): AI Studio dual video capability status & R06 reconcile-only lookup
+      if (
+        input.action === "video_member_status" ||
+        input.action === "video_member_reconcile"
+      ) {
+        if (callerRole === "panel") {
+          this.markPanelConnected(sessionId);
+        }
+        const activeProj = input.projectId
+          ? this.db.getProjectById(input.projectId)
+          : (existingSession?.activeProjectId
+              ? this.db.getProjectById(existingSession.activeProjectId)
+              : null) ?? this.db.ensureGlobalToolboxProject();
+        if (!activeProj) {
+          throw new HubError({
+            code: HUB_ERROR_CODES.PROJECT_NOT_FOUND,
+            message: "未找到指定的项目或全局工具箱上下文。",
+            retryable: false,
+            possibleCharge: false,
+            nextAction: "请刷新侧栏或传入有效的 projectId。",
+          });
+        }
+        resolvedProject = activeProj;
+        const overview = this.aiStudio.getOverviewDetail(activeProj.projectId);
+
+        if (input.action === "video_member_status") {
+          const videoMemberStatus = getAiStudioVideoDualStatus({
+            projectId: activeProj.projectId,
+            store: this.aiStudio.store,
+            memberConnector: this.aiStudio.memberConnector,
+            clock: this.clock,
+          });
+          const snapshot = await this.buildSnapshot({
+            sessionId,
+            activeProject: activeProj,
+            reusedExistingSession,
+            refresh: false,
+            host,
+            reason: videoMemberStatus.summaryZh,
+            callerRole,
+          });
+          const result: AiStudioHandoffResult = {
+            ok: true,
+            action: input.action,
+            platform: "aistudio",
+            projectId: activeProj.projectId,
+            summary: videoMemberStatus.summaryZh,
+            aistudio: overview,
+            videoMemberStatus,
+            counters: overview.counters,
+            snapshot,
+          };
+          assertNoSensitiveLeakage(result);
+          return { result, isError: false };
+        }
+
+        const videoMemberReconcile = await reconcileMemberVideoRun(
+          {
+            projectId: activeProj.projectId,
+            runId: input.videoRunId,
+            requestKey: input.requestKey,
+            remoteSessionRef: input.remoteSessionRef,
+            remoteTaskRef: input.remoteTaskRef,
+          },
+          {
+            store: this.aiStudio.store,
+            memberConnector: this.aiStudio.memberConnector,
+            hubDb: this.db,
+            transport: null,
+            clock: this.clock,
+          },
+        );
+        const videoMemberStatus = getAiStudioVideoDualStatus({
+          projectId: activeProj.projectId,
+          store: this.aiStudio.store,
+          memberConnector: this.aiStudio.memberConnector,
+          clock: this.clock,
+        });
+        const snapshot = await this.buildSnapshot({
+          sessionId,
+          activeProject: activeProj,
+          reusedExistingSession,
+          refresh: false,
+          host,
+          reason: videoMemberReconcile.summary,
+          callerRole,
+        });
+        const result: AiStudioHandoffResult = {
+          ok: videoMemberReconcile.ok,
+          action: input.action,
+          platform: "aistudio",
+          projectId: activeProj.projectId,
+          summary: videoMemberReconcile.summary,
+          aistudio: overview,
+          videoMemberStatus,
+          videoMemberReconcile,
+          counters: overview.counters,
+          snapshot,
+        };
+        assertNoSensitiveLeakage(result);
+        return { result, isError: false };
+      }
+
       // V12 (#32): Manual Colab runtime -> Agent reuse handoff (`colab_reuse_runtime`, `colab_list_handoffs`)
       if (
         input.action === "colab_reuse_runtime" ||
@@ -8527,6 +8646,13 @@ export class HubService {
         aistudio,
         15,
       ),
+      // R27 (#75) Dual video capability status (understanding vs creation, strictly Flow-isolated)
+      aistudioVideoMemberStatus: getAiStudioVideoDualStatus({
+        projectId: activeProject?.projectId ?? null,
+        store: this.aiStudio.store,
+        memberConnector: this.aiStudio.memberConnector,
+        clock: this.clock,
+      }),
       // V21 (#41) Compact AI Studio speech synthesis runs summary
       ...(activeProject
         ? {
@@ -10409,6 +10535,20 @@ export function formatAiStudioHandoffAsText(result: AiStudioHandoffResult): stri
     const rec = result.imageReconcile;
     lines.push(
       `R22 只读核对结果：outcome=${rec.outcome} · reconciled=${rec.reconciled} · canRetry=${rec.canRetry} · blindResubmitPrevented=${rec.blindResubmitPrevented} · originalUntouchedVerified=${rec.originalUntouchedVerified}`,
+    );
+  }
+
+  // R27 (#75) AI Studio dual video capability separation & Flow isolation
+  if (result.videoMemberStatus) {
+    const vms = result.videoMemberStatus;
+    lines.push(
+      `视频双能力独立状态：理解=${vms.understanding.availabilityStatus} · 创作=${vms.creation.availabilityStatus} · 渠道锁定=${vms.channelLocked} · 理解不替代创作=true · 禁止借道 Flow=true · Flow 跨渠道扣量=0 · 付费回退=0`,
+    );
+  }
+  if (result.videoMemberReconcile) {
+    const vr = result.videoMemberReconcile;
+    lines.push(
+      `视频对账结果：仅查原会话（zeroRegeneration=true · resubmitBlocked=true）· 状态=${vr.resolvedState} · 说明=${vr.summary}`,
     );
   }
 
