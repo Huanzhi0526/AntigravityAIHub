@@ -181,11 +181,12 @@ describe("R24 (#72) AI Studio speech member channel panel UI (SEP-1865 bridge)",
       assert.equal(await memberCard.getAttribute("data-gate-state"), "r04_blocked");
       assert.equal(await memberCard.getAttribute("data-production-unlocked"), "false");
 
-      // Verify distinct file validity vs NOT_RUN human listening badges
+      // Verify distinct file validity vs untested human listening badges (daily UI uses natural Chinese, zero literal NOT_RUN)
       const fileBadge = frame.locator('[data-testid="aistudio-speech-file-validity-badge"]');
       const humanBadge = frame.locator('[data-testid="aistudio-speech-human-listening-badge"]');
       assert.match((await fileBadge.textContent()) ?? "", /文件有效性/);
-      assert.match((await humanBadge.textContent()) ?? "", /人工试听：NOT_RUN/);
+      assert.match((await humanBadge.textContent()) ?? "", /人工试听：待人工实测/);
+      assert.equal(await humanBadge.getAttribute("data-human-audit-status"), "untested");
 
       // Switch to multi-speaker and verify role readingStyle input & mode labels
       await frame.locator('[data-testid="aistudio-speech-mode-select"]').selectOption("multi_speaker");
@@ -203,7 +204,7 @@ describe("R24 (#72) AI Studio speech member channel panel UI (SEP-1865 bridge)",
       const previewText = (await frame.locator('[data-testid="aistudio-speech-preview-card"]').textContent()) ?? "";
       assert.match(previewText, /台词顺序保留：是/);
       assert.match(previewText, /角色映射完整：是/);
-      assert.match(previewText, /人工试听：NOT_RUN/);
+      assert.match(previewText, /人工试听：待人工实测/);
 
       // Verify 375px narrow sidebar zero horizontal overflow
       const overflow = await frame.locator("html").evaluate((el) => ({

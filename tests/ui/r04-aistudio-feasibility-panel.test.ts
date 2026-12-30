@@ -204,7 +204,8 @@ describe("R04 (#52) AI Studio feasibility panel UI", () => {
       const verdictText = await frame.locator('[data-testid="aistudio-feasibility-verdict"]').innerText();
       assert.match(verdictText, /受阻/);
 
-      // All 7 minimal checks explicitly display NOT_RUN
+      // All 7 minimal checks explicitly display natural Chinese untested status in daily UI
+      // (while machine-readable structuredContent preserves liveStatus === "NOT_RUN")
       const expectedCheckIds = [
         "identity",
         "billing_detection",
@@ -217,11 +218,11 @@ describe("R04 (#52) AI Studio feasibility panel UI", () => {
       for (const id of expectedCheckIds) {
         const row = frame.locator(`[data-testid="aistudio-feasibility-check-${id}"]`);
         await row.waitFor({ state: "visible" });
-        assert.equal(await row.getAttribute("data-live-status"), "NOT_RUN");
+        assert.equal(await row.getAttribute("data-live-status"), "untested");
         const statusBadge = await frame
           .locator(`[data-testid="aistudio-feasibility-check-status-${id}"]`)
           .innerText();
-        assert.equal(statusBadge.trim(), "NOT_RUN");
+        assert.match(statusBadge.trim(), /未测/);
       }
 
       // Expand routes panel & verify all 5 routes present

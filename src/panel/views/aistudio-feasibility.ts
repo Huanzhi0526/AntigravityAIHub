@@ -12,7 +12,7 @@ import { escapeHtml } from "../utils.js";
 // ============================================================
 
 const LIVE_STATUS_LABELS: Record<AiStudioCheckLiveStatus, string> = {
-  NOT_RUN: "NOT_RUN",
+  NOT_RUN: "未测（待在线核验）",
   blocked: "受阻",
   passed: "已通过",
 };
@@ -20,8 +20,16 @@ const LIVE_STATUS_LABELS: Record<AiStudioCheckLiveStatus, string> = {
 const OFFLINE_STATUS_LABELS: Record<AiStudioOfflineContractStatus, string> = {
   offline_contract_verified: "离线契约已核对",
   not_applicable: "不适用",
-  NOT_RUN: "NOT_RUN",
+  NOT_RUN: "未测（待核验）",
 };
+
+function sanitizeDailyUiText(text: string): string {
+  return text.replace(/NOT_RUN/g, "未测");
+}
+
+function toDomLiveStatus(status: AiStudioCheckLiveStatus): string {
+  return status === "NOT_RUN" ? "untested" : status;
+}
 
 function liveStatusTagClass(status: AiStudioCheckLiveStatus): string {
   if (status === "passed") return "tag tag-ok";
@@ -33,13 +41,13 @@ function renderMinimalChecks(feasibility: AiStudioFeasibilityAssessment): string
   const rows = feasibility.minimalChecks
     .map(
       (item) => `
-      <li class="flat-item flat-item-subtle" data-testid="aistudio-feasibility-check-${escapeHtml(item.id)}" data-live-status="${escapeHtml(item.liveStatus)}">
+      <li class="flat-item flat-item-subtle" data-testid="aistudio-feasibility-check-${escapeHtml(item.id)}" data-live-status="${escapeHtml(toDomLiveStatus(item.liveStatus))}">
         <div class="row-nowrap">
           <strong>${escapeHtml(item.label)}</strong>
           <span class="${liveStatusTagClass(item.liveStatus)}" data-testid="aistudio-feasibility-check-status-${escapeHtml(item.id)}">${escapeHtml(LIVE_STATUS_LABELS[item.liveStatus])}</span>
         </div>
         <div class="sub-text">离线契约：${escapeHtml(OFFLINE_STATUS_LABELS[item.offlineContractStatus])} · 在线实测：${escapeHtml(LIVE_STATUS_LABELS[item.liveStatus])}</div>
-        <div class="sub-text">${escapeHtml(item.reason)}</div>
+        <div class="sub-text">${escapeHtml(sanitizeDailyUiText(item.reason))}</div>
       </li>
     `,
     )
@@ -86,7 +94,7 @@ export function renderAiStudioFeasibilityCard(ai?: AiStudioOverviewDetail): stri
   const badgeClass = isUnlocked ? "tag tag-ok" : "tag tag-danger";
 
   const blockerItemsHtml = feasibility.blockingReasons
-    .map((reason) => `<li class="sub-text">${escapeHtml(reason)}</li>`)
+    .map((reason) => `<li class="sub-text">${escapeHtml(sanitizeDailyUiText(reason))}</li>`)
     .join("");
 
   const rejectedSignalsHtml =
@@ -120,8 +128,8 @@ export function renderAiStudioFeasibilityCard(ai?: AiStudioOverviewDetail): stri
       </div>
       <div class="notice ${isUnlocked ? "notice-ok" : "notice-danger"}" role="status" data-testid="aistudio-feasibility-summary">
         <div><strong>门禁状态：</strong>verdict=${escapeHtml(feasibility.overallVerdict)} · liveMemberExecutionUnlocked=${isUnlocked ? "true" : "false"} · R20=${escapeHtml(feasibility.r20ProductionGateStatus)}</div>
-        <div class="sub-text">${escapeHtml(feasibility.evidenceTiers.blockedGateSummary)}</div>
-        <div class="sub-text">证据分层：离线契约=${escapeHtml(feasibility.evidenceTiers.offlineContract)} · 本机只读=${escapeHtml(feasibility.evidenceTiers.localReadOnly)} · 真实在线=${escapeHtml(feasibility.evidenceTiers.liveOnlineExecution)}</div>
+        <div class="sub-text">${escapeHtml(sanitizeDailyUiText(feasibility.evidenceTiers.blockedGateSummary))}</div>
+        <div class="sub-text">证据分层：离线契约=${escapeHtml(sanitizeDailyUiText(feasibility.evidenceTiers.offlineContract))} · 本机只读=${escapeHtml(sanitizeDailyUiText(feasibility.evidenceTiers.localReadOnly))} · 真实在线=${escapeHtml(sanitizeDailyUiText(feasibility.evidenceTiers.liveOnlineExecution))}</div>
       </div>
       ${rejectedSignalsHtml}
       ${
@@ -130,7 +138,7 @@ export function renderAiStudioFeasibilityCard(ai?: AiStudioOverviewDetail): stri
           : ""
       }
       <details class="flat-details" open data-patch-key="aistudio-feasibility-checks-panel">
-        <summary><span>7 项最小在线验证清单</span><span class="tag tag-warn">${feasibility.minimalChecks.filter((c) => c.liveStatus === "NOT_RUN").length} 项 NOT_RUN</span></summary>
+        <summary><span>7 项最小在线验证清单</span><span class="tag tag-warn">${feasibility.minimalChecks.filter((c) => c.liveStatus === "NOT_RUN").length} 项待核验</span></summary>
         ${renderMinimalChecks(feasibility)}
       </details>
       <details class="flat-details" data-patch-key="aistudio-feasibility-routes-panel">

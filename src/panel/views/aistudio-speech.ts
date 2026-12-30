@@ -58,6 +58,10 @@ export interface AiStudioSpeechViewSlots {
   entryUrl: string;
 }
 
+function formatDailySpeechAuditText(text: string): string {
+  return text.replace(/NOT_RUN/g, "待人工实测");
+}
+
 function renderRunItem(run: AiStudioSpeechRunView): string {
   const statusClass =
     run.status === "succeeded"
@@ -75,7 +79,7 @@ function renderRunItem(run: AiStudioSpeechRunView): string {
       : fileValidity === "invalid"
         ? `<span class="tag tag-danger" data-testid="aistudio-speech-file-validity-${escapeHtml(run.runId)}">文件有效性：损坏</span>`
         : `<span class="tag" data-testid="aistudio-speech-file-validity-${escapeHtml(run.runId)}">文件有效性：未生成</span>`;
-  const humanListeningBadge = `<span class="tag tag-warn" data-testid="aistudio-speech-human-listening-${escapeHtml(run.runId)}">人工试听：NOT_RUN</span>`;
+  const humanListeningBadge = `<span class="tag tag-warn" data-testid="aistudio-speech-human-listening-${escapeHtml(run.runId)}" data-human-audit-status="untested">人工试听：待人工实测</span>`;
   const speakerSummary = run.speakers
     .map((s) => `${s.roleName}→${s.voiceId}${s.readingStyle ? `(${s.readingStyle})` : ""}`)
     .join("、");
@@ -111,7 +115,7 @@ function renderRunItem(run: AiStudioSpeechRunView): string {
           ? `<div class="notice notice-danger speech-wrap">${escapeHtml(run.errorReason)}</div>`
           : ""
       }
-      <div class="sub-text speech-wrap">付费 API 回退：0 · 第三方供应商：0 · 自然度：NOT_RUN · 角色区分度：NOT_RUN（${escapeHtml(run.humanListeningEvaluation?.note ?? run.voiceQualityAudit.note)}）</div>
+      <div class="sub-text speech-wrap">付费 API 回退：0 · 第三方供应商：0 · 自然度：待人工实测 · 角色区分度：待人工实测（${escapeHtml(formatDailySpeechAuditText(run.humanListeningEvaluation?.note ?? run.voiceQualityAudit.note))}）</div>
     </li>
   `;
 }
@@ -148,7 +152,7 @@ export function renderAiStudioSpeechView(
       </div>
       <div class="speech-badge-row">
         <span class="tag" data-testid="aistudio-speech-file-validity-badge">文件有效性：${escapeHtml(memberStatus?.defaultFileValidityStatus ?? "not_generated")}</span>
-        <span class="tag tag-warn" data-testid="aistudio-speech-human-listening-badge">人工试听：NOT_RUN</span>
+        <span class="tag tag-warn" data-testid="aistudio-speech-human-listening-badge" data-human-audit-status="untested">人工试听：待人工实测</span>
       </div>
       <div class="sub-text speech-wrap">
         支持模式：single_narrator / multi_speaker · 非破坏性版本化保存（失败/取消/换号绝不覆盖旧成品与原台词） · 结果不明仅查原任务对账不重投（R06） · 付费 API 回退：0 · 回环桥降级：0
@@ -232,7 +236,7 @@ export function renderAiStudioSpeechView(
             )
             .join("")}
         </ul>
-        <div class="sub-text speech-wrap">台词顺序保留：是 · 角色映射完整：是 · 付费 API 回退：${plan.paidApiFallbackCount} · 第三方供应商调用：${plan.thirdPartyVendorCalls} · 人工试听：${escapeHtml(plan.voiceQualityAudit.status)}（${escapeHtml(plan.voiceQualityAudit.note)}）</div>
+        <div class="sub-text speech-wrap">台词顺序保留：是 · 角色映射完整：是 · 付费 API 回退：${plan.paidApiFallbackCount} · 第三方供应商调用：${plan.thirdPartyVendorCalls} · 人工试听：${escapeHtml(formatDailySpeechAuditText(plan.voiceQualityAudit.status))}（${escapeHtml(formatDailySpeechAuditText(plan.voiceQualityAudit.note))}）</div>
         ${
           plan.blockingReasons.length > 0
             ? `<div class="notice notice-warn speech-wrap" role="status">${plan.blockingReasons.map((r) => `<div>${escapeHtml(r)}</div>`).join("")}</div>`
@@ -273,7 +277,7 @@ export function renderAiStudioSpeechView(
           <h3>单人旁白与多人对白工作台</h3>
           <span class="tag">${escapeHtml(AI_STUDIO_SPEECH_MODE_LABELS[mode])}</span>
         </div>
-        <div class="sub-text speech-wrap">付费 API 回退：0 · 第三方供应商调用：0 · 文件有效性由容器与 SHA-256 校验 · 人工试听自然度与角色区分度：NOT_RUN（需人工真实试听单独记录）</div>
+        <div class="sub-text speech-wrap">付费 API 回退：0 · 第三方供应商调用：0 · 文件有效性由容器与 SHA-256 校验 · 人工试听自然度与角色区分度：待人工实测（需人工真实试听单独记录）</div>
         ${errHtml}
         ${feedbackHtml}
 
