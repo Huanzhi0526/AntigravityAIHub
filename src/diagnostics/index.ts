@@ -22,6 +22,7 @@ import {
 export * from "./schema.js";
 export * from "./exporter.js";
 export * from "./cleanup.js";
+export { exportSanitizedComponentDiagnostics } from "../lifecycle/component-maintenance.js";
 
 export interface DiagnosticsServiceOptions {
   db: HubDatabase;

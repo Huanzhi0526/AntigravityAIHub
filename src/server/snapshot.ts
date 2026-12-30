@@ -88,6 +88,12 @@ import {
   receiveAgentShare,
   reclaimOrRevokeAgentShare,
 } from "../handoff/index.js";
+import {
+  buildUnifiedComponentInventory,
+  recheckAfterAccountSwitch,
+  removeManagedComponentOnly,
+  repairManagedComponent,
+} from "../lifecycle/component-maintenance.js";
 import { buildLifecycleSnapshotSummary } from "../lifecycle/uninstall-guard.js";
 import {
   PolicyEngine,
@@ -193,6 +199,7 @@ import {
   type AiStudioValidatedAnalysisResult,
   type CleanupExecuteResult,
   type CleanupPreviewResult,
+  type ComponentMaintenanceResult,
   type ColabCalibrationEntrySummary,
   // R02 (#50)
   type ColabNativeRecognitionSummary,
@@ -905,6 +912,9 @@ export interface HubDiagnosticsInput {
   action: HubDiagnosticsAction;
   projectId?: string;
   sessionId?: string;
+  platform?: PlatformId;
+  userConfirmed?: boolean;
+  callerRole?: "agent" | "panel";
   writeFile?: boolean;
   maxEvents?: number;
   maxJobs?: number;
@@ -923,6 +933,7 @@ export interface DiagnosticsOperationOutcome {
   previewResult?: CleanupPreviewResult;
   executeResult?: CleanupExecuteResult;
   lifecycleResult?: LifecyclePreflightResult;
+  componentResult?: ComponentMaintenanceResult;
   error?: HubErrorPayload;
   snapshot: HubSnapshot;
 }
@@ -3133,12 +3144,22 @@ export class HubService {
           projectId: activeProject?.projectId ?? null,
           nowIso,
         });
+        lifecycle.componentInventory = buildUnifiedComponentInventory({
+          db: this.db,
+          dataDir: this.db.getDataDir(),
+          projectId: activeProject?.projectId ?? null,
+          colabInstaller: this.colabManagedInstaller,
+          flowSetup: this.flowManagedSetup,
+          memberConnector: this.aiStudio.memberConnector,
+          nowIso,
+        });
         const summaryParts: string[] = [
           `插件包 ${lifecycle.packageInfo.pluginName} v${lifecycle.packageInfo.version}（DB Schema v${lifecycle.packageInfo.databaseSchemaVersion}）`,
           lifecycle.migrationLockdown?.active
             ? `迁移失败封锁中（禁止新提交，目标 v${lifecycle.migrationLockdown.targetVersion}）`
             : "迁移状态正常",
           `卸载预检：${lifecycle.uninstallReadiness.statusLabel}`,
+          lifecycle.componentInventory.summary,
         ];
         if (lifecycle.uninstallReadiness.unreleasedResources.length > 0) {
           summaryParts.push(
@@ -3164,6 +3185,115 @@ export class HubService {
           isError: false,
           action: "lifecycle_preflight",
           lifecycleResult,
+          snapshot,
+        };
+      }
+
+      if (input.action === "component_inventory") {
+        const nowIso = new Date().toISOString();
+        const inventory = buildUnifiedComponentInventory({
+          db: this.db,
+          dataDir: this.db.getDataDir(),
+          projectId: activeProject?.projectId ?? null,
+          colabInstaller: this.colabManagedInstaller,
+          flowSetup: this.flowManagedSetup,
+          memberConnector: this.aiStudio.memberConnector,
+          nowIso,
+        });
+        const componentResult: ComponentMaintenanceResult = {
+          action: "component_inventory",
+          ok: true,
+          message: inventory.summary,
+          errorCode: null,
+          inventory,
+          preservedUserArtifactsCount: inventory.guard.userArtifactsCount,
+          preservedAuthHistoryCount: inventory.guard.authHistoryPreservedCount,
+          preservedPendingJobsCount: inventory.guard.pendingOrReconcilingJobsCount,
+          userInstallsUntouched: true,
+          mainConfigUntouched: true,
+          executionUnlocked: false,
+        };
+        const snapshot = await this.buildSnapshot({
+          sessionId,
+          activeProject,
+          reusedExistingSession: Boolean(this.db.getSession(sessionId)?.openCount),
+          refresh: false,
+          host,
+          reason: componentResult.message,
+        });
+        return {
+          isError: false,
+          action: "component_inventory",
+          componentResult,
+          snapshot,
+        };
+      }
+
+      if (
+        input.action === "repair_component" ||
+        input.action === "account_switch_recheck" ||
+        input.action === "remove_managed_component"
+      ) {
+        if (!input.platform) {
+          throw new HubError({
+            code: HUB_ERROR_CODES.INVALID_INPUT,
+            message: `${input.action} 必须指定平台 platform（colab / flow / aistudio）。`,
+            retryable: false,
+            possibleCharge: false,
+            nextAction: "请传入 platform: 'colab' | 'flow' | 'aistudio'。",
+          });
+        }
+        const callerRole = input.callerRole ?? "agent";
+        const commonParams = {
+          db: this.db,
+          dataDir: this.db.getDataDir(),
+          projectId: activeProject?.projectId ?? null,
+          platform: input.platform,
+          callerRole,
+          userConfirmed: input.userConfirmed,
+          colabInstaller: this.colabManagedInstaller,
+          flowSetup: this.flowManagedSetup,
+          memberConnector: this.aiStudio.memberConnector,
+          nowIso: new Date().toISOString(),
+        };
+        const componentResult =
+          input.action === "repair_component"
+            ? await repairManagedComponent(commonParams)
+            : input.action === "account_switch_recheck"
+              ? await recheckAfterAccountSwitch(commonParams)
+              : await removeManagedComponentOnly(commonParams);
+        const snapshot = await this.buildSnapshot({
+          sessionId,
+          activeProject,
+          reusedExistingSession: Boolean(this.db.getSession(sessionId)?.openCount),
+          refresh: false,
+          host,
+          reason: componentResult.message,
+        });
+        const errorPayload: HubErrorPayload | undefined =
+          !componentResult.ok && componentResult.errorCode
+            ? {
+                code: (Object.values(HUB_ERROR_CODES) as string[]).includes(
+                  componentResult.errorCode,
+                )
+                  ? (componentResult.errorCode as HubErrorPayload["code"])
+                  : HUB_ERROR_CODES.POLICY_CONFLICT,
+                message: componentResult.message,
+                retryable: false,
+                possibleCharge: false,
+                nextAction:
+                  componentResult.errorCode === HUB_ERROR_CODES.CONFIRMATION_REQUIRED
+                    ? "请由本人在右侧栏「设置 → 维护」确认移除。"
+                    : componentResult.errorCode === HUB_ERROR_CODES.RESOURCE_OR_SETTLEMENT_IN_USE
+                      ? "请先核清活动/待释放实例与未结算/待对账任务后再执行移除。"
+                      : "请查看组件状态与诊断信息后重试。",
+              }
+            : undefined;
+        return {
+          isError: !componentResult.ok,
+          action: input.action,
+          componentResult,
+          ...(errorPayload ? { error: errorPayload } : {}),
           snapshot,
         };
       }
@@ -7110,6 +7240,15 @@ export class HubService {
       projectId: activeProject?.projectId ?? null,
       nowIso: generatedAt,
     });
+    lifecycle.componentInventory = buildUnifiedComponentInventory({
+      db: this.db,
+      dataDir: this.db.getDataDir(),
+      projectId: activeProject?.projectId ?? null,
+      colabInstaller: this.colabManagedInstaller,
+      flowSetup: this.flowManagedSetup,
+      memberConnector: this.aiStudio.memberConnector,
+      nowIso: generatedAt,
+    });
     if (lifecycle.migrationLockdown?.active) {
       warnings.push(
         `[MIGRATION_LOCKDOWN] 升级至 v${lifecycle.migrationLockdown.targetVersion} 迁移 v${lifecycle.migrationLockdown.failedMigrationVersion} 失败，已禁用全部新任务提交；请先对账并安全回退兼容版本，严禁旧备份盲覆盖。`,
@@ -8803,6 +8942,25 @@ export function formatAiStudioHandoffAsText(result: AiStudioHandoffResult): stri
 }
 
 export function formatDiagnosticsResultAsText(outcome: DiagnosticsOperationOutcome): string {
+  if (outcome.componentResult) {
+    const r = outcome.componentResult;
+    const lines: string[] = [];
+    lines.push(
+      `组件维护结果 [${r.action}${r.platform ? ` · ${r.platform}` : ""}]：${r.ok ? "成功" : "已拦截"}${r.errorCode ? `（${r.errorCode}）` : ""}`,
+    );
+    lines.push(r.message);
+    lines.push(r.inventory.summary);
+    for (const c of r.inventory.components) {
+      lines.push(
+        `- ${c.displayName}：来源=${c.sourceLabel} · 锁定=${c.pinnedVersion} · 当前=${c.detectedVersion ?? "未检测"} · 状态=${c.statusLabel}${c.r04Blocked ? "（R04 阻塞）" : ""}`,
+      );
+    }
+    lines.push(
+      `保留核验：授权历史 ${r.preservedAuthHistoryCount} 条 · 用户产物 ${r.preservedUserArtifactsCount} 份 · 待处理记录 ${r.preservedPendingJobsCount} 项 · 用户自装未触碰=true · 主配置未触碰=true`,
+    );
+    return lines.join("\n");
+  }
+
   if (outcome.isError) {
     const err = outcome.error;
     return `诊断/历史维护操作失败 [${outcome.action} · ${err?.code ?? "INTERNAL_ERROR"}]：${

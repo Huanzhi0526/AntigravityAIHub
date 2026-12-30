@@ -601,9 +601,15 @@ const HUB_DIAGNOSTICS_INPUT_SCHEMA = z
       "preview_cleanup",
       "execute_cleanup",
       "lifecycle_preflight",
+      "component_inventory",
+      "repair_component",
+      "account_switch_recheck",
+      "remove_managed_component",
     ]),
     projectId: z.string().min(1).max(64).optional(),
     sessionId: z.string().min(1).max(64).optional(),
+    platform: z.enum(["colab", "flow", "aistudio"]).optional(),
+    userConfirmed: z.boolean().optional(),
     writeFile: z.boolean().optional(),
     maxEvents: z.number().int().min(1).max(100).optional(),
     maxJobs: z.number().int().min(1).max(50).optional(),
@@ -612,6 +618,22 @@ const HUB_DIAGNOSTICS_INPUT_SCHEMA = z
     includeUnreferencedPlans: z.boolean().optional(),
     previewToken: z.string().min(1).max(64).optional(),
     confirmCleanup: z.boolean().optional(),
+    reason: z.string().min(1).max(200).optional(),
+  })
+  .strict();
+
+const HUB_APP_COMPONENT_MAINTENANCE_INPUT_SCHEMA = z
+  .object({
+    action: z.enum([
+      "component_inventory",
+      "repair_component",
+      "account_switch_recheck",
+      "remove_managed_component",
+    ]),
+    projectId: z.string().min(1).max(64).optional(),
+    sessionId: z.string().min(1).max(64).optional(),
+    platform: z.enum(["colab", "flow", "aistudio"]).optional(),
+    userConfirmed: z.boolean().optional(),
     reason: z.string().min(1).max(200).optional(),
   })
   .strict();
@@ -2250,7 +2272,7 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
     },
     async (args, ctx): Promise<CallToolResult> => {
       const host = extractHostDiagnostics(server, ctx);
-      const outcome = await service.handleDiagnostics(args, host);
+      const outcome = await service.handleDiagnostics({ ...args, callerRole: "agent" }, host);
       const modelSafeSnapshot = redactSnapshotForModel(outcome.snapshot);
       return {
         isError: outcome.isError,
@@ -2286,8 +2308,58 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
                 summary: outcome.lifecycleResult.summary,
               }
             : {}),
+          ...(outcome.componentResult
+            ? {
+                result: outcome.componentResult,
+                componentResult: outcome.componentResult,
+                inventory: outcome.componentResult.inventory,
+                summary: outcome.componentResult.message,
+              }
+            : {}),
           ...(outcome.error ? { error: outcome.error } : {}),
           snapshot: modelSafeSnapshot,
+        },
+      };
+    },
+  );
+
+  registerAppTool(
+    server,
+    "hub_app_component_maintenance",
+    {
+      title: "面板受管组件盘点、修复、换号复查与安全移除",
+      description:
+        "仅限右侧栏设置维护页调用（R30）：支持三平台受管与自装组件盘点、修复核查、换号复查与经本人确认的仅受管目录移除（存在未释放实例或未结算任务时硬性拦截）。",
+      inputSchema: HUB_APP_COMPONENT_MAINTENANCE_INPUT_SCHEMA,
+      annotations: {
+        readOnlyHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: {
+          visibility: ["app"],
+        },
+      },
+    },
+    async (args, ctx): Promise<CallToolResult> => {
+      const host = extractHostDiagnostics(server, ctx);
+      const outcome = await service.handleDiagnostics({ ...args, callerRole: "panel" }, host);
+      return {
+        isError: outcome.isError,
+        content: [{ type: "text", text: formatDiagnosticsResultAsText(outcome) }],
+        structuredContent: {
+          action: outcome.action,
+          ...(outcome.componentResult
+            ? {
+                result: outcome.componentResult,
+                componentResult: outcome.componentResult,
+                inventory: outcome.componentResult.inventory,
+                summary: outcome.componentResult.message,
+              }
+            : {}),
+          ...(outcome.error ? { error: outcome.error } : {}),
+          snapshot: outcome.snapshot,
         },
       };
     },

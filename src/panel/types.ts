@@ -24,7 +24,9 @@ import type {
   AiStudioReconciledToolConfig,
   CleanupExecuteResult,
   CleanupPreviewResult,
+  ComponentMaintenanceResult,
   DiagnosticsExportResult,
+  UnifiedComponentInventorySummary,
   // V14 (#34)
   FlowImageEditCapabilityView,
   FlowImageEditOperation,
@@ -32,6 +34,7 @@ import type {
   HubSnapshot,
   HubTabId,
   LifecyclePreflightResult,
+  PlatformId,
   PlanPreviewResult,
 } from "../shared/types.js";
 
@@ -243,6 +246,11 @@ export interface PanelViewState {
   lastCleanupResult: CleanupExecuteResult | null;
   lifecyclePreflight: LifecyclePreflightResult | null;
   diagnosticsError: string | null;
+  // R30 (#78) Unified 3-platform component maintenance UI state
+  componentInventory: UnifiedComponentInventorySummary | null;
+  componentMaintenanceResult: ComponentMaintenanceResult | null;
+  componentMaintenanceError: string | null;
+  componentConfirmRemovePlatform: PlatformId | null;
   // V01 global toolbox draft state
   globalDraftFormOpen: boolean;
   globalDraftId: string | null;

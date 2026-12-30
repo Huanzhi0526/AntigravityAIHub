@@ -2,6 +2,7 @@ import { renderIcon } from "../icons.js";
 import type { PanelViewState, SettingsSectionId } from "../types.js";
 import { escapeHtml, formatShortTimeWithSeconds } from "../utils.js";
 import { renderAuthorizationGrantsSection } from "./budget-grants.js";
+import { renderComponentMaintenanceSection } from "./settings-components.js";
 import {
   GLOBAL_TOOLBOX_PROJECT_ID,
   PROJECT_SCOPE_KIND_LABELS,
@@ -501,6 +502,7 @@ function renderMaintenanceSection(state: PanelViewState, snapshot: HubSnapshot):
         }
       </div>
       ${lifecycleHtml}
+      ${renderComponentMaintenanceSection(state, snapshot)}
     </section>
   `;
 }

@@ -34,6 +34,7 @@ import type {
   AiStudioSpeechRunView,
   CleanupExecuteResult,
   CleanupPreviewResult,
+  ComponentMaintenanceResult,
   DiagnosticsExportResult,
   // V14 (#34)
   FlowImageEditCapabilityView,
@@ -609,6 +610,9 @@ async function callDiagnosticsTool(
       nextFocus = "#btn-budget-preview-cleanup";
     } else if (structured?.action === "lifecycle_preflight" && structured.result) {
       state.lifecyclePreflight = structured.result as LifecyclePreflightResult;
+      if (state.lifecyclePreflight.lifecycle.componentInventory) {
+        state.componentInventory = state.lifecyclePreflight.lifecycle.componentInventory;
+      }
       state.liveMessage = structured.summary ?? options.liveMessage ?? "已刷新维护预检。";
       nextFocus = "#btn-lifecycle-preflight";
     }
@@ -616,6 +620,74 @@ async function callDiagnosticsTool(
     const msg = error instanceof Error ? error.message : String(error);
     state.diagnosticsError = `调用诊断工具失败：${msg}`;
     state.liveMessage = state.diagnosticsError;
+  } finally {
+    state.busy = false;
+    render(nextFocus);
+  }
+}
+
+async function callComponentMaintenanceTool(
+  args: {
+    action:
+      | "component_inventory"
+      | "repair_component"
+      | "account_switch_recheck"
+      | "remove_managed_component";
+    platform?: PlatformId;
+    userConfirmed?: boolean;
+    reason?: string;
+  },
+  options: { focusAfter?: string } = {},
+): Promise<void> {
+  if (!state.canCallServerTools) {
+    state.componentMaintenanceError = "当前宿主未提供工具调用能力。";
+    render();
+    return;
+  }
+  state.busy = true;
+  state.componentMaintenanceError = null;
+  render(options.focusAfter);
+
+  let nextFocus = options.focusAfter;
+  try {
+    const result = await app.callServerTool({
+      name: "hub_app_component_maintenance",
+      arguments: args,
+    });
+    const structured = result.structuredContent as
+      | {
+          componentResult?: ComponentMaintenanceResult;
+          result?: ComponentMaintenanceResult;
+          error?: { message?: string; nextAction?: string };
+          summary?: string;
+          snapshot?: unknown;
+        }
+      | undefined;
+
+    if (structured?.snapshot) {
+      ingestSnapshotFromStructuredContent(structured.snapshot);
+    }
+
+    const compRes = structured?.componentResult ?? structured?.result;
+    if (compRes) {
+      state.componentInventory = compRes.inventory;
+      state.componentMaintenanceResult = compRes;
+      if (args.action === "remove_managed_component") {
+        state.componentConfirmRemovePlatform = null;
+      }
+      state.liveMessage = compRes.message;
+    }
+
+    if (result.isError || structured?.error) {
+      const errMsg = structured?.error?.message ?? compRes?.message ?? "组件维护操作被拦截。";
+      const nextAct = structured?.error?.nextAction ? `（${structured.error.nextAction}）` : "";
+      state.componentMaintenanceError = `${errMsg}${nextAct}`;
+      state.liveMessage = state.componentMaintenanceError;
+    }
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    state.componentMaintenanceError = `调用组件维护工具失败：${msg}`;
+    state.liveMessage = state.componentMaintenanceError;
   } finally {
     state.busy = false;
     render(nextFocus);
@@ -4883,6 +4955,69 @@ rootEl.addEventListener("click", (event) => {
       { action: "lifecycle_preflight" },
       { focusAfter: "#btn-lifecycle-preflight" },
     );
+    return;
+  }
+
+  if (action === "refresh-component-inventory") {
+    void callComponentMaintenanceTool(
+      { action: "component_inventory" },
+      { focusAfter: "[data-testid='btn-refresh-component-inventory']" },
+    );
+    return;
+  }
+
+  if (action === "repair-component") {
+    const platform = target.dataset.platform as PlatformId | undefined;
+    if (platform === "colab" || platform === "flow" || platform === "aistudio") {
+      void callComponentMaintenanceTool(
+        { action: "repair_component", platform },
+        { focusAfter: `[data-testid='btn-repair-component-${platform}']` },
+      );
+    }
+    return;
+  }
+
+  if (action === "recheck-component-account") {
+    const platform = target.dataset.platform as PlatformId | undefined;
+    if (platform === "colab" || platform === "flow" || platform === "aistudio") {
+      void callComponentMaintenanceTool(
+        { action: "account_switch_recheck", platform },
+        { focusAfter: `[data-testid='btn-recheck-component-${platform}']` },
+      );
+    }
+    return;
+  }
+
+  if (action === "request-remove-managed-component") {
+    const platform = target.dataset.platform as PlatformId | undefined;
+    if (platform === "colab" || platform === "flow" || platform === "aistudio") {
+      state.componentConfirmRemovePlatform = platform;
+      state.componentMaintenanceError = null;
+      render(`[data-testid='btn-confirm-remove-${platform}']`);
+    }
+    return;
+  }
+
+  if (action === "cancel-remove-managed-component") {
+    const platform = target.dataset.platform;
+    state.componentConfirmRemovePlatform = null;
+    render(platform ? `[data-testid='btn-remove-component-${platform}']` : undefined);
+    return;
+  }
+
+  if (action === "confirm-remove-managed-component") {
+    const platform = target.dataset.platform as PlatformId | undefined;
+    if (platform === "colab" || platform === "flow" || platform === "aistudio") {
+      void callComponentMaintenanceTool(
+        {
+          action: "remove_managed_component",
+          platform,
+          userConfirmed: true,
+          reason: "用户在设置维护页确认仅移除受管组件目录",
+        },
+        { focusAfter: "[data-testid='btn-refresh-component-inventory']" },
+      );
+    }
     return;
   }
 
