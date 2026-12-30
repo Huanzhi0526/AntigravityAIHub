@@ -1,3 +1,4 @@
+import type { FlowVideoDraftAssetKey, FlowVideoDraftKeyInput } from "../../shared/flow-video-draft.js";
 import type {
   FlowMultiAssetVideoMode,
   FlowMultiAssetVideoPreviewResult,
@@ -37,6 +38,54 @@ const ROLE_LABELS: Record<string, string> = {
   reference: "参考素材",
 };
 
+export function buildFlowVideoMultiDraftKey(state: PanelViewState): FlowVideoDraftKeyInput {
+  const durationSeconds = Number.parseInt(state.flowVideoT2vDuration, 10) || 5;
+  const count = Number.parseInt(state.flowVideoT2vCount, 10) || 1;
+  const maxRaw = state.flowVideoT2vMaxCredits.trim();
+  const parsedMax = maxRaw === "" ? null : Number.parseInt(maxRaw, 10);
+  const authorizedMaxCredits =
+    parsedMax !== null && Number.isFinite(parsedMax) ? parsedMax : null;
+  const draftId = state.flowVideoMultiDraftId.trim() || "draft-1";
+  const assets: FlowVideoDraftAssetKey[] = [];
+  if (state.flowVideoMultiMode === "i2v") {
+    if (state.flowVideoMultiStartFramePath.trim()) {
+      assets.push({ role: "initial_frame", filePath: state.flowVideoMultiStartFramePath.trim() });
+    }
+  } else if (state.flowVideoMultiMode === "first_last_frame") {
+    if (state.flowVideoMultiStartFramePath.trim()) {
+      assets.push({ role: "initial_frame", filePath: state.flowVideoMultiStartFramePath.trim() });
+    }
+    if (state.flowVideoMultiEndFramePath.trim()) {
+      assets.push({ role: "end_frame", filePath: state.flowVideoMultiEndFramePath.trim() });
+    }
+  } else {
+    for (const line of state.flowVideoMultiRefPathsText.split(/\r?\n/)) {
+      const clean = line.trim();
+      if (clean) {
+        assets.push({ role: "reference", filePath: clean });
+      }
+    }
+  }
+  return {
+    projectId: state.loadedProjectId ?? state.snapshot?.activeProject?.projectId ?? "global_toolbox",
+    accountAlias: state.snapshot?.policy.accountAlias ?? "",
+    mode: state.flowVideoMultiMode,
+    draftId,
+    prompt: state.flowPromptDraft || "多素材视频预览",
+    model: state.flowVideoT2vModel,
+    aspect: state.flowVideoT2vAspect,
+    resolution: state.flowVideoT2vResolution,
+    durationSeconds,
+    count,
+    authorizedInputDirs: state.flowVideoMultiAuthorizedDir.trim()
+      ? [state.flowVideoMultiAuthorizedDir.trim()]
+      : [],
+    authorizedMaxCredits,
+    onlyPool: state.flowVideoOnlyPool || null,
+    assets,
+  };
+}
+
 /**
  * R17 (#65): Flow 多素材视频（起始帧 / 首尾帧 / 角色参考）预览与防降级校验卡片。
  * 仅挂载于 Flow 面板的「视频」模式（不改动图片/编辑模式）。
@@ -51,9 +100,13 @@ export function renderFlowVideoMultiAssetCard(
   const modeMeta = MODE_OPTIONS.find((item) => item.value === mode) ?? MODE_OPTIONS[0]!;
   const maxRefs = summary?.maxReferenceAssets ?? 4;
 
+  const dirty = state.flowVideoMultiDirty || state.flowVideoMultiTracker.isDirty();
+  const currentKey = buildFlowVideoMultiDraftKey(state);
   const preview: FlowMultiAssetVideoPreviewResult | null =
-    state.flowVideoMultiPreview ?? summary?.lastPreview ?? null;
-  const dirty = state.flowVideoMultiDirty;
+    state.flowVideoMultiPreview ??
+    (!dirty && state.flowVideoMultiTracker.canAcceptSnapshotPreview(summary?.lastPreview, currentKey)
+      ? summary?.lastPreview ?? null
+      : null);
 
   const assetFieldsHtml =
     mode === "i2v"

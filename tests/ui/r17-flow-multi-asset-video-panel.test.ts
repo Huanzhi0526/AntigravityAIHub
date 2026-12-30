@@ -266,4 +266,291 @@ describe("R17 (#65) Flow multi-asset video panel UI (Playwright SEP-1865)", () =
       fs.rmSync(authDir, { recursive: true, force: true });
     }
   });
+
+  it("Issue #81 Stage 05: delayed single-frame i2v preview must NOT overwrite first_last_frame draft or clear dirty warning", async () => {
+    const db = new HubDatabase(":memory:");
+    const authDir = fs.mkdtempSync(path.join(os.tmpdir(), "ai-hub-r17-ui-race-"));
+    const startImg = path.join(authDir, "start.png");
+    const endImg = path.join(authDir, "end.png");
+    fs.writeFileSync(startImg, encodeValidPng(96, 64, 1));
+    fs.writeFileSync(endImg, encodeValidPng(96, 64, 2));
+
+    const adapters = new AdapterRegistry([
+      createColabAdapter({ runner: NOT_INSTALLED_COLAB_RUNNER }),
+      new FlowReadOnlyAdapter({ allowPathFallback: false }),
+      createAiStudioAdapter(),
+    ]);
+    const service = new HubService({ db, adapters });
+    const server = createHubMcpServer({ service });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "r17-ui-race-bridge", version: "1.0.0" }, {});
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+
+    const panelHtml = fs.readFileSync(
+      path.join(repoRoot, "build", "plugin", "bin", "panel.html"),
+      "utf-8",
+    );
+    const initialToolResult = await client.callTool({ name: "hub_status", arguments: {} });
+
+    interface DeferredGate {
+      entered: Promise<void>;
+      markEntered: () => void;
+      release: Promise<void>;
+      open: () => void;
+      completed: Promise<void>;
+      markCompleted: () => void;
+    }
+    const createDeferred = (): DeferredGate => {
+      let markEntered!: () => void;
+      let open!: () => void;
+      let markCompleted!: () => void;
+      const entered = new Promise<void>((r) => { markEntered = r; });
+      const release = new Promise<void>((r) => { open = r; });
+      const completed = new Promise<void>((r) => { markCompleted = r; });
+      return { entered, markEntered, release, open, completed, markCompleted };
+    };
+
+    let holdNextPreview = true;
+    const heldGate = createDeferred();
+
+    const httpServer = http.createServer(async (req, res) => {
+      if (req.method === "GET" && req.url === "/") {
+        res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+        res.end(buildSimulatedHostHtml());
+        return;
+      }
+      if (req.method === "GET" && req.url === "/panel.html") {
+        res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+        res.end(panelHtml);
+        return;
+      }
+      if (req.method === "POST" && req.url === "/api/tools/call") {
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) chunks.push(chunk as Buffer);
+        const body = JSON.parse(Buffer.concat(chunks).toString("utf-8")) as {
+          name: string;
+          arguments?: Record<string, unknown>;
+        };
+        const out = await client.callTool({ name: body.name, arguments: body.arguments ?? {} });
+        const shouldHold =
+          holdNextPreview &&
+          body.name === "hub_app_flow_video_multi" &&
+          body.arguments?.action === "preview" &&
+          body.arguments?.mode === "i2v";
+        if (shouldHold) {
+          holdNextPreview = false;
+          heldGate.markEntered();
+          await heldGate.release;
+          res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
+          res.end(JSON.stringify(out));
+          res.on("finish", () => heldGate.markCompleted());
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify(out));
+        return;
+      }
+      res.writeHead(404);
+      res.end("Not Found");
+    });
+
+    await new Promise<void>((resolve) => httpServer.listen(0, "127.0.0.1", () => resolve()));
+    const { port } = httpServer.address() as AddressInfo;
+    const browser = await chromium.launch({
+      executablePath: findBrowserExecutable(),
+      headless: true,
+    });
+
+    try {
+      const page = await browser.newPage({ viewport: { width: 375, height: 840 } });
+      await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: "domcontentloaded" });
+      await page.evaluate((payload) => {
+        (window as unknown as { __hostBridge: { pendingInitialResult: unknown } }).__hostBridge.pendingInitialResult =
+          payload;
+      }, initialToolResult);
+
+      const frame = page.frameLocator("#mcp-app-frame");
+      await frame.locator("#tab-flow").click();
+      await frame.locator('[data-action="flow-set-mode"][data-flow-mode="video"]').click();
+      await frame.locator('[data-testid="flow-multi-auth-dir"]').fill(authDir);
+      await frame.locator('[data-testid="flow-multi-start-path"]').fill(startImg);
+
+      // Start i2v single-frame preview and hold its response deterministically
+      await frame.locator('[data-testid="btn-flow-video-multi-preview"]').click();
+      await heldGate.entered;
+
+      // Switch to first_last_frame while the single-frame preview is still in flight
+      await frame.locator('[data-testid="flow-multi-mode"]').selectOption("first_last_frame");
+
+      // Release the stale single-frame preview response
+      heldGate.open();
+      await heldGate.completed;
+      // Wait deterministically for the panel to finish processing the released HTTP response
+      await page.waitForFunction(() => {
+        const iframe = document.getElementById("mcp-app-frame") as HTMLIFrameElement | null;
+        const btn = iframe?.contentDocument?.querySelector('[data-testid="btn-flow-video-multi-preview"]') as HTMLButtonElement | null;
+        return btn !== null && !btn.disabled;
+      });
+
+      // Stale 1-asset preview MUST NOT appear as valid, and dirty warning MUST stay visible
+      const cardText = await frame.locator('[data-testid="flow-video-multi-asset-card"]').innerText();
+      assert.equal(
+        cardText.includes("待上传清单校验通过（1 个素材）"),
+        false,
+        `Stale single-frame preview must NOT show passed 1-asset manifest for first_last_frame draft. Got:\n${cardText}`,
+      );
+      assert.equal(
+        await frame.locator('[data-testid="flow-multi-dirty-warning"]').isVisible(),
+        true,
+        "Dirty re-check warning must remain visible after stale preview resolves",
+      );
+    } finally {
+      heldGate.open();
+      await browser.close();
+      httpServer.close();
+      await client.close();
+      await server.close();
+      db.close();
+      fs.rmSync(authDir, { recursive: true, force: true });
+    }
+  });
+
+  it("Issue #81 Stage 05: invalidates preview on prompt/budget/draft edits and isolates previews across project switch", async () => {
+    const db = new HubDatabase(":memory:");
+    const projDirA = fs.mkdtempSync(path.join(os.tmpdir(), "ai-hub-r17-proj-a-"));
+    const projDirB = fs.mkdtempSync(path.join(os.tmpdir(), "ai-hub-r17-proj-b-"));
+    const authDir = fs.mkdtempSync(path.join(os.tmpdir(), "ai-hub-r17-ui-edit-"));
+    const startImg = path.join(authDir, "start.png");
+    fs.writeFileSync(startImg, encodeValidPng(96, 64, 9));
+
+    const projA = db.upsertWorkspaceProject({
+      workspacePath: projDirA,
+      projectAlias: "项目A",
+    });
+    const projB = db.upsertWorkspaceProject({
+      workspacePath: projDirB,
+      projectAlias: "项目B",
+    });
+
+    const adapters = new AdapterRegistry([
+      createColabAdapter({ runner: NOT_INSTALLED_COLAB_RUNNER }),
+      new FlowReadOnlyAdapter({ allowPathFallback: false }),
+      createAiStudioAdapter(),
+    ]);
+    const service = new HubService({ db, adapters });
+    const server = createHubMcpServer({ service });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "r17-ui-edit-bridge", version: "1.0.0" }, {});
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+
+    const panelHtml = fs.readFileSync(
+      path.join(repoRoot, "build", "plugin", "bin", "panel.html"),
+      "utf-8",
+    );
+    const initialToolResult = await client.callTool({
+      name: "hub_status",
+      arguments: { projectId: projA.projectId },
+    });
+
+    const httpServer = http.createServer(async (req, res) => {
+      if (req.method === "GET" && req.url === "/") {
+        res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+        res.end(buildSimulatedHostHtml());
+        return;
+      }
+      if (req.method === "GET" && req.url === "/panel.html") {
+        res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+        res.end(panelHtml);
+        return;
+      }
+      if (req.method === "POST" && req.url === "/api/tools/call") {
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) chunks.push(chunk as Buffer);
+        const body = JSON.parse(Buffer.concat(chunks).toString("utf-8")) as {
+          name: string;
+          arguments?: Record<string, unknown>;
+        };
+        const out = await client.callTool({ name: body.name, arguments: body.arguments ?? {} });
+        res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify(out));
+        return;
+      }
+      res.writeHead(404);
+      res.end("Not Found");
+    });
+
+    await new Promise<void>((resolve) => httpServer.listen(0, "127.0.0.1", () => resolve()));
+    const { port } = httpServer.address() as AddressInfo;
+    const browser = await chromium.launch({
+      executablePath: findBrowserExecutable(),
+      headless: true,
+    });
+
+    try {
+      const page = await browser.newPage({ viewport: { width: 420, height: 860 } });
+      await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: "domcontentloaded" });
+      await page.evaluate((payload) => {
+        (window as unknown as { __hostBridge: { pendingInitialResult: unknown } }).__hostBridge.pendingInitialResult =
+          payload;
+      }, initialToolResult);
+
+      const frame = page.frameLocator("#mcp-app-frame");
+      await frame.locator("#tab-flow").click();
+      await frame.locator('[data-action="flow-set-mode"][data-flow-mode="video"]').click();
+      await frame.locator('[data-testid="flow-multi-auth-dir"]').fill(authDir);
+      await frame.locator('[data-testid="flow-multi-start-path"]').fill(startImg);
+
+      // Valid preview in project A
+      await frame.locator('[data-testid="btn-flow-video-multi-preview"]').click();
+      await frame.locator('[data-testid="flow-multi-preview-result"]').waitFor({ state: "visible" });
+      assert.equal(await frame.locator('[data-testid="flow-multi-dirty-warning"]').isVisible(), false);
+
+      // Budget edit invalidates immediately
+      await frame.locator('[data-testid="flow-t2v-max-credits"]').fill("80");
+      await frame.locator('[data-testid="flow-multi-dirty-warning"]').waitFor({ state: "visible" });
+
+      // Re-preview clears dirty, then prompt edit invalidates immediately
+      await frame.locator('[data-testid="btn-flow-video-multi-preview"]').click();
+      await frame.locator('[data-testid="flow-multi-dirty-warning"]').waitFor({ state: "hidden" });
+      await frame.locator('[data-flow-prompt="true"]').fill("slow drone reveal");
+      await frame.locator('[data-testid="flow-multi-dirty-warning"]').waitFor({ state: "visible" });
+
+      // Re-preview clears dirty, then draft switch invalidates immediately
+      await frame.locator('[data-testid="btn-flow-video-multi-preview"]').click();
+      await frame.locator('[data-testid="flow-multi-dirty-warning"]').waitFor({ state: "hidden" });
+      await frame.locator('[data-testid="flow-multi-draft-id"]').fill("draft-2");
+      await frame.locator('[data-testid="flow-multi-dirty-warning"]').waitFor({ state: "visible" });
+
+      // Re-preview in projA, then push a snapshot for projB -> preview must NOT leak across projects
+      await frame.locator('[data-testid="btn-flow-video-multi-preview"]').click();
+      await frame.locator('[data-testid="flow-multi-dirty-warning"]').waitFor({ state: "hidden" });
+      const projBSnap = await client.callTool({
+        name: "hub_status",
+        arguments: { projectId: projB.projectId },
+      });
+      await page.evaluate((payload) => {
+        const iframe = document.getElementById("mcp-app-frame") as HTMLIFrameElement;
+        iframe.contentWindow?.postMessage(
+          {
+            jsonrpc: "2.0",
+            method: "ui/notifications/tool-result",
+            params: payload,
+          },
+          "*",
+        );
+      }, projBSnap);
+      await frame.locator('[data-testid="flow-multi-preview-result"]').waitFor({ state: "hidden" });
+    } finally {
+      await browser.close();
+      httpServer.close();
+      await client.close();
+      await server.close();
+      db.close();
+      fs.rmSync(projDirA, { recursive: true, force: true });
+      fs.rmSync(projDirB, { recursive: true, force: true });
+      fs.rmSync(authDir, { recursive: true, force: true });
+    }
+  });
 });

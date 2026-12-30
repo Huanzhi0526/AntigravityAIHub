@@ -327,6 +327,74 @@ describe("R17 (#65) Flow multi-asset video dual-entry parity over MCP stdio", ()
         });
         assert.equal(Boolean(agentR2v.isError), false);
         assert.equal(execCount, 2);
+
+        // Issue #81 Stage 05: End-to-end previewId binding over MCP tools
+        const prevRes = await client.callTool({
+          name: "hub_app_flow_video_multi",
+          arguments: {
+            action: "preview",
+            mode: "i2v",
+            draftId: "stage05-d1",
+            prompt: "slow zoom in",
+            assets: [{ role: "initial_frame", filePath: startImg, draftId: "stage05-d1" }],
+            authorizedInputDirs: [authDir],
+            model: "omni-1.2-flash",
+            durationSeconds: 5,
+            resolution: "720p",
+            aspect: "16:9",
+            count: 1,
+            authorizedMaxCredits: 50,
+          },
+        });
+        assert.equal(Boolean(prevRes.isError), false);
+        const prevId = (prevRes.structuredContent as { preview?: { previewId?: string } }).preview?.previewId;
+        assert.ok(prevId && prevId.startsWith("fvprev_"));
+
+        // Mismatched prompt with bound previewId MUST be rejected with ZERO extra execution
+        const driftedRun = await client.callTool({
+          name: "hub_flow_video_multi",
+          arguments: {
+            action: "run",
+            previewId: prevId,
+            mode: "i2v",
+            draftId: "stage05-d1",
+            prompt: "slow zoom in TAMPERED",
+            assets: [{ role: "initial_frame", filePath: startImg, draftId: "stage05-d1" }],
+            authorizedInputDirs: [authDir],
+            model: "omni-1.2-flash",
+            durationSeconds: 5,
+            resolution: "720p",
+            aspect: "16:9",
+            count: 1,
+            authorizedMaxCredits: 50,
+            requestKey: "stage05-mcp-key",
+          },
+        });
+        assert.equal(driftedRun.isError, true);
+        assert.equal(execCount, 2);
+
+        // Matching previewId succeeds using the SAME requestKey
+        const okBoundRun = await client.callTool({
+          name: "hub_flow_video_multi",
+          arguments: {
+            action: "run",
+            previewId: prevId,
+            mode: "i2v",
+            draftId: "stage05-d1",
+            prompt: "slow zoom in",
+            assets: [{ role: "initial_frame", filePath: startImg, draftId: "stage05-d1" }],
+            authorizedInputDirs: [authDir],
+            model: "omni-1.2-flash",
+            durationSeconds: 5,
+            resolution: "720p",
+            aspect: "16:9",
+            count: 1,
+            authorizedMaxCredits: 50,
+            requestKey: "stage05-mcp-key",
+          },
+        });
+        assert.equal(Boolean(okBoundRun.isError), false);
+        assert.equal(execCount, 3);
       } finally {
         await client.close();
         await server.close();

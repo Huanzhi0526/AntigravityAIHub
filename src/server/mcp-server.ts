@@ -3790,6 +3790,7 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
       referenceEntityIds: z.array(z.string().min(1).max(80)).max(4).optional(),
       referenceEntityNames: z.array(z.string().min(1).max(80)).max(4).optional(),
       requestKey: z.string().min(1).max(80).optional(),
+      previewId: z.string().min(1).max(80).optional(),
       jobId: z.string().min(1).max(80).optional(),
       stepId: z.string().min(1).max(64).optional(),
       projectId: z.string().min(1).max(64).optional(),

@@ -2761,6 +2761,8 @@ export class HubService {
 
     if (input.action === "preview") {
       const preview = this.flowVideoMultiAssetRunner.previewInputs({
+        projectId,
+        accountAlias: this.policyEngine.getStoredPolicyState(projectId, this.clock())?.accountAlias ?? null,
         mode: input.mode ?? "i2v",
         draftId: input.draftId ?? "default-draft",
         prompt: input.prompt ?? "",
@@ -2832,6 +2834,9 @@ export class HubService {
     } else {
       const runResult = await this.flowVideoMultiAssetRunner.runMultiAssetVideo({
         projectId,
+        accountAlias:
+          this.policyEngine.getStoredPolicyState(projectId, this.clock())?.accountAlias ?? null,
+        previewId: input.previewId,
         jobId: input.jobId,
         stepId: input.stepId,
         requestKey: input.requestKey,
@@ -9943,9 +9948,15 @@ export class HubService {
         const flowVideoContractSummary = buildFlowVideoContractSummary(
           this.flowVideoT2vRunner.getLastCheckResult(),
         );
-        // R17 (#65): Attach multi-asset video (i2v / first_last_frame / r2v) contract & preview summary
+        // R17 (#65) & Issue #81 Stage 05: Strictly scoped multi-asset video preview summary
+        const scopedAccountAlias = projectId
+          ? (this.policyEngine.getStoredPolicyState(projectId, this.clock())?.accountAlias ?? null)
+          : null;
         const flowMultiAssetVideoSummary = buildFlowMultiAssetVideoSummary(
-          this.flowVideoMultiAssetRunner.getLastPreview(),
+          this.flowVideoMultiAssetRunner.getLastPreview({
+            projectId,
+            accountAlias: scopedAccountAlias,
+          }),
         );
         // R14 (#62): Attach official 0-credit per-model rolling 24h quota & retained queue summary
         const flowImageQuota = this.flowImageQuota.getSummary();

@@ -1,5 +1,6 @@
 import { renderIcon } from "./icons.js";
 import type { PanelViewState, PolicyFormDraft } from "./types.js";
+import { FlowVideoDraftClientTracker } from "../shared/flow-video-draft.js";
 import { escapeHtml, formatShortTime, isMainTab } from "./utils.js";
 import { renderAiStudioView } from "./views/aistudio.js";
 import { renderColabView } from "./views/colab.js";
@@ -309,6 +310,7 @@ export function createInitialViewState(): PanelViewState {
     flowVideoMultiRefPathsText: "",
     flowVideoMultiPreview: null,
     flowVideoMultiDirty: false,
+    flowVideoMultiTracker: new FlowVideoDraftClientTracker(),
     // V07 (#27)
     taskSourceFilter: "all",
     taskPlatformFilter: "all",
@@ -507,6 +509,7 @@ export function resetProjectScopedPanelState(
   state.flowVideoEditR18Disclosures = [];
   state.flowVideoMultiPreview = null;
   state.flowVideoMultiDirty = false;
+  state.flowVideoMultiTracker.resetForScopeChange(state.loadedProjectId ?? "global_toolbox");
   state.flowSceneSelectedVersionId = null;
   state.flowSceneSelectedSceneId = null;
   state.flowSceneFeedback = null;

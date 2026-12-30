@@ -55,6 +55,7 @@ import type {
   PlatformId,
 } from "../shared/types.js";
 import { patchDom } from "./dom-patch.js";
+import { buildFlowVideoMultiDraftKey } from "./views/flow-video-multi-asset.js";
 import {
   AISTUDIO_TOOLS,
   applyGlobalDraftDetailToForm,
@@ -2999,54 +3000,17 @@ rootEl.addEventListener("click", (event) => {
   // R17 (#65) Flow multi-asset video (i2v / first_last_frame / r2v) upload manifest preview
   if (action === "flow-video-multi-preview") {
     if (!state.canCallServerTools) return;
-    const durationSeconds = Number.parseInt(state.flowVideoT2vDuration, 10) || 5;
-    const count = Number.parseInt(state.flowVideoT2vCount, 10) || 1;
-    const maxRaw = state.flowVideoT2vMaxCredits.trim();
-    const authorizedMaxCredits = maxRaw === "" ? null : Number.parseInt(maxRaw, 10);
+    const draftKey = buildFlowVideoMultiDraftKey(state);
     const prevFp =
       state.flowVideoMultiPreview?.limitCheck.specFingerprint ??
       state.flowVideo5DimCheck?.specFingerprint ??
       null;
-    const draftId = state.flowVideoMultiDraftId.trim() || "draft-1";
-    const assets: Array<{
-      role: "initial_frame" | "end_frame" | "reference";
-      filePath: string;
-      draftId: string;
-    }> = [];
-    if (state.flowVideoMultiMode === "i2v") {
-      if (state.flowVideoMultiStartFramePath.trim()) {
-        assets.push({
-          role: "initial_frame",
-          filePath: state.flowVideoMultiStartFramePath.trim(),
-          draftId,
-        });
-      }
-    } else if (state.flowVideoMultiMode === "first_last_frame") {
-      if (state.flowVideoMultiStartFramePath.trim()) {
-        assets.push({
-          role: "initial_frame",
-          filePath: state.flowVideoMultiStartFramePath.trim(),
-          draftId,
-        });
-      }
-      if (state.flowVideoMultiEndFramePath.trim()) {
-        assets.push({
-          role: "end_frame",
-          filePath: state.flowVideoMultiEndFramePath.trim(),
-          draftId,
-        });
-      }
-    } else {
-      for (const line of state.flowVideoMultiRefPathsText.split(/\r?\n/)) {
-        const clean = line.trim();
-        if (clean) {
-          assets.push({ role: "reference", filePath: clean, draftId });
-        }
-      }
-    }
-    const authorizedInputDirs = state.flowVideoMultiAuthorizedDir.trim()
-      ? [state.flowVideoMultiAuthorizedDir.trim()]
-      : [];
+    const assets = draftKey.assets.map((a) => ({
+      role: a.role,
+      filePath: a.filePath,
+      draftId: draftKey.draftId,
+    }));
+    const token = state.flowVideoMultiTracker.beginPreviewRequest(draftKey);
     state.busy = true;
     render("#btn-flow-video-multi-preview");
     void (async () => {
@@ -3055,18 +3019,18 @@ rootEl.addEventListener("click", (event) => {
           name: "hub_app_flow_video_multi",
           arguments: {
             action: "preview",
-            mode: state.flowVideoMultiMode,
-            draftId,
-            prompt: state.flowPromptDraft || "多素材视频预览",
+            mode: draftKey.mode,
+            draftId: draftKey.draftId,
+            prompt: draftKey.prompt,
             assets,
-            authorizedInputDirs,
-            model: state.flowVideoT2vModel,
-            durationSeconds,
-            resolution: state.flowVideoT2vResolution,
-            aspect: state.flowVideoT2vAspect,
-            count,
-            authorizedMaxCredits: Number.isFinite(authorizedMaxCredits) ? authorizedMaxCredits : null,
-            onlyPool: state.flowVideoOnlyPool || null,
+            authorizedInputDirs: [...(draftKey.authorizedInputDirs ?? [])],
+            model: draftKey.model,
+            durationSeconds: draftKey.durationSeconds,
+            resolution: draftKey.resolution,
+            aspect: draftKey.aspect,
+            count: draftKey.count,
+            authorizedMaxCredits: draftKey.authorizedMaxCredits ?? null,
+            onlyPool: draftKey.onlyPool ?? null,
             lastCheckedSpecFingerprint: prevFp,
             sessionId: state.snapshot?.session.sessionId,
           },
@@ -3082,14 +3046,28 @@ rootEl.addEventListener("click", (event) => {
           ingestSnapshotFromStructuredContent(structured.snapshot);
         }
         if (structured?.preview) {
-          state.flowVideoMultiPreview = structured.preview;
-          state.flowVideoMultiDirty = false;
+          const outcome = state.flowVideoMultiTracker.applyPreviewResponse(token, structured.preview);
+          if (outcome.accepted) {
+            state.flowVideoMultiPreview = structured.preview;
+            state.flowVideoMultiDirty = false;
+            state.liveMessage = structured?.message ?? "已完成多素材视频上传清单预览。";
+          }
+        } else if (token.requestSeq === state.flowVideoMultiTracker.getLatestRequestSeq()) {
+          state.flowVideoMultiTracker.applyPreviewError(token);
+          state.liveMessage = structured?.message ?? "多素材预览未返回有效清单。";
         }
-        state.liveMessage = structured?.message ?? "已完成多素材视频上传清单预览。";
       } catch (err) {
-        state.liveMessage = `多素材预览失败：${err instanceof Error ? err.message : String(err)}`;
+        const errOutcome = state.flowVideoMultiTracker.applyPreviewError(token);
+        if (errOutcome.accepted) {
+          state.liveMessage = `多素材预览失败：${err instanceof Error ? err.message : String(err)}`;
+        }
       } finally {
-        state.busy = false;
+        if (
+          token.requestSeq === state.flowVideoMultiTracker.getLatestRequestSeq() ||
+          !state.flowVideoMultiTracker.hasInFlightRequest()
+        ) {
+          state.busy = false;
+        }
         render("#btn-flow-video-multi-preview");
       }
     })();
@@ -6473,6 +6451,12 @@ rootEl.addEventListener("input", (event) => {
     // V13 (#33): Invalidate previous estimate when prompt changes
     state.flowImageLastPlan = null;
     state.flowImageEstimateError = null;
+    const prevDirty = state.flowVideoMultiDirty;
+    const edit = state.flowVideoMultiTracker.markEdited(buildFlowVideoMultiDraftKey(state));
+    state.flowVideoMultiDirty = edit.dirty;
+    if (state.flowVideoMultiDirty !== prevDirty && !isImeComposing) {
+      render({ background: false });
+    }
     return;
   }
   // V13 (#33): Flow Image reference paths & per-item quote input
@@ -6534,8 +6518,11 @@ rootEl.addEventListener("input", (event) => {
     if (state.flowVideo5DimCheck) {
       state.flowVideo5DimDirty = true;
     }
-    if (state.flowVideoMultiPreview) {
-      state.flowVideoMultiDirty = true;
+    const prevDirty = state.flowVideoMultiDirty;
+    const edit = state.flowVideoMultiTracker.markEdited(buildFlowVideoMultiDraftKey(state));
+    state.flowVideoMultiDirty = edit.dirty;
+    if (state.flowVideoMultiDirty !== prevDirty && !isImeComposing) {
+      render({ background: false });
     }
     return;
   }
@@ -6547,8 +6534,11 @@ rootEl.addEventListener("input", (event) => {
     if (multiInput === "startFramePath") state.flowVideoMultiStartFramePath = target.value;
     if (multiInput === "endFramePath") state.flowVideoMultiEndFramePath = target.value;
     if (multiInput === "refPathsText") state.flowVideoMultiRefPathsText = target.value;
-    if (state.flowVideoMultiPreview) {
-      state.flowVideoMultiDirty = true;
+    const prevDirty = state.flowVideoMultiDirty;
+    const edit = state.flowVideoMultiTracker.markEdited(buildFlowVideoMultiDraftKey(state));
+    state.flowVideoMultiDirty = edit.dirty;
+    if (state.flowVideoMultiDirty !== prevDirty && !isImeComposing) {
+      render({ background: false });
     }
     return;
   }
@@ -7014,9 +7004,8 @@ rootEl.addEventListener("change", (event) => {
       if (state.flowVideo5DimCheck) {
         state.flowVideo5DimDirty = true;
       }
-      if (state.flowVideoMultiPreview) {
-        state.flowVideoMultiDirty = true;
-      }
+      const edit = state.flowVideoMultiTracker.markEdited(buildFlowVideoMultiDraftKey(state));
+      state.flowVideoMultiDirty = edit.dirty;
       render(`#${target.id || "btn-flow-video-check-5dim"}`);
       return;
     }
@@ -7026,9 +7015,8 @@ rootEl.addEventListener("change", (event) => {
       const nextMode = target.value;
       if (nextMode === "i2v" || nextMode === "first_last_frame" || nextMode === "r2v") {
         state.flowVideoMultiMode = nextMode;
-        if (state.flowVideoMultiPreview) {
-          state.flowVideoMultiDirty = true;
-        }
+        const edit = state.flowVideoMultiTracker.markEdited(buildFlowVideoMultiDraftKey(state));
+        state.flowVideoMultiDirty = edit.dirty;
         render("#flow-multi-mode");
         return;
       }

@@ -8210,10 +8210,23 @@ export interface FlowMultiAssetVideoPreviewRequest {
   profile?: string | null;
   referenceEntityIds?: readonly string[];
   referenceEntityNames?: readonly string[];
+  /** Issue #81 Stage 05: Scope & TTL for durable preview persistence. */
+  projectId?: string | null;
+  accountAlias?: string | null;
+  ttlMs?: number;
 }
 
 export interface FlowMultiAssetVideoPreviewResult {
   ok: boolean;
+  /** Issue #81 Stage 05: Scoped durable preview ID & fingerprint binding preview to submit. */
+  previewId?: string | null;
+  projectId?: string | null;
+  accountAlias?: string | null;
+  inputFingerprint?: string | null;
+  expiresAt?: string | null;
+  previewPassed?: boolean;
+  costConfirmed?: boolean;
+  executionApproved?: boolean;
   mode: FlowMultiAssetVideoMode;
   cliSubcommand: "i2v" | "r2v";
   draftId: string;
@@ -8305,6 +8318,8 @@ export interface FlowMultiAssetVideoActionRequest {
   referenceEntityIds?: string[];
   referenceEntityNames?: string[];
   requestKey?: string;
+  previewId?: string;
+  accountAlias?: string | null;
   jobId?: string;
   stepId?: string;
   projectId?: string;

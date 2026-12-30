@@ -14,7 +14,10 @@ import {
   type FlowMultiAssetUploader,
   type FlowRealCliExecutor,
 } from "../../src/adapters/index.js";
-import { detectSensitivePatterns } from "../../src/shared/index.js";
+import {
+  FlowVideoDraftClientTracker,
+  detectSensitivePatterns,
+} from "../../src/shared/index.js";
 import { HubDatabase } from "../../src/storage/index.js";
 
 function makeTempDir(prefix: string): string {
@@ -633,6 +636,301 @@ describe("R17 (#65) Flow multi-asset video (i2v / first_last_frame / r2v)", () =
       assert.equal(retry.deduplicated, true);
       assert.equal(retry.generateCalls, 0);
       assert.equal(recordedArgvs.length, beforeTimeoutCount + 1); // ZERO duplicate generation!
+    } finally {
+      db.close();
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("Issue #81 Stage 05: enforces tracker race guards, SQLite scoped previews, previewId drift/expiry/file-SHA checks, and pre-idempotency executor check", async () => {
+    const tmpRoot = makeTempDir("ai-hub-r17-stage05-");
+    const db = new HubDatabase(":memory:");
+    try {
+      const authDir = path.join(tmpRoot, "authorized");
+      const startImg = writeTestPng(authDir, "start.png", 51, 96, 64);
+      const endImg = writeTestPng(authDir, "end.png", 52, 96, 64);
+
+      // 1. Client tracker pure state-machine guards
+      const tracker = new FlowVideoDraftClientTracker();
+      const key1 = {
+        projectId: "proj-a",
+        accountAlias: "acct-1",
+        mode: "i2v" as const,
+        draftId: "d1",
+        prompt: "p1",
+        model: "omni-1.2-flash",
+        aspect: "16:9",
+        resolution: "720p",
+        durationSeconds: 5,
+        count: 1,
+        authorizedInputDirs: [authDir],
+        authorizedMaxCredits: 40,
+        onlyPool: null,
+        assets: [{ role: "initial_frame" as const, filePath: startImg }],
+      };
+      const tok1 = tracker.beginPreviewRequest(key1);
+      const key2 = {
+        ...key1,
+        mode: "first_last_frame" as const,
+        assets: [
+          { role: "initial_frame" as const, filePath: startImg },
+          { role: "end_frame" as const, filePath: endImg },
+        ],
+      };
+      const editInfo = tracker.markEdited(key2);
+      assert.equal(editInfo.changed, true);
+      assert.equal(editInfo.dirty, true);
+      const tok2 = tracker.beginPreviewRequest(key2);
+      const p1Raw = previewFlowMultiAssetVideoInputs({
+        ...key1,
+        assets: [{ role: "initial_frame", filePath: startImg, draftId: "d1" }],
+      });
+      const p2Raw = previewFlowMultiAssetVideoInputs({
+        ...key2,
+        assets: [
+          { role: "initial_frame", filePath: startImg, draftId: "d1" },
+          { role: "end_frame", filePath: endImg, draftId: "d1" },
+        ],
+      });
+      // R2 finishes first -> accepted, clears dirty
+      assert.equal(tracker.applyPreviewResponse(tok2, p2Raw).accepted, true);
+      assert.equal(tracker.isDirty(), false);
+      // R1 arrives late (success) -> MUST be ignored
+      assert.equal(tracker.applyPreviewResponse(tok1, p1Raw).accepted, false);
+      assert.equal(tracker.getAcceptedPreview()?.mode, "first_last_frame");
+      // R1 arrives late (error) -> MUST be ignored
+      assert.equal(tracker.applyPreviewError(tok1).accepted, false);
+      // Snapshot preview cross-project / cross-account / cross-draft / fingerprint drift rejected
+      assert.equal(
+        tracker.canAcceptSnapshotPreview(
+          { ...p2Raw, projectId: "proj-b", accountAlias: "acct-1" },
+          key2,
+        ),
+        false,
+      );
+      assert.equal(
+        tracker.canAcceptSnapshotPreview(
+          { ...p2Raw, projectId: "proj-a", accountAlias: "acct-2" },
+          key2,
+        ),
+        false,
+      );
+      assert.equal(
+        tracker.canAcceptSnapshotPreview(
+          { ...p2Raw, projectId: "proj-a", accountAlias: "acct-1", draftId: "d-other" },
+          key2,
+        ),
+        false,
+      );
+      assert.equal(
+        tracker.canAcceptSnapshotPreview(
+          { ...p2Raw, projectId: "proj-a", accountAlias: "acct-1", inputFingerprint: "fvd_tampered" },
+          key2,
+        ),
+        false,
+      );
+
+      // 2. Scoped SQLite previews + previewId verification BEFORE idempotency lock
+      let nowMs = Date.parse("2026-12-30T10:00:00.000Z");
+      let execCalls = 0;
+      const startHash = previewFlowMultiAssetVideoInputs({
+        mode: "i2v",
+        draftId: "d",
+        prompt: "p",
+        assets: [{ role: "initial_frame", filePath: startImg, draftId: "d" }],
+        authorizedInputDirs: [authDir],
+        model: "omni-1.2-flash",
+        durationSeconds: 5,
+        resolution: "720p",
+        aspect: "16:9",
+        count: 1,
+        authorizedMaxCredits: 40,
+      }).assets[0]!.sha256;
+
+      const runnerNoExec = new FlowMultiAssetVideoRunner({
+        db,
+        managedRootDir: path.join(tmpRoot, "managed-noexec"),
+        outRootDir: path.join(tmpRoot, "out-noexec"),
+        executablePath: null,
+        executor: null,
+        now: () => new Date(nowMs),
+      });
+      const unavail = await runnerNoExec.runMultiAssetVideo({
+        projectId: "proj-a",
+        accountAlias: "acct-1",
+        mode: "i2v",
+        draftId: "d1",
+        prompt: "camera pan",
+        assets: [{ role: "initial_frame", filePath: startImg, draftId: "d1" }],
+        authorizedInputDirs: [authDir],
+        model: "omni-1.2-flash",
+        durationSeconds: 5,
+        resolution: "720p",
+        aspect: "16:9",
+        count: 1,
+        authorizedMaxCredits: 40,
+        requestKey: "stage05-reuse-after-guard",
+      });
+      assert.equal(unavail.ok, false);
+      assert.equal(unavail.errorCode, "ADAPTER_UNAVAILABLE");
+      assert.equal(runnerNoExec.getLifecycle(unavail.jobId, "multi_video_1", "proj-a"), null);
+
+      const runner = new FlowMultiAssetVideoRunner({
+        db,
+        managedRootDir: path.join(tmpRoot, "managed"),
+        outRootDir: path.join(tmpRoot, "out"),
+        executablePath: "gflow-mock",
+        executor: {
+          async run(req) {
+            execCalls += 1;
+            const outDir = req.argv[req.argv.indexOf("--out-dir") + 1]!;
+            fs.mkdirSync(outDir, { recursive: true });
+            fs.writeFileSync(
+              path.join(outDir, "ok.mp4"),
+              encodeValidMp4({ durationSeconds: 5, width: 1280, height: 720, seed: 7 }),
+            );
+            return {
+              exitCode: 0,
+              stdout: JSON.stringify({
+                media_id: `media_s05_${execCalls}`,
+                out_file: "ok.mp4",
+                mode: "i2v",
+                referenced_input_sha256s: [startHash],
+                credits_used: 24,
+                settlement_status: "settled",
+              }),
+              stderr: "",
+              timedOut: false,
+            };
+          },
+        },
+        now: () => new Date(nowMs),
+      });
+
+      const prevA = runner.previewInputs({
+        projectId: "proj-a",
+        accountAlias: "acct-1",
+        mode: "i2v",
+        draftId: "d1",
+        prompt: "camera pan",
+        assets: [{ role: "initial_frame", filePath: startImg, draftId: "d1" }],
+        authorizedInputDirs: [authDir],
+        model: "omni-1.2-flash",
+        durationSeconds: 5,
+        resolution: "720p",
+        aspect: "16:9",
+        count: 1,
+        authorizedMaxCredits: 40,
+        ttlMs: 60_000,
+      });
+      assert.ok(prevA.previewId);
+      assert.ok(runner.getLastPreview({ projectId: "proj-a", accountAlias: "acct-1" }));
+      assert.equal(runner.getLastPreview({ projectId: "proj-b", accountAlias: "acct-1" }), null);
+      assert.equal(runner.getLastPreview({ projectId: "proj-a", accountAlias: "acct-2" }), null);
+
+      // Cross-project preview reuse rejected without locking idempotency key
+      const crossProj = await runner.runMultiAssetVideo({
+        projectId: "proj-b",
+        accountAlias: "acct-1",
+        previewId: prevA.previewId!,
+        mode: "i2v",
+        draftId: "d1",
+        prompt: "camera pan",
+        assets: [{ role: "initial_frame", filePath: startImg, draftId: "d1" }],
+        authorizedInputDirs: [authDir],
+        model: "omni-1.2-flash",
+        durationSeconds: 5,
+        resolution: "720p",
+        aspect: "16:9",
+        count: 1,
+        authorizedMaxCredits: 40,
+        requestKey: "stage05-reuse-after-guard",
+      });
+      assert.equal(crossProj.ok, false);
+      assert.equal(crossProj.errorCode, "POLICY_CONFLICT");
+      assert.equal(execCalls, 0);
+
+      // Prompt drift rejected without locking idempotency key
+      const drifted = await runner.runMultiAssetVideo({
+        projectId: "proj-a",
+        accountAlias: "acct-1",
+        previewId: prevA.previewId!,
+        mode: "i2v",
+        draftId: "d1",
+        prompt: "camera pan CHANGED",
+        assets: [{ role: "initial_frame", filePath: startImg, draftId: "d1" }],
+        authorizedInputDirs: [authDir],
+        model: "omni-1.2-flash",
+        durationSeconds: 5,
+        resolution: "720p",
+        aspect: "16:9",
+        count: 1,
+        authorizedMaxCredits: 40,
+        requestKey: "stage05-reuse-after-guard",
+      });
+      assert.equal(drifted.ok, false);
+      assert.equal(drifted.errorCode, "POLICY_CONFLICT");
+      assert.equal(execCalls, 0);
+
+      // Matching previewId succeeds using the SAME requestKey (proves earlier guards did not lock it)
+      const okRun = await runner.runMultiAssetVideo({
+        projectId: "proj-a",
+        accountAlias: "acct-1",
+        previewId: prevA.previewId!,
+        mode: "i2v",
+        draftId: "d1",
+        prompt: "camera pan",
+        assets: [{ role: "initial_frame", filePath: startImg, draftId: "d1" }],
+        authorizedInputDirs: [authDir],
+        model: "omni-1.2-flash",
+        durationSeconds: 5,
+        resolution: "720p",
+        aspect: "16:9",
+        count: 1,
+        authorizedMaxCredits: 40,
+        requestKey: "stage05-reuse-after-guard",
+      });
+      assert.equal(okRun.ok, true);
+      assert.equal(execCalls, 1);
+
+      // Expired previewId rejected with zero execution
+      const expPrev = runner.previewInputs({
+        projectId: "proj-a",
+        accountAlias: "acct-1",
+        mode: "i2v",
+        draftId: "d2",
+        prompt: "sunset",
+        assets: [{ role: "initial_frame", filePath: startImg, draftId: "d2" }],
+        authorizedInputDirs: [authDir],
+        model: "omni-1.2-flash",
+        durationSeconds: 5,
+        resolution: "720p",
+        aspect: "16:9",
+        count: 1,
+        authorizedMaxCredits: 40,
+        ttlMs: 10_000,
+      });
+      nowMs += 20_000;
+      const expiredRun = await runner.runMultiAssetVideo({
+        projectId: "proj-a",
+        accountAlias: "acct-1",
+        previewId: expPrev.previewId!,
+        mode: "i2v",
+        draftId: "d2",
+        prompt: "sunset",
+        assets: [{ role: "initial_frame", filePath: startImg, draftId: "d2" }],
+        authorizedInputDirs: [authDir],
+        model: "omni-1.2-flash",
+        durationSeconds: 5,
+        resolution: "720p",
+        aspect: "16:9",
+        count: 1,
+        authorizedMaxCredits: 40,
+        requestKey: "stage05-expired-key",
+      });
+      assert.equal(expiredRun.ok, false);
+      assert.equal(expiredRun.errorCode, "POLICY_CONFLICT");
+      assert.equal(execCalls, 1);
     } finally {
       db.close();
       fs.rmSync(tmpRoot, { recursive: true, force: true });

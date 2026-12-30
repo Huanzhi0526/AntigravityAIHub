@@ -5,6 +5,7 @@ import {
   HUB_ERROR_CODES,
   HubError,
   SUBMISSION_PHASE_LABELS,
+  computeFlowVideoDraftFingerprint,
   sanitizeDisplayText,
   type FlowMultiAssetInputCandidate,
   type FlowMultiAssetModeContract,
@@ -750,6 +751,35 @@ export interface FlowMultiAssetVideoRunInput extends FlowMultiAssetVideoPreviewR
   jobId?: string;
   stepId?: string;
   requestKey?: string;
+  previewId?: string;
+}
+
+export const DEFAULT_FLOW_VIDEO_PREVIEW_TTL_MS = 15 * 60 * 1000;
+
+/**
+ * Issue #81 Stage 05: Idempotent SQLite table storing project+account scoped
+ * multi-asset video previews (strictly keeps SQLite schemaVersion at 5).
+ */
+export function ensureFlowVideoDraftPreviewsSchema(db: HubDatabase): void {
+  db.getConnection().exec(`
+    CREATE TABLE IF NOT EXISTS flow_video_draft_previews (
+      preview_id TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL,
+      account_alias TEXT NOT NULL DEFAULT '',
+      draft_id TEXT NOT NULL,
+      mode TEXT NOT NULL,
+      input_fingerprint TEXT NOT NULL,
+      assets_sha256_json TEXT NOT NULL,
+      preview_json TEXT NOT NULL,
+      preview_passed INTEGER NOT NULL,
+      cost_confirmed INTEGER NOT NULL DEFAULT 0,
+      execution_approved INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      expires_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_flow_video_draft_previews_scope
+      ON flow_video_draft_previews (project_id, account_alias, created_at DESC);
+  `);
 }
 
 function tryParseCliJson(raw: string): Record<string, unknown> | null {
@@ -828,7 +858,6 @@ export class FlowMultiAssetVideoRunner {
   private readonly timeoutMs: number;
   private readonly liveOnlineMode: boolean;
   private readonly now: () => Date;
-  private lastPreview: FlowMultiAssetVideoPreviewResult | null = null;
 
   constructor(options: {
     db: HubDatabase;
@@ -843,6 +872,7 @@ export class FlowMultiAssetVideoRunner {
     now?: () => Date;
   }) {
     this.db = options.db;
+    ensureFlowVideoDraftPreviewsSchema(this.db);
     this.submissionGuard = options.submissionGuard ?? new SubmissionGuardLedger(options.db);
     this.managedRootDir = path.resolve(options.managedRootDir);
     this.outRootDir = path.resolve(options.outRootDir);
@@ -854,8 +884,104 @@ export class FlowMultiAssetVideoRunner {
     this.now = options.now ?? (() => new Date());
   }
 
-  getLastPreview(): FlowMultiAssetVideoPreviewResult | null {
-    return this.lastPreview;
+  private computeFingerprintForRequest(
+    input: FlowMultiAssetVideoPreviewRequest,
+    projectId: string,
+    accountAlias: string,
+  ): string {
+    return computeFlowVideoDraftFingerprint({
+      projectId,
+      accountAlias,
+      mode: input.mode,
+      draftId: input.draftId,
+      prompt: input.prompt,
+      model: input.model,
+      aspect: input.aspect ?? "16:9",
+      resolution: input.resolution,
+      durationSeconds: input.durationSeconds,
+      count: input.count ?? 1,
+      authorizedInputDirs: input.authorizedInputDirs,
+      authorizedMaxCredits: input.authorizedMaxCredits ?? null,
+      onlyPool: input.onlyPool ?? null,
+      assets: input.assets.map((a) => ({ role: a.role, filePath: a.filePath })),
+    });
+  }
+
+  getLastPreview(scope?: {
+    projectId?: string | null;
+    accountAlias?: string | null;
+  }): FlowMultiAssetVideoPreviewResult | null {
+    const projectId = (scope?.projectId ?? "").trim();
+    const accountAlias = (scope?.accountAlias ?? "").trim();
+    const nowIso = this.now().toISOString();
+    const conn = this.db.getConnection();
+    const row = projectId
+      ? (conn
+          .prepare(
+            `SELECT preview_json, expires_at
+             FROM flow_video_draft_previews
+             WHERE project_id = ? AND account_alias = ? AND expires_at > ?
+             ORDER BY created_at DESC, rowid DESC
+             LIMIT 1`,
+          )
+          .get(projectId, accountAlias, nowIso) as { preview_json: string; expires_at: string } | undefined)
+      : (conn
+          .prepare(
+            `SELECT preview_json, expires_at
+             FROM flow_video_draft_previews
+             WHERE project_id = 'global_toolbox' AND expires_at > ?
+             ORDER BY created_at DESC, rowid DESC
+             LIMIT 1`,
+          )
+          .get(nowIso) as { preview_json: string; expires_at: string } | undefined);
+    if (!row?.preview_json) {
+      return null;
+    }
+    try {
+      return JSON.parse(row.preview_json) as FlowMultiAssetVideoPreviewResult;
+    } catch {
+      return null;
+    }
+  }
+
+  getPreviewById(previewId: string): {
+    preview: FlowMultiAssetVideoPreviewResult;
+    projectId: string;
+    accountAlias: string;
+    inputFingerprint: string;
+    assetsSha256: string[];
+    expiresAt: string;
+  } | null {
+    const row = this.db
+      .getConnection()
+      .prepare(
+        `SELECT project_id, account_alias, input_fingerprint, assets_sha256_json, preview_json, expires_at
+         FROM flow_video_draft_previews
+         WHERE preview_id = ?`,
+      )
+      .get(previewId) as
+      | {
+          project_id: string;
+          account_alias: string;
+          input_fingerprint: string;
+          assets_sha256_json: string;
+          preview_json: string;
+          expires_at: string;
+        }
+      | undefined;
+    if (!row) return null;
+    try {
+      return {
+        preview: JSON.parse(row.preview_json) as FlowMultiAssetVideoPreviewResult,
+        projectId: row.project_id,
+        accountAlias: row.account_alias,
+        inputFingerprint: row.input_fingerprint,
+        assetsSha256: JSON.parse(row.assets_sha256_json) as string[],
+        expiresAt: row.expires_at,
+      };
+    } catch {
+      return null;
+    }
   }
 
   getLifecycle(jobId: string, stepId = "multi_video_1", expectedProjectId?: string) {
@@ -863,9 +989,54 @@ export class FlowMultiAssetVideoRunner {
   }
 
   previewInputs(input: FlowMultiAssetVideoPreviewRequest): FlowMultiAssetVideoPreviewResult {
-    const result = previewFlowMultiAssetVideoInputs(input, this.now());
-    this.lastPreview = result;
-    return result;
+    const nowDate = this.now();
+    const nowIso = nowDate.toISOString();
+    const projectId = (input.projectId ?? "").trim() || "global_toolbox";
+    const accountAlias = (input.accountAlias ?? "").trim();
+    const ttlMs =
+      typeof input.ttlMs === "number" && Number.isFinite(input.ttlMs) && input.ttlMs > 0
+        ? input.ttlMs
+        : DEFAULT_FLOW_VIDEO_PREVIEW_TTL_MS;
+    const expiresAt = new Date(nowDate.getTime() + ttlMs).toISOString();
+    const previewId = `fvprev_${crypto.randomBytes(6).toString("hex")}`;
+    const inputFingerprint = this.computeFingerprintForRequest(input, projectId, accountAlias);
+
+    const raw = previewFlowMultiAssetVideoInputs(input, nowDate);
+    const enriched: FlowMultiAssetVideoPreviewResult = {
+      ...raw,
+      previewId,
+      projectId,
+      accountAlias,
+      inputFingerprint,
+      expiresAt,
+      previewPassed: raw.ok,
+      costConfirmed: false,
+      executionApproved: false,
+    };
+    const assetsSha256 = raw.assets.map((a) => `${a.role}:${a.sha256}`);
+    this.db
+      .getConnection()
+      .prepare(
+        `INSERT INTO flow_video_draft_previews (
+          preview_id, project_id, account_alias, draft_id, mode, input_fingerprint,
+          assets_sha256_json, preview_json, preview_passed, cost_confirmed, execution_approved,
+          created_at, expires_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`,
+      )
+      .run(
+        previewId,
+        projectId,
+        accountAlias,
+        raw.draftId,
+        raw.mode,
+        inputFingerprint,
+        JSON.stringify(assetsSha256),
+        JSON.stringify(enriched),
+        raw.ok ? 1 : 0,
+        nowIso,
+        expiresAt,
+      );
+    return enriched;
   }
 
   async runMultiAssetVideo(input: FlowMultiAssetVideoRunInput): Promise<FlowMultiAssetVideoRunResult> {
@@ -886,7 +1057,6 @@ export class FlowMultiAssetVideoRunner {
       },
       nowDate,
     );
-    this.lastPreview = preview;
 
     let generateCalls = 0;
     let uploadCalls = 0;
@@ -945,6 +1115,77 @@ export class FlowMultiAssetVideoRunner {
         errorCode: preview.errorCode ?? "INVALID_INPUT",
         errorMessage: preview.reason ?? "多素材提交前校验未通过，已阻止生成。",
         nextAction: preview.nextAction,
+      });
+    }
+
+    // 1b. Issue #81 Stage 05: Verify bound previewId (project/account/fingerprint/file SHA-256/expiry)
+    //     BEFORE acquiring any idempotency lock!
+    if (input.previewId) {
+      const bound = this.getPreviewById(input.previewId);
+      const expectedAccount = (input.accountAlias ?? "").trim();
+      const expectedFingerprint = this.computeFingerprintForRequest(
+        input,
+        input.projectId,
+        expectedAccount,
+      );
+      const currentShaOrder = preview.assets.map((a) => `${a.role}:${a.sha256}`);
+      if (!bound) {
+        return makeResult({
+          ok: false,
+          submissionPhase: "unsubmitted",
+          jobId: candidateJobId,
+          errorCode: "INVALID_INPUT",
+          errorMessage: `未找到指定的预览记录（${sanitizeDisplayText(input.previewId, 48)}），已阻止提交且未锁定幂等键。`,
+          nextAction: "请重新点击「预览上传清单」后再提交。",
+        });
+      }
+      if (bound.projectId !== input.projectId || (expectedAccount && bound.accountAlias && bound.accountAlias !== expectedAccount)) {
+        return makeResult({
+          ok: false,
+          submissionPhase: "unsubmitted",
+          jobId: candidateJobId,
+          errorCode: "POLICY_CONFLICT",
+          errorMessage: "预览记录归属的项目或账号与当前提交不一致，已拦截跨项目/跨账号提交。",
+          nextAction: "请在当前项目下重新预览上传清单。",
+        });
+      }
+      if (Date.parse(bound.expiresAt) <= nowDate.getTime()) {
+        return makeResult({
+          ok: false,
+          submissionPhase: "unsubmitted",
+          jobId: candidateJobId,
+          errorCode: "POLICY_CONFLICT",
+          errorMessage: "该上传清单预览已过期，已阻止提交（未锁定幂等键、生成调用次数=0）。",
+          nextAction: "请重新点击「预览上传清单」刷新复核后再提交。",
+        });
+      }
+      const shaMatches =
+        bound.assetsSha256.length === currentShaOrder.length &&
+        bound.assetsSha256.every((s, idx) => s === currentShaOrder[idx]);
+      if (bound.inputFingerprint !== expectedFingerprint || !shaMatches) {
+        return makeResult({
+          ok: false,
+          submissionPhase: "unsubmitted",
+          jobId: candidateJobId,
+          errorCode: "POLICY_CONFLICT",
+          errorMessage: "草稿参数、素材顺序或文件内容 SHA-256 与已预览记录不一致，已阻止提交。",
+          nextAction: "请重新预览上传清单后再提交。",
+        });
+      }
+    }
+
+    // 1c. Issue #81 Stage 05: Check executor availability BEFORE acquiring durable idempotency lock
+    //     so unconfigured offline runs NEVER poison requestKey or silently fall back to mock/t2v!
+    if (!this.executor || !this.executablePath) {
+      return makeResult({
+        ok: false,
+        submissionPhase: "unsubmitted",
+        jobId: candidateJobId,
+        cliArgv: preview.cliArgvPreview,
+        errorCode: "ADAPTER_UNAVAILABLE",
+        errorMessage:
+          "当前环境未启用真实 Flow 多素材视频执行器（NOT_RUN）：预览清单、草稿隔离、5 维上限与命令契约校验均已通过，未发起真实生成且未锁定幂等键。",
+        nextAction: "请在已授权真实环境完成受管 gflow-cli 0.124.0 安装登录后再执行。",
       });
     }
 
@@ -1049,20 +1290,6 @@ export class FlowMultiAssetVideoRunner {
           nextAction: "请排查素材上传失败原因后再重新提交。",
         });
       }
-    }
-
-    // 5. Offline safety guard: if no real/test CLI executor injected, stop honestly without faking success
-    if (!this.executor || !this.executablePath) {
-      return makeResult({
-        ok: false,
-        submissionPhase: "unsubmitted",
-        jobId: acquired.acquiredJobId,
-        cliArgv: preview.cliArgvPreview,
-        errorCode: "ADAPTER_UNAVAILABLE",
-        errorMessage:
-          "当前环境未启用真实 Flow 多素材视频执行器（NOT_RUN）：预览清单、草稿隔离、5 维上限与命令契约校验均已通过，未发起真实生成。",
-        nextAction: "请在已授权真实环境完成受管 gflow-cli 0.124.0 安装登录后再执行。",
-      });
     }
 
     fs.mkdirSync(jobOutDir, { recursive: true });

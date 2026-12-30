@@ -405,6 +405,8 @@ export interface PanelViewState {
   flowVideoMultiRefPathsText: string;
   flowVideoMultiPreview: import("../shared/types.js").FlowMultiAssetVideoPreviewResult | null;
   flowVideoMultiDirty: boolean;
+  // Issue #81 Stage 05: Race-proof client tracker binding draft edits & preview responses
+  flowVideoMultiTracker: import("../shared/flow-video-draft.js").FlowVideoDraftClientTracker;
   // R08 (#56) one-time supervised Colab first-launch verification UI state
   colabVerifyPanelOpen: boolean;
   colabVerifyHardware: string;
