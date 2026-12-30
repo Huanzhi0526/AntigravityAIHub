@@ -12,6 +12,7 @@ import type {
   AiStudioChatShareReplyResult,
   // V22 (#42) & R25 (#73)
   AiStudioAudioInspectionResult,
+  AiStudioAudioMemberRunResult,
   AiStudioAudioSaveResult,
   AiStudioAudioSegmentInput,
   AiStudioAudioTranscriptView,
@@ -967,6 +968,7 @@ async function callAiStudioAudioTool(
       summary?: string;
       audioInspection?: AiStudioAudioInspectionResult;
       audioUploadDisclosure?: AiStudioAudioUploadDisclosure;
+      audioMemberRun?: AiStudioAudioMemberRunResult;
       audioTranscript?: AiStudioAudioTranscriptView;
       audioSaveResult?: AiStudioAudioSaveResult;
       snapshot?: HubSnapshot;
@@ -980,6 +982,12 @@ async function callAiStudioAudioTool(
     }
     if (structured.audioUploadDisclosure) {
       state.aiStudioAudioUploadDisclosure = structured.audioUploadDisclosure;
+    }
+    if (structured.audioMemberRun) {
+      state.aiStudioAudioMemberRun = structured.audioMemberRun;
+    }
+    if (structured.audioSaveResult) {
+      state.aiStudioAudioLastSaveResult = structured.audioSaveResult;
     }
     if (structured.audioTranscript) {
       state.aiStudioAudioActiveTranscript = structured.audioTranscript;

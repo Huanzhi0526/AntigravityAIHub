@@ -67,10 +67,12 @@ import {
   AiStudioToolsMemberChannel,
   // V22 (#42)
   AudioTranscriberEngine,
-  // R25 (#73)
   attachMemberMetadataToTranscripts,
-  buildAudioUploadDisclosure,
-  runMemberAudioTranscription,
+  type AudioExportConflictStrategy,
+  // Issue #81 Stage 06: Unified dual-entry audio transcription service
+  executeAiStudioAudioAction,
+  formatAiStudioAudioResultAsText,
+  isAiStudioAudioAction,
   // V24 (#44)
   AiStudioExperimentsEngine,
   // R27 (#75)
@@ -689,6 +691,7 @@ export interface AiStudioHandoffInput {
   audioDurationMs?: number | null;
   audioSizeBytes?: number | null;
   audioSaveFormat?: AiStudioAudioExportFormat;
+  audioExportConflictStrategy?: AudioExportConflictStrategy;
   audioFileName?: string;
   remoteAudioRef?: string;
   // R25 (#73) Upload disclosure & consent fields
@@ -5379,453 +5382,73 @@ export class HubService {
     let resolvedProject: ActiveProjectSummary | null = null;
 
     try {
-      // V22 (#42) & R25 (#73) Audio transcription, disclosure, minutes & subtitles actions
-      if (
-        input.action === "audio_inspect" ||
-        input.action === "audio_transcribe" ||
-        input.action === "audio_import_transcript" ||
-        input.action === "audio_save_transcript" ||
-        input.action === "audio_list_transcripts" ||
-        input.action === "audio_upload_disclosure" ||
-        input.action === "audio_member_transcribe"
-      ) {
+      // V22 (#42) & R25 (#73) & Issue #81 Stage 06: Delegated unified audio transcription service
+      if (isAiStudioAudioAction(input.action)) {
         if (callerRole === "panel") {
           this.markPanelConnected(sessionId);
         }
         const activeProj = this.resolveScope(input).project;
         resolvedProject = activeProj;
         const overview = this.aiStudio.getOverviewDetail(activeProj.projectId);
-
-        const resolveAuthorizedAudioDirs = (): string[] => {
-          const dirs: string[] = [];
-          if (input.authorizedAudioDirs && input.authorizedAudioDirs.length > 0) {
-            dirs.push(...input.authorizedAudioDirs);
-          }
-          if (input.workspacePath && input.workspacePath.trim()) {
-            dirs.push(input.workspacePath.trim());
-          }
-          if (input.jobId && input.jobId.trim()) {
-            const binding = getTaskWorkspaceBindingRealPath(this.db, activeProj.projectId, {
-              jobId: input.jobId.trim(),
-            });
-            if (binding && binding.status === "active") {
-              dirs.push(binding.realPath);
+        const audioOut = await executeAiStudioAudioAction({
+          aiStudio: this.aiStudio,
+          audioTranscriber: this.audioTranscriber,
+          projectId: activeProj.projectId,
+          callerRole,
+          input: { ...input, action: input.action },
+          resolveAuthorizedAudioDirs: () => {
+            const dirs: string[] = [];
+            if (input.authorizedAudioDirs && input.authorizedAudioDirs.length > 0) {
+              dirs.push(...input.authorizedAudioDirs);
             }
-          }
-          return dirs;
+            if (input.workspacePath && input.workspacePath.trim()) {
+              dirs.push(input.workspacePath.trim());
+            }
+            if (input.jobId && input.jobId.trim()) {
+              const binding = getTaskWorkspaceBindingRealPath(this.db, activeProj.projectId, {
+                jobId: input.jobId.trim(),
+              });
+              if (binding && binding.status === "active") {
+                dirs.push(binding.realPath);
+              }
+            }
+            return dirs;
+          },
+          resolveBaseOutputRoot: () => {
+            const defaultDir = resolveDefaultSaveDir(this.db).absolutePath;
+            const dataDir = this.db.getDataDir();
+            return defaultDir ?? (dataDir ? path.join(dataDir, "outputs") : null);
+          },
+          clock: this.clock,
+        });
+        const snapshot = await this.buildSnapshot({
+          sessionId,
+          activeProject: activeProj,
+          reusedExistingSession,
+          refresh: false,
+          host,
+          reason: audioOut.snapshotReason,
+          callerRole,
+        });
+        const result: AiStudioHandoffResult = {
+          ok: audioOut.ok,
+          action: input.action,
+          platform: "aistudio",
+          projectId: activeProj.projectId,
+          summary: audioOut.summary,
+          aistudio: overview,
+          ...(audioOut.audioInspection ? { audioInspection: audioOut.audioInspection } : {}),
+          ...(audioOut.audioUploadDisclosure ? { audioUploadDisclosure: audioOut.audioUploadDisclosure } : {}),
+          ...(audioOut.audioMemberRun ? { audioMemberRun: audioOut.audioMemberRun } : {}),
+          ...(audioOut.audioTranscript ? { audioTranscript: audioOut.audioTranscript } : {}),
+          audioTranscripts: audioOut.audioTranscripts,
+          ...(audioOut.audioSaveResult ? { audioSaveResult: audioOut.audioSaveResult } : {}),
+          ...(audioOut.idempotent !== undefined ? { idempotent: audioOut.idempotent } : {}),
+          counters: overview.counters,
+          snapshot,
+          ...(audioOut.error ? { error: audioOut.error } : {}),
         };
-
-        if (input.action === "audio_list_transcripts") {
-          const audioTranscripts = attachMemberMetadataToTranscripts(
-            this.aiStudio.store.getDatabase(),
-            this.audioTranscriber.listTranscripts(activeProj.projectId, 20),
-          );
-          const snapshot = await this.buildSnapshot({
-            sessionId,
-            activeProject: activeProj,
-            reusedExistingSession,
-            refresh: false,
-            host,
-            reason: `已读取 ${audioTranscripts.length} 条录音转写记录。`,
-            callerRole,
-          });
-          const result: AiStudioHandoffResult = {
-            ok: true,
-            action: input.action,
-            platform: "aistudio",
-            projectId: activeProj.projectId,
-            summary: `当前上下文共 ${audioTranscripts.length} 条录音转写记录（外部上传=0 · 付费 API 回退=0）。`,
-            aistudio: overview,
-            audioTranscripts,
-            counters: overview.counters,
-            snapshot,
-          };
-          return { result, isError: false };
-        }
-
-        // R25 (#73): 上传前范围、账号、计费与用户授权披露（恒为零上传）
-        if (input.action === "audio_upload_disclosure") {
-          if (!input.audioPath || !input.audioPath.trim()) {
-            throw new HubError({
-              code: HUB_ERROR_CODES.INVALID_INPUT,
-              message: "生成上传披露必须提供本地绝对文件路径（audioPath）。",
-              retryable: false,
-              possibleCharge: false,
-              nextAction: "请选择授权目录内的 WAV/MP3/M4A/OGG/FLAC 音频文件。",
-            });
-          }
-          const audioUploadDisclosure = buildAudioUploadDisclosure({
-            projectId: activeProj.projectId,
-            audioPath: input.audioPath,
-            authorizedDirs: resolveAuthorizedAudioDirs(),
-            requireAuthorizedRoot: true,
-            accountAlias: input.accountAlias ?? input.expectedAccountAlias ?? overview.accountAlias,
-            destinationOrigin: input.destinationOrigin,
-            maxSizeBytes: input.audioMaxSizeBytes,
-            maxDurationMs: input.audioMaxDurationMs,
-            userConsentGranted: input.audioUserConsentGranted,
-            memberConnector: this.aiStudio.memberConnector,
-            requiredModel: input.targetModel,
-            executionChannel: input.audioExecutionChannel,
-          });
-          const audioTranscripts = attachMemberMetadataToTranscripts(
-            this.aiStudio.store.getDatabase(),
-            this.audioTranscriber.listTranscripts(activeProj.projectId, 20),
-          );
-          const snapshot = await this.buildSnapshot({
-            sessionId,
-            activeProject: activeProj,
-            reusedExistingSession,
-            refresh: false,
-            host,
-            reason: audioUploadDisclosure.uploadAllowed
-              ? `上传前披露就绪：${audioUploadDisclosure.fileName}`
-              : `上传前披露已拦截（零上传）：${audioUploadDisclosure.blockers[0] ?? "未获授权或门禁受限"}`,
-            callerRole,
-          });
-          const result: AiStudioHandoffResult = {
-            ok: audioUploadDisclosure.uploadAllowed,
-            action: input.action,
-            platform: "aistudio",
-            projectId: activeProj.projectId,
-            summary: audioUploadDisclosure.uploadAllowed
-              ? `上传前核验通过：${audioUploadDisclosure.uploadScopeSummary}（账号 ${audioUploadDisclosure.accountAlias} · ${audioUploadDisclosure.billingStateLabel} · 上传次数=0）。`
-              : `上传前披露已阻止（上传次数=0）：${audioUploadDisclosure.blockers.join("；")}`,
-            aistudio: overview,
-            audioUploadDisclosure,
-            audioTranscripts,
-            counters: overview.counters,
-            snapshot,
-            ...(audioUploadDisclosure.uploadAllowed
-              ? {}
-              : {
-                  error: {
-                    code: (audioUploadDisclosure.errorCode ?? HUB_ERROR_CODES.AUTO_RUN_UNAVAILABLE) as HubErrorPayload["code"],
-                    message: audioUploadDisclosure.blockers[0] ?? "上传前核验未通过。",
-                    retryable: false,
-                    possibleCharge: false,
-                    nextAction: "请先确认文件授权范围、账号计费状态及用户上传许可。",
-                  },
-                }),
-          };
-          return { result, isError: !audioUploadDisclosure.uploadAllowed };
-        }
-
-        // R25 (#73): 会员通道录音转写（生产默认严格受 R04/R20 门禁阻断，零上传、零回退付费 API）
-        if (input.action === "audio_member_transcribe") {
-          if (!input.audioPath || !input.audioPath.trim()) {
-            throw new HubError({
-              code: HUB_ERROR_CODES.INVALID_INPUT,
-              message: "发起会员通道录音转写必须提供本地绝对文件路径（audioPath）。",
-              retryable: false,
-              possibleCharge: false,
-              nextAction: "请选择授权目录内的 WAV/MP3/M4A/OGG/FLAC 音频文件。",
-            });
-          }
-          const reqKey = input.requestKey?.trim() || `audm_${Date.now().toString(36)}`;
-          const audioMemberRun = await runMemberAudioTranscription({
-            store: this.aiStudio.store,
-            memberConnector: this.aiStudio.memberConnector,
-            audioTranscriber: this.audioTranscriber,
-            projectId: activeProj.projectId,
-            jobId: input.jobId,
-            requestKey: reqKey,
-            audioPath: input.audioPath,
-            authorizedDirs: resolveAuthorizedAudioDirs(),
-            requireAuthorizedRoot: true,
-            accountAlias: input.accountAlias ?? input.expectedAccountAlias ?? overview.accountAlias,
-            destinationOrigin: input.destinationOrigin,
-            requiredModel: input.targetModel,
-            executionChannel: input.audioExecutionChannel,
-            promptNote: input.promptText,
-            maxSizeBytes: input.audioMaxSizeBytes,
-            maxDurationMs: input.audioMaxDurationMs,
-            userConsentGranted: input.audioUserConsentGranted === true,
-            priorTranscriptId: input.audioPriorTranscriptId,
-            clock: this.clock,
-          });
-          const audioTranscripts = attachMemberMetadataToTranscripts(
-            this.aiStudio.store.getDatabase(),
-            this.audioTranscriber.listTranscripts(activeProj.projectId, 20),
-          );
-          const snapshot = await this.buildSnapshot({
-            sessionId,
-            activeProject: activeProj,
-            reusedExistingSession,
-            refresh: false,
-            host,
-            reason: audioMemberRun.message,
-            callerRole,
-          });
-          const result: AiStudioHandoffResult = {
-            ok: audioMemberRun.ok,
-            action: input.action,
-            platform: "aistudio",
-            projectId: activeProj.projectId,
-            summary: audioMemberRun.message,
-            aistudio: overview,
-            audioUploadDisclosure: audioMemberRun.disclosure,
-            audioMemberRun,
-            ...(audioMemberRun.transcript ? { audioTranscript: audioMemberRun.transcript } : {}),
-            audioTranscripts,
-            counters: overview.counters,
-            snapshot,
-            ...(audioMemberRun.ok
-              ? {}
-              : {
-                  error: {
-                    code: (audioMemberRun.errorCode ?? HUB_ERROR_CODES.AUTO_RUN_UNAVAILABLE) as HubErrorPayload["code"],
-                    message: audioMemberRun.message,
-                    retryable: false,
-                    possibleCharge: audioMemberRun.status === "outcome_unknown",
-                    nextAction:
-                      audioMemberRun.status === "outcome_unknown"
-                        ? "请仅查询原会话状态，切勿重复上传或重投。"
-                        : "请确认条款放行、会员连接核验与上传授权。",
-                  },
-                }),
-          };
-          return { result, isError: !audioMemberRun.ok };
-        }
-
-        if (input.action === "audio_inspect") {
-          if (!input.audioPath || !input.audioPath.trim()) {
-            throw new HubError({
-              code: HUB_ERROR_CODES.INVALID_INPUT,
-              message: "音频预检必须提供本地绝对文件路径（audioPath）。",
-              retryable: false,
-              possibleCharge: false,
-              nextAction: "请选择授权目录内的 WAV/MP3/M4A/OGG/FLAC 音频文件。",
-            });
-          }
-          const audioInspection = this.audioTranscriber.inspect({
-            audioPath: input.audioPath,
-            authorizedDirs: resolveAuthorizedAudioDirs(),
-            requireAuthorizedRoot: true,
-            accountAlias: input.accountAlias ?? input.expectedAccountAlias ?? overview.accountAlias,
-            destinationOrigin: input.destinationOrigin,
-            maxSizeBytes: input.audioMaxSizeBytes,
-            maxDurationMs: input.audioMaxDurationMs,
-            throwIfBlocked: false,
-          });
-          const audioTranscripts = this.audioTranscriber.listTranscripts(activeProj.projectId, 20);
-          const snapshot = await this.buildSnapshot({
-            sessionId,
-            activeProject: activeProj,
-            reusedExistingSession,
-            refresh: false,
-            host,
-            reason: audioInspection.ok
-              ? `音频预检通过：${audioInspection.fileName}`
-              : `音频预检已拦截：${audioInspection.blockers[0] ?? "未通过授权或格式校验"}`,
-            callerRole,
-          });
-          const result: AiStudioHandoffResult = {
-            ok: audioInspection.ok,
-            action: input.action,
-            platform: "aistudio",
-            projectId: activeProj.projectId,
-            summary: audioInspection.ok
-              ? `音频预检通过：${audioInspection.fileName}（${audioInspection.format?.toUpperCase()} · 时长 ${audioInspection.durationDisplay} · 账号 ${audioInspection.accountAlias} · 目的地 ${audioInspection.destinationOrigin} · 外部上传=0）。`
-              : `音频预检已拦截（零上传）：${audioInspection.blockers.join("；")}`,
-            aistudio: overview,
-            audioInspection,
-            audioTranscripts,
-            counters: overview.counters,
-            snapshot,
-            ...(audioInspection.ok
-              ? {}
-              : {
-                  error: {
-                    code: (audioInspection.errorCode ?? HUB_ERROR_CODES.PATH_FORBIDDEN) as HubErrorPayload["code"],
-                    message: audioInspection.blockers[0] ?? "音频预检未通过。",
-                    retryable: false,
-                    possibleCharge: false,
-                    nextAction: "请确认文件位于已授权目录内、格式受支持且未超体积/时长限制。",
-                  },
-                }),
-          };
-          return { result, isError: !audioInspection.ok };
-        }
-
-        if (input.action === "audio_transcribe") {
-          if (!input.audioPath || !input.audioPath.trim()) {
-            throw new HubError({
-              code: HUB_ERROR_CODES.INVALID_INPUT,
-              message: "发起录音转写必须提供本地绝对文件路径（audioPath）。",
-              retryable: false,
-              possibleCharge: false,
-              nextAction: "请先通过预检核对授权音频文件。",
-            });
-          }
-          const transcribed = await this.audioTranscriber.transcribeControlled({
-            projectId: activeProj.projectId,
-            jobId: input.jobId,
-            audioPath: input.audioPath,
-            authorizedDirs: resolveAuthorizedAudioDirs(),
-            requireAuthorizedRoot: true,
-            accountAlias: input.accountAlias ?? input.expectedAccountAlias ?? overview.accountAlias,
-            destinationOrigin: input.destinationOrigin,
-            promptNote: input.promptText,
-            requestKey: input.requestKey,
-            maxSizeBytes: input.audioMaxSizeBytes,
-            maxDurationMs: input.audioMaxDurationMs,
-            mode: input.audioMode,
-          });
-          const audioTranscripts = this.audioTranscriber.listTranscripts(activeProj.projectId, 20);
-          const isFailed = transcribed.record.status === "failed";
-          const snapshot = await this.buildSnapshot({
-            sessionId,
-            activeProject: activeProj,
-            reusedExistingSession,
-            refresh: false,
-            host,
-            reason: isFailed
-              ? `受控转写失败已保留：${transcribed.record.errorMessage ?? "驱动异常"}`
-              : `录音转写记录已保存（${transcribed.record.executionOriginLabel} · ${transcribed.record.statusLabel}）`,
-            callerRole,
-          });
-          const result: AiStudioHandoffResult = {
-            ok: !isFailed,
-            action: input.action,
-            platform: "aistudio",
-            projectId: activeProj.projectId,
-            summary: isFailed
-              ? `受控转写失败（已保留记录与原参数，零上传）：${transcribed.record.errorMessage ?? "驱动异常"}`
-              : transcribed.idempotent
-                ? `幂等命中已有转写记录 [${transcribed.record.transcriptId}]（${transcribed.record.executionOriginLabel}，无重复写入）。`
-                : `录音转写 [${transcribed.record.transcriptId}]（${transcribed.record.executionOriginLabel} · ${transcribed.record.statusLabel}）：已核验时间点=${transcribed.record.verifiedTimestampCount} · 未知=${transcribed.record.unknownTimestampCount} · 外部上传=0。`,
-            aistudio: overview,
-            audioInspection: transcribed.inspection,
-            audioTranscript: transcribed.record,
-            audioTranscripts,
-            idempotent: transcribed.idempotent,
-            counters: overview.counters,
-            snapshot,
-            ...(isFailed
-              ? {
-                  error: {
-                    code: (transcribed.record.errorCode ?? HUB_ERROR_CODES.ADAPTER_UNAVAILABLE) as HubErrorPayload["code"],
-                    message: transcribed.record.errorMessage ?? "受控转写失败。",
-                    retryable: true,
-                    possibleCharge: false,
-                    nextAction: "已保留原音频与失败记录；可检查受控驱动或改走网页接手导入。",
-                  },
-                }
-              : {}),
-          };
-          return { result, isError: isFailed };
-        }
-
-        if (input.action === "audio_import_transcript") {
-          const imported = this.audioTranscriber.importWebHandoffTranscript({
-            projectId: activeProj.projectId,
-            jobId: input.jobId,
-            transcriptId: input.transcriptId,
-            audioPath: input.audioPath,
-            authorizedDirs: resolveAuthorizedAudioDirs(),
-            requireAuthorizedRoot: true,
-            fileName: input.audioFileName,
-            audioFormat: input.audioFormat,
-            audioSha256: input.audioSha256,
-            durationMs: input.audioDurationMs,
-            sizeBytes: input.audioSizeBytes,
-            accountAlias: input.accountAlias ?? input.expectedAccountAlias ?? overview.accountAlias,
-            destinationOrigin: input.destinationOrigin,
-            transcriptText: input.transcriptText ?? input.rawResultText ?? "",
-            summaryText: input.summaryText,
-            segments: input.audioSegments,
-            receiptHash: input.audioReceiptHash,
-            requestKey: input.requestKey,
-            remoteRef: input.remoteAudioRef,
-          });
-          const audioTranscripts = this.audioTranscriber.listTranscripts(activeProj.projectId, 20);
-          const snapshot = await this.buildSnapshot({
-            sessionId,
-            activeProject: activeProj,
-            reusedExistingSession,
-            refresh: false,
-            host,
-            reason: imported.idempotent
-              ? `重复回执幂等命中 [${imported.record.transcriptId}]`
-              : `已导入网页接手转写结果 [${imported.record.transcriptId}]`,
-            callerRole,
-          });
-          const result: AiStudioHandoffResult = {
-            ok: true,
-            action: input.action,
-            platform: "aistudio",
-            projectId: activeProj.projectId,
-            summary: imported.idempotent
-              ? `检测到重复回执（幂等去重，未重复写入/计次）：[${imported.record.transcriptId}]（${imported.record.executionOriginLabel}）。`
-              : `已导入网页转写结果 [${imported.record.transcriptId}]（来源：${imported.record.executionOriginLabel} · 已核验时间点=${imported.record.verifiedTimestampCount} · 未知=${imported.record.unknownTimestampCount}）。`,
-            aistudio: overview,
-            audioTranscript: imported.record,
-            audioTranscripts,
-            idempotent: imported.idempotent,
-            counters: overview.counters,
-            snapshot,
-          };
-          return { result, isError: false };
-        }
-
-        if (input.action === "audio_save_transcript") {
-          if (!input.transcriptId) {
-            throw new HubError({
-              code: HUB_ERROR_CODES.INVALID_INPUT,
-              message: "保存转写结果必须提供 transcriptId。",
-              retryable: false,
-              possibleCharge: false,
-              nextAction: "请先选择一条录音转写记录。",
-            });
-          }
-          const defaultDir = resolveDefaultSaveDir(this.db).absolutePath;
-          const dataDir = this.db.getDataDir();
-          const baseOutputRoot = defaultDir ?? (dataDir ? path.join(dataDir, "outputs") : null);
-          if (!baseOutputRoot) {
-            throw new HubError({
-              code: HUB_ERROR_CODES.PATH_FORBIDDEN,
-              message: "当前未配置默认保存目录，无法写入转写文件。",
-              retryable: false,
-              possibleCharge: false,
-              nextAction: "请在「设置 → 存储」中配置默认保存目录后重试。",
-            });
-          }
-          const outputDir = path.join(baseOutputRoot, "audio-transcripts");
-          const savedRes = this.audioTranscriber.saveTranscript({
-            projectId: activeProj.projectId,
-            transcriptId: input.transcriptId,
-            outputDir,
-            format: input.audioSaveFormat ?? "md",
-          });
-          const audioTranscripts = attachMemberMetadataToTranscripts(
-            this.aiStudio.store.getDatabase(),
-            this.audioTranscriber.listTranscripts(activeProj.projectId, 20),
-          );
-          const snapshot = await this.buildSnapshot({
-            sessionId,
-            activeProject: activeProj,
-            reusedExistingSession,
-            refresh: false,
-            host,
-            reason: `已原子保存转写文件 ${savedRes.saved.fileName}`,
-            callerRole,
-          });
-          const result: AiStudioHandoffResult = {
-            ok: true,
-            action: input.action,
-            platform: "aistudio",
-            projectId: activeProj.projectId,
-            summary: `已原子保存转写与时间点摘要：${savedRes.saved.fileName}（${savedRes.saved.sizeBytes} B · SHA-256 ${savedRes.saved.sha256.slice(0, 12)}…）。`,
-            aistudio: overview,
-            audioTranscript: savedRes.record,
-            audioTranscripts,
-            audioSaveResult: savedRes.saved,
-            counters: overview.counters,
-            snapshot,
-          };
-          return { result, isError: false };
-        }
+        return { result, isError: audioOut.isError };
       }
 
       // V21 (#41) AI Studio single & multi-speaker speech synthesis + R24 (#72) member status
@@ -12878,38 +12501,9 @@ export function formatAiStudioHandoffAsText(result: AiStudioHandoffResult): stri
     );
   }
 
-  // V22 (#42) Audio transcription summary
-  if (result.audioInspection) {
-    const insp = result.audioInspection;
-    lines.push(
-      `音频预检：${insp.ok ? "通过" : "已拦截"} · 文件=${insp.fileName ?? "未知"} · 格式=${insp.format ?? "未知"} · 时长=${insp.durationDisplay} · 账号=${insp.accountAlias} · 目的地=${insp.destinationOrigin} · 外部上传=0 · 付费 API 回退=0`,
-    );
-    if (insp.blockers.length > 0) {
-      lines.push(`预检阻塞项：${insp.blockers.join("；")}`);
-    }
-  }
-  if (result.audioTranscript) {
-    const tr = result.audioTranscript;
-    lines.push(
-      `录音转写 [${tr.transcriptId}]（${tr.executionOriginLabel} · ${tr.statusLabel}）：已核验时间点=${tr.verifiedTimestampCount} · 未知=${tr.unknownTimestampCount} · 外部上传=${tr.externalUploadCount}`,
-    );
-  }
-  if (result.audioSaveResult) {
-    const sr = result.audioSaveResult;
-    const cueInfo = sr.cueCount !== undefined ? ` · 字幕条=${sr.cueCount} · 跳过未知=${sr.skippedUnknownCount ?? 0}` : "";
-    lines.push(`已保存转写/字幕：${sr.fileName}（${sr.format} · ${sr.sizeBytes} B${cueInfo} · SHA-256 ${sr.sha256.slice(0, 12)}…）`);
-  }
-  if (result.audioUploadDisclosure) {
-    const d = result.audioUploadDisclosure;
-    lines.push(
-      `上传前披露：${d.uploadAllowed ? "允许上传" : "已拦截"} · 范围=${d.uploadScopeSummary} · 账号=${d.accountAlias} · 计费=${d.billingStateLabel} · 授权=${d.consentState} · 上传次数=${d.uploadCalls}`,
-    );
-  }
-  if (result.audioMemberRun) {
-    const mr = result.audioMemberRun;
-    lines.push(
-      `会员通道转写状态：${mr.status} · 生产解锁=${mr.productionUnlocked ? "是" : "否"} · 上传次数=${mr.uploadCalls} · 保留原结果=${mr.preservedPriorTranscript ? "是" : "否"} · 仅查原会话=${mr.queryOnly ? "是" : "否"}`,
-    );
+  // V22 (#42)
+  if (result.audioInspection || result.audioTranscript || result.audioSaveResult || result.audioUploadDisclosure || result.audioMemberRun) {
+    lines.push(...formatAiStudioAudioResultAsText(result));
   }
 
   // V21 (#41) AI Studio speech synthesis summary

@@ -219,6 +219,74 @@ describe("R25 (#73) AI Studio 录音转写与字幕 stdio MCP 集成测试", () 
       assert.ok(vttText.includes("NOTE 时间未知"));
       assert.ok(minText.includes("不可辨识"));
       assert.equal(detectSensitivePatterns(srtText + "\n" + vttText + "\n" + minText).length, 0);
+
+      // 5. Issue #81 Stage 06: Agent 自断言 audioUserConsentGranted=true 必须被 CONFIRMATION_REQUIRED 拦截（零上传）
+      const agentDiscTrue = await client.callTool({
+        name: "hub_handoff",
+        arguments: {
+          action: "audio_upload_disclosure",
+          audioPath: wavPath,
+          authorizedAudioDirs: [authDir],
+          accountAlias: "acct-r25-demo",
+          audioUserConsentGranted: true,
+        },
+      });
+      assert.equal(agentDiscTrue.isError, true);
+      const agentDiscData = agentDiscTrue.structuredContent as {
+        error?: { code?: string };
+        audioUploadDisclosure: AiStudioAudioUploadDisclosure;
+      };
+      assert.equal(agentDiscData.error?.code, "CONFIRMATION_REQUIRED");
+      assert.equal(agentDiscData.audioUploadDisclosure.consentState, "pending");
+      assert.equal(agentDiscData.audioUploadDisclosure.uploadCalls, 0);
+
+      const agentMemberTrue = await client.callTool({
+        name: "hub_handoff",
+        arguments: {
+          action: "audio_member_transcribe",
+          audioPath: wavPath,
+          authorizedAudioDirs: [authDir],
+          accountAlias: "acct-r25-demo",
+          audioUserConsentGranted: true,
+          requestKey: "r25_stage06_agent_assert",
+        },
+      });
+      assert.equal(agentMemberTrue.isError, true);
+      const agentMemberData = agentMemberTrue.structuredContent as {
+        error?: { code?: string };
+        audioMemberRun: AiStudioAudioMemberRunResult;
+      };
+      assert.equal(agentMemberData.error?.code, "CONFIRMATION_REQUIRED");
+      assert.equal(agentMemberData.audioMemberRun.uploadCalls, 0);
+      assert.equal(agentMemberData.audioMemberRun.paidApiFallbackCount, 0);
+
+      // 6. Issue #81 Stage 06: 重复保存默认 rename 生成 -v2（不覆盖原文件），fail 返回 POLICY_CONFLICT
+      const saveV2 = await client.callTool({
+        name: "hub_handoff",
+        arguments: {
+          action: "audio_save_transcript",
+          transcriptId: tid,
+          audioSaveFormat: "srt",
+        },
+      });
+      assert.equal(saveV2.isError, false);
+      const saveV2Data = saveV2.structuredContent as { audioSaveResult: AiStudioAudioSaveResult };
+      assert.ok(saveV2Data.audioSaveResult.fileName.includes("-v2.srt"));
+      assert.equal(fs.readFileSync(srtPath, "utf8"), srtText);
+
+      const saveFail = await client.callTool({
+        name: "hub_handoff",
+        arguments: {
+          action: "audio_save_transcript",
+          transcriptId: tid,
+          audioSaveFormat: "srt",
+          audioExportConflictStrategy: "fail",
+        },
+      });
+      assert.equal(saveFail.isError, true);
+      const saveFailData = saveFail.structuredContent as { error?: { code?: string } };
+      assert.equal(saveFailData.error?.code, "POLICY_CONFLICT");
+      assert.equal(fs.readFileSync(srtPath, "utf8"), srtText);
     } finally {
       await client.close();
       await transport.close();

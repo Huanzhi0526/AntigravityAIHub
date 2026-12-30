@@ -15,12 +15,14 @@ import {
   buildVttSubtitleContent,
   ensureAudioMemberChannelSchema,
   evaluateAiStudioFeasibility,
+  executeAiStudioAudioAction,
   exportAudioArtifactAtomically,
   formatSrtTimestamp,
   formatVttTimestamp,
   resolveAudioSeekPosition,
   runMemberAudioTranscription,
   validateMinutesAndActionItems,
+  AiStudioAdapter,
 } from "../../src/adapters/aistudio/index.js";
 import {
   CHROME_NM_PROTOCOL_VERSION,
@@ -576,5 +578,172 @@ describe("R25 (#73) AI Studio 录音转写、纪要、字幕与原音定位单�
     });
     assert.equal(unboundDisc.uploadAllowed, false);
     assert.equal(unboundDisc.uploadCalls, 0);
+  });
+
+  it("Issue #81 Stage 06: enforces Agent consent narrowing, non-overwriting -v2/fail exports, and hydrated minutes_md saving", async () => {
+    const authDir = makeTempDir("r25-stage06-auth-");
+    const outDir = makeTempDir("r25-stage06-out-");
+    const wavPath = path.join(authDir, "pilot.wav");
+    fs.writeFileSync(wavPath, buildValidWavBuffer(10));
+
+    const store = new AiStudioStore(":memory:");
+    const projectId = "proj_777777777777";
+    const { connector, server } = await setupVerifiedIsolatedMemberConnector(store, projectId);
+    servers.push(server);
+    const engine = new AudioTranscriberEngine(store);
+    const aiStudio = new AiStudioAdapter(store, connector);
+
+    // 1. Agent self-asserted consent MUST be rejected with CONFIRMATION_REQUIRED on BOTH actions
+    const agentDisc = await executeAiStudioAudioAction({
+      aiStudio,
+      audioTranscriber: engine,
+      projectId,
+      callerRole: "agent",
+      input: {
+        action: "audio_upload_disclosure",
+        audioPath: wavPath,
+        accountAlias: "member-audio-demo",
+        audioUserConsentGranted: true,
+      },
+      resolveAuthorizedAudioDirs: () => [authDir],
+      resolveBaseOutputRoot: () => outDir,
+      clock: () => new Date("2026-12-30T10:00:00.000Z"),
+    });
+    assert.equal(agentDisc.ok, false);
+    assert.equal(agentDisc.isError, true);
+    assert.equal(agentDisc.error?.code, "CONFIRMATION_REQUIRED");
+    assert.equal(agentDisc.audioUploadDisclosure?.uploadCalls, 0);
+    assert.equal(agentDisc.audioUploadDisclosure?.consentState, "pending");
+
+    const agentMember = await executeAiStudioAudioAction({
+      aiStudio,
+      audioTranscriber: engine,
+      projectId,
+      callerRole: "agent",
+      input: {
+        action: "audio_member_transcribe",
+        audioPath: wavPath,
+        accountAlias: "member-audio-demo",
+        audioUserConsentGranted: true,
+        requestKey: "stage06_agent_consent_block",
+      },
+      resolveAuthorizedAudioDirs: () => [authDir],
+      resolveBaseOutputRoot: () => outDir,
+      clock: () => new Date("2026-12-30T10:00:00.000Z"),
+    });
+    assert.equal(agentMember.ok, false);
+    assert.equal(agentMember.error?.code, "CONFIRMATION_REQUIRED");
+    assert.equal(agentMember.audioMemberRun?.uploadCalls, 0);
+    assert.equal(agentMember.audioMemberRun?.paidApiFallbackCount, 0);
+    assert.equal(agentMember.audioUploadDisclosure?.consentState, "pending");
+
+    // 2. Hydrated minutes on audio_save_transcript (minutes_md) + non-overwriting -v2 & fail strategies
+    const completed = await runMemberAudioTranscription({
+      store,
+      memberConnector: connector,
+      audioTranscriber: engine,
+      projectId,
+      requestKey: "stage06_minutes_run",
+      audioPath: wavPath,
+      authorizedDirs: [authDir],
+      accountAlias: "member-audio-demo",
+      userConsentGranted: true,
+      ipcHandler: () => ({
+        kind: "completed",
+        transcriptText: "讨论了重构门禁。",
+        summaryText: "完成阶段六试点。",
+        minutes: {
+          summary: "Stage 06 纪要摘要",
+          keyPoints: ["统一 audio-service.ts"],
+          actionItems: [{ text: "补充 Codex 验收报告", owner: "维护者", startMs: 1000, endMs: 4000 }],
+        },
+        segments: [{ startMs: 1000, endMs: 4000, text: "统一音频服务入口。" }],
+      }),
+    });
+    assert.equal(completed.ok, true);
+    const tid = completed.transcript!.transcriptId;
+
+    const save1 = await executeAiStudioAudioAction({
+      aiStudio,
+      audioTranscriber: engine,
+      projectId,
+      callerRole: "panel",
+      input: {
+        action: "audio_save_transcript",
+        transcriptId: tid,
+        audioSaveFormat: "minutes_md",
+      },
+      resolveAuthorizedAudioDirs: () => [authDir],
+      resolveBaseOutputRoot: () => outDir,
+      clock: () => new Date("2026-12-30T10:01:00.000Z"),
+    });
+    assert.equal(save1.ok, true);
+    const file1Path = path.join(outDir, "audio-transcripts", save1.audioSaveResult!.fileName);
+    const content1 = fs.readFileSync(file1Path, "utf8");
+    assert.ok(content1.includes("Stage 06 纪要摘要"));
+    assert.ok(content1.includes("补充 Codex 验收报告"));
+
+    // Second save with default rename writes -v2 keeping original intact
+    const save2 = await executeAiStudioAudioAction({
+      aiStudio,
+      audioTranscriber: engine,
+      projectId,
+      callerRole: "panel",
+      input: {
+        action: "audio_save_transcript",
+        transcriptId: tid,
+        audioSaveFormat: "minutes_md",
+      },
+      resolveAuthorizedAudioDirs: () => [authDir],
+      resolveBaseOutputRoot: () => outDir,
+      clock: () => new Date("2026-12-30T10:02:00.000Z"),
+    });
+    assert.equal(save2.ok, true);
+    assert.ok(save2.audioSaveResult!.fileName.includes("-v2.minutes.md"));
+    assert.equal(fs.readFileSync(file1Path, "utf8"), content1);
+
+    // Save with fail strategy rejects overwrite with POLICY_CONFLICT leaving original intact
+    assert.throws(
+      () =>
+        engine.saveTranscript({
+          projectId,
+          transcriptId: tid,
+          outputDir: path.join(outDir, "audio-transcripts"),
+          format: "minutes_md",
+          conflictStrategy: "fail",
+        }),
+      (err: unknown) => err instanceof Error && err.message.includes("防覆盖策略"),
+    );
+    assert.equal(fs.readFileSync(file1Path, "utf8"), content1);
+
+    // Member helper exportAudioArtifactAtomically shares non-overwriting -v2 & fail behavior
+    const mem1 = exportAudioArtifactAtomically({
+      transcript: completed.transcript!,
+      outputDir: path.join(outDir, "member"),
+      format: "srt",
+    });
+    const mem2 = exportAudioArtifactAtomically({
+      transcript: completed.transcript!,
+      outputDir: path.join(outDir, "member"),
+      format: "srt",
+    });
+    assert.ok(mem2.fileName.includes("-v2.srt"));
+    assert.notEqual(mem1.fileName, mem2.fileName);
+    assert.throws(
+      () =>
+        exportAudioArtifactAtomically({
+          transcript: completed.transcript!,
+          outputDir: path.join(outDir, "member"),
+          format: "srt",
+          conflictStrategy: "fail",
+        }),
+      (err: unknown) => err instanceof Error && err.message.includes("防覆盖策略"),
+    );
+
+    // Zero leftover .part files anywhere
+    for (const sub of ["audio-transcripts", "member"]) {
+      const leftovers = fs.readdirSync(path.join(outDir, sub)).filter((f) => f.endsWith(".part"));
+      assert.equal(leftovers.length, 0);
+    }
   });
 });

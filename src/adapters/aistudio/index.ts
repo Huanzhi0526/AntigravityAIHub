@@ -56,6 +56,8 @@ export * from "./chat-member-channel.js";
 export * from "./audio-transcriber.js";
 // R25 (#73): Member-channel audio transcription, upload disclosure, minutes, SRT/VTT & seek
 export * from "./audio-member-channel.js";
+// Issue #81 Stage 06: Unified dual-entry audio transcription service
+export * from "./audio-service.js";
 // V21 (#41): Single & multi-speaker AI Studio speech synthesis engine
 export * from "./speech-studio.js";
 // R24 (#72): R20-gated member-channel single narrator & multi-speaker speech synthesis

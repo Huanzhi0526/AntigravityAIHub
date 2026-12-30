@@ -1,8 +1,5 @@
 import crypto from "node:crypto";
-import fs from "node:fs";
-import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import { isSensitiveFilePath } from "../../policy/security.js";
 import {
   HUB_ERROR_CODES,
   detectSensitivePatterns,
@@ -34,9 +31,7 @@ import {
   AudioTranscriberEngine,
   DEFAULT_AUDIO_MAX_DURATION_MS,
   DEFAULT_AUDIO_MAX_SIZE_BYTES,
-  buildMinutesMarkdownContent,
-  buildSrtSubtitleContent,
-  buildVttSubtitleContent,
+  buildAudioExportBody,
   detectUnintelligibleMarker,
   ensureAiStudioAudioSchema,
   extractUnintelligibleSegments,
@@ -44,6 +39,8 @@ import {
   inspectAudioInput,
   parseTimestampToMs,
   validateTranscriptSegments,
+  writeAudioArtifactNoOverwrite,
+  type AudioExportConflictStrategy,
 } from "./audio-transcriber.js";
 import type { AiStudioMemberConnector } from "./member-connector.js";
 import { assertNoSensitiveLeakage } from "./sanitizer.js";
@@ -123,7 +120,7 @@ export function ensureAudioMemberChannelSchema(db: DatabaseSync): void {
   initializedMemberAudioDbs.add(db);
 }
 
-function formatBytesCompact(bytes: number | null): string {
+export function formatBytesCompact(bytes: number | null): string {
   if (bytes === null || !Number.isFinite(bytes)) return "未知";
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
@@ -477,96 +474,40 @@ export function resolveAudioSeekPosition(
 }
 
 /**
- * 原子导出 SRT / WebVTT / Markdown 纪要 / JSON 文件（.part 临时文件 + SHA-256 校验 + 脱敏扫描）。
+ * 原子防覆盖导出 SRT / WebVTT / Markdown 纪要 / JSON 文件（复用 audio-transcriber 统一实现，默认 rename -> -v2）。
  */
 export function exportAudioArtifactAtomically(options: {
   transcript: AiStudioAudioTranscriptView;
   minutes?: AiStudioAudioMinutesView | null;
   outputDir: string;
   format: AiStudioAudioExportFormat;
+  conflictStrategy?: AudioExportConflictStrategy;
   clock?: () => Date;
 }): AiStudioAudioSubtitleExportResult {
   const { transcript, format } = options;
-  const trimmedDir = options.outputDir.trim();
-  if (!trimmedDir || trimmedDir.includes("..")) {
-    throw new Error("导出目录路径无效或包含非法目录穿越。");
-  }
-  if (isSensitiveFilePath(trimmedDir).sensitive) {
-    throw new Error("拒绝向敏感目录导出字幕或纪要文件。");
-  }
-
-  const resolvedDir = path.resolve(trimmedDir);
-  fs.mkdirSync(resolvedDir, { recursive: true });
-  const realDir = fs.realpathSync(resolvedDir);
-  if (isSensitiveFilePath(realDir).sensitive) {
-    throw new Error("导出目录真实路径命中敏感规则。");
-  }
-
-  let body: string;
-  let cueCount = 0;
-  let skippedUnknownCount = 0;
-  let unintelligibleCount = extractUnintelligibleSegments(transcript.segments).length;
-
-  if (format === "srt") {
-    const built = buildSrtSubtitleContent(transcript);
-    body = built.content;
-    cueCount = built.cueCount;
-    skippedUnknownCount = built.skippedUnknownCount;
-    unintelligibleCount = built.unintelligibleCount;
-  } else if (format === "vtt") {
-    const built = buildVttSubtitleContent(transcript);
-    body = built.content;
-    cueCount = built.cueCount;
-    skippedUnknownCount = built.skippedUnknownCount;
-    unintelligibleCount = built.unintelligibleCount;
-  } else if (format === "minutes_md") {
-    body = buildMinutesMarkdownContent(transcript, options.minutes ?? transcript.minutes ?? null);
-  } else if (format === "json") {
-    body = JSON.stringify(
-      {
-        transcriptId: transcript.transcriptId,
-        fileName: transcript.fileName,
-        audioSha256: transcript.audioSha256,
-        durationMs: transcript.durationMs,
-        durationDisplay: transcript.durationDisplay,
-        accountAlias: transcript.accountAlias,
-        executionOrigin: transcript.executionOrigin,
-        summaryText: transcript.summaryText,
-        transcriptText: transcript.transcriptText,
-        minutes: options.minutes ?? transcript.minutes ?? null,
-        segments: transcript.segments,
-        unintelligibleSegments: extractUnintelligibleSegments(transcript.segments),
-        unintelligibleCount,
-        paidApiFallbackCount: 0,
-      },
-      null,
-      2,
-    );
-  } else {
-    body = buildMinutesMarkdownContent(transcript, options.minutes ?? transcript.minutes ?? null);
-  }
-
-  assertNoSensitiveLeakage(body);
-
-  const fileExt = format === "minutes_md" ? "minutes.md" : format;
-  const fileName = `audio-${transcript.transcriptId}.${fileExt}`;
-  const targetPath = path.join(realDir, fileName);
-  const partPath = `${targetPath}.${crypto.randomBytes(4).toString("hex")}.part`;
-  const bytes = Buffer.from(body, "utf8");
-  const sha256 = crypto.createHash("sha256").update(bytes).digest("hex");
-
-  fs.writeFileSync(partPath, bytes);
-  fs.renameSync(partPath, targetPath);
+  const built = buildAudioExportBody({
+    transcript,
+    format,
+    minutes: options.minutes ?? transcript.minutes ?? null,
+  });
+  const written = writeAudioArtifactNoOverwrite({
+    outputDir: options.outputDir,
+    baseStem: `audio-${transcript.transcriptId}`,
+    fileExt: built.fileExt,
+    body: built.body,
+    conflictStrategy: options.conflictStrategy ?? "rename",
+    relativeDirPrefix: "audio-transcripts",
+  });
 
   return {
     format,
-    fileName,
-    relativePath: `audio-transcripts/${fileName}`,
-    sizeBytes: bytes.byteLength,
-    sha256,
-    cueCount,
-    skippedUnknownCount,
-    unintelligibleCount,
+    fileName: written.fileName,
+    relativePath: written.relativePath,
+    sizeBytes: written.sizeBytes,
+    sha256: written.sha256,
+    cueCount: built.cueCount ?? 0,
+    skippedUnknownCount: built.skippedUnknownCount ?? 0,
+    unintelligibleCount: built.unintelligibleCount,
     savedAt: (options.clock?.() ?? new Date()).toISOString(),
   };
 }

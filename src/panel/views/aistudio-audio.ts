@@ -319,8 +319,34 @@ function renderActiveTranscriptCard(
       `
       : `<p class="sub-text">暂无时间点片段。</p>`;
 
-  const savedInfo = transcript.savedFileName
-    ? `<div class="sub-text" data-testid="aistudio-audio-saved-info">已保存：${escapeHtml(transcript.savedFileName)} · SHA-256 ${escapeHtml((transcript.savedSha256 ?? "").slice(0, 12))}…</div>`
+  const memberRun = state.aiStudioAudioMemberRun;
+  const memberRunHtml = memberRun
+    ? `<div class="notice ${memberRun.ok ? "notice-ok" : "notice-warn"}" role="status" data-patch-key="aistudio-audio-member-run" data-testid="aistudio-audio-member-run">
+        <strong>会员通道状态：${escapeHtml(
+          memberRun.status === "r04_blocked"
+            ? "暂未开放自动转写"
+            : memberRun.status === "upload_blocked"
+              ? "上传前已拦截"
+              : memberRun.status === "outcome_unknown"
+                ? "结果未明 · 请仅查原会话"
+                : memberRun.status === "completed"
+                  ? "已完成转写"
+                  : "已保留原结果",
+        )}</strong>
+        <div class="sub-text">已执行上传 ${memberRun.uploadCalls} 次 · 保留原转写：${memberRun.preservedPriorTranscript ? "是" : "否"} · ${escapeHtml(memberRun.message.replace(/NOT_RUN/g, "未实测"))}</div>
+      </div>`
+    : "";
+
+  const displaySavedFile =
+    state.aiStudioAudioLastSaveResult?.transcriptId === transcript.transcriptId
+      ? state.aiStudioAudioLastSaveResult.fileName
+      : transcript.savedFileName;
+  const displaySavedSha =
+    state.aiStudioAudioLastSaveResult?.transcriptId === transcript.transcriptId
+      ? state.aiStudioAudioLastSaveResult.sha256
+      : transcript.savedSha256;
+  const savedInfo = displaySavedFile
+    ? `<div class="sub-text" data-testid="aistudio-audio-saved-info">已保存：${escapeHtml(displaySavedFile)} · SHA-256 ${escapeHtml((displaySavedSha ?? "").slice(0, 12))}…</div>`
     : "";
 
   const errInfo =
@@ -337,6 +363,7 @@ function renderActiveTranscriptCard(
       <div class="sub-text">
         状态：${escapeHtml(statusLabel)} · 时长：${escapeHtml(transcript.durationDisplay)} · 已核验 ${transcript.verifiedTimestampCount} · 未知 ${transcript.unknownTimestampCount} · 不可辨识 ${unintCount} · 外部上传：${transcript.externalUploadCount}
       </div>
+      ${memberRunHtml}
       ${preservationHtml}
       ${errInfo}
       ${renderMinutesCard(transcript)}
@@ -439,6 +466,11 @@ export function renderAiStudioAudioView(
 
       ${renderInspectionCard(state)}
       ${renderUploadDisclosureCard(state)}
+      ${
+        state.aiStudioAudioMemberRun
+          ? `<div class="notice ${state.aiStudioAudioMemberRun.ok ? "notice-ok" : "notice-warn"}" role="status" data-patch-key="aistudio-audio-member-run-summary" data-testid="aistudio-audio-member-run-summary">${escapeHtml(state.aiStudioAudioMemberRun.message.replace(/NOT_RUN/g, "未实测"))}</div>`
+          : ""
+      }
 
       ${activeTranscript ? renderActiveTranscriptCard(state, activeTranscript) : ""}
 

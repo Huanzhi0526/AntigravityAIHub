@@ -20,6 +20,7 @@ import {
   type PendingPolicyProposalView,
   type UiRenderMode,
 } from "../shared/index.js";
+import { AISTUDIO_AUDIO_ACTIONS } from "../adapters/index.js";
 import { loadPanelHtml, type PanelLoaderOptions } from "./panel-loader.js";
 import {
   ANTIGRAVITY_UI_EXTENSION_ID,
@@ -981,6 +982,32 @@ const AGENT_SHARE_STATUS_ENUM = z.enum([
 
 const GLOBAL_DRAFT_PLATFORM_ENUM = z.enum(["colab", "flow", "aistudio", "general"]);
 
+// V22 (#42) & Issue #81 Stage 06: Single shared audio field map for hub_handoff and hub_app_aistudio_audio
+const AISTUDIO_AUDIO_SHARED_FIELDS = {
+  audioPath: z.string().min(1).max(512).optional(),
+  authorizedAudioDirs: z.array(z.string().min(1).max(512)).max(10).optional(),
+  destinationOrigin: z.string().min(1).max(256).optional(),
+  audioMaxSizeBytes: z.number().int().min(1024).max(50 * 1024 * 1024).optional(),
+  audioMaxDurationMs: z.number().int().min(1000).max(6 * 60 * 60 * 1000).optional(),
+  audioMode: z.enum(["controlled", "local_draft"]).optional(),
+  transcriptId: z.string().min(1).max(64).optional(),
+  transcriptText: z.string().max(120_000).optional(),
+  summaryText: z.string().max(16_000).optional(),
+  audioSegments: z.array(AISTUDIO_AUDIO_SEGMENT_SCHEMA).max(500).optional(),
+  audioReceiptHash: z.string().min(1).max(128).optional(),
+  audioFormat: AISTUDIO_AUDIO_FORMAT_ENUM.optional(),
+  audioSha256: z.string().min(64).max(64).optional(),
+  audioDurationMs: z.number().int().min(0).max(24 * 60 * 60 * 1000).nullable().optional(),
+  audioSizeBytes: z.number().int().min(0).max(50 * 1024 * 1024).nullable().optional(),
+  audioSaveFormat: AISTUDIO_AUDIO_SAVE_FORMAT_ENUM.optional(),
+  audioExportConflictStrategy: z.enum(["rename", "fail"]).optional(),
+  audioFileName: z.string().min(1).max(160).optional(),
+  remoteAudioRef: z.string().min(1).max(120).optional(),
+  audioUserConsentGranted: z.boolean().optional(),
+  audioPriorTranscriptId: z.string().min(1).max(64).optional(),
+  audioExecutionChannel: z.string().min(1).max(64).optional(),
+} as const;
+
 const AISTUDIO_DOM_CONTROLS_SCHEMA = z
   .object({
     promptInput: z.boolean(),
@@ -1081,28 +1108,8 @@ const HUB_HANDOFF_INPUT_SCHEMA = z
     // R21 (#69) Member-channel continuous Gemini chat fields
     stopReason: z.string().max(240).optional(),
     executionChannel: z.string().max(64).optional(),
-    // V22 (#42) Audio transcription fields
-    audioPath: z.string().min(1).max(512).optional(),
-    authorizedAudioDirs: z.array(z.string().min(1).max(512)).max(10).optional(),
-    destinationOrigin: z.string().min(1).max(256).optional(),
-    audioMaxSizeBytes: z.number().int().min(1024).max(50 * 1024 * 1024).optional(),
-    audioMaxDurationMs: z.number().int().min(1000).max(6 * 60 * 60 * 1000).optional(),
-    audioMode: z.enum(["controlled", "local_draft"]).optional(),
-    transcriptId: z.string().min(1).max(64).optional(),
-    transcriptText: z.string().max(120_000).optional(),
-    summaryText: z.string().max(16_000).optional(),
-    audioSegments: z.array(AISTUDIO_AUDIO_SEGMENT_SCHEMA).max(500).optional(),
-    audioReceiptHash: z.string().min(1).max(128).optional(),
-    audioFormat: AISTUDIO_AUDIO_FORMAT_ENUM.optional(),
-    audioSha256: z.string().min(64).max(64).optional(),
-    audioDurationMs: z.number().int().min(0).max(24 * 60 * 60 * 1000).nullable().optional(),
-    audioSizeBytes: z.number().int().min(0).max(50 * 1024 * 1024).nullable().optional(),
-    audioSaveFormat: AISTUDIO_AUDIO_SAVE_FORMAT_ENUM.optional(),
-    audioFileName: z.string().min(1).max(160).optional(),
-    remoteAudioRef: z.string().min(1).max(120).optional(),
-    audioUserConsentGranted: z.boolean().optional(),
-    audioPriorTranscriptId: z.string().min(1).max(64).optional(),
-    audioExecutionChannel: z.string().min(1).max(64).optional(),
+    // V22 (#42) & Issue #81 Stage 06: Shared audio transcription fields
+    ...AISTUDIO_AUDIO_SHARED_FIELDS,
     // V21 (#41) AI Studio speech synthesis fields
     speechMode: AISTUDIO_SPEECH_MODE_ENUM.optional(),
     speechScriptText: z.string().max(20_000).optional(),
@@ -1191,46 +1198,20 @@ const HUB_HANDOFF_INPUT_SCHEMA = z
   })
   .strict();
 
-// V22 (#42) App-only audio transcription tool schema (visibility: ["app"])
+// V22 (#42) & Issue #81 Stage 06: App-only audio transcription tool schema (visibility: ["app"])
 const HUB_APP_AISTUDIO_AUDIO_INPUT_SCHEMA = z
   .object({
-    action: z.enum([
-      "audio_inspect",
-      "audio_transcribe",
-      "audio_import_transcript",
-      "audio_save_transcript",
-      "audio_list_transcripts",
-      "audio_upload_disclosure",
-      "audio_member_transcribe",
-    ]),
+    action: z.enum(AISTUDIO_AUDIO_ACTIONS),
     projectId: z.string().min(1).max(64).optional(),
     sessionId: z.string().min(1).max(64).optional(),
     jobId: z.string().min(1).max(64).optional(),
     workspacePath: z.string().min(1).max(512).optional(),
+    expectedAccountAlias: z.string().min(1).max(128).optional(),
     accountAlias: z.string().min(1).max(256).optional(),
+    targetModel: z.string().min(1).max(120).optional(),
     requestKey: z.string().min(1).max(128).optional(),
     promptText: z.string().max(4000).optional(),
-    audioPath: z.string().min(1).max(512).optional(),
-    authorizedAudioDirs: z.array(z.string().min(1).max(512)).max(10).optional(),
-    destinationOrigin: z.string().min(1).max(256).optional(),
-    audioMaxSizeBytes: z.number().int().min(1024).max(50 * 1024 * 1024).optional(),
-    audioMaxDurationMs: z.number().int().min(1000).max(6 * 60 * 60 * 1000).optional(),
-    audioMode: z.enum(["controlled", "local_draft"]).optional(),
-    transcriptId: z.string().min(1).max(64).optional(),
-    transcriptText: z.string().max(120_000).optional(),
-    summaryText: z.string().max(16_000).optional(),
-    audioSegments: z.array(AISTUDIO_AUDIO_SEGMENT_SCHEMA).max(500).optional(),
-    audioReceiptHash: z.string().min(1).max(128).optional(),
-    audioFormat: AISTUDIO_AUDIO_FORMAT_ENUM.optional(),
-    audioSha256: z.string().min(64).max(64).optional(),
-    audioDurationMs: z.number().int().min(0).max(24 * 60 * 60 * 1000).nullable().optional(),
-    audioSizeBytes: z.number().int().min(0).max(50 * 1024 * 1024).nullable().optional(),
-    audioSaveFormat: AISTUDIO_AUDIO_SAVE_FORMAT_ENUM.optional(),
-    audioFileName: z.string().min(1).max(160).optional(),
-    remoteAudioRef: z.string().min(1).max(120).optional(),
-    audioUserConsentGranted: z.boolean().optional(),
-    audioPriorTranscriptId: z.string().min(1).max(64).optional(),
-    audioExecutionChannel: z.string().min(1).max(64).optional(),
+    ...AISTUDIO_AUDIO_SHARED_FIELDS,
   })
   .strict();
 

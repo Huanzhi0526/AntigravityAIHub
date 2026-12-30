@@ -1351,12 +1351,290 @@ export interface ImportAudioTranscriptResult {
   paidApiFallbackCount: 0;
 }
 
+export type AudioExportConflictStrategy = "rename" | "fail";
+
+export interface AudioExportBodyResult {
+  body: string;
+  fileExt: string;
+  cueCount?: number;
+  skippedUnknownCount?: number;
+  unintelligibleCount: number;
+}
+
+export function buildAudioExportBody(options: {
+  transcript: AiStudioAudioTranscriptView;
+  format: AiStudioAudioExportFormat;
+  minutes?: AiStudioAudioMinutesView | null;
+}): AudioExportBodyResult {
+  const { transcript: record, format } = options;
+  const resolvedMinutes = options.minutes ?? record.minutes ?? null;
+  const unintelligibleList =
+    record.unintelligibleSegments ?? extractUnintelligibleSegments(record.segments);
+  const fileExt = format === "minutes_md" ? "minutes.md" : format;
+
+  if (format === "srt") {
+    const built = buildSrtSubtitleContent(record);
+    return {
+      body: built.content,
+      fileExt,
+      cueCount: built.cueCount,
+      skippedUnknownCount: built.skippedUnknownCount,
+      unintelligibleCount: built.unintelligibleCount,
+    };
+  }
+  if (format === "vtt") {
+    const built = buildVttSubtitleContent(record);
+    return {
+      body: built.content,
+      fileExt,
+      cueCount: built.cueCount,
+      skippedUnknownCount: built.skippedUnknownCount,
+      unintelligibleCount: built.unintelligibleCount,
+    };
+  }
+  if (format === "minutes_md") {
+    return {
+      body: buildMinutesMarkdownContent(record, resolvedMinutes),
+      fileExt,
+      unintelligibleCount: record.unintelligibleCount ?? unintelligibleList.length,
+    };
+  }
+  if (format === "json") {
+    return {
+      body: JSON.stringify(
+        {
+          transcriptId: record.transcriptId,
+          fileName: record.fileName,
+          audioDisplayLocation: record.audioDisplayLocation,
+          audioFormat: record.audioFormat,
+          audioSha256: record.audioSha256,
+          durationMs: record.durationMs,
+          durationDisplay: record.durationDisplay,
+          accountAlias: record.accountAlias,
+          destinationOrigin: record.destinationOrigin,
+          executionOrigin: record.executionOrigin,
+          executionOriginLabel: record.executionOriginLabel,
+          status: record.status,
+          summaryText: record.summaryText,
+          transcriptText: record.transcriptText,
+          minutes: resolvedMinutes,
+          segments: record.segments,
+          unintelligibleSegments: unintelligibleList,
+          unintelligibleCount: record.unintelligibleCount ?? unintelligibleList.length,
+          receiptHash: record.receiptHash,
+          externalUploadCount: record.externalUploadCount,
+          paidApiFallbackCount: 0,
+        },
+        null,
+        2,
+      ),
+      fileExt,
+      unintelligibleCount: record.unintelligibleCount ?? unintelligibleList.length,
+    };
+  }
+
+  const segLines =
+    record.segments.length > 0
+      ? record.segments.map((s) => {
+          const badge = s.timestampStatus === "verified" ? s.timestampDisplay : "未知";
+          const label = s.label ? `**${s.label}** · ` : "";
+          const unint = s.unintelligible || detectUnintelligibleMarker(s.text) ? " `[不可辨识]`" : "";
+          const note = s.validationNote ? `（${s.validationNote}）` : "";
+          return `- [${badge}] ${label}${s.text}${unint}${note}`;
+        })
+      : ["- 暂无时间点片段"];
+  return {
+    body: [
+      `# 录音转写与时间点摘要（${record.fileName}）`,
+      "",
+      `- 转写编号：\`${record.transcriptId}\``,
+      `- 音频位置：${record.audioDisplayLocation}`,
+      `- 音频指纹：\`${record.audioSha256}\``,
+      `- 原始时长：${record.durationDisplay}`,
+      `- 账号别名：${record.accountAlias}`,
+      `- 外发目的地：${record.destinationOrigin}`,
+      `- 执行来源：${record.executionOriginLabel}（\`${record.executionOrigin}\`）`,
+      `- 核验状态：已核验时间点 ${record.verifiedTimestampCount} · 未知 ${record.unknownTimestampCount}`,
+      "",
+      "## 摘要",
+      "",
+      record.summaryText || "（无摘要）",
+      "",
+      "## 时间点锚点",
+      "",
+      ...segLines,
+      "",
+      "## 转写正文",
+      "",
+      record.transcriptText || "（无正文）",
+      "",
+    ].join("\n"),
+    fileExt,
+    unintelligibleCount: record.unintelligibleCount ?? unintelligibleList.length,
+  };
+}
+
+export interface WriteAudioArtifactResult {
+  fileName: string;
+  relativePath: string;
+  targetPath: string;
+  sizeBytes: number;
+  sha256: string;
+  renamedDueToConflict: boolean;
+}
+
+/**
+ * Atomic non-overwriting file writer shared by V22 saveTranscript & R25 exportAudioArtifactAtomically.
+ * Cleans up `.part` temp files on every exit path and NEVER overwrites an existing artifact.
+ */
+export function writeAudioArtifactNoOverwrite(options: {
+  outputDir: string;
+  baseStem: string;
+  fileExt: string;
+  body: string;
+  conflictStrategy?: AudioExportConflictStrategy;
+  relativeDirPrefix?: string;
+}): WriteAudioArtifactResult {
+  const conflictStrategy: AudioExportConflictStrategy = options.conflictStrategy ?? "rename";
+  const relativeDirPrefix = (options.relativeDirPrefix ?? "audio-transcripts").replace(/[\\/]+$/, "");
+  const dirShape = validatePathShape(options.outputDir);
+  if (!dirShape.ok) {
+    throw new HubError({
+      code: HUB_ERROR_CODES.PATH_FORBIDDEN,
+      message: `保存目录无效：${dirShape.reason}`,
+      retryable: false,
+      possibleCharge: false,
+      nextAction: "请指定非敏感的本地绝对输出目录。",
+    });
+  }
+  if (isSensitiveFilePath(dirShape.trimmed).sensitive) {
+    throw new HubError({
+      code: HUB_ERROR_CODES.PATH_FORBIDDEN,
+      message: "拒绝将转写结果写入敏感目录。",
+      retryable: false,
+      possibleCharge: false,
+      nextAction: "请选择独立的项目或工具箱输出目录。",
+    });
+  }
+
+  const baseDir = path.resolve(dirShape.trimmed);
+  fs.mkdirSync(baseDir, { recursive: true });
+  const baseReal = fs.realpathSync(baseDir);
+  if (isSensitiveFilePath(baseReal).sensitive) {
+    throw new HubError({
+      code: HUB_ERROR_CODES.PATH_FORBIDDEN,
+      message: "输出目录真实路径命中敏感规则。",
+      retryable: false,
+      possibleCharge: false,
+      nextAction: "请选择非敏感输出目录。",
+    });
+  }
+
+  assertNoSensitiveLeakage(options.body);
+  const bytes = Buffer.from(options.body, "utf8");
+  const sha256 = crypto.createHash("sha256").update(bytes).digest("hex");
+  const partPath = path.join(
+    baseReal,
+    `${options.baseStem}.${options.fileExt}.${crypto.randomBytes(4).toString("hex")}.part`,
+  );
+
+  fs.writeFileSync(partPath, bytes);
+  try {
+    for (let version = 1; version <= 999; version += 1) {
+      const fileName =
+        version === 1
+          ? `${options.baseStem}.${options.fileExt}`
+          : `${options.baseStem}-v${version}.${options.fileExt}`;
+      const targetPath = path.join(baseReal, fileName);
+      try {
+        fs.linkSync(partPath, targetPath);
+        try {
+          fs.unlinkSync(partPath);
+        } catch {
+          // ignore cleanup race; finally block retries
+        }
+        return {
+          fileName,
+          relativePath: `${relativeDirPrefix}/${fileName}`,
+          targetPath,
+          sizeBytes: bytes.byteLength,
+          sha256,
+          renamedDueToConflict: version > 1,
+        };
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException)?.code;
+        if (code === "EEXIST") {
+          if (conflictStrategy === "fail") {
+            throw new HubError({
+              code: HUB_ERROR_CODES.POLICY_CONFLICT,
+              message: `目标导出文件已存在（${fileName}），已按防覆盖策略拒绝写入并保留原文件。`,
+              retryable: false,
+              possibleCharge: false,
+              nextAction: "请改用 rename 冲突策略自动生成 -v2 副本，或先归档原文件。",
+            });
+          }
+          continue;
+        }
+        if (code === "EPERM" || code === "EXDEV" || code === "ENOTSUP" || code === "EACCES") {
+          try {
+            const fd = fs.openSync(targetPath, "wx");
+            try {
+              fs.writeFileSync(fd, bytes);
+            } finally {
+              fs.closeSync(fd);
+            }
+            return {
+              fileName,
+              relativePath: `${relativeDirPrefix}/${fileName}`,
+              targetPath,
+              sizeBytes: bytes.byteLength,
+              sha256,
+              renamedDueToConflict: version > 1,
+            };
+          } catch (wxErr) {
+            if ((wxErr as NodeJS.ErrnoException)?.code === "EEXIST") {
+              if (conflictStrategy === "fail") {
+                throw new HubError({
+                  code: HUB_ERROR_CODES.POLICY_CONFLICT,
+                  message: `目标导出文件已存在（${fileName}），已按防覆盖策略拒绝写入并保留原文件。`,
+                  retryable: false,
+                  possibleCharge: false,
+                  nextAction: "请改用 rename 冲突策略自动生成 -v2 副本，或先归档原文件。",
+                });
+              }
+              continue;
+            }
+            throw wxErr;
+          }
+        }
+        throw err;
+      }
+    }
+    throw new HubError({
+      code: HUB_ERROR_CODES.POLICY_CONFLICT,
+      message: "同名导出副本数量超过上限（999），已阻止继续写入。",
+      retryable: false,
+      possibleCharge: false,
+      nextAction: "请整理输出目录中的历史副本后再导出。",
+    });
+  } finally {
+    if (fs.existsSync(partPath)) {
+      try {
+        fs.unlinkSync(partPath);
+      } catch {
+        // best-effort temp cleanup
+      }
+    }
+  }
+}
+
 export interface SaveAudioTranscriptInput {
   projectId: string;
   transcriptId: string;
   outputDir: string;
   format?: AiStudioAudioExportFormat;
   minutes?: AiStudioAudioMinutesView | null;
+  conflictStrategy?: AudioExportConflictStrategy;
 }
 
 export class AudioTranscriberEngine {
@@ -1883,136 +2161,19 @@ export class AudioTranscriberEngine {
         ? input.format
         : "md";
 
-    const dirShape = validatePathShape(input.outputDir);
-    if (!dirShape.ok) {
-      throw new HubError({
-        code: HUB_ERROR_CODES.PATH_FORBIDDEN,
-        message: `保存目录无效：${dirShape.reason}`,
-        retryable: false,
-        possibleCharge: false,
-        nextAction: "请指定非敏感的本地绝对输出目录。",
-      });
-    }
-    if (isSensitiveFilePath(dirShape.trimmed).sensitive) {
-      throw new HubError({
-        code: HUB_ERROR_CODES.PATH_FORBIDDEN,
-        message: "拒绝将转写结果写入敏感目录。",
-        retryable: false,
-        possibleCharge: false,
-        nextAction: "请选择独立的项目或工具箱输出目录。",
-      });
-    }
-
-    const baseDir = path.resolve(dirShape.trimmed);
-    fs.mkdirSync(baseDir, { recursive: true });
-    const baseReal = fs.realpathSync(baseDir);
-    if (isSensitiveFilePath(baseReal).sensitive) {
-      throw new HubError({
-        code: HUB_ERROR_CODES.PATH_FORBIDDEN,
-        message: "输出目录真实路径命中敏感规则。",
-        retryable: false,
-        possibleCharge: false,
-        nextAction: "请选择非敏感输出目录。",
-      });
-    }
-
-    const fileExt = format === "minutes_md" ? "minutes.md" : format;
-    const fileName = `audio-transcript-${transcriptId}.${fileExt}`;
-    const targetPath = path.join(baseReal, fileName);
-    const partPath = `${targetPath}.${crypto.randomBytes(4).toString("hex")}.part`;
-
-    let body: string;
-    let cueCount: number | undefined;
-    let skippedUnknownCount: number | undefined;
-    let unintelligibleCount: number | undefined;
-
-    if (format === "srt") {
-      const built = buildSrtSubtitleContent(record);
-      body = built.content;
-      cueCount = built.cueCount;
-      skippedUnknownCount = built.skippedUnknownCount;
-      unintelligibleCount = built.unintelligibleCount;
-    } else if (format === "vtt") {
-      const built = buildVttSubtitleContent(record);
-      body = built.content;
-      cueCount = built.cueCount;
-      skippedUnknownCount = built.skippedUnknownCount;
-      unintelligibleCount = built.unintelligibleCount;
-    } else if (format === "minutes_md") {
-      body = buildMinutesMarkdownContent(record, input.minutes ?? record.minutes ?? null);
-      unintelligibleCount = record.unintelligibleCount ?? extractUnintelligibleSegments(record.segments).length;
-    } else if (format === "json") {
-      body = JSON.stringify(
-        {
-          transcriptId: record.transcriptId,
-          fileName: record.fileName,
-          audioDisplayLocation: record.audioDisplayLocation,
-          audioFormat: record.audioFormat,
-          audioSha256: record.audioSha256,
-          durationMs: record.durationMs,
-          durationDisplay: record.durationDisplay,
-          accountAlias: record.accountAlias,
-          destinationOrigin: record.destinationOrigin,
-          executionOrigin: record.executionOrigin,
-          executionOriginLabel: record.executionOriginLabel,
-          status: record.status,
-          summaryText: record.summaryText,
-          transcriptText: record.transcriptText,
-          minutes: input.minutes ?? record.minutes ?? null,
-          segments: record.segments,
-          unintelligibleSegments: record.unintelligibleSegments ?? extractUnintelligibleSegments(record.segments),
-          unintelligibleCount: record.unintelligibleCount ?? 0,
-          receiptHash: record.receiptHash,
-          externalUploadCount: record.externalUploadCount,
-          paidApiFallbackCount: 0,
-        },
-        null,
-        2,
-      );
-      unintelligibleCount = record.unintelligibleCount ?? 0;
-    } else {
-      const segLines =
-        record.segments.length > 0
-          ? record.segments.map((s) => {
-              const badge = s.timestampStatus === "verified" ? s.timestampDisplay : "未知";
-              const label = s.label ? `**${s.label}** · ` : "";
-              const unint = s.unintelligible || detectUnintelligibleMarker(s.text) ? " `[不可辨识]`" : "";
-              const note = s.validationNote ? `（${s.validationNote}）` : "";
-              return `- [${badge}] ${label}${s.text}${unint}${note}`;
-            })
-          : ["- 暂无时间点片段"];
-      body = [
-        `# 录音转写与时间点摘要（${record.fileName}）`,
-        "",
-        `- 转写编号：\`${record.transcriptId}\``,
-        `- 音频位置：${record.audioDisplayLocation}`,
-        `- 音频指纹：\`${record.audioSha256}\``,
-        `- 原始时长：${record.durationDisplay}`,
-        `- 账号别名：${record.accountAlias}`,
-        `- 外发目的地：${record.destinationOrigin}`,
-        `- 执行来源：${record.executionOriginLabel}（\`${record.executionOrigin}\`）`,
-        `- 核验状态：已核验时间点 ${record.verifiedTimestampCount} · 未知 ${record.unknownTimestampCount}`,
-        "",
-        "## 摘要",
-        "",
-        record.summaryText || "（无摘要）",
-        "",
-        "## 时间点锚点",
-        "",
-        ...segLines,
-        "",
-        "## 转写正文",
-        "",
-        record.transcriptText || "（无正文）",
-        "",
-      ].join("\n");
-    }
-
-    assertNoSensitiveLeakage(body);
-    const bytes = Buffer.from(body, "utf8");
-    const sha256 = crypto.createHash("sha256").update(bytes).digest("hex");
-    fs.writeFileSync(partPath, bytes);
-    fs.renameSync(partPath, targetPath);
+    const built = buildAudioExportBody({
+      transcript: record,
+      format,
+      minutes: input.minutes ?? record.minutes ?? null,
+    });
+    const written = writeAudioArtifactNoOverwrite({
+      outputDir: input.outputDir,
+      baseStem: `audio-transcript-${transcriptId}`,
+      fileExt: built.fileExt,
+      body: built.body,
+      conflictStrategy: input.conflictStrategy ?? "rename",
+      relativeDirPrefix: "audio-transcripts",
+    });
 
     const savedAt = this.clock().toISOString();
     this.db
@@ -2021,21 +2182,21 @@ export class AudioTranscriberEngine {
          SET saved_file_name = ?, saved_format = ?, saved_sha256 = ?, updated_at = ?
          WHERE transcript_id = ? AND project_id = ?`,
       )
-      .run(fileName, format, sha256, savedAt, transcriptId, projectId);
+      .run(written.fileName, format, written.sha256, savedAt, transcriptId, projectId);
 
     const updated = this.getTranscript(projectId, transcriptId);
     return {
       saved: {
         transcriptId,
-        fileName,
+        fileName: written.fileName,
         format,
-        relativePath: `audio-transcripts/${fileName}`,
-        sizeBytes: bytes.byteLength,
-        sha256,
+        relativePath: written.relativePath,
+        sizeBytes: written.sizeBytes,
+        sha256: written.sha256,
         savedAt,
-        ...(cueCount !== undefined ? { cueCount } : {}),
-        ...(skippedUnknownCount !== undefined ? { skippedUnknownCount } : {}),
-        ...(unintelligibleCount !== undefined ? { unintelligibleCount } : {}),
+        ...(built.cueCount !== undefined ? { cueCount: built.cueCount } : {}),
+        ...(built.skippedUnknownCount !== undefined ? { skippedUnknownCount: built.skippedUnknownCount } : {}),
+        ...(built.unintelligibleCount !== undefined ? { unintelligibleCount: built.unintelligibleCount } : {}),
       },
       record: updated,
     };

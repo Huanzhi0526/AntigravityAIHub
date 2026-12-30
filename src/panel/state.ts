@@ -151,6 +151,8 @@ export function createInitialViewState(): PanelViewState {
     aiStudioAudioAuthorizedDirInput: "",
     aiStudioAudioInspection: null,
     aiStudioAudioUploadDisclosure: null,
+    aiStudioAudioMemberRun: null,
+    aiStudioAudioLastSaveResult: null,
     aiStudioAudioUserConsent: false,
     aiStudioAudioSeekMs: null,
     aiStudioAudioActiveTranscript: null,
@@ -534,6 +536,8 @@ export function resetProjectScopedPanelState(
   // V22 (#42)
   state.aiStudioAudioInspection = null;
   state.aiStudioAudioUploadDisclosure = null;
+  state.aiStudioAudioMemberRun = null;
+  state.aiStudioAudioLastSaveResult = null;
   state.aiStudioAudioSeekMs = null;
   state.aiStudioAudioActiveTranscript = null;
   state.aiStudioAudioSelectedSegmentIndex = null;

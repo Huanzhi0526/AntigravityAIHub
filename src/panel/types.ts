@@ -4,6 +4,8 @@ import type {
   AiStudioChatSessionDetail,
   // V22 (#42)
   AiStudioAudioInspectionResult,
+  AiStudioAudioMemberRunResult,
+  AiStudioAudioSaveResult,
   AiStudioAudioTranscriptView,
   AiStudioAudioUploadDisclosure,
   AiStudioDraftDetail,
@@ -163,6 +165,8 @@ export interface PanelViewState {
   aiStudioAudioAuthorizedDirInput: string;
   aiStudioAudioInspection: AiStudioAudioInspectionResult | null;
   aiStudioAudioUploadDisclosure: AiStudioAudioUploadDisclosure | null;
+  aiStudioAudioMemberRun: AiStudioAudioMemberRunResult | null;
+  aiStudioAudioLastSaveResult: AiStudioAudioSaveResult | null;
   aiStudioAudioUserConsent: boolean;
   aiStudioAudioSeekMs: number | null;
   aiStudioAudioActiveTranscript: AiStudioAudioTranscriptView | null;
