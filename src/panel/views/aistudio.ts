@@ -11,6 +11,8 @@ import { AISTUDIO_TOOLS, type AiStudioToolDef, type PanelViewState } from "../ty
 import { renderAiStudioImageView } from "./aistudio-image.js";
 // R04 (#52): Minimal hook for AI Studio feasibility verdict & 7-check matrix card
 import { renderAiStudioFeasibilityCard } from "./aistudio-feasibility.js";
+// R20 (#68): Minimal hook for zero-server Native Messaging member connection card
+import { renderAiStudioConnectionCard } from "./aistudio-connection.js";
 import { escapeHtml, getPlatformSummary, safeRenderPlatformSection } from "../utils.js";
 import {
   AI_STUDIO_CHAT_CHANNEL_LABELS,
@@ -910,6 +912,7 @@ export function renderAiStudioView(state: PanelViewState, snapshot: HubSnapshot)
       ${aiInPlaceNoticeHtml}
       ${billingHeaderHtml}
       ${renderAiStudioFeasibilityCard(ai)}
+      ${renderAiStudioConnectionCard(ai)}
       ${riskBanner}
       ${handoffHint}
       ${catalogHtml}

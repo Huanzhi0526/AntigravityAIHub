@@ -27,6 +27,8 @@ import {
   AI_STUDIO_OFFLINE_STATUS_LABELS,
   canUnlockR20ProductionGate,
   evaluateAiStudioFeasibility,
+  // R20 (#68)
+  type AiStudioPreInstallDisclosure,
   // V21 (#41)
   AiStudioSpeechStudio,
   type AiStudioSpeechControlledDriver,
@@ -144,6 +146,8 @@ import {
   type AiStudioExperimentsSummary,
   // R04 (#52)
   type AiStudioFeasibilityAssessment,
+  // R20 (#68)
+  type AiStudioMemberConnectionStatus,
   type AiStudioVideoAnalysisPayload,
   // V21 (#41)
   type AiStudioSpeechAudioFormat,
@@ -377,7 +381,10 @@ export type AiStudioHandoffAction =
   | "experiment_import_result"
   | "experiment_list_records"
   // R04 (#52) AI Studio member web access feasibility & R20 production gate
-  | "feasibility_status";
+  | "feasibility_status"
+  // R20 (#68) Zero-server Native Messaging + per-user IPC member connection
+  | "member_connection_status"
+  | "prepare_member_connection";
 
 export interface AiStudioHandoffInput {
   platform?: "aistudio" | "colab";
@@ -637,6 +644,9 @@ export interface AiStudioHandoffResult {
   experimentSummary?: AiStudioExperimentsSummary;
   // R04 (#52) AI Studio member web access feasibility & R20 production gate
   feasibility?: AiStudioFeasibilityAssessment;
+  // R20 (#68) Zero-server Native Messaging + per-user IPC member connection
+  memberConnection?: AiStudioMemberConnectionStatus;
+  memberConnectionDisclosure?: AiStudioPreInstallDisclosure;
   counters: AiStudioActionCounters;
   snapshot: HubSnapshot;
   error?: HubErrorPayload;
@@ -4771,6 +4781,89 @@ export class HubService {
         return { result, isError: false };
       }
 
+      // R20 (#68): Zero-server Native Messaging + per-user IPC member connection status / prepare
+      if (
+        input.action === "member_connection_status" ||
+        input.action === "prepare_member_connection"
+      ) {
+        if (callerRole === "panel") {
+          this.markPanelConnected(sessionId);
+        }
+        const activeProj = input.projectId
+          ? this.db.getProjectById(input.projectId)
+          : (existingSession?.activeProjectId
+              ? this.db.getProjectById(existingSession.activeProjectId)
+              : null) ?? this.db.ensureGlobalToolboxProject();
+        if (!activeProj) {
+          throw new HubError({
+            code: HUB_ERROR_CODES.PROJECT_NOT_FOUND,
+            message: "未找到指定的项目或全局工具箱上下文。",
+            retryable: false,
+            possibleCharge: false,
+            nextAction: "请刷新侧栏或传入有效的 projectId。",
+          });
+        }
+        resolvedProject = activeProj;
+        const overview = this.aiStudio.getOverviewDetail(activeProj.projectId);
+        const disclosure = this.aiStudio.memberConnector.getPreInstallDisclosure();
+
+        if (input.action === "prepare_member_connection") {
+          const prep = this.aiStudio.memberConnector.prepareConnection(activeProj.projectId, {
+            expectedAccountAlias: input.expectedAccountAlias,
+          });
+          const refreshedOverview = this.aiStudio.getOverviewDetail(activeProj.projectId);
+          const snapshot = await this.buildSnapshot({
+            sessionId,
+            activeProject: activeProj,
+            reusedExistingSession,
+            refresh: false,
+            host,
+            reason: prep.message,
+            callerRole,
+          });
+          const result: AiStudioHandoffResult = {
+            ok: prep.ok,
+            action: input.action,
+            platform: "aistudio",
+            projectId: activeProj.projectId,
+            summary: prep.message,
+            aistudio: refreshedOverview,
+            memberConnection: prep.status,
+            memberConnectionDisclosure: prep.disclosure,
+            counters: refreshedOverview.counters,
+            snapshot,
+          };
+          assertNoSensitiveLeakage(result);
+          return { result, isError: !prep.ok };
+        }
+
+        const memberConnection =
+          overview.memberConnection ?? this.aiStudio.memberConnector.getStatus(activeProj.projectId);
+        const snapshot = await this.buildSnapshot({
+          sessionId,
+          activeProject: activeProj,
+          reusedExistingSession,
+          refresh: false,
+          host,
+          reason: "已返回 AI Studio 会员连接状态与零自建服务 Native Messaging 架构披露。",
+          callerRole,
+        });
+        const result: AiStudioHandoffResult = {
+          ok: true,
+          action: input.action,
+          platform: "aistudio",
+          projectId: activeProj.projectId,
+          summary: `R20 会员连接状态：${memberConnection.stateLabel}（state=${memberConnection.state} · productionUnlocked=${memberConnection.productionUnlocked} · connectorKind=${memberConnection.connectorKind} · 零自建服务 · 零开放 TCP 端口 · 与回环测试桥物理隔离）。`,
+          aistudio: overview,
+          memberConnection,
+          memberConnectionDisclosure: disclosure,
+          counters: overview.counters,
+          snapshot,
+        };
+        assertNoSensitiveLeakage(result);
+        return { result, isError: false };
+      }
+
       // V24 (#44): AI Studio music (Lyria), video, live & experimental availability matrix
       if (
         input.action === "experiment_matrix" ||
@@ -7237,6 +7330,12 @@ export function formatSnapshotAsText(snapshot: HubSnapshot): string {
         `  R04 可行性裁决：${f.verdictLabel}（verdict=${f.overallVerdict} · liveMemberExecutionUnlocked=${f.liveMemberExecutionUnlocked} · R20=${f.r20ProductionGateStatus} · 7项在线检查：${checkSummary}）`,
       );
     }
+    if (ai.memberConnection) {
+      const mc = ai.memberConnection;
+      lines.push(
+        `  R20 会员连接：${mc.stateLabel}（state=${mc.state} · productionUnlocked=${mc.productionUnlocked} · connector=${mc.connectorKind} · requiresUserDeployServer=${mc.requiresUserDeployServer} · openTcpPort=${mc.openTcpPort} · isolatedFromLoopbackBridge=${mc.isolatedFromLoopbackBridge}）`,
+      );
+    }
     if (ai.pendingHandoffs && ai.pendingHandoffs.length > 0) {
       for (const hoff of ai.pendingHandoffs) {
         lines.push(
@@ -8266,6 +8365,26 @@ export function formatAiStudioHandoffAsText(result: AiStudioHandoffResult): stri
       for (const sig of f.rejectedSubstituteSignals) {
         lines.push(`  - ${sig}`);
       }
+    }
+  }
+
+  // R20 (#68) Zero-server Native Messaging + per-user IPC member connection
+  if (result.memberConnection) {
+    const mc = result.memberConnection;
+    lines.push(
+      `R20 会员连接：${mc.stateLabel}（state=${mc.state} · productionUnlocked=${mc.productionUnlocked} · connectorKind=${mc.connectorKind} · r04Verdict=${mc.r04Verdict}）`,
+    );
+    lines.push(
+      `  架构边界：requiresUserDeployServer=${mc.requiresUserDeployServer} · openTcpPort=${mc.openTcpPort} · isolatedFromLoopbackBridge=${mc.isolatedFromLoopbackBridge}`,
+    );
+    lines.push(`  ${mc.zeroServerArchitectureSummary}`);
+    lines.push(
+      `  权限范围：${mc.disclosure.allowedHostPattern} · 仅请求=${mc.disclosure.requestedPermissions.join(", ")} · 原生宿主=${mc.disclosure.nativeHostName}（${mc.disclosure.transportType}）`,
+    );
+    lines.push(`  管道模式：${mc.disclosure.pipePattern}`);
+    lines.push(`  卸载说明：${mc.disclosure.managedUninstallSummary}`);
+    if (mc.pauseReason) {
+      lines.push(`  暂停/阻塞原因：${mc.pauseReason}`);
     }
   }
 

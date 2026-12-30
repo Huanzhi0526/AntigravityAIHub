@@ -12,6 +12,7 @@ import {
   type AiStudioDraftDetail,
   type AiStudioDraftSummary,
   type AiStudioFeasibilityAssessment,
+  type AiStudioMemberConnectionStatus,
   type AiStudioOverviewDetail,
   type AiStudioSurfaceVerificationState,
   type PlatformMetric,
@@ -21,6 +22,8 @@ import type { AdapterReadOnlyContext, PlatformAdapter } from "../types.js";
 import { inspectLocalAttachments } from "./attachments.js";
 // R04 (#52): Authoritative AI Studio member web access feasibility & R20 production gate
 import { evaluateAiStudioFeasibility } from "./feasibility.js";
+// R20 (#68): Zero-server Native Messaging + per-user IPC member connector
+import { AiStudioMemberConnector } from "./member-connector.js";
 import {
   buildUnknownWebVisibleLimit,
   evaluateAiStudioObservation,
@@ -41,6 +44,10 @@ export * from "./attachments.js";
 export * from "./auto-playground-driver.js";
 // R04 (#52): AI Studio member web access feasibility & R20 production gate
 export * from "./feasibility.js";
+// R20 (#68): Zero-server Native Messaging protocol, MV3 spec & member connector
+export * from "./native-messaging-protocol.js";
+export * from "./extension-manifest-spec.js";
+export * from "./member-connector.js";
 // V19 (#39): Multi-turn Gemini chat engine with authorized attachments
 export * from "./gemini-chat.js";
 // V22 (#42): Audio transcription & timestamped summary engine
@@ -97,6 +104,7 @@ export interface AiStudioDiagnosticsReport {
   activeDraftId: string | null;
   automationCapability?: AiStudioAutomationCapabilitySummary;
   feasibility?: AiStudioFeasibilityAssessment;
+  memberConnection?: AiStudioMemberConnectionStatus;
   counters: AiStudioActionCounters;
   sensitiveLeakCheckPassed: boolean;
 }
@@ -110,10 +118,11 @@ export class AiStudioAdapter implements PlatformAdapter {
   readonly displayName = "Google AI Studio";
   readonly officialUrl = PURE_PLAYGROUND_URL;
   readonly store: AiStudioStore;
+  readonly memberConnector: AiStudioMemberConnector;
   private readonly ownsStore: boolean;
   private automationCapabilityProvider: AiStudioAutomationCapabilityProvider | null = null;
 
-  constructor(store?: AiStudioStore) {
+  constructor(store?: AiStudioStore, memberConnector?: AiStudioMemberConnector) {
     if (store) {
       this.store = store;
       this.ownsStore = false;
@@ -121,6 +130,12 @@ export class AiStudioAdapter implements PlatformAdapter {
       this.store = new AiStudioStore(":memory:");
       this.ownsStore = true;
     }
+    this.memberConnector =
+      memberConnector ??
+      new AiStudioMemberConnector({
+        store: this.store,
+        executionMode: "production",
+      });
   }
 
   setAutomationCapabilityProvider(provider: AiStudioAutomationCapabilityProvider | null): void {
@@ -406,6 +421,7 @@ export class AiStudioAdapter implements PlatformAdapter {
           bridgeKind: this.getAutomationCapability(null).bridgeKind,
           liveOnlinePlaygroundVerified: false,
         }),
+        memberConnection: this.memberConnector.getStatus(null),
         counters: { ...ZERO_COUNTERS },
       };
     }
@@ -463,6 +479,7 @@ export class AiStudioAdapter implements PlatformAdapter {
           bridgeKind: automationCapability.bridgeKind,
           liveOnlinePlaygroundVerified: automationCapability.liveOnlinePlaygroundVerified,
         }),
+        memberConnection: this.memberConnector.getStatus(projectId),
         counters: { ...ZERO_COUNTERS },
       };
     }
@@ -526,6 +543,7 @@ export class AiStudioAdapter implements PlatformAdapter {
         bridgeKind: automationCapability.bridgeKind,
         liveOnlinePlaygroundVerified: automationCapability.liveOnlinePlaygroundVerified,
       }),
+      memberConnection: this.memberConnector.getStatus(projectId),
       counters: { ...ZERO_COUNTERS },
     };
   }
@@ -692,6 +710,7 @@ export class AiStudioAdapter implements PlatformAdapter {
       activeDraftId: overview.activeDraftId,
       automationCapability: overview.automationCapability,
       feasibility: overview.feasibility,
+      memberConnection: overview.memberConnection,
       counters: { ...ZERO_COUNTERS },
       sensitiveLeakCheckPassed: true,
     });

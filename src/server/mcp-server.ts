@@ -691,6 +691,9 @@ const AISTUDIO_HANDOFF_ACTION_ENUM = z.enum([
   "experiment_list_records",
   // R04 (#52) AI Studio member web access feasibility & R20 production gate
   "feasibility_status",
+  // R20 (#68) Zero-server Native Messaging + per-user IPC member connection
+  "member_connection_status",
+  "prepare_member_connection",
 ]);
 
 // V24 (#44) Experiment enums
