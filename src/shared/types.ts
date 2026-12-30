@@ -88,6 +88,8 @@ export interface PlatformMetric {
   resetDisplay?: string;
   note?: string;
   autoFallbackAllowed?: boolean;
+  // R02 (#50): Explicit tri-state distinction (no_record / zero / query_failed / present)
+  triState?: ColabMetricTriState;
 }
 
 export type PlatformDependencyVersionStatus =
@@ -435,6 +437,8 @@ export interface PlatformStatusSummary {
   colabApprovedScripts?: ColabApprovedScriptSummary[];
   colabRuntimeHandoffs?: ColabRuntimeHandoffView[];
   colabControlCapabilities?: ColabRuntimeControlCapability[];
+  // R02 (#50): Unified trusted Colab native CLI recognition diagnostics
+  colabRecognition?: ColabNativeRecognitionSummary;
 }
 
 // V11 (#31): Verified Colab runtime file browser & transfer types
@@ -615,6 +619,94 @@ export interface ColabUsageSample {
   totalCu: number;
   burnRateCuPerHour: number;
   activeRuntimeCount: number;
+}
+
+// R02 (#50): Unified local Colab CLI recognition, 5-way diagnostic classification & tri-state usage semantics
+export type ColabRecognitionStatus =
+  | "not_found"
+  | "log_not_writable"
+  | "not_logged_in"
+  | "version_incompatible"
+  | "readonly_only"
+  | "verified_executable";
+
+export const COLAB_RECOGNITION_STATUS_LABELS: Record<ColabRecognitionStatus, string> = {
+  not_found: "未找到 CLI",
+  log_not_writable: "日志目录不可写",
+  not_logged_in: "未登录 / 授权失效",
+  version_incompatible: "版本或参数不兼容",
+  readonly_only: "仅只读（待执行核验）",
+  verified_executable: "已核验可执行",
+};
+
+export type ColabMetricTriState =
+  | "present"
+  | "zero"
+  | "no_record"
+  | "query_failed";
+
+export const COLAB_METRIC_TRI_STATE_LABELS: Record<ColabMetricTriState, string> = {
+  present: "已核实",
+  zero: "真实为零",
+  no_record: "无记录",
+  query_failed: "查询失败",
+};
+
+export type ColabVersionCompatibility =
+  | "exact_match"
+  | "patch_compatible"
+  | "incompatible"
+  | "unknown";
+
+export interface ColabCliFingerprint {
+  /** Short SHA-256 hex prefix (12 chars) of the executable binary bytes when readable. */
+  binarySha256Prefix: string | null;
+  /** Short SHA-256 hex prefix (12 chars) of the normalized executable path (never leaks raw path). */
+  pathFingerprint: string;
+  /** Discovery source: injected / path / user_local. */
+  source: "injected" | "path" | "user_local";
+  /** Sanitized human-readable location label (never contains usernames or personal dirs). */
+  locationLabel: string;
+  /** Executable file size in bytes when readable, otherwise null. */
+  fileSizeBytes: number | null;
+}
+
+export interface ColabPermissionScopeInfo {
+  authProvider: string | null;
+  maskedAccountAlias: string;
+  accountVerified: boolean;
+  expiresIn: string | null;
+  hasColaboratoryScope: boolean;
+  hasEmailScope: boolean;
+  readOnlyCheckOnly: true;
+}
+
+export interface ColabPlatformEvidenceInfo {
+  platform: string;
+  upstreamOfficialSupport: boolean;
+  evidenceBasedAccepted: boolean;
+  executionUnlocked: boolean;
+  note: string;
+}
+
+export interface ColabNativeRecognitionSummary {
+  status: ColabRecognitionStatus;
+  statusLabel: string;
+  usageTriState: ColabMetricTriState;
+  usageTriStateLabel: string;
+  expectedVersion: string;
+  detectedVersion: string | null;
+  versionCompatibility: ColabVersionCompatibility;
+  versionProbeCommand: "version";
+  fingerprint: ColabCliFingerprint | null;
+  permissionScope: ColabPermissionScopeInfo | null;
+  platformEvidence: ColabPlatformEvidenceInfo;
+  existingConfigPreserved: boolean;
+  executionUnlocked: boolean;
+  diagnosticReason: string;
+  nextAction: string;
+  checkedAt: string;
+  commandsExecuted: string[];
 }
 
 export type ProjectResolution = "resolved" | "selection_required";

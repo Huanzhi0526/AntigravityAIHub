@@ -2,14 +2,17 @@ import assert from "node:assert/strict";
 import {
   AdapterRegistry,
   ColabReadOnlyAdapter,
-  ProcessColabCliRunner,
+  ProcessColabExecRunner,
   createAiStudioAdapter,
   createFlowAdapter,
   detectColabAuthFailure,
+  detectColabLogNotWritable,
   isReadOnlyColabArgs,
   parseColabSessionsOutput,
   parseColabUsageOutput,
   parseColabVersionOutput,
+  recognizeLocalColabCli,
+  resolveColabLocatorOptions,
   type ColabCliExecOptions,
   type ColabCliExecResult,
   type ColabCliRunner,
@@ -29,7 +32,10 @@ const HOST: HostDiagnostics = {
 };
 
 class AuditingReadOnlyRunner implements ColabCliRunner {
-  private readonly inner = new ProcessColabCliRunner();
+  private readonly inner = new ProcessColabExecRunner({
+    locateOptions: resolveColabLocatorOptions(),
+    readOnlyStrict: true,
+  });
   readonly executedCommands: string[][] = [];
 
   locate() {
@@ -77,12 +83,18 @@ async function main(): Promise<void> {
     return;
   }
 
-  // 1. Raw strictly read-only CLI baseline
+  // 1. Raw strictly read-only CLI baseline (0.8.1 uses `version`, NOT `--version`)
   const rawStart = Date.now();
   const rawVersionRes = await rawRunner.exec(located.executablePath, ["version"], { timeoutMs: 15000 });
   const rawUsageRes = await rawRunner.exec(located.executablePath, ["usage"], { timeoutMs: 20000 });
   const rawVersion = parseColabVersionOutput(rawVersionRes.stdout, rawVersionRes.stderr);
 
+  const logWriteCheck = detectColabLogNotWritable(
+    rawUsageRes.stdout,
+    rawUsageRes.stderr,
+    rawUsageRes.exitCode,
+    rawUsageRes.spawnErrorCode,
+  );
   const authCheck = detectColabAuthFailure(
     rawUsageRes.stdout,
     rawUsageRes.stderr,
@@ -91,7 +103,7 @@ async function main(): Promise<void> {
 
   let rawSessionsRes: ColabCliExecResult | null = null;
   let rawWhoamiRes: ColabCliExecResult | null = null;
-  if (!rawUsageRes.timedOut && rawUsageRes.exitCode === 0 && !authCheck.isAuthError) {
+  if (!rawUsageRes.timedOut && rawUsageRes.exitCode === 0 && !logWriteCheck.isLogNotWritable && !authCheck.isAuthError) {
     [rawSessionsRes, rawWhoamiRes] = await Promise.all([
       rawRunner.exec(located.executablePath, ["sessions"], { timeoutMs: 20000 }),
       rawRunner.exec(located.executablePath, ["whoami"], { timeoutMs: 20000 }),
@@ -99,7 +111,18 @@ async function main(): Promise<void> {
   }
   const rawElapsedMs = Date.now() - rawStart;
 
-  // 2. Shared Hub public interface query (in-memory DB, zero disk config mutations)
+  // 2. Unified R02 native recognition check (same locator, zero env override required)
+  const recognitionRunner = new AuditingReadOnlyRunner();
+  const recognitionReport = await recognizeLocalColabCli({
+    runner: recognitionRunner,
+    timeoutMs: 20000,
+  });
+  const recognitionLeaks = detectSensitivePatterns(JSON.stringify(recognitionReport.recognition));
+  assert.equal(recognitionLeaks.length, 0, `Recognition leaked sensitive patterns: ${recognitionLeaks.join(",")}`);
+  assert.equal(recognitionReport.recognition.executionUnlocked, false, "Read-only check must NEVER unlock exec!");
+  assert.equal(recognitionReport.recognition.existingConfigPreserved, true);
+
+  // 3. Shared Hub public interface query (in-memory DB, zero disk config mutations)
   const adapterRunner = new AuditingReadOnlyRunner();
   const adapterStart = Date.now();
   const db = new HubDatabase(":memory:");
@@ -139,11 +162,26 @@ async function main(): Promise<void> {
     let parityStatus = "unknown";
     let fieldsCompared: string[] = [];
 
-    if (authCheck.isAuthError) {
+    if (logWriteCheck.isLogNotWritable) {
+      assert.equal(colab.colabRecognition?.status, "log_not_writable");
+      assert.equal(colab.capabilityLevel, "unconfigured");
+      parityStatus = "log_not_writable_verified";
+      fieldsCompared = [
+        "dependency.installed=true",
+        "colabRecognition.status=log_not_writable",
+        "colabRecognition.usageTriState=query_failed",
+      ];
+    } else if (authCheck.isAuthError) {
       assert.equal(colab.error?.code, "AUTH_REQUIRED");
       assert.equal(colab.capabilityLevel, "unconfigured");
+      assert.equal(colab.colabRecognition?.status, "not_logged_in");
       parityStatus = "auth_required_verified";
-      fieldsCompared = ["dependency.installed", "dependency.version", "error.code=AUTH_REQUIRED"];
+      fieldsCompared = [
+        "dependency.installed",
+        "dependency.version",
+        "error.code=AUTH_REQUIRED",
+        "colabRecognition.status=not_logged_in",
+      ];
     } else if (rawUsageRes.timedOut) {
       parityStatus = "raw_query_timed_out";
       fieldsCompared = ["timeout_handling"];
@@ -156,6 +194,9 @@ async function main(): Promise<void> {
       assert.equal(colab.capabilityLevel, "readonly", "Windows read-only MUST stay readonly");
       assert.equal(colab.dependency?.installed, true);
       assert.equal(colab.dependency?.version, rawVersion);
+      assert.equal(colab.colabRecognition?.status, recognitionReport.recognition.status);
+      assert.equal(colab.colabRecognition?.executionUnlocked, false);
+      assert.equal(colab.colabRecognition?.usageTriState, recognitionReport.recognition.usageTriState);
       assert.ok(colab.sampledAt && !Number.isNaN(Date.parse(colab.sampledAt)));
       assert.ok(colab.balanceDisclosure?.includes("非纯赠额"));
       assert.ok(colab.capabilityDisclaimer?.includes("Windows 只读查询成功不代表算力创建/执行/释放能力已验证"));
@@ -186,6 +227,10 @@ async function main(): Promise<void> {
         "runtimes.length",
         "accountAlias_redacted_no_raw_email",
         "sampledAt_present",
+        "colabRecognition.status_parity",
+        "colabRecognition.fingerprint_sanitized",
+        "colabRecognition.usageTriState_parity",
+        "colabRecognition.executionUnlocked=false",
       ];
     }
 
@@ -205,6 +250,23 @@ async function main(): Promise<void> {
           locationLabel: colab.dependency?.locationLabel ?? located.locationLabel,
           connectionStatus: colab.connectionStatus,
           capabilityLevel: colab.capabilityLevel,
+          recognitionStatus: colab.colabRecognition?.status ?? null,
+          versionCompatibility: colab.colabRecognition?.versionCompatibility ?? null,
+          versionProbeCommand: colab.colabRecognition?.versionProbeCommand ?? null,
+          fingerprint: colab.colabRecognition?.fingerprint ?? null,
+          usageTriState: colab.colabRecognition?.usageTriState ?? null,
+          permissionScopeSummary: colab.colabRecognition?.permissionScope
+            ? {
+                authProvider: colab.colabRecognition.permissionScope.authProvider,
+                accountVerified: colab.colabRecognition.permissionScope.accountVerified,
+                hasColaboratoryScope: colab.colabRecognition.permissionScope.hasColaboratoryScope,
+                hasEmailScope: colab.colabRecognition.permissionScope.hasEmailScope,
+                readOnlyCheckOnly: colab.colabRecognition.permissionScope.readOnlyCheckOnly,
+              }
+            : null,
+          platformEvidence: colab.colabRecognition?.platformEvidence ?? null,
+          executionUnlocked: colab.colabRecognition?.executionUnlocked ?? false,
+          existingConfigPreserved: colab.colabRecognition?.existingConfigPreserved ?? true,
           accountVerifiedRedacted: Boolean(rawEmailInMemory),
           activeRuntimeCount: colab.runtimes?.length ?? null,
           ownershipBreakdown,
@@ -212,9 +274,10 @@ async function main(): Promise<void> {
           rawQueryMs: rawElapsedMs,
           adapterQueryMs: adapterElapsedMs,
           rawReadonlyCommands: rawRunner.executedCommands.map((c) => c.join(" ")),
+          recognitionReadonlyCommands: recognitionRunner.executedCommands.map((c) => c.join(" ")),
           adapterReadonlyCommands: adapterRunner.executedCommands.map((c) => c.join(" ")),
           mutatingCommandsExecuted: 0,
-          sensitiveLeaksCount: snapshotLeaks.length + textLeaks.length,
+          sensitiveLeaksCount: snapshotLeaks.length + textLeaks.length + recognitionLeaks.length,
           sampledAt: colab.sampledAt,
         },
         null,

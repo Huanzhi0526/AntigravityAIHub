@@ -11,6 +11,31 @@ export interface LocateColabCliOptions {
   existsSync?: (targetPath: string) => boolean;
 }
 
+/**
+ * Builds the single shared locator options object used by Hub server startup,
+ * read-only adapter, native recognition, and controlled execution runners.
+ * Never requires `AI_HUB_COLAB_CLI_PATH` — falls back cleanly to PATH and standard user-local installs.
+ */
+export function resolveColabLocatorOptions(
+  options: {
+    env?: NodeJS.ProcessEnv;
+    platform?: NodeJS.Platform;
+    homeDir?: string;
+    explicitExecutablePath?: string;
+  } = {},
+): LocateColabCliOptions {
+  const env = options.env ?? process.env;
+  const platform = options.platform ?? process.platform;
+  const explicitFromEnv = env.AI_HUB_COLAB_CLI_PATH?.trim() || undefined;
+  const explicitExecutablePath = options.explicitExecutablePath?.trim() || explicitFromEnv;
+  return {
+    env,
+    platform,
+    ...(options.homeDir ? { homeDir: options.homeDir } : {}),
+    ...(explicitExecutablePath ? { explicitExecutablePath } : {}),
+  };
+}
+
 interface CandidatePath {
   filePath: string;
   locationLabel: string;
@@ -112,6 +137,7 @@ export function locateColabCli(options: LocateColabCliOptions = {}): ColabCliLoc
   }
 
   const seen = new Set<string>();
+  const usingDefaultExists = !options.existsSync;
   for (const candidate of candidates) {
     const key = platform === "win32" ? candidate.filePath.toLowerCase() : candidate.filePath;
     if (seen.has(key)) {
@@ -120,6 +146,15 @@ export function locateColabCli(options: LocateColabCliOptions = {}): ColabCliLoc
     seen.add(key);
     try {
       if (exists(candidate.filePath)) {
+        if (usingDefaultExists) {
+          try {
+            if (!fs.statSync(candidate.filePath).isFile()) {
+              continue;
+            }
+          } catch {
+            continue;
+          }
+        }
         return {
           found: true,
           executablePath: candidate.filePath,
