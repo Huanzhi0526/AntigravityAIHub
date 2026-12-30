@@ -13,6 +13,8 @@ import {
   // V14 (#34)
   FlowImageEditor,
   type FlowImageEditDriver,
+  // R14 (#62)
+  FlowImageQuotaManager,
   // R13 (#61)
   FlowManagedSetupManager,
   type FlowSetupTransport,
@@ -700,6 +702,8 @@ export interface HubServiceDependencies {
   // R13 (#61)
   flowManagedSetupManager?: FlowManagedSetupManager;
   flowSetupTransport?: FlowSetupTransport;
+  // R14 (#62)
+  flowImageQuotaManager?: FlowImageQuotaManager;
   supervisionConfig?: Partial<SupervisionConfig>;
   clock?: () => Date;
   trustedWorkspaceEnv?: string;
@@ -1000,6 +1004,8 @@ export class HubService {
   readonly flowImageEditor: FlowImageEditor;
   // R13 (#61)
   readonly flowManagedSetup: FlowManagedSetupManager;
+  // R14 (#62)
+  readonly flowImageQuota: FlowImageQuotaManager;
   private readonly ownedAiStudioStore: AiStudioStore | null;
   private readonly adapters: AdapterRegistry;
   private readonly policy: PolicyProvider;
@@ -1081,6 +1087,13 @@ export class HubService {
         managedRootDir: managedFlowRootDir,
         transport: deps.flowSetupTransport,
         clock: this.clock,
+      });
+    // R14 (#62): Flow official 0-credit per-model rolling 24h quota & retained queue manager
+    this.flowImageQuota =
+      deps.flowImageQuotaManager ??
+      new FlowImageQuotaManager({
+        db: deps.db,
+        now: this.clock,
       });
     if (deps.aiStudio) {
       this.aiStudio = deps.aiStudio;
@@ -6958,11 +6971,14 @@ export class HubService {
 
         // R13 (#61): Attach managed isolated setup/login state summary
         const flowManagedSetup = this.flowManagedSetup.getSummary();
+        // R14 (#62): Attach official 0-credit per-model rolling 24h quota & retained queue summary
+        const flowImageQuota = this.flowImageQuota.getSummary();
 
         return {
           ...plat,
           flowCommandContract,
           flowManagedSetup,
+          flowImageQuota,
           ...(recentFlowImages.length > 0 ? { flowImageItems: recentFlowImages } : {}),
           ...(recentFlowVideos.length > 0 ? { flowVideoItems: recentFlowVideos } : {}),
           ...(flowImageVersions.length > 0 ? { flowImageVersions } : {}),
@@ -7689,6 +7705,26 @@ export function formatSnapshotAsText(snapshot: HubSnapshot): string {
           `    已保留草稿：${ms.draft.draftId}（${ms.draft.mode} · ${ms.draft.modelId} · ${ms.draft.aspectRatio}${
             ms.draft.restoredAfterRecheck ? " · 复查后已回到原稿" : ""
           }）`,
+        );
+      }
+    }
+    if (platform.flowImageQuota) {
+      const fq = platform.flowImageQuota;
+      lines.push(
+        `  Flow 图片官方零积分限次规则：0 积分（不要求视频报价或积分池）· 契约 v${fq.contractVersion} · 待生保留队列 ${fq.retainedQueueCount} 项`,
+      );
+      lines.push(`    重置规则：${fq.resetRuleSummary}`);
+      for (const m of fq.models) {
+        const poolText = m.poolMembership === "shared" ? `共享池(${m.sharedPoolLabel})` : `独立池(${m.sharedPoolLabel})`;
+        const serverText =
+          m.serverRemainingStatus === "reported" && m.serverConfirmedRemaining !== null
+            ? String(m.serverConfirmedRemaining)
+            : "未知（未上报）";
+        const resetText = m.windowResetsAt ?? "尚未开启 24h 窗口";
+        lines.push(
+          `    * ${m.label} [${poolText}] · 本机24h=${m.local24hRecordedCount} · 滚动重置=${resetText} · 服务端余量=${serverText}${
+            m.exhausted ? " · 已耗尽（队列保留，不私自换模型/切API）" : ""
+          }`,
         );
       }
     }

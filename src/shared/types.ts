@@ -437,6 +437,8 @@ export interface PlatformStatusSummary {
   flowCommandContract?: FlowCommandContractSummary;
   // R13 (#61): Flow managed isolated setup, dedicated login & account-switch state
   flowManagedSetup?: FlowManagedSetupSummary;
+  // R14 (#62): Flow official 0-credit per-model rolling 24h quota & retained queue summary
+  flowImageQuota?: FlowImageQuotaSummary;
   // V12 (#32)
   colabApprovedScripts?: ColabApprovedScriptSummary[];
   colabRuntimeHandoffs?: ColabRuntimeHandoffView[];
@@ -5663,4 +5665,100 @@ export interface FlowManagedSetupActionResult {
   restoredDraft: FlowManagedDraftRef | null;
   requiresUserAction: boolean;
   nextStepLabel: string;
+}
+
+// --- R14 (#62): Flow official 0-credit image quota, rolling 24h reset & retained queue ---
+
+export type FlowImageQuotaServerRemainingStatus = "unknown_unreported" | "reported";
+
+export type FlowImagePoolMembership = "standalone" | "shared";
+
+export type FlowImageRetainedQueueStatus =
+  | "saved"
+  | "paused_quota_exhausted"
+  | "paused_disconnected"
+  | "pending_reconcile";
+
+export interface FlowImageOfficialCapReference {
+  capPer24h: number | null;
+  resolutionNote: string;
+  tierNote: string;
+  label: string;
+}
+
+export interface FlowImageModelQuotaSnapshot {
+  modelId: string;
+  cliModelArg: string | null;
+  supportedInGflow0124: boolean;
+  label: string;
+  sharedPoolId: string;
+  sharedPoolLabel: string;
+  poolMembership: FlowImagePoolMembership;
+  zeroCreditVerified: boolean;
+  zeroCreditSourceUrl: string;
+  officialCapReference: FlowImageOfficialCapReference;
+  local24hRecordedCount: number;
+  firstUsedInWindowAt: string | null;
+  windowResetsAt: string | null;
+  windowResetBasis: "rolling_24h_from_first_use";
+  windowActive: boolean;
+  serverConfirmedRemaining: number | null;
+  serverRemainingStatus: FlowImageQuotaServerRemainingStatus;
+  exhausted: boolean;
+  exhaustedReason: string | null;
+}
+
+export interface FlowImageRetainedQueueItem {
+  queueItemId: string;
+  batchId: string;
+  stepId: string;
+  itemIndex: number;
+  totalItems: number;
+  modelId: string;
+  aspectRatio: string;
+  mode: "t2i" | "i2i";
+  promptSummary: string;
+  status: FlowImageRetainedQueueStatus;
+  remoteId: string | null;
+  relativePath: string | null;
+  sha256: string | null;
+  format: string | null;
+  width: number | null;
+  height: number | null;
+  updatedAt: string;
+}
+
+export interface FlowImageExhaustionGuidance {
+  exhaustedModelId: string;
+  sharedPoolId: string;
+  exhaustedAction: "retain_queue_offer_independent_models";
+  autoSwitchModel: false;
+  autoFallbackGeminiApi: false;
+  extraPurchasePathAvailable: false;
+  independentAlternativeModels: Array<{
+    modelId: string;
+    label: string;
+    sharedPoolId: string;
+    sharedPoolLabel: string;
+    windowResetsAt: string | null;
+    serverRemainingStatus: FlowImageQuotaServerRemainingStatus;
+  }>;
+  message: string;
+}
+
+export interface FlowImageQuotaSummary {
+  officialRulesUrl: string;
+  officialZeroCreditActive: boolean;
+  creditPoolRequired: false;
+  videoQuoteRequired: false;
+  contractVersion: string;
+  resetRuleSummary: string;
+  models: FlowImageModelQuotaSnapshot[];
+  exhaustedModelIds: string[];
+  retainedQueueCount: number;
+  retainedQueueItems: FlowImageRetainedQueueItem[];
+  autoSwitchModelAllowed: false;
+  autoFallbackGeminiApiAllowed: false;
+  extraPurchasePathAvailable: false;
+  noExtraPurchaseNote: string;
 }

@@ -12,9 +12,20 @@ import {
   sanitizeDisplayText,
   type FlowCreditPool,
   type FlowImageChargeBasis,
+  type FlowImageQuotaSummary,
   type HubErrorCode,
 } from "../../shared/index.js";
 import type { HubDatabase } from "../../storage/index.js";
+import { SubmissionGuardLedger } from "../../worker/submission-guard.js";
+import { assertFlowArgsMatchRealContract } from "./command-contract.js";
+import {
+  FlowImageQuotaManager,
+  buildRealFlowImageArgv,
+  getFlowImageModelQuotaRule,
+  isFlowImageModelZeroCreditVerified,
+  resolveRealGflowImageModelArg,
+  verifySavedFlowImage,
+} from "./image-quota.js";
 import type {
   RemoteArtifactDownloadContext,
   RemoteArtifactDownloadResult,
@@ -66,6 +77,8 @@ export interface FlowImageCommandRequest {
   timeoutMs: number;
   envOverrides?: Record<string, string>;
   signal?: AbortSignal;
+  // R14 (#62): When true, validates strictly against R03 real gflow-cli 0.124.0 contract
+  realContract?: boolean;
 }
 
 export interface FlowImageCommandExecutor {
@@ -106,6 +119,14 @@ export interface FlowImageStepDriverOptions {
   platform?: NodeJS.Platform;
   now?: () => Date;
   mode?: "simulated" | "real";
+  /**
+   * R14 (#62):
+   * - `gflow_0_124_0`: Real 0.124.0 0-credit contract (positional prompt, `--out <dir>`, NO `image quote`, NO `--max-credits`/`--pool`/`--item-index`/`--idempotency-key`).
+   * - `legacy_0_2` (default for backward-compatibility with existing 0.2 tests).
+   */
+  contractMode?: "legacy_0_2" | "gflow_0_124_0";
+  quotaManager?: FlowImageQuotaManager;
+  profile?: string;
 }
 
 const ALLOWED_MODEL_SET = new Set<string>(ALLOWED_FLOW_IMAGE_MODELS);
@@ -579,7 +600,11 @@ export function buildFlowMediaDownloadArgv(params: {
  */
 export class NodeFlowImageCommandExecutor implements FlowImageCommandExecutor {
   async run(request: FlowImageCommandRequest): Promise<FlowCommandResult> {
-    assertFlowImageCommandArgv(request.argv);
+    if (request.realContract) {
+      assertFlowArgsMatchRealContract(request.argv);
+    } else {
+      assertFlowImageCommandArgv(request.argv);
+    }
 
     const execBinary = request.nodeScriptPath ? process.execPath : request.executablePath;
     const execArgs = request.nodeScriptPath
@@ -796,7 +821,10 @@ function buildChargeEvidenceText(params: {
 
 export class FlowImageStepDriver implements StepExecutionDriver {
   readonly mode: "simulated" | "real";
+  readonly contractMode: "legacy_0_2" | "gflow_0_124_0";
   readonly ledger: FlowImageLedger;
+  readonly quotaManager: FlowImageQuotaManager;
+  readonly submissionGuard: SubmissionGuardLedger;
   readonly stats: FlowImageDriverStats = {
     quoteCalls: 0,
     generateCalls: 0,
@@ -820,15 +848,21 @@ export class FlowImageStepDriver implements StepExecutionDriver {
   private readonly explicitCliScriptPath?: string;
   private readonly timeoutMs: number;
   private readonly now: () => Date;
+  private readonly profile?: string;
   private challengeLockoutReason: string | null = null;
 
   constructor(options: FlowImageStepDriverOptions) {
     this.db = options.db;
     this.policyEngine = options.policyEngine;
     this.ledger = options.ledger ?? new FlowImageLedger(options.db);
+    this.now = options.now ?? (() => new Date());
+    this.quotaManager =
+      options.quotaManager ?? new FlowImageQuotaManager({ db: options.db, now: this.now });
+    this.submissionGuard = new SubmissionGuardLedger(options.db);
     this.env = options.env ?? process.env;
     this.explicitDisabled = options.disabled;
     this.explicitCliScriptPath = options.cliScriptPath;
+    this.profile = options.profile;
     this.locator =
       options.locator ??
       new DefaultFlowExecutableLocator({
@@ -839,10 +873,14 @@ export class FlowImageStepDriver implements StepExecutionDriver {
     this.hasInjectedExecutor = Boolean(options.executor);
     this.executor = options.executor ?? new NodeFlowImageCommandExecutor();
     this.timeoutMs = options.timeoutMs ?? GFLOW_DEFAULT_TIMEOUT_MS;
-    this.now = options.now ?? (() => new Date());
+    this.contractMode = options.contractMode ?? "legacy_0_2";
     this.mode =
       options.mode ??
       (this.hasInjectedExecutor || this.resolveCliScript() !== null ? "simulated" : "real");
+  }
+
+  getQuotaSummary(): FlowImageQuotaSummary {
+    return this.quotaManager.getSummary(this.now());
   }
 
   private resolveCliScript(): string | null {
@@ -1023,8 +1061,13 @@ export class FlowImageStepDriver implements StepExecutionDriver {
     argv: string[];
     creditCap: number | null;
     signal?: AbortSignal;
+    realContract?: boolean;
   }): Promise<FlowCommandResult> {
-    assertFlowImageCommandArgv(params.argv);
+    if (params.realContract) {
+      assertFlowArgsMatchRealContract(params.argv);
+    } else {
+      assertFlowImageCommandArgv(params.argv);
+    }
     const target = this.resolveExecutionTarget();
     if (!target.ok) {
       return {
@@ -1037,7 +1080,7 @@ export class FlowImageStepDriver implements StepExecutionDriver {
     }
 
     const envOverrides =
-      params.creditCap !== null
+      !params.realContract && params.creditCap !== null
         ? { GFLOW_CLI_MAX_CREDITS: String(Math.max(0, Math.floor(params.creditCap))) }
         : undefined;
 
@@ -1057,10 +1100,177 @@ export class FlowImageStepDriver implements StepExecutionDriver {
       timeoutMs: this.timeoutMs,
       envOverrides,
       signal: params.signal,
+      realContract: params.realContract,
     });
   }
 
+  private async quoteStepReal0124(ctx: StepQuoteContext): Promise<StepLiveQuote> {
+    const nowDate = this.now();
+    const nowIso = nowDate.toISOString();
+    const seq = this.resolveItemSequenceMeta(ctx.jobId, ctx.step);
+    const rawModel = (ctx.step.modelId ?? "nano-banana").trim() || "nano-banana";
+    const aspectDisplay = (ctx.step.aspectRatio ?? DEFAULT_FLOW_ASPECT_RATIO).trim() || DEFAULT_FLOW_ASPECT_RATIO;
+    const mode: "t2i" | "i2i" = ctx.step.inputs && ctx.step.inputs.length > 0 ? "i2i" : "t2i";
+
+    const recordBlocked = (code: HubErrorCode, reason: string) => {
+      this.ledger.upsertItem({
+        jobId: ctx.jobId,
+        stepId: ctx.stepId,
+        projectId: ctx.projectId,
+        itemIndex: seq.itemIndex,
+        totalItems: seq.totalItems,
+        modelId: rawModel,
+        aspectRatio: aspectDisplay,
+        expectedWidth: ctx.step.outputWidth ?? null,
+        expectedHeight: ctx.step.outputHeight ?? null,
+        creditPool: null,
+        chargeBasis: "not_charged",
+        chargeEvidence: `0.124.0 零积分预检拦截 [${code}]：未调用 image quote、未提交`,
+        status: "blocked",
+        blockedCode: code,
+        blockedReason: reason,
+        nowIso,
+      });
+    };
+
+    if (this.challengeLockoutReason) {
+      const reason = `已触发 Flow 人机验证/账号风控挑战，已停止所有后续新尝试：${this.challengeLockoutReason}`;
+      recordBlocked(HUB_ERROR_CODES.VERIFICATION_REQUIRED, reason);
+      return {
+        known: false,
+        blockCode: HUB_ERROR_CODES.VERIFICATION_REQUIRED,
+        blockReason: reason,
+        blockNextAction: `请前往 Flow 官方网页（${FLOW_OFFICIAL_URL}）完成核验后再试。`,
+        note: reason,
+      };
+    }
+
+    const target = this.resolveExecutionTarget();
+    if (!target.ok) {
+      recordBlocked(target.code, target.reason);
+      return {
+        known: false,
+        blockCode: target.code,
+        blockReason: target.reason,
+        blockNextAction: target.nextAction,
+        note: target.reason,
+      };
+    }
+
+    if (ctx.step.provider !== undefined && ctx.step.provider.trim().toLowerCase() !== "flow") {
+      const reason = `严禁切换至非 Flow 渠道（${sanitizeDisplayText(ctx.step.provider, 48)}），付费 API 回退次数 = 0。`;
+      recordBlocked(HUB_ERROR_CODES.BILLING_RISK_BLOCKED, reason);
+      return {
+        known: false,
+        blockCode: HUB_ERROR_CODES.BILLING_RISK_BLOCKED,
+        blockReason: reason,
+        blockNextAction: "仅允许使用 Google Flow 渠道。",
+        note: reason,
+      };
+    }
+
+    if (ctx.step.creditPool === "ai_credits") {
+      const reason = "严禁动用未授权的其他 AI 积分（ai_credits）。";
+      recordBlocked(HUB_ERROR_CODES.BUDGET_BLOCKED, reason);
+      return {
+        known: false,
+        blockCode: HUB_ERROR_CODES.BUDGET_BLOCKED,
+        blockReason: reason,
+        blockNextAction: "官方零积分图片路径不要求任何积分池。",
+        note: reason,
+      };
+    }
+
+    try {
+      resolveRealGflowImageModelArg(rawModel);
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      recordBlocked(HUB_ERROR_CODES.INVALID_INPUT, reason);
+      return {
+        known: false,
+        blockCode: HUB_ERROR_CODES.INVALID_INPUT,
+        blockReason: reason,
+        blockNextAction: "请选择 gflow-cli 0.124.0 真实支持的 Flow 图片模型（nano2 / nano2-lite / nano3 / nano2.1）。",
+        note: reason,
+      };
+    }
+
+    const refCheck = this.resolveAuthorizedReferencePaths(ctx.projectId, ctx.step.inputs);
+    if (!refCheck.ok) {
+      recordBlocked(HUB_ERROR_CODES.PATH_FORBIDDEN, refCheck.reason);
+      return {
+        known: false,
+        blockCode: HUB_ERROR_CODES.PATH_FORBIDDEN,
+        blockReason: refCheck.reason,
+        blockNextAction: "请仅引用项目已授权输入目录内的参考图。",
+        note: refCheck.reason,
+      };
+    }
+
+    const rule = getFlowImageModelQuotaRule(rawModel)!;
+    const quotaSnap = this.quotaManager.getModelSnapshot(rule.modelId, nowDate);
+    if (quotaSnap.exhausted) {
+      const guidance = this.quotaManager.buildExhaustionGuidance({
+        exhaustedModelId: rule.modelId,
+        nowDate,
+      });
+      this.quotaManager.upsertBatchItem({
+        batchId: ctx.jobId,
+        stepId: ctx.stepId,
+        itemIndex: seq.itemIndex,
+        totalItems: seq.totalItems,
+        modelId: rule.modelId,
+        aspectRatio: aspectDisplay,
+        mode,
+        promptSummary: ctx.step.prompt ?? ctx.step.title,
+        status: "paused_quota_exhausted",
+        updatedAt: nowIso,
+      });
+      recordBlocked(HUB_ERROR_CODES.BUDGET_BLOCKED, guidance.message);
+      return {
+        known: false,
+        blockCode: HUB_ERROR_CODES.BUDGET_BLOCKED,
+        blockReason: guidance.message,
+        blockNextAction: "待生队列已保留；可手动选择其他独立额度模型，或等待 24 小时滚动窗口重置。",
+        note: guidance.message,
+      };
+    }
+
+    const zeroVerified = isFlowImageModelZeroCreditVerified(rule.modelId);
+    this.ledger.upsertItem({
+      jobId: ctx.jobId,
+      stepId: ctx.stepId,
+      projectId: ctx.projectId,
+      itemIndex: seq.itemIndex,
+      totalItems: seq.totalItems,
+      modelId: rule.modelId,
+      aspectRatio: aspectDisplay,
+      expectedWidth: ctx.step.outputWidth ?? null,
+      expectedHeight: ctx.step.outputHeight ?? null,
+      referenceImageLabels: refCheck.labels,
+      creditPool: null,
+      quotedCredits: zeroVerified ? 0 : null,
+      chargeBasis: "not_charged",
+      chargeEvidence: `0.124.0 零积分预检通过（无 image quote · 不要求视频报价或积分池 · 本机 24h 已记 ${quotaSnap.local24hRecordedCount} 次 · 服务端余量：${quotaSnap.serverRemainingStatus === "reported" ? String(quotaSnap.serverConfirmedRemaining) : "未知未上报"}）`,
+      status: "queued",
+      blockedCode: null,
+      blockedReason: null,
+      nowIso,
+    });
+
+    return {
+      known: zeroVerified,
+      flowCreditsPerItem: zeroVerified ? 0 : null,
+      mediaType: "image",
+      zeroCreditVerified: zeroVerified,
+      note: `gflow-cli 0.124.0 零积分路径就绪（第 ${seq.itemIndex}/${seq.totalItems} 张 · 共享池：${quotaSnap.sharedPoolLabel} · 不调用 image quote）`,
+    };
+  }
+
   async quoteStep(ctx: StepQuoteContext): Promise<StepLiveQuote> {
+    if (this.contractMode === "gflow_0_124_0") {
+      return this.quoteStepReal0124(ctx);
+    }
     this.stats.quoteCalls += 1;
     const nowIso = this.now().toISOString();
     const seq = this.resolveItemSequenceMeta(ctx.jobId, ctx.step);
@@ -1389,7 +1599,489 @@ export class FlowImageStepDriver implements StepExecutionDriver {
     };
   }
 
+  private findGeneratedImageInDir(
+    parsedJson: Record<string, unknown> | null,
+    outDir: string,
+  ): Uint8Array {
+    if (parsedJson) {
+      if (typeof parsedJson.output_path === "string" && fs.existsSync(parsedJson.output_path)) {
+        return new Uint8Array(fs.readFileSync(parsedJson.output_path));
+      }
+      if (typeof parsedJson.path === "string" && fs.existsSync(parsedJson.path)) {
+        return new Uint8Array(fs.readFileSync(parsedJson.path));
+      }
+      if (Array.isArray(parsedJson.files) && typeof parsedJson.files[0] === "string" && fs.existsSync(parsedJson.files[0])) {
+        return new Uint8Array(fs.readFileSync(parsedJson.files[0]));
+      }
+      if (typeof parsedJson.image_base64 === "string" && parsedJson.image_base64.trim()) {
+        return new Uint8Array(Buffer.from(parsedJson.image_base64.trim(), "base64"));
+      }
+    }
+    if (fs.existsSync(outDir)) {
+      const entries = fs.readdirSync(outDir).filter((f) => /\.(?:png|jpe?g|webp)$/i.test(f));
+      if (entries.length > 0) {
+        return new Uint8Array(fs.readFileSync(path.join(outDir, entries[0]!)));
+      }
+    }
+    return new Uint8Array(0);
+  }
+
+  private detectQuotaExhaustionOutput(
+    result: FlowCommandResult,
+    json: Record<string, unknown> | null,
+  ): boolean {
+    if (json) {
+      const status = typeof json.status === "string" ? json.status.toLowerCase() : "";
+      if (
+        status === "quota_exhausted" ||
+        status === "daily_limit_reached" ||
+        json.quota_exhausted === true ||
+        json.daily_limit_reached === true
+      ) {
+        return true;
+      }
+    }
+    const combined = `${result.stdout}\n${result.stderr}\n${result.errorMessage ?? ""}`;
+    return /(?:quota[_\s-]?exhausted|daily[_\s-]?limit|image[_\s-]?quota[_\s-]?reached|24h[_\s-]?limit)/i.test(
+      combined,
+    );
+  }
+
+  private async executeStepReal0124(ctx: StepExecutionContext): Promise<StepExecutionOutcome> {
+    this.stats.generateCalls += 1;
+    const nowDate = this.now();
+    const nowIso = nowDate.toISOString();
+    const seq = this.resolveItemSequenceMeta(ctx.jobId, ctx.step);
+    const rawModel = (ctx.step.modelId ?? "nano-banana").trim() || "nano-banana";
+    const aspectRatio = (ctx.step.aspectRatio ?? DEFAULT_FLOW_ASPECT_RATIO).trim() || DEFAULT_FLOW_ASPECT_RATIO;
+    const mode: "t2i" | "i2i" = ctx.step.inputs && ctx.step.inputs.length > 0 ? "i2i" : "t2i";
+
+    // R06 SubmissionGuard check: refuse blind resubmit if outcome_unknown already exists!
+    const existingGuard = this.submissionGuard.getStepLifecycle(ctx.jobId, ctx.stepId);
+    if (existingGuard && existingGuard.submissionPhase === "outcome_unknown") {
+      return {
+        outcome: "unknown_submission",
+        code: HUB_ERROR_CODES.SUBMISSION_UNKNOWN,
+        remoteRef: existingGuard.remoteRef ?? ctx.expectedRemoteRef,
+        reason: `R06 防重投守卫拦截：第 ${seq.itemIndex}/${seq.totalItems} 张图处于结果未明状态，严禁盲目重投或整批重跑。`,
+        nextAction: "请先核对原远端记录或等待人工确认。",
+      };
+    }
+
+    if (this.challengeLockoutReason) {
+      return {
+        outcome: "failed_before_submit",
+        code: HUB_ERROR_CODES.VERIFICATION_REQUIRED,
+        reason: `Flow 人机/风控挑战锁定生效中，已阻止第 ${seq.itemIndex}/${seq.totalItems} 张图提交。`,
+        nextAction: `请前往 Flow 官方网页（${FLOW_OFFICIAL_URL}）完成核验后再试。`,
+      };
+    }
+
+    const refCheck = this.resolveAuthorizedReferencePaths(ctx.projectId, ctx.step.inputs);
+    if (!refCheck.ok) {
+      return {
+        outcome: "failed_before_submit",
+        code: HUB_ERROR_CODES.PATH_FORBIDDEN,
+        reason: refCheck.reason,
+        nextAction: "请仅引用项目已授权输入目录内的参考图。",
+      };
+    }
+
+    let cliModel: string;
+    try {
+      cliModel = resolveRealGflowImageModelArg(rawModel);
+    } catch (err) {
+      return {
+        outcome: "failed_before_submit",
+        code: HUB_ERROR_CODES.INVALID_INPUT,
+        reason: err instanceof Error ? err.message : String(err),
+        nextAction: "请选择 gflow-cli 0.124.0 真实支持的 Flow 图片模型。",
+      };
+    }
+
+    const rule = getFlowImageModelQuotaRule(rawModel)!;
+    const promptText = (ctx.step.prompt ?? ctx.step.title ?? "").trim();
+    const tempOutDir = fs.mkdtempSync(path.join(os.tmpdir(), "ai-hub-flow-real-"));
+
+    let genArgv: string[];
+    try {
+      genArgv = buildRealFlowImageArgv({
+        mode,
+        prompt: promptText,
+        modelId: rule.modelId,
+        aspectRatio,
+        outDir: tempOutDir,
+        referencePaths: refCheck.realPaths,
+        profile: this.profile,
+      });
+    } catch (err) {
+      fs.rmSync(tempOutDir, { recursive: true, force: true });
+      return {
+        outcome: "failed_before_submit",
+        code: err instanceof HubError ? err.code : HUB_ERROR_CODES.INVALID_INPUT,
+        reason: err instanceof Error ? err.message : String(err),
+        nextAction: "请修正图片参数后重试。",
+      };
+    }
+
+    // R06 pre-submit durable commitment BEFORE spawning external CLI!
+    this.submissionGuard.recordPreSubmitCommitment({
+      jobId: ctx.jobId,
+      stepId: ctx.stepId,
+      attemptId: ctx.attemptId,
+      projectId: ctx.projectId,
+      requestKey: ctx.idempotencyToken,
+      platform: "flow",
+      submissionPhase: "outcome_unknown",
+      remoteRef: ctx.expectedRemoteRef ?? null,
+      evidenceSummary: `已持久化提交前锁（0.124.0 ${mode} · 模型 ${cliModel} · 零积分路径）`,
+      updatedAt: nowIso,
+    });
+
+    this.ledger.upsertItem({
+      jobId: ctx.jobId,
+      stepId: ctx.stepId,
+      projectId: ctx.projectId,
+      itemIndex: seq.itemIndex,
+      totalItems: seq.totalItems,
+      modelId: rule.modelId,
+      aspectRatio,
+      expectedWidth: ctx.step.outputWidth ?? null,
+      expectedHeight: ctx.step.outputHeight ?? null,
+      referenceImageLabels: refCheck.labels,
+      creditPool: null,
+      creditCapPassed: null,
+      chargeBasis: "unsettled_unknown",
+      chargeEvidence: `正在执行真实契约 gflow image ${mode}（--model ${cliModel} · 无 --max-credits / --pool）`,
+      status: "generating",
+      nowIso,
+    });
+
+    try {
+      const cliRes = await this.runFlowCli({
+        action: "image_generate",
+        stepId: ctx.stepId,
+        argv: genArgv,
+        creditCap: null,
+        signal: ctx.signal,
+        realContract: true,
+      });
+
+      const parsedJson = tryParseJson(cliRes.stdout) ?? tryParseJson(cliRes.stderr);
+      const combinedRaw = `${cliRes.stdout}\n${cliRes.stderr}\n${cliRes.errorMessage ?? ""}`;
+      const issue = classifyFlowCommandIssue(cliRes);
+
+      // 1. Paid/non-Flow refusal
+      const paidReason = detectPaidOrNonFlowResponse(parsedJson, combinedRaw);
+      if (paidReason || issue.kind === "unsupported_provider") {
+        const reason = paidReason ?? issue.detail;
+        this.submissionGuard.transitionLifecycle({
+          jobId: ctx.jobId,
+          stepId: ctx.stepId,
+          submissionPhase: "unsubmitted",
+          evidenceSummary: "拦截非 Flow 渠道响应，未提交未扣费",
+          updatedAt: this.now().toISOString(),
+        });
+        return {
+          outcome: "failed_before_submit",
+          code: HUB_ERROR_CODES.BILLING_RISK_BLOCKED,
+          reason,
+          nextAction: "仅允许锁定 --provider flow 渠道，付费 API 回退次数 = 0。",
+        };
+      }
+
+      // 2. Quota exhausted -> retain queue, NEVER swap model or Gemini API!
+      if (this.detectQuotaExhaustionOutput(cliRes, parsedJson)) {
+        const serverRem = asNonNegNumber(
+          parsedJson?.server_remaining ?? parsedJson?.remaining_quota ?? null,
+        );
+        this.quotaManager.markModelExhausted({
+          modelId: rule.modelId,
+          reason: "上游返回模型每日限次已耗尽（保留待生队列，不私自换模型或切 Gemini API）",
+          at: this.now().toISOString(),
+          serverConfirmedRemaining: serverRem,
+        });
+        const guidance = this.quotaManager.buildExhaustionGuidance({
+          exhaustedModelId: rule.modelId,
+          nowDate: this.now(),
+        });
+        this.quotaManager.upsertBatchItem({
+          batchId: ctx.jobId,
+          stepId: ctx.stepId,
+          itemIndex: seq.itemIndex,
+          totalItems: seq.totalItems,
+          modelId: rule.modelId,
+          aspectRatio,
+          mode,
+          promptSummary: promptText,
+          status: "paused_quota_exhausted",
+          updatedAt: this.now().toISOString(),
+        });
+        this.submissionGuard.transitionLifecycle({
+          jobId: ctx.jobId,
+          stepId: ctx.stepId,
+          submissionPhase: "unsubmitted",
+          evidenceSummary: "模型 24h 配额耗尽拦截，待生队列已保留",
+          updatedAt: this.now().toISOString(),
+        });
+        this.ledger.upsertItem({
+          jobId: ctx.jobId,
+          stepId: ctx.stepId,
+          projectId: ctx.projectId,
+          itemIndex: seq.itemIndex,
+          totalItems: seq.totalItems,
+          modelId: rule.modelId,
+          aspectRatio,
+          creditPool: null,
+          chargeBasis: "not_charged",
+          chargeEvidence: "模型每日滚动限次已耗尽，未扣费，队列已保留",
+          status: "blocked",
+          blockedCode: HUB_ERROR_CODES.BUDGET_BLOCKED,
+          blockedReason: guidance.message,
+          nowIso: this.now().toISOString(),
+        });
+        return {
+          outcome: "failed_before_submit",
+          code: HUB_ERROR_CODES.BUDGET_BLOCKED,
+          reason: guidance.message,
+          nextAction: "已保留待生队列；可手动选择其他已授权且有独立额度的模型，绝不私自换模型或切 Gemini API。",
+        };
+      }
+
+      // 3. Verification challenge
+      if (issue.kind === "verification_required") {
+        this.challengeLockoutReason = issue.detail;
+        this.submissionGuard.transitionLifecycle({
+          jobId: ctx.jobId,
+          stepId: ctx.stepId,
+          submissionPhase: "unsubmitted",
+          evidenceSummary: "触发人机验证挑战，已停试",
+          updatedAt: this.now().toISOString(),
+        });
+        return {
+          outcome: "failed_before_submit",
+          code: HUB_ERROR_CODES.VERIFICATION_REQUIRED,
+          reason: `触发人机验证/风控挑战，已停止后续新尝试并保留前序成功图片。`,
+          nextAction: `请前往 Flow 官方网页（${FLOW_OFFICIAL_URL}）由本人完成核验。`,
+        };
+      }
+
+      // 4. Mid-batch disconnect / timeout -> preserve already-saved items, keep outcome_unknown, pause rest!
+      if (detectDisconnectOutput(cliRes, parsedJson)) {
+        const remoteId =
+          (typeof parsedJson?.remote_id === "string" && parsedJson.remote_id.trim()) ||
+          (typeof parsedJson?.media_id === "string" && parsedJson.media_id.trim()) ||
+          ctx.expectedRemoteRef ||
+          `flow_img_${ctx.attemptId.slice(-8)}`;
+        const finishIso = this.now().toISOString();
+        this.submissionGuard.transitionLifecycle({
+          jobId: ctx.jobId,
+          stepId: ctx.stepId,
+          submissionPhase: "outcome_unknown",
+          remoteRef: remoteId,
+          evidenceSummary: "批次中途失联，保留已保存图片并暂停后续项（绝不重跑整批）",
+          updatedAt: finishIso,
+        });
+        this.quotaManager.upsertBatchItem({
+          batchId: ctx.jobId,
+          stepId: ctx.stepId,
+          itemIndex: seq.itemIndex,
+          totalItems: seq.totalItems,
+          modelId: rule.modelId,
+          aspectRatio,
+          mode,
+          promptSummary: promptText,
+          status: "pending_reconcile",
+          remoteId,
+          updatedAt: finishIso,
+        });
+        const reason = `第 ${seq.itemIndex}/${seq.totalItems} 张图提交后失联（远端线索：${remoteId}），已保留已有成功图片、暂停后续未提交项，严禁整批重跑或盲目重投。`;
+        this.ledger.upsertItem({
+          jobId: ctx.jobId,
+          stepId: ctx.stepId,
+          projectId: ctx.projectId,
+          itemIndex: seq.itemIndex,
+          totalItems: seq.totalItems,
+          modelId: rule.modelId,
+          aspectRatio,
+          remoteId,
+          creditPool: null,
+          chargeBasis: "unsettled_unknown",
+          chargeEvidence: "失联待核对（R06 防重投锁定中，绝不重跑整批）",
+          status: "reconciling",
+          blockedCode: HUB_ERROR_CODES.SUBMISSION_UNKNOWN,
+          blockedReason: reason,
+          nowIso: finishIso,
+        });
+        return {
+          outcome: "unknown_submission",
+          code: HUB_ERROR_CODES.SUBMISSION_UNKNOWN,
+          remoteRef: remoteId,
+          reason,
+          nextAction: "已暂停后续未提交项；请先核对原远端记录或等待人工确认。",
+        };
+      }
+
+      // 5. Explicit CLI failure before commit
+      if (cliRes.exitCode !== 0 || !parsedJson) {
+        const safeErr = sanitizeDisplayText(
+          (typeof parsedJson?.error === "string" ? parsedJson.error : "") ||
+            cliRes.stderr ||
+            cliRes.errorMessage ||
+            `退出码 ${cliRes.exitCode}`,
+          180,
+        );
+        this.submissionGuard.transitionLifecycle({
+          jobId: ctx.jobId,
+          stepId: ctx.stepId,
+          submissionPhase: "unsubmitted",
+          evidenceSummary: `提交失败（退出码 ${cliRes.exitCode}）`,
+          updatedAt: this.now().toISOString(),
+        });
+        return {
+          outcome: "failed_before_submit",
+          code: HUB_ERROR_CODES.ADAPTER_UNAVAILABLE,
+          reason: `第 ${seq.itemIndex}/${seq.totalItems} 张图执行失败：${safeErr}`,
+          nextAction: "已保留前序成功图片，核查后可安全重试该未提交项。",
+        };
+      }
+
+      // 6. Verify real saved image bytes (PNG/JPEG/WebP magic, dimensions, SHA-256, non-duplicate)
+      const remoteId =
+        (typeof parsedJson.remote_id === "string" && parsedJson.remote_id.trim()) ||
+        (typeof parsedJson.media_id === "string" && parsedJson.media_id.trim()) ||
+        ctx.expectedRemoteRef ||
+        `flow_img_${ctx.attemptId.slice(-8)}`;
+      const remoteArtifactRef =
+        (typeof parsedJson.remote_artifact_ref === "string" && parsedJson.remote_artifact_ref.trim()) ||
+        `${remoteId}#image-${String(seq.itemIndex).padStart(2, "0")}`;
+      const imageBytes = this.findGeneratedImageInDir(parsedJson, tempOutDir);
+      const existingHashes = this.ledger.getArchivedHashesInJob(ctx.jobId, ctx.stepId);
+      const inspection = verifySavedFlowImage(imageBytes, {
+        expectedWidth: ctx.step.outputWidth ?? null,
+        expectedHeight: ctx.step.outputHeight ?? null,
+        expectedAspectRatio: aspectRatio,
+        expectedSha256:
+          typeof parsedJson.expected_sha256 === "string" && parsedJson.expected_sha256.trim()
+            ? parsedJson.expected_sha256.trim()
+            : null,
+        existingHashes,
+      });
+
+      const serverRemainingRaw = asNonNegNumber(
+        parsedJson.server_remaining ?? parsedJson.remaining_quota ?? null,
+      );
+      const finishIso = this.now().toISOString();
+      const updatedQuota = this.quotaManager.recordImageUsage({
+        modelId: rule.modelId,
+        count: 1,
+        usedAt: finishIso,
+        serverConfirmedRemaining: serverRemainingRaw,
+      });
+
+      const ext =
+        inspection.format === "jpeg"
+          ? "jpg"
+          : inspection.format === "webp"
+            ? "webp"
+            : "png";
+      const paddedIdx = String(seq.itemIndex).padStart(2, "0");
+      const relPath = `${normalizeRelativeDir(ctx.outputDir)}/${ctx.jobId}/${ctx.stepId}/flow-image-${paddedIdx}.${ext}`;
+
+      const chargeInfo = {
+        chargeBasis: "zero_credit_counted" as FlowImageChargeBasis,
+        chargeEvidence: `官方零积分（0.124.0 ${mode}）· 已计入本机 24h 滚动记录（${updatedQuota.local24hRecordedCount} 次，重置时间 ${updatedQuota.windowResetsAt}）· 服务端余量：${updatedQuota.serverRemainingStatus === "reported" ? String(updatedQuota.serverConfirmedRemaining) : "未知（未上报）"}`,
+        actualCosts: [
+          {
+            platform: "flow" as const,
+            unitKey: "image_count",
+            actualMinor: 1,
+            basis: "actual_verified" as const,
+          },
+        ],
+      };
+
+      this.recordInspectionIntoLedger({
+        ctx,
+        seq,
+        validated: {
+          modelId: rule.modelId,
+          aspectRatio,
+          outputWidth: ctx.step.outputWidth ?? null,
+          outputHeight: ctx.step.outputHeight ?? null,
+          prompt: promptText || null,
+        },
+        refLabels: refCheck.labels,
+        creditPool: "zero_credit_quota",
+        creditCap: 0,
+        actualCredits: 0,
+        chargeInfo,
+        remoteId,
+        remoteArtifactRef,
+        relPath,
+        inspection,
+        nowIso: finishIso,
+      });
+
+      this.quotaManager.upsertBatchItem({
+        batchId: ctx.jobId,
+        stepId: ctx.stepId,
+        itemIndex: seq.itemIndex,
+        totalItems: seq.totalItems,
+        modelId: rule.modelId,
+        aspectRatio,
+        mode,
+        promptSummary: promptText,
+        status: inspection.ok ? "saved" : "pending_reconcile",
+        remoteId,
+        relativePath: relPath,
+        sha256: inspection.sha256,
+        format: inspection.format,
+        width: inspection.width,
+        height: inspection.height,
+        updatedAt: finishIso,
+      });
+
+      this.submissionGuard.transitionLifecycle({
+        jobId: ctx.jobId,
+        stepId: ctx.stepId,
+        submissionPhase: inspection.ok ? "saved" : "pending_settlement",
+        remoteRef: remoteId,
+        evidenceSummary: inspection.ok
+          ? `原图已保存并校验（${inspection.format.toUpperCase()} ${inspection.width}×${inspection.height} · ${inspection.shortSha256}）`
+          : `远端已生成但本地核验异常：${inspection.summary}`,
+        updatedAt: finishIso,
+      });
+
+      const draft = this.buildArtifactDraft({
+        seq,
+        modelId: rule.modelId,
+        relPath,
+        remoteId,
+        remoteArtifactRef,
+        imageBytes,
+        inspection,
+      });
+
+      return {
+        outcome: "succeeded",
+        remoteRef: remoteId,
+        actualCosts: chargeInfo.actualCosts,
+        settlementSource: "platform_verified",
+        artifacts: [draft],
+        summary: inspection.ok
+          ? `Flow 第 ${seq.itemIndex}/${seq.totalItems} 张原图已保存并通过核验（${inspection.format.toUpperCase()} ${inspection.width}×${inspection.height} · SHA-256 ${inspection.shortSha256} · ${chargeInfo.chargeEvidence}）。`
+          : `Flow 第 ${seq.itemIndex}/${seq.totalItems} 张图远端已完成，但本地校验未通过：${inspection.summary}`,
+      };
+    } finally {
+      fs.rmSync(tempOutDir, { recursive: true, force: true });
+    }
+  }
+
   async executeStep(ctx: StepExecutionContext): Promise<StepExecutionOutcome> {
+    if (this.contractMode === "gflow_0_124_0") {
+      return this.executeStepReal0124(ctx);
+    }
     this.stats.generateCalls += 1;
     const nowIso = this.now().toISOString();
     const seq = this.resolveItemSequenceMeta(ctx.jobId, ctx.step);

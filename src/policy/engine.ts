@@ -2161,6 +2161,13 @@ export class PolicyEngine implements PolicyProvider {
           minorUnits: count,
         });
 
+        // R14 (#62): Verified 0-credit Flow image path (official rule: https://support.google.com/flow/answer/16729550?hl=en)
+        // MUST NOT apply to video and MUST still reject explicit `ai_credits`.
+        const imageZeroCreditVerified =
+          !isVideo &&
+          (step.zeroCreditVerified === true ||
+            (quote.known && quote.zeroCreditVerified === true && quote.mediaType !== "video"));
+
         const requestedPool = step.creditPool ?? quote.creditPool ?? policy.flow.allowedCreditPools[0];
         if (requestedPool === "ai_credits") {
           stepBlockers.push({
@@ -2169,7 +2176,10 @@ export class PolicyEngine implements PolicyProvider {
             message: `步骤「${step.title}」试图使用未授权的 AI credits 积分池，已严词拦截。`,
             nextAction: "仅允许使用本人核准的每日或月度 Flow 积分池，禁止跨池补扣。",
           });
-        } else if (!requestedPool || !policy.flow.allowedCreditPools.includes(requestedPool)) {
+        } else if (
+          !imageZeroCreditVerified &&
+          (!requestedPool || !policy.flow.allowedCreditPools.includes(requestedPool))
+        ) {
           stepBlockers.push({
             code: HUB_ERROR_CODES.BUDGET_BLOCKED,
             stepId,
@@ -2192,8 +2202,9 @@ export class PolicyEngine implements PolicyProvider {
             ? step.creditsPerItemUpperBound
             : null;
 
-        const effectiveCreditsPerItem =
-          quoteCreditsPerItem !== null && callerCreditsPerItem !== null
+        const effectiveCreditsPerItem = imageZeroCreditVerified
+          ? 0
+          : quoteCreditsPerItem !== null && callerCreditsPerItem !== null
             ? Math.max(quoteCreditsPerItem, callerCreditsPerItem)
             : (quoteCreditsPerItem ?? callerCreditsPerItem);
 
@@ -2245,18 +2256,28 @@ export class PolicyEngine implements PolicyProvider {
             unitLabel: "积分",
             scale: UNIT_SCALES.flowCredits,
             minorUnits: totalCreditsMinor,
-            displayValue: formatMinorUnits(totalCreditsMinor, UNIT_SCALES.flowCredits, "积分"),
-            source: quoteCreditsPerItem !== null ? "quote_verified" : "caller_upper_bound",
-            formula: `ceil(${effectiveCreditsPerItem} 积分/项 × ${count} ${countUnitLabel})`,
+            displayValue: imageZeroCreditVerified
+              ? "0 积分（按模型限次）"
+              : formatMinorUnits(totalCreditsMinor, UNIT_SCALES.flowCredits, "积分"),
+            source: imageZeroCreditVerified
+              ? "quote_verified"
+              : quoteCreditsPerItem !== null
+                ? "quote_verified"
+                : "caller_upper_bound",
+            formula: imageZeroCreditVerified
+              ? "已核实官方零积分图片路径（不要求视频报价或积分池）"
+              : `ceil(${effectiveCreditsPerItem} 积分/项 × ${count} ${countUnitLabel})`,
           });
-          recordUnitEstimate({
-            platform: "flow",
-            unitKey: "flow_credits",
-            unitLabel: "积分",
-            scale: UNIT_SCALES.flowCredits,
-            minorUnits: totalCreditsMinor,
-            platformVerifiedAvailableMinor: quote.platformVerifiedAvailableMinor,
-          });
+          if (!imageZeroCreditVerified) {
+            recordUnitEstimate({
+              platform: "flow",
+              unitKey: "flow_credits",
+              unitLabel: "积分",
+              scale: UNIT_SCALES.flowCredits,
+              minorUnits: totalCreditsMinor,
+              platformVerifiedAvailableMinor: quote.platformVerifiedAvailableMinor,
+            });
+          }
         }
       } else if (step.platform === "aistudio") {
         const modelId = sanitizeModelId(step.modelId ?? "default");
