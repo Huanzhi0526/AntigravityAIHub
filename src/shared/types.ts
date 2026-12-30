@@ -1995,6 +1995,13 @@ export interface JobStepView {
   handoff?: AiStudioHandoffStepView | null;
   autoPermit?: AiStudioStepPermitView | null;
   executionChannelInfo?: StepExecutionChannelInfo;
+  // R06 (#54): Durable pre-submit lifecycle & recovery invariants
+  submissionPhase?: SubmissionPhase;
+  submissionPhaseLabel?: string;
+  resourceState?: SubmissionResourceState;
+  resourceStateLabel?: string;
+  cancelDoesNotImplyRefund?: boolean;
+  fetchOnlyZeroRegeneration?: boolean;
 }
 
 export interface JobSafetyAudit {
@@ -2216,6 +2223,13 @@ export interface JobDetailView {
   preservedArtifactsCount?: number;
   // V05 (#25)
   taskWorkspaceBinding?: TaskWorkspaceBindingView | null;
+  // R06 (#54): Durable pre-submit lifecycle & recovery invariants
+  submissionPhase?: SubmissionPhase;
+  submissionPhaseLabel?: string;
+  resourceState?: SubmissionResourceState;
+  resourceStateLabel?: string;
+  cancelDoesNotImplyRefund?: boolean;
+  fetchOnlyZeroRegeneration?: boolean;
 }
 
 export interface HubControlResult {
@@ -2821,6 +2835,8 @@ export interface HubSnapshot {
   flowVideoScenes?: FlowVideoScenesSnapshotSummary;
   // V24 (#44) AI Studio music, video, live & experimental availability matrix
   aistudioExperiments?: AiStudioExperimentsSummary;
+  // R06 (#54) High-priority risk alerts shared between Overview panel & Agent hub_status/hub_open
+  overviewPriorityAlerts?: OverviewPriorityAlertsView;
   warnings: string[];
   error?: HubErrorPayload;
 }
@@ -2830,6 +2846,92 @@ export type HubDiagnosticsAction =
   | "preview_cleanup"
   | "execute_cleanup"
   | "lifecycle_preflight";
+
+// R06 (#54): Six-state durable submission lifecycle & priority alert types
+export type SubmissionPhase =
+  | "unsubmitted"
+  | "outcome_unknown"
+  | "accepted"
+  | "saved"
+  | "pending_settlement";
+
+export const SUBMISSION_PHASE_LABELS: Record<SubmissionPhase, string> = {
+  unsubmitted: "明确未提交",
+  outcome_unknown: "结果未明（已发未确认）",
+  accepted: "远端已接收",
+  saved: "产物已校验保存",
+  pending_settlement: "待结算",
+};
+
+export type SubmissionResourceState =
+  | "none"
+  | "active"
+  | "release_pending"
+  | "released_verified";
+
+export const SUBMISSION_RESOURCE_STATE_LABELS: Record<SubmissionResourceState, string> = {
+  none: "无活跃资源",
+  active: "资源活跃运行中",
+  release_pending: "待释放核实",
+  released_verified: "已核实释放",
+};
+
+export interface SubmissionLifecycleRecordView {
+  jobId: string;
+  stepId: string;
+  attemptId: string | null;
+  projectId: string;
+  requestKey: string;
+  platform: PlatformId;
+  submissionPhase: SubmissionPhase;
+  submissionPhaseLabel: string;
+  resourceState: SubmissionResourceState;
+  resourceStateLabel: string;
+  remoteRef: string | null;
+  cancelDoesNotImplyRefund: true;
+  fetchOnlyZeroRegeneration: true;
+  evidenceSummary: string;
+  updatedAt: string;
+}
+
+export type OverviewPriorityAlertCategory =
+  | "unreleased_resource"
+  | "possible_charge_pending"
+  | "waiting_human";
+
+export interface OverviewPriorityAlertItem {
+  id: string;
+  category: OverviewPriorityAlertCategory;
+  severity: "danger" | "warn" | "info";
+  priorityRank: 1 | 2 | 3;
+  title: string;
+  detail: string;
+  actionLabel: string;
+  actionTarget: "colab" | "tasks" | "reconcile" | "handoff" | "policy";
+  jobId?: string;
+  stepId?: string;
+  runtimeId?: string;
+  handoffRef?: string;
+  submissionPhase?: SubmissionPhase;
+  resourceState?: SubmissionResourceState;
+  cancelDoesNotImplyRefund: true;
+  fetchOnlyZeroRegeneration: true;
+}
+
+export interface OverviewPriorityAlertsView {
+  generatedAt: string;
+  projectId: string | null;
+  hasCriticalRisk: boolean;
+  highestSeverity: "danger" | "warn" | "info" | "none";
+  totalAlertCount: number;
+  unreleasedResourceCount: number;
+  possibleChargeCount: number;
+  waitingHumanCount: number;
+  cancelDoesNotImplyRefund: true;
+  fetchOnlyZeroRegeneration: true;
+  invariantsSummary: string;
+  items: OverviewPriorityAlertItem[];
+}
 
 export type RemoteResourceReleaseState =
   | "running"

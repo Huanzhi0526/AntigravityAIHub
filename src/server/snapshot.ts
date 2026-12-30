@@ -264,6 +264,7 @@ import {
 } from "../workspace/index.js";
 import {
   WorkerEngine,
+  buildOverviewPriorityAlerts,
   isEarlyStopConfirmationRequiredError,
   type DispatchMode,
   type HostExitRecoverySummary,
@@ -7138,6 +7139,20 @@ export class HubService {
         }).map((m) => m.entry)
       : undefined;
 
+    const colabReleasePendingAlerts =
+      platforms.find((p) => p.id === "colab")?.colabReleasePendingAlerts ?? [];
+    const overviewPriorityAlerts = buildOverviewPriorityAlerts(
+      this.db,
+      activeProject?.projectId ?? null,
+      {
+        clock: this.clock,
+        colabReleasePendingAlerts,
+        pendingHandoffs: aistudio?.pendingHandoffs ?? [],
+        pendingPolicyProposalCount: policy.pendingProposals.length,
+        pendingGrantCount: policy.grantSummary?.pendingCount ?? 0,
+      },
+    );
+
     return {
       schemaVersion: 1,
       hubVersion: HUB_VERSION,
@@ -7167,6 +7182,7 @@ export class HubService {
       panelBridge,
       lifecycle,
       autonomyVerdict: lifecycle.autonomyVerdict,
+      overviewPriorityAlerts,
       // V04 (#24)
       capabilityCatalog,
       ...(capabilitySearchResults !== undefined ? { capabilitySearchResults } : {}),
@@ -7396,6 +7412,18 @@ export function formatSnapshotAsText(snapshot: HubSnapshot): string {
     lines.push(
       `面板桥接状态：${snapshot.panelBridge.effectiveMode}（右侧栏已实时连接，最近回包：${snapshot.panelBridge.lastAppToolCallAt ?? "刚刚"}）`,
     );
+  }
+  if (snapshot.overviewPriorityAlerts) {
+    const alerts = snapshot.overviewPriorityAlerts;
+    if (alerts.totalAlertCount > 0) {
+      lines.push(
+        `高优风险提醒（共 ${alerts.totalAlertCount} 项：未释放资源 ${alerts.unreleasedResourceCount} / 待核对可能扣费 ${alerts.possibleChargeCount} / 等待本人处理 ${alerts.waitingHumanCount}）：`,
+      );
+      for (const item of alerts.items.slice(0, 6)) {
+        lines.push(`  [P${item.priorityRank}·${item.severity}] ${item.title} — ${item.detail}`);
+      }
+    }
+    lines.push(`安全边界：${alerts.invariantsSummary}`);
   }
   if (snapshot.autonomyVerdict) {
     lines.push(`自主状态双层裁决：${snapshot.autonomyVerdict.dualLayerSummaryBanner}`);
@@ -7903,9 +7931,19 @@ export function formatControlResultAsText(outcome: ControlJobOperationOutcome): 
     }
   }
   if (r.job) {
+    const phaseNote = r.job.submissionPhaseLabel
+      ? ` · 生命周期 ${r.job.submissionPhaseLabel}${
+          r.job.resourceState && r.job.resourceState !== "none" && r.job.resourceStateLabel
+            ? ` / 资源 ${r.job.resourceStateLabel}`
+            : ""
+        }`
+      : "";
     lines.push(
-      `当前任务状态：${r.job.jobId} [${r.job.statusLabel} · 控制 v${r.job.controlVersion}]（进度 ${r.job.completedSteps}/${r.job.totalSteps} · 日志 ${r.job.logs.length} 条）`,
+      `当前任务状态：${r.job.jobId} [${r.job.statusLabel}${phaseNote} · 控制 v${r.job.controlVersion}]（进度 ${r.job.completedSteps}/${r.job.totalSteps} · 日志 ${r.job.logs.length} 条）`,
     );
+    if (r.job.cancelDoesNotImplyRefund || r.job.fetchOnlyZeroRegeneration) {
+      lines.push("边界说明：取消不代表退款；取回已有文件绝不重新生成。");
+    }
     // V17 (#37): Surface Flow recovery summary identically in Agent text response
     const fr = r.flowRecoverySummary ?? r.job.flowRecoverySummary;
     if (fr) {
@@ -8144,9 +8182,13 @@ export function formatJobsResultAsText(outcome: ListJobsOperationOutcome): strin
     const chargeTag = job.executionTruth?.mayIncurRealCharge ? "可能真实扣用" : "零真实扣用";
     const originTag = job.triggerSourceLabel ? ` · 来源 ${job.triggerSourceLabel}` : "";
     const scopeTag = job.scopeModeLabel ? ` · 范围 ${job.scopeModeLabel}` : "";
+    const phaseTag = job.submissionPhaseLabel ? ` · ${job.submissionPhaseLabel}` : "";
     lines.push(
-      `- ${job.jobId} [${job.statusLabel} · ${modeLabel} · ${chargeTag}${originTag}${scopeTag} · 控制 v${job.controlVersion}] ${job.goal}（进度 ${job.completedSteps}/${job.totalSteps} · 在途 ${job.inFlightStepCount} · 日志 ${job.logs.length} 条 · 实例 ${job.runtimes.length} 个 · 账本流水 ${job.ledgerEntries.length} 条 · 产物 ${job.artifacts.length} 项）`,
+      `- ${job.jobId} [${job.statusLabel}${phaseTag} · ${modeLabel} · ${chargeTag}${originTag}${scopeTag} · 控制 v${job.controlVersion}] ${job.goal}（进度 ${job.completedSteps}/${job.totalSteps} · 在途 ${job.inFlightStepCount} · 日志 ${job.logs.length} 条 · 实例 ${job.runtimes.length} 个 · 账本流水 ${job.ledgerEntries.length} 条 · 产物 ${job.artifacts.length} 项）`,
     );
+    if (job.cancelDoesNotImplyRefund || job.fetchOnlyZeroRegeneration) {
+      lines.push("  边界说明：取消不代表退款；取回已有文件绝不重新生成。");
+    }
     if (job.usageSummary && job.usageSummary.length > 0) {
       lines.push(
         `  用量汇总：${job.usageSummary
