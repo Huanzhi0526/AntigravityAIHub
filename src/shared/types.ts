@@ -441,6 +441,8 @@ export interface PlatformStatusSummary {
   colabControlCapabilities?: ColabRuntimeControlCapability[];
   // R02 (#50): Unified trusted Colab native CLI recognition diagnostics
   colabRecognition?: ColabNativeRecognitionSummary;
+  // R07 (#55): Managed Colab CLI (google-colab-cli==0.8.1) staged installer state & disclosure
+  colabManagedInstall?: ColabManagedInstallSummary;
 }
 
 // V11 (#31): Verified Colab runtime file browser & transfer types
@@ -709,6 +711,178 @@ export interface ColabNativeRecognitionSummary {
   nextAction: string;
   checkedAt: string;
   commandsExecuted: string[];
+}
+
+// R07 (#55): Managed Colab CLI (google-colab-cli==0.8.1) staged install, verification & rollback types
+export type ColabInstallStrategy =
+  | "skip_reuse_compatible"
+  | "install_managed_fresh"
+  | "install_managed_parallel_keep_user";
+
+export const COLAB_INSTALL_STRATEGY_LABELS: Record<ColabInstallStrategy, string> = {
+  skip_reuse_compatible: "复用本机兼容版本（跳过安装）",
+  install_managed_fresh: "受管独立目录全新安装",
+  install_managed_parallel_keep_user: "并行准备受管版本（保留原 CLI）",
+};
+
+export type ColabInstallFailureKind =
+  | "cancelled"
+  | "network_error"
+  | "hash_mismatch"
+  | "post_check_failed"
+  | "unsupported_platform"
+  | "user_confirmation_required"
+  | "internal_error";
+
+export type ColabManagedInstallStatus =
+  | "idle"
+  | "planned"
+  | "skipped_existing_compatible"
+  | "staging"
+  | "verifying"
+  | "installed_awaiting_login"
+  | "installed_readonly_ready"
+  | "rolled_back"
+  | "removed";
+
+export const COLAB_MANAGED_INSTALL_STATUS_LABELS: Record<ColabManagedInstallStatus, string> = {
+  idle: "未发起受管安装",
+  planned: "待本人确认安装方案",
+  skipped_existing_compatible: "已跳过安装（复用本机 0.8.1）",
+  staging: "临时暂存目录准备中",
+  verifying: "校验完整性与只读自检中",
+  installed_awaiting_login: "已受管安装（待本人登录）",
+  installed_readonly_ready: "已受管安装（只读就绪，未解锁执行）",
+  rolled_back: "已回滚清理（原工具与草稿已保留）",
+  removed: "已移除受管安装（未触碰原工具）",
+};
+
+export interface ColabPinnedReleaseManifest {
+  packageName: string;
+  version: string;
+  wheelFileName: string;
+  wheelSha256: string;
+  sourceUrl: string;
+  pythonMinVersion: string;
+  targetPlatform: "win32-x64";
+  dryRunResolvedPackageCount: number;
+  estimatedDownloadSizeLabel: string;
+  dryRunEvidenceNote: string;
+  cleanMachineInstallEvidence: "NOT_RUN";
+  upstreamPlatformSupportNote: string;
+}
+
+export interface ColabInstallDisclosure {
+  sourceLabel: string;
+  sourceUrl: string;
+  wheelSha256: string;
+  resolvedPackageCount: number;
+  estimatedDownloadLabel: string;
+  managedInstallLabel: string;
+  permissionScope: string[];
+  noPreinstalledPythonRequired: true;
+  doesNotTouchMainConfig: true;
+  uninstallInstructions: string;
+  risks: string[];
+  dryRunEvidence: string;
+  cleanMachineEvidence: "NOT_RUN";
+}
+
+export interface ColabPreservedTaskDraft {
+  taskId?: string;
+  capabilityId?: string;
+  prompt?: string;
+  hardware?: string;
+  durationMinutes?: string;
+  highMem?: boolean;
+  savedAt: string;
+}
+
+export interface ColabManagedInstallPlan {
+  planId: string;
+  strategy: ColabInstallStrategy;
+  strategyLabel: string;
+  requiresUserConfirmation: boolean;
+  targetVersion: string;
+  existingCliDetected: boolean;
+  existingCliVersion: string | null;
+  existingCliLocationLabel: string | null;
+  existingCliCompatibility: ColabVersionCompatibility;
+  willPreserveExistingCli: boolean;
+  willPreserveLoginState: boolean;
+  disclosure: ColabInstallDisclosure;
+  /** One-time panel confirmation token; redacted from model/Agent snapshots! */
+  confirmationToken: string;
+  stagingCommandsPreview: string[];
+  createdAt: string;
+}
+
+export interface ColabManagedInstallReceipt {
+  installId: string;
+  packageName: string;
+  version: string;
+  wheelSha256: string;
+  wheelSha256Verified: boolean;
+  dependencyLockVerified: boolean;
+  resolvedPackageCount: number;
+  strategy: ColabInstallStrategy;
+  managedOnly: true;
+  managedDirLabel: string;
+  executableFingerprint: string | null;
+  pathFingerprint: string | null;
+  installedAt: string;
+  removedAt: string | null;
+  status: "active" | "removed";
+  preservesUserCli: boolean;
+  touchesMainConfig: false;
+  cleanMachineInstallEvidence: "NOT_RUN";
+}
+
+export interface ColabManagedInstallSummary {
+  status: ColabManagedInstallStatus;
+  statusLabel: string;
+  pinnedRelease: ColabPinnedReleaseManifest;
+  strategy: ColabInstallStrategy | null;
+  strategyLabel: string | null;
+  activeReceipt: ColabManagedInstallReceipt | null;
+  pendingPlan: ColabManagedInstallPlan | null;
+  preservedDraft: ColabPreservedTaskDraft | null;
+  userCliPreserved: boolean;
+  existingConfigPreserved: boolean;
+  /** R07 invariant: installation or post-login recheck NEVER unlocks start/stop/exec! */
+  executionUnlocked: false;
+  lastFailureKind: ColabInstallFailureKind | null;
+  lastFailureMessage: string | null;
+  lastRollbackCleanedStaging: boolean;
+  postLoginRecheckStatus: ColabRecognitionStatus | null;
+  postLoginAccountVerified: boolean;
+  postLoginReturnedToDraft: boolean;
+  dryRunResolvedPackageCount: number;
+  cleanMachineInstallEvidence: "NOT_RUN";
+  updatedAt: string;
+  nextAction: string;
+}
+
+export type ColabSetupAction =
+  | "status"
+  | "plan_install"
+  | "confirm_install"
+  | "cancel"
+  | "retry"
+  | "recheck_after_login"
+  | "remove_managed";
+
+export interface ColabSetupOperationResult {
+  action: ColabSetupAction;
+  ok: boolean;
+  summary: ColabManagedInstallSummary;
+  message: string;
+  recognition?: ColabNativeRecognitionSummary;
+  restoredDraft?: ColabPreservedTaskDraft | null;
+  rollbackPerformed?: boolean;
+  stagingCleaned?: boolean;
+  executionUnlocked: false;
+  errorCode?: string;
 }
 
 export type ProjectResolution = "resolved" | "selection_required";

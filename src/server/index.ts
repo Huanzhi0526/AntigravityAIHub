@@ -9,6 +9,7 @@ import {
   AiStudioStore,
   ColabCombinedStepDriver,
   ColabLongJobDriver,
+  ColabManagedInstaller,
   ColabRuntimeLedger,
   ColabShortJobDriver,
   // V10 (#30)
@@ -271,6 +272,18 @@ async function main(): Promise<void> {
     runner: colabExecRunner,
     controlTimeoutMs: parseOptionalPositiveIntEnv("AI_HUB_COLAB_CONTROL_TIMEOUT_MS"),
     transferTimeoutMs: parseOptionalPositiveIntEnv("AI_HUB_COLAB_TRANSFER_TIMEOUT_MS"),
+    clock,
+  });
+
+  // R07 (#55): Isolated managed Colab CLI (google-colab-cli==0.8.1) staged installer.
+  // Never downloads automatically on startup; real unattended downloads stay disabled by default
+  // until clean-machine Windows x64 verification is explicitly approved.
+  const colabManagedInstaller = new ColabManagedInstaller({
+    db,
+    dataDir: config.dataDir,
+    locatorOptions: sharedColabLocateOptions,
+    recognitionRunner: colabReadOnlyRunner,
+    targetPlatform,
     clock,
   });
 
@@ -732,6 +745,8 @@ async function main(): Promise<void> {
     colabTargetPlatform: targetPlatform,
     // V11 (#31)
     colabFileBrowser,
+    // R07 (#55)
+    colabManagedInstaller,
     clock,
     trustedWorkspaceEnv: process.env.AI_HUB_TRUSTED_WORKSPACE,
     getFlowVideoDisabledState: () => ({

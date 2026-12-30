@@ -301,6 +301,11 @@ export function createInitialViewState(): PanelViewState {
     colabLaunchFeedback: null,
     colabEarlyStopRuntimeId: null,
     colabEarlyStopAckChecked: false,
+    // R07 (#55)
+    colabSetupPanelOpen: false,
+    colabSetupConfirmChecked: false,
+    colabSetupRemoveConfirmOpen: false,
+    colabSetupFeedback: null,
     // V11 (#31)
     colabFilesRuntimeId: "",
     colabFilesRemoteDir: "/content",

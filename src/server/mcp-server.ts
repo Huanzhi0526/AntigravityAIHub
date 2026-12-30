@@ -586,15 +586,41 @@ function redactProposalForModel(
 }
 
 function redactSnapshotForModel(snapshot: HubSnapshot): HubSnapshot {
-  if (snapshot.policy.pendingProposals.length === 0) {
+  const needsPolicyRedact = snapshot.policy.pendingProposals.length > 0;
+  const colab = snapshot.platforms.find((p) => p.id === "colab");
+  const needsColabTokenRedact = Boolean(colab?.colabManagedInstall?.pendingPlan?.confirmationToken);
+  if (!needsPolicyRedact && !needsColabTokenRedact) {
     return snapshot;
   }
   return {
     ...snapshot,
-    policy: {
-      ...snapshot.policy,
-      pendingProposals: snapshot.policy.pendingProposals.map(redactProposalForModel),
-    },
+    ...(needsPolicyRedact
+      ? {
+          policy: {
+            ...snapshot.policy,
+            pendingProposals: snapshot.policy.pendingProposals.map(redactProposalForModel),
+          },
+        }
+      : {}),
+    ...(needsColabTokenRedact
+      ? {
+          platforms: snapshot.platforms.map((p) => {
+            if (p.id !== "colab" || !p.colabManagedInstall?.pendingPlan) {
+              return p;
+            }
+            return {
+              ...p,
+              colabManagedInstall: {
+                ...p.colabManagedInstall,
+                pendingPlan: {
+                  ...p.colabManagedInstall.pendingPlan,
+                  confirmationToken: "[REDACTED_PANEL_ONLY]",
+                },
+              },
+            };
+          }),
+        }
+      : {}),
   };
 }
 
@@ -1292,6 +1318,38 @@ const HUB_OPEN_INPUT_SCHEMA = z
   })
   .strict();
 
+const COLAB_SETUP_DRAFT_SCHEMA = z
+  .object({
+    taskId: z.string().min(1).max(64).optional(),
+    capabilityId: z.string().min(1).max(64).optional(),
+    prompt: z.string().max(500).optional(),
+    hardware: z.string().max(24).optional(),
+    durationMinutes: z.string().max(16).optional(),
+    highMem: z.boolean().optional(),
+  })
+  .strict();
+
+const HUB_APP_COLAB_SETUP_INPUT_SCHEMA = z
+  .object({
+    action: z.enum([
+      "status",
+      "plan_install",
+      "confirm_install",
+      "cancel",
+      "retry",
+      "recheck_after_login",
+      "remove_managed",
+    ]),
+    planId: z.string().min(1).max(64).optional(),
+    confirmationToken: z.string().min(1).max(96).optional(),
+    userConfirmed: z.boolean().optional(),
+    reason: z.string().max(200).optional(),
+    draft: COLAB_SETUP_DRAFT_SCHEMA.optional(),
+    sessionId: z.string().min(1).max(64).optional(),
+    projectId: z.string().min(1).max(64).optional(),
+  })
+  .strict();
+
 const HUB_STATUS_INPUT_SCHEMA = z
   .object({
     projectId: z.string().min(1).max(64).optional(),
@@ -1306,6 +1364,9 @@ const HUB_STATUS_INPUT_SCHEMA = z
     includeCapabilities: z.boolean().optional(),
     // R01 (#49) optional account scoping for draft isolation
     accountAlias: z.string().min(1).max(64).optional(),
+    // R07 (#55) Agent may propose/inspect Colab setup plan or trigger read-only post-login recheck (never self-confirm install!)
+    colabSetupAction: z.enum(["status", "plan_install", "recheck_after_login"]).optional(),
+    colabDraft: COLAB_SETUP_DRAFT_SCHEMA.optional(),
   })
   .strict();
 
@@ -1539,6 +1600,25 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
     },
     async (args, ctx): Promise<CallToolResult> => {
       const host = extractHostDiagnostics(server, ctx);
+      if (args.colabSetupAction) {
+        const setupOutcome = await service.handleColabSetup(
+          {
+            action: args.colabSetupAction,
+            draft: args.colabDraft,
+            sessionId: args.sessionId,
+            projectId: args.projectId,
+          },
+          host,
+          "agent",
+        );
+        const modelSafe = redactSnapshotForModel(setupOutcome.snapshot);
+        const text = `${setupOutcome.result.message}\n\n${formatSnapshotAsText(modelSafe)}`;
+        return {
+          isError: setupOutcome.isError,
+          content: [{ type: "text", text }],
+          structuredContent: modelSafe as unknown as Record<string, unknown>,
+        };
+      }
       const { snapshot, isError } = await service.getStatus(
         { ...args, callerRole: "agent" },
         host,
@@ -2360,6 +2440,41 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
         isError,
         content: [{ type: "text", text: formatAiStudioHandoffAsText(result) }],
         structuredContent: result as unknown as Record<string, unknown>,
+      };
+    },
+  );
+
+  // R07 (#55): App-only managed Colab CLI (google-colab-cli==0.8.1) staged installer
+  registerAppTool(
+    server,
+    "hub_app_colab_setup",
+    {
+      title: "面板受管安装与连接 Colab CLI",
+      description:
+        "仅限右侧栏界面调用：展示 google-colab-cli==0.8.1 安装前披露（来源、SHA-256、68 个包预演证据、权限与风险）、复用兼容版本或并行准备受管版本、暂存校验与回滚、登录后自动复查并恢复原草稿，以及仅移除受管安装。",
+      inputSchema: HUB_APP_COLAB_SETUP_INPUT_SCHEMA,
+      annotations: {
+        readOnlyHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: {
+          visibility: ["app"],
+        },
+      },
+    },
+    async (args, ctx): Promise<CallToolResult> => {
+      const host = extractHostDiagnostics(server, ctx);
+      service.markPanelConnected(args.sessionId);
+      const outcome = await service.handleColabSetup(args, host, "panel");
+      return {
+        isError: outcome.isError,
+        content: [{ type: "text", text: outcome.result.message }],
+        structuredContent: {
+          result: outcome.result,
+          snapshot: outcome.snapshot,
+        },
       };
     },
   );

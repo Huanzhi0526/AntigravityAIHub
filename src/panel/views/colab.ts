@@ -1,5 +1,6 @@
 import { renderIcon } from "../icons.js";
 import type { PanelViewState } from "../types.js";
+import { renderColabSetupSection } from "./colab-setup.js";
 import {
   escapeHtml,
   formatShortTime,
@@ -926,22 +927,28 @@ export function renderColabView(state: PanelViewState, snapshot: HubSnapshot): s
       : "";
 
     const isColabNotInstalled = plat.dependency?.installed === false;
+    const isColabVersionIncompatible = plat.colabRecognition?.status === "version_incompatible";
     const unconfiguredGuide =
-      isColabNotInstalled || plat.connectionStatus === "unconfigured"
+      isColabNotInstalled || isColabVersionIncompatible || plat.connectionStatus === "unconfigured"
         ? `
-          <div class="notice" data-testid="colab-setup-notice" data-readiness-state="${isColabNotInstalled ? "not_installed" : "login_required"}">
+          <div class="notice" data-testid="colab-setup-notice" data-readiness-state="${isColabNotInstalled ? "not_installed" : isColabVersionIncompatible ? "version_incompatible" : "login_required"}">
             <div class="row-nowrap">
-              <div class="priority-title">${isColabNotInstalled ? "未检测到 Colab CLI" : "Colab 尚未登录"}</div>
-              <span class="tag tag-warn" data-testid="colab-readiness-badge">${isColabNotInstalled ? "未装" : "需登录"}</span>
+              <div class="priority-title">${isColabNotInstalled ? "未检测到 Colab CLI" : isColabVersionIncompatible ? "检测到不兼容的 Colab CLI 版本" : "Colab 尚未登录"}</div>
+              <span class="tag tag-warn" data-testid="colab-readiness-badge">${isColabNotInstalled ? "未装" : isColabVersionIncompatible ? "版本不兼容" : "需登录"}</span>
             </div>
-            <p class="sub-text">${isColabNotInstalled ? "请在当前 Colab 页安装并连接兼容 CLI 后再核对算力与运行时。" : "已定位 Colab CLI，请在当前页完成账号登录后再刷新用量。"}</p>
-            <div class="action-row">
-              <button type="button" class="btn-solid" data-action="r01-in-place-next-step" data-platform="colab" data-cap-id="colab:usage" data-step-kind="${isColabNotInstalled ? "install_and_connect" : "login"}" data-testid="colab-install-connect-btn">${isColabNotInstalled ? "安装并连接 Colab" : "登录账号"}</button>
+            <p class="sub-text">${isColabNotInstalled ? "请在当前 Colab 页安装并连接官方 google-colab-cli 0.8.1 后再核对算力与运行时（安装前展示来源、SHA-256、68 个包预演证据与风险）。" : isColabVersionIncompatible ? "将保留您原有 CLI，可在隔离受管目录并行准备官方 0.8.1 版本。" : "已定位 Colab CLI，请在当前页完成账号登录后点击「我已完成登录，重新检查」。"}</p>
+            <div class="action-row" style="flex-wrap:wrap;">
+              ${
+                isColabNotInstalled || isColabVersionIncompatible
+                  ? `<button type="button" class="btn-solid" data-action="colab-setup-plan" data-testid="colab-install-connect-btn">${isColabVersionIncompatible ? "并行准备受管 0.8.1" : "安装并连接 Colab"}</button>`
+                  : `<button type="button" class="btn-solid" data-action="colab-setup-recheck" data-testid="colab-install-connect-btn">我已完成登录，重新检查</button>`
+              }
               <button type="button" class="btn-outline" data-action="refresh" ${state.busy ? "disabled" : ""}>重新检查</button>
             </div>
           </div>
         `
         : "";
+    const colabSetupCardHtml = renderColabSetupSection(state, plat.colabManagedInstall);
 
     const colabInPlaceNoticeHtml =
       state.inPlaceNextStepNotice && state.inPlaceNextStepNotice.platform === "colab"
@@ -1024,6 +1031,7 @@ export function renderColabView(state: PanelViewState, snapshot: HubSnapshot): s
         ${renderRecognitionSection(recognition)}
       </section>
       ${unconfiguredGuide}
+      ${colabSetupCardHtml}
       ${colabInPlaceNoticeHtml}
       ${renderStandaloneLaunchSection(
         state,

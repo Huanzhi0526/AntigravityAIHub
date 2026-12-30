@@ -2860,6 +2860,151 @@ rootEl.addEventListener("click", (event) => {
     return;
   }
 
+  // R07 (#55): Managed Colab CLI (google-colab-cli==0.8.1) setup disclosure & staged install handlers
+  const collectColabDraft = () => ({
+    hardware: state.colabLaunchHardware,
+    durationMinutes: state.colabLaunchDurationMinutes,
+    highMem: state.colabLaunchHighMem,
+  });
+
+  const applyRestoredColabDraft = (
+    draft:
+      | { hardware?: string; durationMinutes?: string; highMem?: boolean }
+      | null
+      | undefined,
+  ): void => {
+    if (!draft) return;
+    if (
+      draft.hardware === "cpu" ||
+      draft.hardware === "t4" ||
+      draft.hardware === "l4" ||
+      draft.hardware === "a100" ||
+      draft.hardware === "v100" ||
+      draft.hardware === "tpu"
+    ) {
+      state.colabLaunchHardware = draft.hardware;
+    }
+    if (typeof draft.durationMinutes === "string" && draft.durationMinutes.trim()) {
+      state.colabLaunchDurationMinutes = draft.durationMinutes.trim();
+    }
+    if (typeof draft.highMem === "boolean") {
+      state.colabLaunchHighMem = draft.highMem;
+    }
+  };
+
+  const invokeColabSetup = async (
+    payload: Record<string, unknown>,
+    focusSelector: string | null = null,
+  ): Promise<void> => {
+    if (state.busy || !state.canCallServerTools) return;
+    state.busy = true;
+    state.colabSetupPanelOpen = true;
+    state.colabSetupFeedback = null;
+    render(focusSelector);
+    try {
+      const result = await app.callServerTool({
+        name: "hub_app_colab_setup",
+        arguments: payload,
+      });
+      const structured = result.structuredContent as
+        | {
+            result?: {
+              ok?: boolean;
+              message?: string;
+              restoredDraft?: { hardware?: string; durationMinutes?: string; highMem?: boolean } | null;
+            };
+            snapshot?: unknown;
+          }
+        | undefined;
+      if (structured?.snapshot) {
+        ingestSnapshotFromStructuredContent(structured.snapshot);
+      }
+      if (structured?.result?.restoredDraft) {
+        applyRestoredColabDraft(structured.result.restoredDraft);
+      }
+      const ok = Boolean(structured?.result?.ok && !result.isError);
+      const msg =
+        structured?.result?.message ??
+        (ok ? "操作完成。" : "操作未完成，已保留原有环境与草稿。");
+      state.colabSetupFeedback = { ok, text: msg };
+      state.liveMessage = msg;
+      state.colabSetupConfirmChecked = false;
+      state.colabSetupRemoveConfirmOpen = false;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "调用受管安装接口失败。";
+      state.colabSetupFeedback = { ok: false, text: msg };
+      state.liveMessage = msg;
+    } finally {
+      state.busy = false;
+      render(focusSelector);
+    }
+  };
+
+  if (action === "colab-setup-plan") {
+    void invokeColabSetup(
+      { action: "plan_install", draft: collectColabDraft() },
+      "#ack-colab-setup-install",
+    );
+    return;
+  }
+
+  if (action === "colab-setup-confirm") {
+    const planId = target.dataset.planId ?? "";
+    const confirmToken = target.dataset.confirmToken ?? "";
+    void invokeColabSetup(
+      {
+        action: "confirm_install",
+        planId,
+        confirmationToken: confirmToken,
+        userConfirmed: state.colabSetupConfirmChecked,
+        draft: collectColabDraft(),
+      },
+      null,
+    );
+    return;
+  }
+
+  if (action === "colab-setup-cancel") {
+    void invokeColabSetup(
+      { action: "cancel", draft: collectColabDraft() },
+      "#colab-launch-duration",
+    );
+    return;
+  }
+
+  if (action === "colab-setup-retry") {
+    void invokeColabSetup(
+      { action: "retry", draft: collectColabDraft() },
+      "#ack-colab-setup-install",
+    );
+    return;
+  }
+
+  if (action === "colab-setup-recheck") {
+    void invokeColabSetup(
+      { action: "recheck_after_login", draft: collectColabDraft() },
+      "#colab-launch-duration",
+    );
+    return;
+  }
+
+  if (action === "colab-setup-remove-open") {
+    state.colabSetupRemoveConfirmOpen = true;
+    render('[data-testid="btn-colab-setup-remove-confirm"]');
+    return;
+  }
+
+  if (action === "colab-setup-remove-cancel") {
+    state.colabSetupRemoveConfirmOpen = false;
+    render('[data-testid="btn-colab-setup-remove-open"]');
+    return;
+  }
+
+  if (action === "colab-setup-remove-confirm") {
+    void invokeColabSetup({ action: "remove_managed", userConfirmed: true }, null);
+    return;
+  }
+
   // V10 (#30): Standalone Colab runtime preview, launch, early-stop, and verify_release handlers
   if (action === "colab-preview-runtime") {
     if (state.busy || !state.canCallServerTools) return;
@@ -5499,6 +5644,12 @@ rootEl.addEventListener("change", (event) => {
     state.colabEarlyStopAckChecked = target.checked;
     const rtId = state.colabEarlyStopRuntimeId;
     render(rtId ? `#ack-colab-early-stop-${CSS.escape(rtId)}` : null);
+    return;
+  }
+  // R07 (#55): Managed Colab CLI disclosure confirmation checkbox
+  if (target.dataset.field === "colab-setup-confirm-ack") {
+    state.colabSetupConfirmChecked = target.checked;
+    render("#ack-colab-setup-install");
     return;
   }
   if (target.dataset.action === "toggle-global-draft-shared") {
