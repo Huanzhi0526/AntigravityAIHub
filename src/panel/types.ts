@@ -27,6 +27,9 @@ import type {
   AiStudioDedicatedDecisionEligibilityResult,
   AiStudioReasoningHandoffPayload,
   AiStudioReasoningMemberRunRecord,
+  // R28 (#76)
+  AiStudioToolsMemberMatrixView,
+  AiStudioToolsMemberRunRecord,
   CleanupExecuteResult,
   CleanupPreviewResult,
   ComponentMaintenanceResult,
@@ -227,6 +230,11 @@ export interface PanelViewState {
   aiStudioReasoningEligibility: AiStudioDedicatedDecisionEligibilityResult | null;
   aiStudioReasoningMemberActiveRun: AiStudioReasoningMemberRunRecord | null;
   aiStudioReasoningMemberHandoff: AiStudioReasoningHandoffPayload | null;
+  // R28 (#76): 4-tool verification matrix & active run state
+  aiStudioToolsR28Matrix: AiStudioToolsMemberMatrixView | null;
+  aiStudioToolsR28ActiveRun: AiStudioToolsMemberRunRecord | null;
+  aiStudioToolsR28Feedback: string | null;
+  aiStudioToolsR28Error: string | null;
   panelConnected: boolean;
   showProjectSwitcher: boolean;
   showPolicyForm: boolean;

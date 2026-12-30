@@ -33,6 +33,9 @@ import type {
   AiStudioDedicatedDecisionEligibilityResult,
   AiStudioReasoningHandoffPayload,
   AiStudioReasoningMemberRunRecord,
+  // R28 (#76)
+  AiStudioToolsMemberMatrixView,
+  AiStudioToolsMemberRunRecord,
   // V21 (#41)
   AiStudioSpeechMode,
   AiStudioSpeechPlanPreview,
@@ -1061,6 +1064,55 @@ function buildReasoningConfigPayload(): Record<string, unknown> {
     }
   }
   return cfg;
+}
+
+async function callAiStudioToolsR28(
+  args: Record<string, unknown>,
+  options?: { focusAfter?: string },
+): Promise<void> {
+  if (!state.canCallServerTools) {
+    state.aiStudioToolsR28Error = "当前宿主未开放工具调用能力，无法核查四项工具资格。";
+    render(options?.focusAfter);
+    return;
+  }
+  state.busy = true;
+  state.aiStudioToolsR28Error = null;
+  state.aiStudioToolsR28Feedback = null;
+  render(options?.focusAfter);
+  try {
+    const projectId = state.snapshot?.activeProject?.projectId;
+    const payload = projectId ? { projectId, ...args } : { ...args };
+    const result = await app.callServerTool({
+      name: "hub_app_aistudio_tools_r28",
+      arguments: payload,
+    });
+    const structured = (result.structuredContent ?? {}) as {
+      ok?: boolean;
+      message?: string;
+      matrix?: AiStudioToolsMemberMatrixView | null;
+      run?: AiStudioToolsMemberRunRecord | null;
+      snapshot?: HubSnapshot;
+    };
+    if (structured.snapshot) {
+      state.snapshot = structured.snapshot;
+    }
+    if (structured.matrix) {
+      state.aiStudioToolsR28Matrix = structured.matrix;
+    }
+    if (structured.run) {
+      state.aiStudioToolsR28ActiveRun = structured.run;
+    }
+    if (result.isError || structured.ok === false) {
+      state.aiStudioToolsR28Error = structured.message ?? "四项工具核验保持受阻或未通过。";
+    } else {
+      state.aiStudioToolsR28Feedback = structured.message ?? "已完成四项工具资格核查。";
+    }
+  } catch (err) {
+    state.aiStudioToolsR28Error = err instanceof Error ? err.message : String(err);
+  } finally {
+    state.busy = false;
+    render(options?.focusAfter);
+  }
 }
 
 async function callAiStudioReasoningTool(
@@ -4936,6 +4988,25 @@ rootEl.addEventListener("click", (event) => {
   }
 
   // V23 (#43): Model-based reasoning, scoring & developer tools button actions
+  if (action === "aistudio-tools-r28-refresh") {
+    void callAiStudioToolsR28(
+      { action: "tools_status" },
+      { focusAfter: `[data-testid="r28-tools-refresh-btn"]` },
+    );
+    return;
+  }
+
+  if (action === "aistudio-tools-r28-reconcile") {
+    const runId = target.dataset.runId || state.aiStudioToolsR28ActiveRun?.runId;
+    if (runId) {
+      void callAiStudioToolsR28(
+        { action: "tools_reconcile_member", runId },
+        { focusAfter: `[data-testid="r28-tools-reconcile-btn"]` },
+      );
+    }
+    return;
+  }
+
   if (action === "aistudio-reasoning-reconcile") {
     void callAiStudioReasoningTool(
       {

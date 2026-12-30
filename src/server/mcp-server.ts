@@ -27,6 +27,7 @@ import {
   HubService,
   PANEL_RESOURCE_URI,
   formatAiStudioHandoffAsText,
+  formatAiStudioToolsR28AsText,
   formatArtifactsOperationAsText,
   formatConfirmPolicyResultAsText,
   formatControlResultAsText,
@@ -1602,6 +1603,34 @@ const HUB_APP_SELECT_PROJECT_INPUT_SCHEMA = z
     projectAlias: z.string().min(1).max(128).optional(),
     sessionId: z.string().min(1).max(64).optional(),
     clearSelection: z.boolean().optional(),
+  })
+  .strict();
+
+const HUB_AISTUDIO_TOOLS_R28_INPUT_SCHEMA = z
+  .object({
+    action: z.enum([
+      "tools_status",
+      "tools_probe_capabilities",
+      "tools_execute_member",
+      "tools_reconcile_member",
+      "tools_validate_local",
+      "tools_list_runs",
+    ]),
+    sessionId: z.string().min(1).max(64).optional(),
+    projectId: z.string().min(1).max(64).optional(),
+    runId: z.string().min(1).max(64).optional(),
+    requestKey: z.string().min(1).max(96).optional(),
+    toolId: z
+      .enum(["search_grounding", "structured_json", "function_calling", "code_execution"])
+      .optional(),
+    prompt: z.string().max(4000).optional(),
+    schema: z.record(z.string(), z.unknown()).nullable().optional(),
+    rawCitations: z.array(z.record(z.string(), z.unknown())).max(30).optional(),
+    rawOutput: z.union([z.string().max(200_000), z.record(z.string(), z.unknown())]).optional(),
+    rawProposals: z.array(z.record(z.string(), z.unknown())).max(20).optional(),
+    approvedFunctionNames: z.array(z.string().min(1).max(80)).max(30).optional(),
+    rawCodeExecution: z.record(z.string(), z.unknown()).optional(),
+    executionChannel: z.string().min(1).max(64).optional(),
   })
   .strict();
 
@@ -3208,6 +3237,74 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
         structuredContent: {
           ...outcome.result,
           snapshot: redactSnapshotForModel(outcome.snapshot),
+        } as unknown as Record<string, unknown>,
+      };
+    },
+  );
+
+  registerAppTool(
+    server,
+    "hub_aistudio_tools_r28",
+    {
+      title: "AI Studio 搜索、JSON、函数与代码执行核验（R28 Agent 入口）",
+      description:
+        "与右侧栏共用同一 Hub 能力：独立判定搜索增强、结构化 JSON、函数调用、代码执行四项能力资格；严格校验引用来源/JSON Schema/函数白名单/沙箱退出码与超时；剥离拦截输出内任何越权/注入指令（未批准外部操作执行恒为 0）；生产默认受 R04/R20 阻塞且失联 outcome_unknown 禁止重投。",
+      inputSchema: HUB_AISTUDIO_TOOLS_R28_INPUT_SCHEMA,
+      annotations: {
+        readOnlyHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: {
+          resourceUri: PANEL_RESOURCE_URI,
+          visibility: ["model", "app"],
+        },
+      },
+    },
+    async (args, ctx): Promise<CallToolResult> => {
+      const host = extractHostDiagnostics(server, ctx);
+      const outcome = await service.handleAiStudioToolsR28(args, host, "agent");
+      return {
+        isError: outcome.isError,
+        content: [{ type: "text", text: formatAiStudioToolsR28AsText(outcome.result) }],
+        structuredContent: {
+          ...outcome.result,
+          snapshot: redactSnapshotForModel(outcome.snapshot),
+        } as unknown as Record<string, unknown>,
+      };
+    },
+  );
+
+  registerAppTool(
+    server,
+    "hub_app_aistudio_tools_r28",
+    {
+      title: "面板 AI Studio 四项工具核验与防注入门禁（R28）",
+      description:
+        "仅限右侧栏界面调用：与 Agent 共用 HubService 公开能力，逐项核查搜索增强、结构化 JSON、函数调用与代码执行资格，支持只读对账与本地校验。",
+      inputSchema: HUB_AISTUDIO_TOOLS_R28_INPUT_SCHEMA,
+      annotations: {
+        readOnlyHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: {
+          visibility: ["app"],
+        },
+      },
+    },
+    async (args, ctx): Promise<CallToolResult> => {
+      const host = extractHostDiagnostics(server, ctx);
+      service.markPanelConnected(args.sessionId);
+      const outcome = await service.handleAiStudioToolsR28(args, host, "panel");
+      return {
+        isError: outcome.isError,
+        content: [{ type: "text", text: formatAiStudioToolsR28AsText(outcome.result) }],
+        structuredContent: {
+          ...outcome.result,
+          snapshot: outcome.snapshot,
         } as unknown as Record<string, unknown>,
       };
     },
