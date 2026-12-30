@@ -73,6 +73,9 @@ import {
   listColabHardwareOptions,
   // V11 (#31)
   ColabFileBrowserService,
+  // R10 (#58)
+  ColabRealFileRoundtripService,
+  ColabRoundtripError,
   // V12 (#32)
   ColabRuntimeHandoffLedger,
   ColabRuntimeReuseDriver,
@@ -280,6 +283,9 @@ import {
   type ColabDailyRecoveryReason,
   type ColabDailyRuntimeAction,
   type ColabDailyRuntimeOperationResult,
+  // R10 (#58)
+  type ColabRealFileRoundtripAction,
+  type ColabRealFileRoundtripOperationResult,
   type ColabMemoryTier,
   type ColabPreservedTaskDraft,
   type ColabSetupAction,
@@ -850,6 +856,8 @@ export interface HubServiceDependencies {
   colabTargetPlatform?: NodeJS.Platform;
   // V11 (#31)
   colabFileBrowser?: ColabFileBrowserService;
+  // R10 (#58)
+  colabFileRoundtripService?: ColabRealFileRoundtripService;
   // R07 (#55)
   colabManagedInstaller?: ColabManagedInstaller;
   // R08 (#56)
@@ -1178,6 +1186,8 @@ export class HubService {
   private readonly colabTargetPlatform: NodeJS.Platform;
   // V11 (#31)
   readonly colabFileBrowser: ColabFileBrowserService;
+  // R10 (#58)
+  readonly colabFileRoundtripService: ColabRealFileRoundtripService;
   // R07 (#55)
   readonly colabManagedInstaller: ColabManagedInstaller;
   // R08 (#56)
@@ -1239,6 +1249,28 @@ export class HubService {
             clock: deps.clock,
           }),
         standaloneLedger: this.colabStandaloneLedger,
+        clock: this.clock,
+      });
+    // R10 (#58): Real google-colab-cli 0.8.1 plain-text ls, safe roundtrip & independent Drive auth
+    this.colabFileRoundtripService =
+      deps.colabFileRoundtripService ??
+      new ColabRealFileRoundtripService({
+        db: deps.db,
+        policyEngine:
+          deps.policyEngine ??
+          new PolicyEngine({
+            db: deps.db,
+            quoteProvider: deps.quoteProvider,
+            clock: deps.clock,
+          }),
+        runner: new ProcessColabExecRunner({
+          locateOptions: resolveColabLocatorOptions({
+            env: process.env,
+            platform: this.colabTargetPlatform,
+            explicitExecutablePath: process.env.AI_HUB_COLAB_CLI_PATH?.trim() || undefined,
+          }),
+          readOnlyStrict: false,
+        }),
         clock: this.clock,
       });
     // R07 (#55) Isolated managed Colab CLI (google-colab-cli==0.8.1) installer
@@ -9105,6 +9137,9 @@ export class HubService {
             colabManagedInstall: this.colabManagedInstaller.getStatus(),
             colabSupervisedVerify: globalVerify,
             colabDailyRuntime: globalDaily,
+            colabFileRoundtrip: this.colabFileRoundtripService.getSummary(
+              GLOBAL_TOOLBOX_PROJECT_ID,
+            ),
             ...(mergedGlobalAlerts.length > 0
               ? { colabReleasePendingAlerts: mergedGlobalAlerts }
               : {}),
@@ -9149,6 +9184,8 @@ export class HubService {
       });
       // V11 (#31): Verified Colab file transfer history (Drive archive explicitly NOT auto-enabled)
       const colabFileTransfers = this.colabFileBrowser.listTransfers(projectId, { limit: 20 });
+      // R10 (#58): Real 0.8.1 Colab plain-text file listing, safe roundtrip & independent Drive auth
+      const colabFileRoundtrip = this.colabFileRoundtripService.getSummary(projectId);
       // V12 (#32): Approved scripts, manual runtime reuse handoffs & 3-verb control capabilities
       const colabApprovedScripts = listApprovedColabScriptSummaries(this.policyEngine, projectId);
       const colabRuntimeHandoffs = this.colabHandoffLedger.listForProject(projectId);
@@ -9227,7 +9264,9 @@ export class HubService {
         colabHardwareOptions,
         // V11 (#31)
         colabFileTransfers,
-        colabDriveArchiveAuthorized: false,
+        colabDriveArchiveAuthorized: colabFileRoundtrip.driveAuth.authorized,
+        // R10 (#58)
+        colabFileRoundtrip,
         // V12 (#32)
         colabApprovedScripts,
         colabRuntimeHandoffs,
@@ -9832,6 +9871,221 @@ export class HubService {
           input.action === "reconcile" ||
           input.action === "release" ||
           input.action === "tick_due",
+        callerRole,
+      },
+      host,
+    );
+    return {
+      isError: !result.ok,
+      result,
+      snapshot,
+    };
+  }
+
+  /**
+   * R10 (#58): Shared real google-colab-cli 0.8.1 file listing, upload/download roundtrip
+   * and independent Google Drive archive authorization handler used identically by panel and Agent.
+   */
+  async handleColabFileRoundtrip(
+    input: {
+      action: ColabRealFileRoundtripAction;
+      runtimeId?: string;
+      remoteDir?: string;
+      localFilePath?: string;
+      remotePath?: string;
+      targetKind?: "toolbox_default" | "workspace_bound" | "custom_authorized";
+      targetDir?: string;
+      targetFileName?: string;
+      conflictStrategy?: "fail" | "rename";
+      expectedSha256?: string;
+      expectedSizeBytes?: number;
+      driveArchiveAuthorized?: boolean;
+      driveTargetLabel?: string;
+      jobId?: string;
+      sessionId?: string;
+      projectId?: string;
+    },
+    host: HostDiagnostics,
+    callerRole: "panel" | "agent",
+  ): Promise<{
+    isError: boolean;
+    result: ColabRealFileRoundtripOperationResult;
+    snapshot: HubSnapshot;
+  }> {
+    const existingSession = this.db.getSession(normalizeSessionId(input.sessionId));
+    const projectId =
+      input.projectId ??
+      existingSession?.activeProjectId ??
+      GLOBAL_TOOLBOX_PROJECT_ID;
+
+    let result: ColabRealFileRoundtripOperationResult;
+    try {
+      switch (input.action) {
+        case "status": {
+          const summary = this.colabFileRoundtripService.getSummary(projectId);
+          result = {
+            action: "status",
+            ok: true,
+            message: summary.nextAction,
+            summary,
+            localTransferStillAvailable: true,
+          };
+          break;
+        }
+        case "ls": {
+          const listing = await this.colabFileRoundtripService.listRemoteFiles({
+            projectId,
+            runtimeId: input.runtimeId ?? "",
+            remoteDir: input.remoteDir ?? "/content",
+            actor: callerRole,
+          });
+          const summary = this.colabFileRoundtripService.getSummary(projectId);
+          result = {
+            action: "ls",
+            ok: true,
+            message: `已按纯文本解析 ${listing.remoteDir}（共 ${listing.entries.length} 项；大小/哈希/软链接状态为未知，不伪造完整性）。`,
+            summary,
+            listing,
+            localTransferStillAvailable: true,
+          };
+          break;
+        }
+        case "upload": {
+          const uploaded = await this.colabFileRoundtripService.uploadFile({
+            projectId,
+            runtimeId: input.runtimeId ?? "",
+            localFilePath: input.localFilePath ?? "",
+            remotePath: input.remotePath ?? "",
+            jobId: input.jobId,
+            actor: callerRole,
+          });
+          const summary = this.colabFileRoundtripService.getSummary(projectId);
+          result = {
+            action: "upload",
+            ok: true,
+            message: `已上传「${uploaded.record.fileName}」至 ${uploaded.record.remotePath}（远端元数据为未知，建议下载往返校验 SHA-256）。`,
+            summary,
+            record: uploaded.record,
+            localTransferStillAvailable: true,
+          };
+          break;
+        }
+        case "download": {
+          const downloaded = await this.colabFileRoundtripService.downloadFile({
+            projectId,
+            runtimeId: input.runtimeId ?? "",
+            remotePath: input.remotePath ?? "",
+            targetKind: input.targetKind ?? "toolbox_default",
+            targetDir: input.targetDir,
+            targetFileName: input.targetFileName,
+            jobId: input.jobId,
+            conflictStrategy: input.conflictStrategy ?? "fail",
+            expectedSha256: input.expectedSha256,
+            expectedSizeBytes: input.expectedSizeBytes,
+            actor: callerRole,
+          });
+          const summary = this.colabFileRoundtripService.getSummary(projectId);
+          result = {
+            action: "download",
+            ok: true,
+            message: `已通过 .part 原子切换下载「${downloaded.record.fileName}」至 ${downloaded.record.localLabel}（SHA-256 ${downloaded.record.shortSha256}）。`,
+            summary,
+            record: downloaded.record,
+            localFilePath: downloaded.localFilePath,
+            localTransferStillAvailable: true,
+          };
+          break;
+        }
+        case "roundtrip": {
+          const rt = await this.colabFileRoundtripService.verifyRoundtrip({
+            projectId,
+            runtimeId: input.runtimeId ?? "",
+            localFilePath: input.localFilePath ?? "",
+            remotePath: input.remotePath ?? "",
+            targetKind: input.targetKind ?? "toolbox_default",
+            targetDir: input.targetDir,
+            targetFileName: input.targetFileName,
+            jobId: input.jobId,
+            conflictStrategy: input.conflictStrategy ?? "fail",
+            actor: callerRole,
+          });
+          const summary = this.colabFileRoundtripService.getSummary(projectId);
+          result = {
+            action: "roundtrip",
+            ok: true,
+            message: `上传下载往返字节与 SHA-256 校验通过（${rt.sha256.slice(0, 12)} · ${rt.sizeBytes} B），未依赖 Google Drive 授权。`,
+            summary,
+            uploadRecord: rt.uploadRecord,
+            downloadRecord: rt.downloadRecord,
+            roundtripVerified: true,
+            localFilePath: rt.localFilePath,
+            localTransferStillAvailable: true,
+          };
+          break;
+        }
+        case "set_drive_auth": {
+          const driveAuth = this.colabFileRoundtripService.setDriveArchiveAuthorization({
+            projectId,
+            authorized: Boolean(input.driveArchiveAuthorized),
+            callerRole,
+          });
+          const summary = this.colabFileRoundtripService.getSummary(projectId);
+          result = {
+            action: "set_drive_auth",
+            ok: true,
+            message: driveAuth.note,
+            summary,
+            localTransferStillAvailable: true,
+          };
+          break;
+        }
+        case "drive_archive": {
+          const rec = await this.colabFileRoundtripService.archiveToDrive({
+            projectId,
+            runtimeId: input.runtimeId ?? "",
+            remotePath: input.remotePath ?? "",
+            driveTargetLabel: input.driveTargetLabel,
+            actor: callerRole,
+          });
+          const summary = this.colabFileRoundtripService.getSummary(projectId);
+          result = {
+            action: "drive_archive",
+            ok: true,
+            message: `云盘归档记录已更新：${rec.recordId}`,
+            summary,
+            record: rec,
+            localTransferStillAvailable: true,
+          };
+          break;
+        }
+      }
+    } catch (error) {
+      const summary = this.colabFileRoundtripService.getSummary(projectId);
+      const errorCode =
+        error instanceof ColabRoundtripError
+          ? error.roundtripErrorCode
+          : isHubError(error)
+            ? error.code
+            : "INTERNAL_ERROR";
+      const message = sanitizeDisplayText(
+        error instanceof Error ? error.message : "Colab 文件操作失败。",
+        240,
+      );
+      result = {
+        action: input.action,
+        ok: false,
+        message,
+        errorCode,
+        summary,
+        driveArchiveBlocked: errorCode === "DRIVE_ARCHIVE_UNAUTHORIZED",
+        localTransferStillAvailable: true,
+      };
+    }
+
+    const { snapshot } = await this.getStatus(
+      {
+        sessionId: input.sessionId,
+        projectId: input.projectId,
         callerRole,
       },
       host,

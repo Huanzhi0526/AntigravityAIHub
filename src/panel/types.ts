@@ -328,6 +328,14 @@ export interface PanelViewState {
   colabFilesUploadLocalPath: string;
   colabFilesUploadRemotePath: string;
   colabFilesFeedback: { ok: boolean; text: string } | null;
+  // R10 (#58): Real 0.8.1 Colab file roundtrip UI state
+  colabR10RuntimeId: string;
+  colabR10RemoteDir: string;
+  colabR10Entries: import("../shared/types.js").ColabRealRemoteFileEntry[];
+  colabR10ListedDir: string | null;
+  colabR10LocalFile: string;
+  colabR10RemotePath: string;
+  colabR10Feedback: { ok: boolean; text: string } | null;
   // V14 (#34) Flow Image Edit, Upscale & Asset Extraction UI state
   flowEditSourceArtifactId: string;
   flowEditParentVersionId: string;

@@ -3152,6 +3152,105 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
     },
   );
 
+  // R10 (#58): Real google-colab-cli 0.8.1 plain-text ls, safe roundtrip & independent Drive auth
+  const HUB_COLAB_FILES_R10_INPUT_SCHEMA = z
+    .object({
+      action: z.enum([
+        "status",
+        "ls",
+        "upload",
+        "download",
+        "roundtrip",
+        "set_drive_auth",
+        "drive_archive",
+      ]),
+      runtimeId: z.string().min(1).max(64).optional(),
+      remoteDir: z.string().min(1).max(240).optional(),
+      localFilePath: z.string().min(1).max(512).optional(),
+      remotePath: z.string().min(1).max(240).optional(),
+      targetKind: z.enum(["toolbox_default", "workspace_bound", "custom_authorized"]).optional(),
+      targetDir: z.string().min(1).max(512).optional(),
+      targetFileName: z.string().min(1).max(160).optional(),
+      conflictStrategy: z.enum(["fail", "rename"]).optional(),
+      expectedSha256: z.string().min(16).max(64).optional(),
+      expectedSizeBytes: z.number().int().min(0).optional(),
+      driveArchiveAuthorized: z.boolean().optional(),
+      driveTargetLabel: z.string().min(1).max(120).optional(),
+      jobId: z.string().min(1).max(64).optional(),
+      sessionId: z.string().min(1).max(64).optional(),
+      projectId: z.string().min(1).max(64).optional(),
+    })
+    .strict();
+
+  registerAppTool(
+    server,
+    "hub_app_colab_files_r10",
+    {
+      title: "面板 Colab 文件往返（真实 0.8.1 契约）",
+      description:
+        "仅限右侧栏界面调用：通过真实 google-colab-cli 0.8.1 顶层 `ls -s <会话> <目录>` 按纯文本逐行解析目录（缺失大小/哈希/软链接状态一律标为未知，绝不伪造），支持受权范围安全上传下载往返与 SHA-256 校验、禁止静默覆盖、.part 原子下载中断保护以及独立的 Google Drive 归档授权。",
+      inputSchema: HUB_COLAB_FILES_R10_INPUT_SCHEMA,
+      annotations: {
+        readOnlyHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: {
+          visibility: ["app"],
+        },
+      },
+    },
+    async (args, ctx): Promise<CallToolResult> => {
+      const host = extractHostDiagnostics(server, ctx);
+      service.markPanelConnected(args.sessionId);
+      const outcome = await service.handleColabFileRoundtrip(args, host, "panel");
+      return {
+        isError: outcome.isError,
+        content: [{ type: "text", text: outcome.result.message }],
+        structuredContent: {
+          result: outcome.result,
+          snapshot: outcome.snapshot,
+        },
+      };
+    },
+  );
+
+  registerAppTool(
+    server,
+    "hub_colab_files_r10",
+    {
+      title: "Colab 文件往返（真实 0.8.1 契约 · Agent 受控入口）",
+      description:
+        "与右栏共享同一 Hub 服务：使用真实 google-colab-cli 0.8.1 顶层 `ls`、`upload`、`download` 浏览目录（未知元数据诚实标为未知）、执行受权范围内安全上传下载往返与 SHA-256 校验；Agent 不可自行开启 Google Drive 归档独立授权。",
+      inputSchema: HUB_COLAB_FILES_R10_INPUT_SCHEMA,
+      annotations: {
+        readOnlyHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: {
+          resourceUri: PANEL_RESOURCE_URI,
+          visibility: ["model", "app"],
+        },
+      },
+    },
+    async (args, ctx): Promise<CallToolResult> => {
+      const host = extractHostDiagnostics(server, ctx);
+      const outcome = await service.handleColabFileRoundtrip(args, host, "agent");
+      const modelSafe = redactSnapshotForModel(outcome.snapshot);
+      return {
+        isError: outcome.isError,
+        content: [{ type: "text", text: outcome.result.message }],
+        structuredContent: {
+          result: outcome.result,
+          snapshot: modelSafe,
+        } as unknown as Record<string, unknown>,
+      };
+    },
+  );
+
   // R13 (#61): Flow managed isolated setup & login (shared schema for panel & restricted Agent tool)
   const FLOW_SETUP_INPUT_SCHEMA = z
     .object({
@@ -3534,40 +3633,6 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
       };
     },
   );
-
-  registerAppTool(
-    server,
-    "hub_app_set_tab",
-    {
-      title: "面板持久化当前标签页",
-      description:
-        "仅限右侧栏界面调用：记录当前活动标签页（总览/Colab/Flow/AI Studio/任务中心/设置，兼容旧值 budget 自动归入 settings），便于关闭重开后恢复。",
-      inputSchema: HUB_APP_SET_TAB_INPUT_SCHEMA,
-      annotations: {
-        readOnlyHint: false,
-        idempotentHint: true,
-        openWorldHint: false,
-      },
-      _meta: {
-        ui: {
-          visibility: ["app"],
-        },
-      },
-    },
-    async (args, ctx): Promise<CallToolResult> => {
-      const host = extractHostDiagnostics(server, ctx);
-      const normalizedTab = normalizeHubTab(args.tab);
-      const snapshot = await service.setActiveTab(
-        { ...args, tab: normalizedTab, callerRole: "panel" },
-        host,
-      );
-      return {
-        content: [{ type: "text", text: `已切换至标签页：${normalizedTab}` }],
-        structuredContent: snapshot as unknown as Record<string, unknown>,
-      };
-    },
-  );
-
 
   // R19 (#67): Account-scoped Flow asset catalog, reusable characters & zero-regen recovery
   const FLOW_ASSETS_R19_INPUT_SCHEMA = z

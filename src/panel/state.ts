@@ -361,6 +361,14 @@ export function createInitialViewState(): PanelViewState {
     colabFilesUploadLocalPath: "",
     colabFilesUploadRemotePath: "/content/",
     colabFilesFeedback: null,
+    // R10 (#58)
+    colabR10RuntimeId: "",
+    colabR10RemoteDir: "/content",
+    colabR10Entries: [],
+    colabR10ListedDir: null,
+    colabR10LocalFile: "",
+    colabR10RemotePath: "/content/",
+    colabR10Feedback: null,
     // V14 (#34)
     flowEditSourceArtifactId: "",
     flowEditParentVersionId: "",

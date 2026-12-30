@@ -3588,6 +3588,123 @@ rootEl.addEventListener("click", (event) => {
     return;
   }
 
+  // R10 (#58): Real google-colab-cli 0.8.1 plain-text ls, roundtrip & independent Drive auth
+  const invokeColabR10 = async (
+    payload: Record<string, unknown>,
+    onOk?: (result: Record<string, unknown>) => void,
+    focusSelector: string | null = null,
+  ): Promise<void> => {
+    if (state.busy || !state.canCallServerTools) return;
+    state.busy = true;
+    state.colabR10Feedback = null;
+    render(focusSelector);
+    try {
+      const res = await app.callServerTool({
+        name: "hub_app_colab_files_r10",
+        arguments: payload,
+      });
+      const structured = res.structuredContent as
+        | { result?: Record<string, unknown>; snapshot?: unknown }
+        | undefined;
+      if (structured?.snapshot) {
+        ingestSnapshotFromStructuredContent(structured.snapshot);
+      }
+      const r = structured?.result;
+      const ok = Boolean(r?.ok && !res.isError);
+      const msg =
+        typeof r?.message === "string"
+          ? r.message
+          : ok
+            ? "文件操作完成。"
+            : "文件操作未完成，请核对当前状态。";
+      state.colabR10Feedback = { ok, text: msg };
+      state.liveMessage = msg;
+      if (ok && r && onOk) {
+        onOk(r);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "调用文件往返接口失败。";
+      state.colabR10Feedback = { ok: false, text: msg };
+      state.liveMessage = msg;
+    } finally {
+      state.busy = false;
+      render(focusSelector);
+    }
+  };
+
+  const resolveR10RuntimeId = (explicitId?: string): string => {
+    const available =
+      state.snapshot?.platforms.find((p) => p.id === "colab")?.colabFileRoundtrip
+        ?.availableRuntimes ?? [];
+    return (
+      explicitId ||
+      available.find((r) => r.runtimeId === state.colabR10RuntimeId)?.runtimeId ||
+      available[0]?.runtimeId ||
+      ""
+    );
+  };
+
+  if (action === "colab-r10-ls" || action === "colab-r10-browse-dir") {
+    const remoteDir =
+      action === "colab-r10-browse-dir"
+        ? target.dataset.remoteDir || "/content"
+        : state.colabR10RemoteDir.trim() || "/content";
+    state.colabR10RemoteDir = remoteDir;
+    const runtimeId = resolveR10RuntimeId(target.dataset.runtimeId);
+    void invokeColabR10(
+      { action: "ls", runtimeId, remoteDir },
+      (r) => {
+        const listing = r.listing as
+          | {
+              remoteDir?: string;
+              entries?: import("../shared/types.js").ColabRealRemoteFileEntry[];
+            }
+          | undefined;
+        if (listing) {
+          state.colabR10RuntimeId = runtimeId;
+          state.colabR10ListedDir = listing.remoteDir ?? remoteDir;
+          state.colabR10Entries = Array.isArray(listing.entries) ? listing.entries : [];
+        }
+      },
+    );
+    return;
+  }
+
+  if (action === "colab-r10-upload") {
+    const runtimeId = resolveR10RuntimeId(target.dataset.runtimeId);
+    void invokeColabR10({
+      action: "upload",
+      runtimeId,
+      localFilePath: state.colabR10LocalFile.trim(),
+      remotePath: state.colabR10RemotePath.trim(),
+    });
+    return;
+  }
+
+  if (action === "colab-r10-download") {
+    const runtimeId = resolveR10RuntimeId(target.dataset.runtimeId);
+    const remotePath = target.dataset.remotePath ?? "";
+    void invokeColabR10({
+      action: "download",
+      runtimeId,
+      remotePath,
+      conflictStrategy: "fail",
+    });
+    return;
+  }
+
+  if (action === "colab-r10-roundtrip") {
+    const runtimeId = resolveR10RuntimeId(target.dataset.runtimeId);
+    void invokeColabR10({
+      action: "roundtrip",
+      runtimeId,
+      localFilePath: state.colabR10LocalFile.trim(),
+      remotePath: state.colabR10RemotePath.trim(),
+      conflictStrategy: "fail",
+    });
+    return;
+  }
+
   // V10 (#30): Standalone Colab runtime preview, launch, early-stop, and verify_release handlers
   if (action === "colab-preview-runtime") {
     if (state.busy || !state.canCallServerTools) return;
@@ -6036,6 +6153,19 @@ rootEl.addEventListener("input", (event) => {
     state.colabFilesUploadRemotePath = target.value;
     return;
   }
+  // R10 (#58): Real 0.8.1 file roundtrip text inputs (preserve focus)
+  if (target.dataset.field === "colab-r10-remote-dir") {
+    state.colabR10RemoteDir = target.value;
+    return;
+  }
+  if (target.dataset.field === "colab-r10-local-file") {
+    state.colabR10LocalFile = target.value;
+    return;
+  }
+  if (target.dataset.field === "colab-r10-remote-path") {
+    state.colabR10RemotePath = target.value;
+    return;
+  }
   // V08 (#28)
   if (target.dataset.agentSharePurpose !== undefined) {
     state.agentSharePurposeDraft = target.value;
@@ -6599,6 +6729,15 @@ rootEl.addEventListener("change", (event) => {
       render("#colab-files-runtime");
       return;
     }
+    // R10 (#58): Real 0.8.1 file roundtrip runtime selector
+    if (target.dataset.field === "colab-r10-runtime") {
+      state.colabR10RuntimeId = target.value;
+      state.colabR10Entries = [];
+      state.colabR10ListedDir = null;
+      state.colabR10Feedback = null;
+      render("#colab-r10-runtime");
+      return;
+    }
     // V12 (#32): Colab runtime reuse selectors
     if (target.dataset.field === "colab-verify-hardware") {
       state.colabVerifyHardware = target.value;
@@ -6692,6 +6831,43 @@ rootEl.addEventListener("change", (event) => {
         ? `#ack-colab-daily-unsaved-${state.colabDailyEarlyReleaseId}`
         : null,
     );
+    return;
+  }
+  // R10 (#58): Independent Google Drive archive authorization toggle
+  if (target.dataset.field === "colab-r10-drive-auth") {
+    if (state.busy || !state.canCallServerTools) return;
+    state.busy = true;
+    state.colabR10Feedback = null;
+    const authorized = target.checked;
+    render("#colab-r10-drive-auth-toggle");
+    void app
+      .callServerTool({
+        name: "hub_app_colab_files_r10",
+        arguments: { action: "set_drive_auth", driveArchiveAuthorized: authorized },
+      })
+      .then((res) => {
+        const structured = res.structuredContent as
+          | { result?: { ok?: boolean; message?: string }; snapshot?: unknown }
+          | undefined;
+        if (structured?.snapshot) {
+          ingestSnapshotFromStructuredContent(structured.snapshot);
+        }
+        const ok = Boolean(structured?.result?.ok && !res.isError);
+        state.colabR10Feedback = {
+          ok,
+          text: structured?.result?.message ?? (ok ? "已更新云盘独立授权。" : "更新云盘授权失败。"),
+        };
+      })
+      .catch((err) => {
+        state.colabR10Feedback = {
+          ok: false,
+          text: err instanceof Error ? err.message : "更新云盘独立授权失败。",
+        };
+      })
+      .finally(() => {
+        state.busy = false;
+        render("#colab-r10-drive-auth-toggle");
+      });
     return;
   }
   // R25 (#73): Audio single-file upload consent toggle
