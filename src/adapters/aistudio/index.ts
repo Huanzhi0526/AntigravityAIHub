@@ -60,6 +60,8 @@ export * from "./audio-member-channel.js";
 export * from "./speech-studio.js";
 // R24 (#72): R20-gated member-channel single narrator & multi-speaker speech synthesis
 export * from "./speech-member-channel.js";
+// R26 (#74): R20-gated member-channel original music (Lyria) generation & variations
+export * from "./music-member-channel.js";
 // V20 (#40): AI Studio Nano Banana image generation & iterative editing
 export * from "./nano-banana-studio.js";
 // R22 (#70): AI Studio Nano Banana member channel isolation, lineage & R06 reconcile

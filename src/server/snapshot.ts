@@ -83,6 +83,10 @@ import {
   type AiStudioSpeechControlledDriver,
   // R24 (#72)
   getSpeechMemberChannelStatus,
+  // R26 (#74)
+  getMusicMemberChannelStatus,
+  reconcileMemberMusicRun,
+  verifyMusicMemberEligibility,
   listColabHardwareOptions,
   // V11 (#31)
   ColabFileBrowserService,
@@ -237,6 +241,10 @@ import {
   type AiStudioVideoCapabilityId,
   type AiStudioVideoDualStatus,
   type AiStudioVideoReconcileResult,
+  // R26 (#74)
+  type AiStudioMusicEligibilityResult,
+  type AiStudioMusicMemberStatusView,
+  type AiStudioMusicVersionView,
   type AiStudioDraftDetail,
   // V20 (#40)
   type AiStudioImageInspectResult,
@@ -536,7 +544,10 @@ export type AiStudioHandoffAction =
   | "feasibility_status"
   // R20 (#68) Zero-server Native Messaging + per-user IPC member connection
   | "member_connection_status"
-  | "prepare_member_connection";
+  | "prepare_member_connection"
+  // R26 (#74) AI Studio original music member-channel eligibility & reconciliation
+  | "music_member_status"
+  | "music_reconcile";
 
 export interface AiStudioHandoffInput {
   platform?: "aistudio" | "colab";
@@ -730,6 +741,9 @@ export interface AiStudioHandoffInput {
   // R27 (#75) AI Studio dual video member reconcile fields
   videoCapabilityId?: AiStudioVideoCapabilityId;
   videoRunId?: string;
+  // R26 (#74) AI Studio music member-channel fields
+  musicModelId?: string;
+  musicStepId?: string;
 }
 
 export interface AiStudioHandoffResult {
@@ -800,6 +814,19 @@ export interface AiStudioHandoffResult {
   speechPreservedInput?: AiStudioSpeechPreservedInput;
   // R24 (#72) AI Studio speech member-channel status
   speechMemberStatus?: AiStudioSpeechMemberStatusView;
+  // R26 (#74) AI Studio music member-channel status, eligibility & reconcile outcome
+  musicMemberStatus?: AiStudioMusicMemberStatusView;
+  musicEligibility?: AiStudioMusicEligibilityResult;
+  musicReconcile?: {
+    ok: boolean;
+    reconcileOnlyZeroRegeneration: true;
+    status: string;
+    submissionPhase: string;
+    reason: string;
+    version: AiStudioMusicVersionView | null;
+    channelSwitched: false;
+    paidApiFallback: false;
+  };
   // V20 (#40) AI Studio Nano Banana image & iterative edit result fields
   imageInspect?: AiStudioImageInspectResult;
   imageVersion?: AiStudioImageVersionView;
@@ -7455,6 +7482,140 @@ export class HubService {
         return { result, isError: false };
       }
 
+      // R26 (#74): AI Studio original music member-channel status & R06 reconcile-only recovery
+      if (
+        input.action === "music_member_status" ||
+        input.action === "music_reconcile"
+      ) {
+        if (callerRole === "panel") {
+          this.markPanelConnected(sessionId);
+        }
+        const activeProj = input.projectId
+          ? this.db.getProjectById(input.projectId)
+          : (existingSession?.activeProjectId
+              ? this.db.getProjectById(existingSession.activeProjectId)
+              : null) ?? this.db.ensureGlobalToolboxProject();
+        if (!activeProj) {
+          throw new HubError({
+            code: HUB_ERROR_CODES.PROJECT_NOT_FOUND,
+            message: "未找到指定的项目或全局工具箱上下文。",
+            retryable: false,
+            possibleCharge: false,
+            nextAction: "请刷新侧栏或传入有效的 projectId。",
+          });
+        }
+        resolvedProject = activeProj;
+        const overview = this.aiStudio.getOverviewDetail(activeProj.projectId);
+
+        if (input.action === "music_reconcile") {
+          const targetJobId = input.jobId?.trim();
+          const targetStepId = input.musicStepId?.trim() ?? "music-step-1";
+          if (!targetJobId) {
+            throw new HubError({
+              code: HUB_ERROR_CODES.INVALID_INPUT,
+              message: "缺少需要核对的原任务编号 jobId（仅查询原记录，绝不重生成）。",
+              retryable: false,
+              possibleCharge: false,
+              nextAction: "请提供原音乐生成任务的 jobId。",
+            });
+          }
+          const rec = await reconcileMemberMusicRun(
+            {
+              projectId: activeProj.projectId,
+              jobId: targetJobId,
+              stepId: targetStepId,
+            },
+            {
+              store: this.aiStudio.store,
+              hubDb: this.db,
+              memberConnector: this.aiStudio.memberConnector,
+              transport: null,
+              clock: this.clock,
+            },
+          );
+          const musicMemberStatus = getMusicMemberChannelStatus({
+            projectId: activeProj.projectId,
+            store: this.aiStudio.store,
+            memberConnector: this.aiStudio.memberConnector,
+            clock: this.clock,
+          });
+          const snapshot = await this.buildSnapshot({
+            sessionId,
+            activeProject: activeProj,
+            reusedExistingSession,
+            refresh: false,
+            host,
+            reason: rec.reason,
+            callerRole,
+          });
+          const result: AiStudioHandoffResult = {
+            ok: rec.ok,
+            action: input.action,
+            platform: "aistudio",
+            projectId: activeProj.projectId,
+            summary: `R26 原创音乐对账（仅查原记录、零重生成）：${rec.reason}`,
+            aistudio: overview,
+            musicMemberStatus,
+            musicReconcile: {
+              ok: rec.ok,
+              reconcileOnlyZeroRegeneration: true,
+              status: rec.status,
+              submissionPhase: rec.submissionPhase,
+              reason: rec.reason,
+              version: rec.version,
+              channelSwitched: false,
+              paidApiFallback: false,
+            },
+            counters: overview.counters,
+            snapshot,
+          };
+          assertNoSensitiveLeakage(result);
+          return { result, isError: false };
+        }
+
+        const musicEligibility = await verifyMusicMemberEligibility(
+          {
+            projectId: activeProj.projectId,
+            modelId: input.musicModelId,
+            expectedAccountAlias: input.expectedAccountAlias,
+          },
+          {
+            memberConnector: this.aiStudio.memberConnector,
+            transport: null,
+            clock: this.clock,
+          },
+        );
+        const musicMemberStatus = getMusicMemberChannelStatus({
+          projectId: activeProj.projectId,
+          store: this.aiStudio.store,
+          memberConnector: this.aiStudio.memberConnector,
+          clock: this.clock,
+        });
+        const snapshot = await this.buildSnapshot({
+          sessionId,
+          activeProject: activeProj,
+          reusedExistingSession,
+          refresh: false,
+          host,
+          reason: `已读取 R26 原创音乐会员通道状态（${musicEligibility.status}）。`,
+          callerRole,
+        });
+        const result: AiStudioHandoffResult = {
+          ok: true,
+          action: input.action,
+          platform: "aistudio",
+          projectId: activeProj.projectId,
+          summary: `R26 原创音乐会员通道 [${musicMemberStatus.eligibilityStatus}]：生产解锁=${musicMemberStatus.productionUnlocked ? "是" : "否"} · 模型=${musicEligibility.modelId} · 支持模式=generate/variation · 禁止空白占位音频 · 渠道切换=否 · 付费 API 回退=0 · Flow 积分消耗=0 · 在线实测=NOT_RUN · 人工试听=NOT_RUN。`,
+          aistudio: overview,
+          musicMemberStatus,
+          musicEligibility,
+          counters: overview.counters,
+          snapshot,
+        };
+        assertNoSensitiveLeakage(result);
+        return { result, isError: false };
+      }
+
       // V24 (#44): AI Studio music (Lyria), video, live & experimental availability matrix
       if (
         input.action === "experiment_matrix" ||
@@ -10068,6 +10229,13 @@ export class HubService {
         : {}),
       // R24 (#72) Honest member-channel gate & two-dimension acceptance status
       aistudioSpeechMemberStatus: getSpeechMemberChannelStatus({
+        projectId: activeProject?.projectId ?? null,
+        store: this.aiStudio.store,
+        memberConnector: this.aiStudio.memberConnector,
+        clock: this.clock,
+      }),
+      // R26 (#74) Original music member-channel eligibility, lineage & model usage
+      aistudioMusicMemberStatus: getMusicMemberChannelStatus({
         projectId: activeProject?.projectId ?? null,
         store: this.aiStudio.store,
         memberConnector: this.aiStudio.memberConnector,

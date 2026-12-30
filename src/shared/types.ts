@@ -3176,6 +3176,8 @@ export interface HubSnapshot {
   aistudioSpeechRuns?: AiStudioSpeechRunView[];
   // R24 (#72) AI Studio speech member-channel gate & two-dimension acceptance status
   aistudioSpeechMemberStatus?: AiStudioSpeechMemberStatusView;
+  // R26 (#74) AI Studio original music member-channel status, lineage & model usage
+  aistudioMusicMemberStatus?: AiStudioMusicMemberStatusView;
   // V20 (#40) Compact AI Studio Nano Banana image versions summary
   aistudioImageVersions?: AiStudioImageVersionView[];
   // V23 (#43) Model-based reasoning, scoring & developer tools runs summary
@@ -5084,6 +5086,164 @@ export interface AiStudioSpeechMemberStatusView {
   humanListeningEvaluation: AiStudioSpeechHumanListeningEvaluation;
   latestRun: AiStudioSpeechMemberRunView | null;
   recentRuns: AiStudioSpeechMemberRunView[];
+  updatedAt: string;
+}
+
+// ============================================================
+// R26 (#74) AI Studio Original Music (Lyria) Member Channel Types
+// ============================================================
+
+export type AiStudioMusicOperationMode = "generate" | "variation";
+
+export type AiStudioMusicAudioFormat = "wav" | "mp3" | "ogg";
+
+export type AiStudioMusicPlatformOrigin = "aistudio_web";
+
+export type AiStudioMusicEligibilityStatus =
+  | "eligible"
+  | "r04_blocked"
+  | "member_gate_blocked"
+  | "model_unavailable"
+  | "region_unavailable"
+  | "quota_exhausted"
+  | "paid_project_required";
+
+export const AI_STUDIO_MUSIC_ELIGIBILITY_LABELS: Record<AiStudioMusicEligibilityStatus, string> = {
+  eligible: "当前可用（已核验会员资格）",
+  r04_blocked: "暂未开放（需先完成接入准入核验）",
+  member_gate_blocked: "待完成账号与计费核验",
+  model_unavailable: "当前账号暂不可用该音乐模型",
+  region_unavailable: "当前地区暂不支持该音乐模型",
+  quota_exhausted: "当日可用额度已用完",
+  paid_project_required: "该模型要求付费项目（已停留在原任务）",
+};
+
+export interface AiStudioMusicStyleSpec {
+  genre: string;
+  mood: string;
+  tempoBpm?: number | null;
+  instruments?: string[];
+  description: string;
+}
+
+export interface AiStudioMusicEligibilityResult {
+  eligible: boolean;
+  status: AiStudioMusicEligibilityStatus;
+  statusLabel: string;
+  modelId: string;
+  accountAlias: string | null;
+  regionCode: string | null;
+  modelAvailable: boolean;
+  regionSupported: boolean;
+  nonPaidEligible: boolean;
+  requiresPaidProject: boolean;
+  quotaRemaining: number | null;
+  quotaDailyLimit: number | null;
+  memberGateState: AiStudioMemberConnectionState;
+  productionUnlocked: boolean;
+  r04Verdict: "adoptable" | "blocked";
+  blockingReasons: string[];
+  channelSwitched: false;
+  paidApiFallback: false;
+  paidApiFallbackCount: 0;
+  flowCreditsUsed: 0;
+  loopbackBridgeFallbackCount: 0;
+  checkedAt: string;
+}
+
+export interface AiStudioMusicDraftRecordView {
+  draftId: string;
+  projectId: string;
+  jobId: string;
+  stepId: string;
+  operation: AiStudioMusicOperationMode;
+  modelId: string;
+  style: AiStudioMusicStyleSpec;
+  parentVersionId: string | null;
+  rootVersionId: string | null;
+  status: "active" | "completed" | "retained_on_block" | "reconciling";
+  retainedReason: string | null;
+  updatedAt: string;
+  createdAt: string;
+}
+
+export interface AiStudioMusicModelUsageView {
+  projectId: string;
+  accountAlias: string;
+  modelId: string;
+  dateKey: string;
+  generateCount: number;
+  variationCount: number;
+  totalDurationMs: number;
+  totalRuns: number;
+  lastRunAt: string | null;
+}
+
+export interface AiStudioMusicVersionView {
+  versionId: string;
+  projectId: string;
+  jobId: string;
+  stepId: string;
+  requestKey: string;
+  operation: AiStudioMusicOperationMode;
+  versionLabel: string;
+  variationIndex: number;
+  parentVersionId: string | null;
+  rootVersionId: string;
+  modelId: string;
+  accountAlias: string;
+  regionCode: string | null;
+  platformOrigin: AiStudioMusicPlatformOrigin;
+  style: AiStudioMusicStyleSpec;
+  audioPath: string;
+  fileName: string;
+  format: AiStudioMusicAudioFormat;
+  mimeType: string;
+  durationMs: number;
+  sizeBytes: number;
+  sha256: string;
+  nonSilentVerified: true;
+  blankPlaceholderRejected: false;
+  remoteArtifactRef: string | null;
+  submissionPhase: SubmissionPhase;
+  resourceState: SubmissionResourceState;
+  humanListeningStatus: "NOT_RUN";
+  channelSwitched: false;
+  paidApiFallback: false;
+  paidApiFallbackCount: 0;
+  flowCreditsUsed: 0;
+  loopbackBridgeFallbackCount: 0;
+  createdAt: string;
+}
+
+export interface AiStudioMusicMemberStatusView {
+  ticketId: "R26-issue-74";
+  projectId: string | null;
+  platformOrigin: AiStudioMusicPlatformOrigin;
+  defaultModelId: string;
+  supportedOperations: AiStudioMusicOperationMode[];
+  supportedFormats: AiStudioMusicAudioFormat[];
+  memberGateState: AiStudioMemberConnectionState;
+  memberGateStateLabel: string;
+  eligibilityStatus: AiStudioMusicEligibilityStatus;
+  eligibilityLabel: string;
+  productionUnlocked: boolean;
+  r04Verdict: "adoptable" | "blocked";
+  blockingReasons: string[];
+  blankPlaceholderAudioAllowed: false;
+  nonDestructiveVersionedSaving: true;
+  reconcileOnlyOnUnknownOutcome: true;
+  channelSwitched: false;
+  paidApiFallback: false;
+  paidApiFallbackCount: 0;
+  flowCreditsUsed: 0;
+  loopbackBridgeFallbackCount: 0;
+  liveOnlineVerificationStatus: "NOT_RUN";
+  humanListeningStatus: "NOT_RUN";
+  latestDraft: AiStudioMusicDraftRecordView | null;
+  recentDrafts: AiStudioMusicDraftRecordView[];
+  recentVersions: AiStudioMusicVersionView[];
+  modelUsage: AiStudioMusicModelUsageView[];
   updatedAt: string;
 }
 

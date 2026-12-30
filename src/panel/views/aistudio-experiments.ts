@@ -1,4 +1,5 @@
 import { renderIcon } from "../icons.js";
+import { renderAiStudioMusicMemberSection } from "./aistudio-music-member.js";
 import { renderAiStudioVideoMemberCards } from "./aistudio-video-member.js";
 import { renderAiStudioExperimentsMemberSection } from "./aistudio-experiments-member.js";
 import type { PanelViewState } from "../types.js";
@@ -393,6 +394,8 @@ export function renderAiStudioExperimentsView(
         ${allEntries.map((entry) => renderEntryCard(state, entry)).join("")}
       </div>
       ${tab === "experiments" ? renderAiStudioExperimentsMemberSection(state, snapshot) : ""}
+
+      ${tab === "music" ? renderAiStudioMusicMemberSection(snapshot) : ""}
 
       ${feedbackHtml}
       ${errorHtml}

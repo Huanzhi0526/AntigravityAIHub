@@ -840,6 +840,9 @@ const AISTUDIO_HANDOFF_ACTION_ENUM = z.enum([
   // R20 (#68) Zero-server Native Messaging + per-user IPC member connection
   "member_connection_status",
   "prepare_member_connection",
+  // R26 (#74) AI Studio original music member-channel status & reconcile-only recovery
+  "music_member_status",
+  "music_reconcile",
 ]);
 
 // V24 (#44) Experiment enums
@@ -1180,6 +1183,9 @@ const HUB_HANDOFF_INPUT_SCHEMA = z
     // R27 (#75) AI Studio dual video member reconcile fields
     videoCapabilityId: z.enum(["understand_video", "create_video"]).optional(),
     videoRunId: z.string().min(1).max(64).optional(),
+    // R26 (#74) AI Studio music member-channel fields
+    musicModelId: z.string().min(1).max(64).optional(),
+    musicStepId: z.string().min(1).max(64).optional(),
   })
   .strict();
 
