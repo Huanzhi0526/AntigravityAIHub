@@ -291,6 +291,15 @@ export function createInitialViewState(): PanelViewState {
     flowVideoOnlyPool: "",
     flowVideo5DimCheck: null,
     flowVideo5DimDirty: false,
+    // R17 (#65)
+    flowVideoMultiMode: "i2v",
+    flowVideoMultiDraftId: "draft-1",
+    flowVideoMultiAuthorizedDir: "",
+    flowVideoMultiStartFramePath: "",
+    flowVideoMultiEndFramePath: "",
+    flowVideoMultiRefPathsText: "",
+    flowVideoMultiPreview: null,
+    flowVideoMultiDirty: false,
     // V07 (#27)
     taskSourceFilter: "all",
     taskPlatformFilter: "all",

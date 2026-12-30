@@ -4,6 +4,7 @@ import { escapeHtml, getPlatformSummary, safeRenderPlatformSection } from "../ut
 import { renderFlowImageQuotaCard } from "./flow-image-quota.js";
 import { renderFlowManagedSetupCard } from "./flow-setup.js";
 import { renderFlowVideoLimitsCard } from "./flow-video-limits.js";
+import { renderFlowVideoMultiAssetCard } from "./flow-video-multi-asset.js";
 import type {
   FlowImageEditOperation,
   FlowImageItemView,
@@ -1360,6 +1361,7 @@ export function renderFlowView(state: PanelViewState, snapshot: HubSnapshot): st
       contentHtml = `
         ${videoDisabledBanner}
         ${renderFlowVideoLimitsCard(state, plat)}
+        ${renderFlowVideoMultiAssetCard(state, plat)}
         ${itemsHtml}
         ${renderFlowVideoComposerSection(state, plat, creditMetrics)}
       `;

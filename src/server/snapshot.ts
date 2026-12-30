@@ -26,6 +26,10 @@ import {
   FlowRealTextToVideoRunner,
   buildFlowVideoContractSummary,
   type FlowRealCliExecutor,
+  // R17 (#65)
+  FlowMultiAssetVideoRunner,
+  buildFlowMultiAssetVideoSummary,
+  type FlowMultiAssetUploader,
   // V19 (#39)
   GeminiChatEngine,
   // R21 (#69): Member-channel continuous Gemini chat
@@ -268,6 +272,9 @@ import {
   // R16 (#64)
   type FlowVideoT2vActionRequest,
   type FlowVideoT2vActionResult,
+  // R17 (#65)
+  type FlowMultiAssetVideoActionRequest,
+  type FlowMultiAssetVideoActionResult,
   type GlobalDraftDetail,
   type GlobalDraftSummary,
   type HostDiagnostics,
@@ -823,6 +830,9 @@ export interface HubServiceDependencies {
   flowVideoT2vRunner?: FlowRealTextToVideoRunner;
   flowVideoCliExecutor?: FlowRealCliExecutor;
   flowVideoCliExecutablePath?: string | null;
+  // R17 (#65)
+  flowVideoMultiAssetRunner?: FlowMultiAssetVideoRunner;
+  flowVideoMultiAssetUploader?: FlowMultiAssetUploader;
   // R14 (#62)
   flowImageQuotaManager?: FlowImageQuotaManager;
   supervisionConfig?: Partial<SupervisionConfig>;
@@ -1138,6 +1148,8 @@ export class HubService {
   readonly flowManagedSetup: FlowManagedSetupManager;
   // R16 (#64)
   readonly flowVideoT2vRunner: FlowRealTextToVideoRunner;
+  // R17 (#65)
+  readonly flowVideoMultiAssetRunner: FlowMultiAssetVideoRunner;
   // R14 (#62)
   readonly flowImageQuota: FlowImageQuotaManager;
   private readonly ownedAiStudioStore: AiStudioStore | null;
@@ -1256,6 +1268,22 @@ export class HubService {
         outRootDir: flowT2vOutDir,
         executablePath: deps.flowVideoCliExecutablePath ?? null,
         executor: deps.flowVideoCliExecutor ?? null,
+        now: this.clock,
+      });
+    // R17 (#65): Co-located real-contract gflow-cli 0.124.0 multi-asset video (i2v/first_last_frame/r2v) runner
+    const flowMultiOutDir =
+      deps.db.dbPath === ":memory:"
+        ? path.join(os.tmpdir(), "ai-hub-ephemeral-flow-multi-videos")
+        : path.join(path.dirname(deps.db.dbPath), "artifacts", "flow-video-multi");
+    this.flowVideoMultiAssetRunner =
+      deps.flowVideoMultiAssetRunner ??
+      new FlowMultiAssetVideoRunner({
+        db: deps.db,
+        managedRootDir: managedFlowRootDir,
+        outRootDir: flowMultiOutDir,
+        executablePath: deps.flowVideoCliExecutablePath ?? null,
+        executor: deps.flowVideoCliExecutor ?? null,
+        uploader: deps.flowVideoMultiAssetUploader ?? null,
         now: this.clock,
       });
     // R14 (#62): Flow official 0-credit per-model rolling 24h quota & retained queue manager
@@ -1739,6 +1767,148 @@ export class HubService {
           ? `视频已生成并校验可播放（${runResult.containerFormat?.toUpperCase() ?? "MP4"} · 时长 ${String(runResult.durationVerifiedSeconds ?? "未知")}s · 分辨率 ${runResult.resolutionVerified ?? "未知"} · mediaId=${runResult.mediaId ?? "未返回"} · 结算=${runResult.settlementStatus}）。`
           : runResult.errorMessage ?? "视频提交未完成。",
         errorCode: runResult.errorCode ?? undefined,
+        paidApiFallbackCount: 0,
+        duplicateGenerationCount: 0,
+        liveOnlineVerified: runResult.liveOnlineVerified,
+      };
+    }
+
+    const { snapshot } = await this.getStatus(
+      {
+        sessionId: input.sessionId,
+        projectId: input.projectId,
+        callerRole,
+        refresh: false,
+      },
+      host,
+    );
+
+    return {
+      isError: !result.ok,
+      result,
+      snapshot,
+    };
+  }
+
+  // R17 (#65): Shared public HubService entry for Flow multi-asset video (i2v / first_last_frame / r2v)
+  async handleFlowVideoMultiAsset(
+    input: FlowMultiAssetVideoActionRequest,
+    host: HostDiagnostics,
+    callerRole: "panel" | "agent" = "panel",
+  ): Promise<FlowMultiAssetVideoOperationOutcome> {
+    if (callerRole === "panel") {
+      this.markPanelConnected(input.sessionId);
+    }
+    const projectId =
+      input.projectId?.trim() ||
+      this.db.ensureGlobalToolboxProject().projectId;
+
+    let result: FlowMultiAssetVideoActionResult;
+
+    if (input.action === "preview") {
+      const preview = this.flowVideoMultiAssetRunner.previewInputs({
+        mode: input.mode ?? "i2v",
+        draftId: input.draftId ?? "default-draft",
+        prompt: input.prompt ?? "",
+        assets: input.assets ?? [],
+        authorizedInputDirs: input.authorizedInputDirs ?? [],
+        model: input.model ?? "omni-1.2-flash",
+        durationSeconds: input.durationSeconds ?? 5,
+        resolution: input.resolution ?? "720p",
+        aspect: input.aspect ?? "16:9",
+        count: input.count ?? 1,
+        authorizedMaxCredits: input.authorizedMaxCredits,
+        onlyPool: input.onlyPool,
+        poolIsolationProven: input.poolIsolationProven,
+        availableTotalCredits: input.availableTotalCredits,
+        lastCheckedSpecFingerprint: input.lastCheckedSpecFingerprint,
+        referenceEntityIds: input.referenceEntityIds,
+        referenceEntityNames: input.referenceEntityNames,
+      });
+      result = {
+        ok: preview.ok,
+        action: "preview",
+        preview,
+        message: preview.ok
+          ? preview.summaryNote
+          : preview.reason ?? "多素材视频提交前预览校验未通过。",
+        errorCode: preview.errorCode ?? undefined,
+        downgradedToT2v: false,
+        generateCalls: 0,
+        paidApiFallbackCount: 0,
+        duplicateGenerationCount: 0,
+        liveOnlineVerified: false,
+      };
+    } else if (input.action === "inspect_result") {
+      const jobId = input.jobId?.trim();
+      if (!jobId) {
+        result = {
+          ok: false,
+          action: "inspect_result",
+          inspectedLifecycle: null,
+          message: "缺少 jobId，无法只读核对原多素材视频任务记录。",
+          errorCode: "INVALID_INPUT",
+          downgradedToT2v: false,
+          generateCalls: 0,
+          paidApiFallbackCount: 0,
+          duplicateGenerationCount: 0,
+          liveOnlineVerified: false,
+        };
+      } else {
+        const rec = this.flowVideoMultiAssetRunner.getLifecycle(
+          jobId,
+          input.stepId?.trim() || "multi_video_1",
+        );
+        result = {
+          ok: Boolean(rec),
+          action: "inspect_result",
+          inspectedLifecycle: rec,
+          message: rec
+            ? `已读取任务 ${jobId} 生命周期：${rec.submissionPhase}（${rec.submissionPhaseLabel}）· 远端引用=${rec.remoteRef ?? "无"}（零重生成）。`
+            : `未找到任务 ${jobId} 的提交前固化记录。`,
+          errorCode: rec ? undefined : "INVALID_INPUT",
+          downgradedToT2v: false,
+          generateCalls: 0,
+          paidApiFallbackCount: 0,
+          duplicateGenerationCount: 0,
+          liveOnlineVerified: false,
+        };
+      }
+    } else {
+      const runResult = await this.flowVideoMultiAssetRunner.runMultiAssetVideo({
+        projectId,
+        jobId: input.jobId,
+        stepId: input.stepId,
+        requestKey: input.requestKey,
+        mode: input.mode ?? "i2v",
+        draftId: input.draftId ?? "default-draft",
+        prompt: input.prompt ?? "",
+        assets: input.assets ?? [],
+        authorizedInputDirs: input.authorizedInputDirs ?? [],
+        model: input.model ?? "omni-1.2-flash",
+        durationSeconds: input.durationSeconds ?? 5,
+        resolution: input.resolution ?? "720p",
+        aspect: input.aspect ?? "16:9",
+        count: input.count ?? 1,
+        authorizedMaxCredits: input.authorizedMaxCredits,
+        onlyPool: input.onlyPool,
+        poolIsolationProven: input.poolIsolationProven,
+        availableTotalCredits: input.availableTotalCredits,
+        lastCheckedSpecFingerprint: input.lastCheckedSpecFingerprint,
+        referenceEntityIds: input.referenceEntityIds,
+        referenceEntityNames: input.referenceEntityNames,
+      });
+      result = {
+        ok: runResult.ok,
+        action: "run",
+        preview: runResult.preview,
+        runResult,
+        message: runResult.ok
+          ? `多素材视频 [${runResult.mode} -> video ${runResult.cliSubcommand}] 已生成并校验可播放（${runResult.containerFormat?.toUpperCase() ?? "MP4"} · ${String(runResult.durationVerifiedSeconds ?? "未知")}s · ${runResult.resolutionVerified ?? "未知"} · mediaId=${runResult.mediaId ?? "未返回"} · 输入引用=${runResult.referencedInputSha256s.length} · 未降级为文生视频）。`
+          : runResult.errorMessage ?? "多素材视频提交未完成。",
+        errorCode: runResult.errorCode ?? undefined,
+        downgradedToT2v: runResult.downgradedToT2v,
+        generateCalls: runResult.generateCalls,
         paidApiFallbackCount: 0,
         duplicateGenerationCount: 0,
         liveOnlineVerified: runResult.liveOnlineVerified,
@@ -8182,6 +8352,10 @@ export class HubService {
         const flowVideoContractSummary = buildFlowVideoContractSummary(
           this.flowVideoT2vRunner.getLastCheckResult(),
         );
+        // R17 (#65): Attach multi-asset video (i2v / first_last_frame / r2v) contract & preview summary
+        const flowMultiAssetVideoSummary = buildFlowMultiAssetVideoSummary(
+          this.flowVideoMultiAssetRunner.getLastPreview(),
+        );
         // R14 (#62): Attach official 0-credit per-model rolling 24h quota & retained queue summary
         const flowImageQuota = this.flowImageQuota.getSummary();
 
@@ -8190,6 +8364,7 @@ export class HubService {
           flowCommandContract,
           flowManagedSetup,
           flowVideoContractSummary,
+          flowMultiAssetVideoSummary,
           flowImageQuota,
           ...(recentFlowImages.length > 0 ? { flowImageItems: recentFlowImages } : {}),
           ...(recentFlowVideos.length > 0 ? { flowVideoItems: recentFlowVideos } : {}),
@@ -10670,6 +10845,60 @@ export function formatFlowVideoT2vAsText(result: FlowVideoT2vActionResult): stri
     if (rr.playableVerified || rr.mediaId) {
       lines.push(
         `产物核验：mediaId=${rr.mediaId ?? "未返回"} · 容器=${rr.containerFormat ?? "无"}（可播放=${rr.playableVerified ? "是" : "否"}）· 时长=${String(rr.durationVerifiedSeconds ?? "未知")}s · 分辨率=${rr.resolutionVerified ?? "未知"} · 结算=${rr.settlementStatus}`,
+      );
+    }
+  }
+  if (result.inspectedLifecycle) {
+    const rec = result.inspectedLifecycle;
+    lines.push(
+      `原记录核对：${rec.jobId}/${rec.stepId} · ${rec.submissionPhase}（${rec.submissionPhaseLabel}）· remoteRef=${rec.remoteRef ?? "无"}`,
+    );
+  }
+  return lines.join("\n");
+}
+
+// R17 (#65): Shared formatter for Flow multi-asset video (i2v / first_last_frame / r2v)
+export interface FlowMultiAssetVideoOperationOutcome {
+  isError: boolean;
+  result: FlowMultiAssetVideoActionResult;
+  snapshot: HubSnapshot;
+}
+
+export function formatFlowVideoMultiAssetAsText(result: FlowMultiAssetVideoActionResult): string {
+  const lines: string[] = [];
+  lines.push(
+    `Flow 多素材视频 [${result.action}] · ${result.ok ? "通过/成功" : `拦截/待核对${result.errorCode ? ` [${result.errorCode}]` : ""}`}`,
+  );
+  lines.push(`说明：${result.message}`);
+  lines.push(
+    `防降级与零生成核查：downgradedToT2v=${String(result.downgradedToT2v)} · generateCalls=${result.generateCalls} · paidApiFallback=${result.paidApiFallbackCount} · duplicateGeneration=${result.duplicateGenerationCount}`,
+  );
+  if (result.preview) {
+    const p = result.preview;
+    lines.push(
+      `模式与草稿：${p.mode} -> video ${p.cliSubcommand} · 草稿 ${p.draftId} · 拦截串草稿=${p.foreignDraftBlockedCount} · 拦截越界=${p.unauthorizedAssetCount}`,
+    );
+    if (p.assets.length > 0) {
+      lines.push(
+        `精确上传清单（${p.assets.length} 个）：${p.assets.map((a) => `${a.role}:${a.fileName}(${a.shortSha256},${a.width}x${a.height})`).join("；")}`,
+      );
+    }
+    lines.push(
+      `5 维复核：${p.limitCheck.specKey}（指纹 ${p.limitCheck.specFingerprint} · 变更失效重查=${p.limitCheck.staleSpecInvalidated ? "是" : "否"} · --max-credits=${p.limitCheck.effectiveCliMaxCredits ?? "未下发"}）`,
+    );
+    if (p.cliArgvPreview) {
+      const safeArgv = p.cliArgvPreview.map((tok) => sanitizeDisplayText(tok, 160)).join(" ");
+      lines.push(`真实命令预览：gflow ${safeArgv}`);
+    }
+  }
+  if (result.runResult) {
+    const rr = result.runResult;
+    lines.push(
+      `提交状态：${rr.submissionPhase}（${rr.submissionPhaseLabel}）· 任务 ${rr.jobId} · 防重=${rr.deduplicated ? "是" : "否"} · uploadCalls=${rr.uploadCalls} · generateCalls=${rr.generateCalls}`,
+    );
+    if (rr.playableVerified || rr.mediaId) {
+      lines.push(
+        `产物与来源回执：mediaId=${rr.mediaId ?? "未返回"} · 输入引用哈希=${rr.referencedInputSha256s.length} · 远端模式=${rr.remoteReportedMode ?? "未知"} · 容器=${rr.containerFormat ?? "无"}（可播放=${rr.playableVerified ? "是" : "否"}）· 时长=${String(rr.durationVerifiedSeconds ?? "未知")}s · 分辨率=${rr.resolutionVerified ?? "未知"} · 结算=${rr.settlementStatus}`,
       );
     }
   }

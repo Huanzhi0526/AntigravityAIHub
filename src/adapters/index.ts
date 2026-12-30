@@ -105,6 +105,21 @@ export {
   type FlowRealCliExecutor,
   type FlowVideoPreSubmitContractCheck,
   type FlowRealTextToVideoRunInput,
+  // R17 (#65)
+  FLOW_MULTI_ASSET_VIDEO_MODES,
+  FLOW_MULTI_ASSET_MAX_REFS,
+  FLOW_MULTI_ASSET_MODE_CONTRACTS,
+  FLOW_MULTI_ASSET_MODEL_CONSTRAINTS,
+  getFlowMultiAssetCliSubcommand,
+  verifyAuthorizedAssetPath,
+  buildRealFlowMultiAssetVideoArgv,
+  previewFlowMultiAssetVideoInputs,
+  FlowMultiAssetVideoRunner,
+  buildFlowMultiAssetVideoSummary,
+  type FlowMultiAssetUploadRequest,
+  type FlowMultiAssetUploadResult,
+  type FlowMultiAssetUploader,
+  type FlowMultiAssetVideoRunInput,
   // R03 (#51)
   assertFlowArgsMatchRealContract,
   // R14 (#62)
