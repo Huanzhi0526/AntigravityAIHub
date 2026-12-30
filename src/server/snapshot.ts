@@ -7,6 +7,10 @@ import {
   COLAB_OFFICIAL_URL,
   ColabManagedInstaller,
   ColabRuntimeLedger,
+  // R08 (#56)
+  ColabSupervisedVerifyService,
+  ProcessColabExecRunner,
+  resolveColabLocatorOptions,
   // V10 (#30)
   ColabStandaloneRuntimeDriver,
   ColabStandaloneRuntimeLedger,
@@ -198,6 +202,11 @@ import {
   type ColabNativeRecognitionSummary,
   // R07 (#55)
   type ColabManagedInstallSummary,
+  // R08 (#56)
+  type ColabHardware,
+  type ColabSupervisedVerifySummary,
+  type ColabVerifyAction,
+  type ColabVerifyOperationResult,
   type ColabPreservedTaskDraft,
   type ColabSetupAction,
   type ColabSetupOperationResult,
@@ -694,6 +703,8 @@ export interface HubServiceDependencies {
   colabFileBrowser?: ColabFileBrowserService;
   // R07 (#55)
   colabManagedInstaller?: ColabManagedInstaller;
+  // R08 (#56)
+  colabSupervisedVerifyService?: ColabSupervisedVerifyService;
   // V14 (#34)
   flowImageEditor?: FlowImageEditor;
   flowImageEditDriver?: FlowImageEditDriver;
@@ -996,6 +1007,8 @@ export class HubService {
   readonly colabFileBrowser: ColabFileBrowserService;
   // R07 (#55)
   readonly colabManagedInstaller: ColabManagedInstaller;
+  // R08 (#56)
+  readonly colabSupervisedVerifyService: ColabSupervisedVerifyService;
   // V14 (#34)
   readonly flowImageEditor: FlowImageEditor;
   // R13 (#61)
@@ -1059,6 +1072,27 @@ export class HubService {
         db: deps.db,
         dataDir: managedDataDir,
         targetPlatform: this.colabTargetPlatform,
+        clock: this.clock,
+      });
+    // R08 (#56) One-time supervised Colab first-launch verification & separate evidence ledger
+    this.colabSupervisedVerifyService =
+      deps.colabSupervisedVerifyService ??
+      new ColabSupervisedVerifyService({
+        db: deps.db,
+        runner: new ProcessColabExecRunner({
+          locateOptions: resolveColabLocatorOptions({
+            env: process.env,
+            platform: this.colabTargetPlatform,
+            explicitExecutablePath: process.env.AI_HUB_COLAB_CLI_PATH?.trim() || undefined,
+          }),
+          readOnlyStrict: false,
+        }),
+        runtimeLedger: this.colabRuntimeLedger,
+        targetPlatform: this.colabTargetPlatform,
+        verificationMode:
+          process.env.AI_HUB_COLAB_VERIFY_MODE?.trim().toLowerCase() === "controlled_fake_cli"
+            ? "controlled_fake_cli"
+            : "real_live_verified",
         clock: this.clock,
       });
     // V14 (#34)
@@ -6979,16 +7013,38 @@ export class HubService {
 
       if (plat.id !== "colab" || !projectId) {
         if (plat.id === "colab") {
+          const globalVerify = this.colabSupervisedVerifyService.getSummary(
+            GLOBAL_TOOLBOX_PROJECT_ID,
+          );
+          const globalVerifyAlerts =
+            this.colabSupervisedVerifyService.listReleasePendingAlertsForProject(
+              GLOBAL_TOOLBOX_PROJECT_ID,
+            );
           return {
             ...plat,
             colabManagedInstall: this.colabManagedInstaller.getStatus(),
+            colabSupervisedVerify: globalVerify,
+            ...(globalVerifyAlerts.length > 0
+              ? { colabReleasePendingAlerts: globalVerifyAlerts }
+              : {}),
           };
         }
         return plat;
       }
 
       const winVerified = Boolean(policy.colabWindowsExecutionVerified);
-      const releasePendingAlerts = this.colabRuntimeLedger.listReleasePendingForProject(projectId);
+      const colabSupervisedVerify = this.colabSupervisedVerifyService.getSummary(projectId, {
+        legacyWindowsBooleanFlag: winVerified,
+      });
+      const verifyReleasePendingAlerts =
+        this.colabSupervisedVerifyService.listReleasePendingAlertsForProject(projectId);
+      const ledgerReleasePendingAlerts =
+        this.colabRuntimeLedger.listReleasePendingForProject(projectId);
+      const seenPendingSessions = new Set(ledgerReleasePendingAlerts.map((a) => a.sessionName));
+      const releasePendingAlerts = [
+        ...ledgerReleasePendingAlerts,
+        ...verifyReleasePendingAlerts.filter((a) => !seenPendingSessions.has(a.sessionName)),
+      ];
       const recentShortJob = this.colabRuntimeLedger.getLatestForProject(projectId);
       const activeLongJob = this.colabRuntimeLedger.getLatestLongJobForProject(projectId);
       // V10 (#30): Standalone runtimes & hardware availability options
@@ -7009,36 +7065,71 @@ export class HubService {
       const colabControlCapabilities = this.colabReuseDriver
         ? this.colabReuseDriver.getControlCapabilities()
         : probeColabRuntimeControlCapabilities();
-      const colabCalibration: ColabCalibrationEntrySummary = winVerified
+      const hasSupervisedEvidence = colabSupervisedVerify.hasVerifiedEvidence;
+      const manualBooleanBypassDetected = colabSupervisedVerify.manualBooleanBypassRejected;
+      const colabCalibration: ColabCalibrationEntrySummary = colabSupervisedVerify.releasePendingLocked
         ? {
-            windowsExecutionVerified: true,
-            statusLabel: "Windows 执行已核验（受监督短任务与长任务）",
+            windowsExecutionVerified: winVerified,
+            hasSupervisedEvidence,
+            manualBooleanBypassDetected,
+            statusLabel: "待释放核实（RELEASE_PENDING · 执行持续锁定）",
             guidance:
-              "已开启受控短任务与长任务检查点监管（new → upload → exec → 心跳/检查点 → stop → sessions），全周期预算覆盖启动/运行/下载/回收，并强制核验后端释放。",
+              "存在尚未经后端 sessions 证实释放的首次受监督测试实例，正常执行入口持续锁定；请先完成释放核实。",
             officialManageUrl: COLAB_OFFICIAL_URL,
             recommendedSteps: [
-              "仅放行可可靠监管的允许硬件与已核准的脚本/.ipynb 模板，素材未齐前绝不开机。",
-              "逼近停止时限或剩余 CU 阈值时自动保存最后可用检查点并释放，绝不因下载失败无限保留算力。",
+              "在 Colab 右栏点击「核对并释放自建测试实例」，直至服务端 sessions 证实已回收。",
+              "未证实释放前绝不以只读查询成功或手工勾选替代释放证据。",
             ],
           }
-        : {
-            windowsExecutionVerified: false,
-            statusLabel: "保留只读 · Windows 执行未核验",
-            guidance:
-              "默认保留只读模式，未完成 Windows 执行渠道核验前绝不自动创建云端实例；如需验证请按受监督最小校准验证入口操作。",
-            officialManageUrl: COLAB_OFFICIAL_URL,
-            recommendedSteps: [
-              "1. 确认本机 Colab CLI 登录账号与当前项目绑定账号一致。",
-              "2. 在「预算」页设定最小测试预算（CU/时长/回收余量）、允许硬件与已核准脚本，并由本人确认启用 windowsExecutionVerified。",
-              "3. 仅用最小 CPU/短脚本执行受监督校准验证，逐项核对输出 SHA-256 与后端 sessions 释放证据。",
-            ],
-          };
+        : hasSupervisedEvidence
+          ? {
+              windowsExecutionVerified: winVerified,
+              hasSupervisedEvidence: true,
+              manualBooleanBypassDetected: false,
+              statusLabel: `已完成首次受监督开停验证（${colabSupervisedVerify.latestEvidence?.verificationModeLabel ?? "证据已落盘"}）`,
+              guidance:
+                "已分别持久化单次授权范围与独立释放成功证据（colab_verification_evidence）；无需手工修改 windowsExecutionVerified 布尔值。",
+              officialManageUrl: COLAB_OFFICIAL_URL,
+              recommendedSteps: [
+                "正常执行仍受授权账号、硬件白名单、CU 上限与后端释放复查约束。",
+                "如后续出现释放未确认（RELEASE_PENDING），将自动重新锁定正常执行入口。",
+              ],
+            }
+          : winVerified
+            ? {
+                windowsExecutionVerified: true,
+                hasSupervisedEvidence: false,
+                manualBooleanBypassDetected: true,
+                statusLabel: "仅手工布尔标志（缺少 R08 独立释放证据）",
+                guidance:
+                  "检测到旧版手工布尔标志 windowsExecutionVerified=true，但缺少独立的首次受监督开停释放证据（colab_verification_evidence）；R08 门禁拒绝以手工勾选替代真实释放证据。",
+                officialManageUrl: COLAB_OFFICIAL_URL,
+                recommendedSteps: [
+                  "请在 Colab 右栏点击「首次受监督开停验证」，由本人单次批准完成专属测试实例开停与释放复查。",
+                ],
+              }
+            : {
+                windowsExecutionVerified: false,
+                hasSupervisedEvidence: false,
+                manualBooleanBypassDetected: false,
+                statusLabel: "保留只读 · 尚未完成首次受监督开停验证",
+                guidance:
+                  "默认保留只读模式，无需手工修改 windowsExecutionVerified 布尔值；请在当前 Colab 页发起一次受监督开停验证（授权前绝不开机，批准一次后自动创建、核对、停止并复查释放）。",
+                officialManageUrl: COLAB_OFFICIAL_URL,
+                recommendedSteps: [
+                  "1. 在 Colab 右栏点击「首次受监督开停验证」查看本次账号、硬件、最长时长、CU 上限、回收安排与失败处置风险。",
+                  "2. 仅本人勾选确认后批准一次（Agent 绝不可代为批准）。",
+                  "3. 服务端确认释放且硬件/归属核对通过后，独立产出验证成功证据。",
+                ],
+              };
 
       let enriched: PlatformStatusSummary = {
         ...plat,
         colabCalibration,
         // R07 (#55)
         colabManagedInstall: this.colabManagedInstaller.getStatus(),
+        // R08 (#56)
+        colabSupervisedVerify,
         // V10 (#30)
         colabStandaloneRuntimes,
         colabHardwareOptions,
@@ -7348,6 +7439,123 @@ export class HubService {
     };
   }
 
+  /**
+   * R08 (#56): Shared one-time supervised Colab first-launch verification entry for panel & Agent.
+   * Approval & execution (`approve_and_run`) strictly requires `callerRole === "panel"` and a
+   * one-time `challengeToken` redacted from model/Agent responses.
+   */
+  async handleColabVerify(
+    input: {
+      action: ColabVerifyAction;
+      verificationId?: string;
+      hardware?: ColabHardware;
+      highMem?: boolean;
+      maxDurationMinutes?: number;
+      cuCap?: number;
+      userConfirmed?: boolean;
+      challengeToken?: string;
+      sessionId?: string;
+      projectId?: string;
+    },
+    host: HostDiagnostics,
+    callerRole: "panel" | "agent",
+  ): Promise<{
+    isError: boolean;
+    result: ColabVerifyOperationResult;
+    snapshot: HubSnapshot;
+  }> {
+    const existingSession = this.db.getSession(normalizeSessionId(input.sessionId));
+    const projectId =
+      input.projectId ??
+      existingSession?.activeProjectId ??
+      GLOBAL_TOOLBOX_PROJECT_ID;
+
+    let legacyWindowsBooleanFlag = false;
+    let accountAlias: string | null = null;
+    try {
+      const storedPolicy = this.policyEngine.getStoredPolicyState(projectId, this.clock());
+      legacyWindowsBooleanFlag = Boolean(storedPolicy.colab.windowsExecutionVerified);
+      accountAlias = storedPolicy.accountAlias ?? null;
+    } catch {
+      legacyWindowsBooleanFlag = false;
+    }
+
+    let result: ColabVerifyOperationResult;
+    switch (input.action) {
+      case "status": {
+        const summary = this.colabSupervisedVerifyService.getSummary(projectId, {
+          legacyWindowsBooleanFlag,
+        });
+        result = {
+          action: "status",
+          ok: true,
+          summary,
+          verification: summary.activeVerification,
+          evidence: summary.latestEvidence,
+          executionUnlocked: summary.normalExecutionUnlocked,
+          message: summary.nextAction,
+        };
+        break;
+      }
+      case "propose": {
+        result = await this.colabSupervisedVerifyService.proposeFirstVerification({
+          projectId,
+          accountAlias,
+          hardware: input.hardware,
+          highMem: input.highMem,
+          maxDurationMinutes: input.maxDurationMinutes,
+          cuCap: input.cuCap,
+          legacyWindowsBooleanFlag,
+        });
+        break;
+      }
+      case "approve_and_run": {
+        result = await this.colabSupervisedVerifyService.approveAndRunFirstVerification({
+          projectId,
+          verificationId: input.verificationId ?? "",
+          callerRole,
+          userConfirmed: Boolean(input.userConfirmed),
+          challengeToken: input.challengeToken ?? "",
+          legacyWindowsBooleanFlag,
+        });
+        break;
+      }
+      case "reconcile_and_stop": {
+        result = await this.colabSupervisedVerifyService.reconcileAndStopVerification({
+          projectId,
+          verificationId: input.verificationId ?? "",
+          callerRole,
+          legacyWindowsBooleanFlag,
+        });
+        break;
+      }
+      case "cancel": {
+        result = this.colabSupervisedVerifyService.cancelVerification({
+          projectId,
+          verificationId: input.verificationId ?? "",
+          callerRole,
+          legacyWindowsBooleanFlag,
+        });
+        break;
+      }
+    }
+
+    const { snapshot } = await this.getStatus(
+      {
+        sessionId: input.sessionId,
+        projectId: input.projectId,
+        refresh: input.action === "approve_and_run" || input.action === "reconcile_and_stop",
+        callerRole,
+      },
+      host,
+    );
+    return {
+      isError: !result.ok,
+      result,
+      snapshot,
+    };
+  }
+
   private toErrorPayload(error: unknown): HubErrorPayload {
     if (isHubError(error)) {
       return error.toPayload();
@@ -7535,6 +7743,30 @@ export function formatSnapshotAsText(snapshot: HubSnapshot): string {
       if (mi.lastFailureKind) {
         lines.push(
           `  最近回滚：${mi.lastFailureKind}（暂存目录已清理：${mi.lastRollbackCleanedStaging ? "是" : "否"}） · ${mi.lastFailureMessage ?? ""}`,
+        );
+      }
+    }
+    // R08 (#56): One-time supervised first-launch verification & separate evidence summary
+    if (platform.id === "colab" && platform.colabSupervisedVerify) {
+      const sv = platform.colabSupervisedVerify;
+      lines.push(
+        `  Colab 首次受监督开停：${sv.statusLabel}（${sv.status}） · 独立验证证据：${sv.hasVerifiedEvidence ? "已落盘" : "无"} · 正常执行已解锁：${sv.normalExecutionUnlocked ? "是" : "否"} · 释放待核实锁定：${sv.releasePendingLocked ? "是" : "否"}`,
+      );
+      if (sv.manualBooleanBypassRejected) {
+        lines.push(
+          "  绕过拦截：检测到手工 windowsExecutionVerified=true 布尔标志，但缺少独立释放成功证据（已拒绝绕过）。",
+        );
+      }
+      if (sv.latestEvidence) {
+        const ev = sv.latestEvidence;
+        lines.push(
+          `  验证证据摘要：${ev.evidenceId} · ${ev.verificationModeLabel} · 硬件 ${ev.actualHardware} · 外部保留 ${ev.externalSessionsPreservedCount}/${ev.externalSessionsCountBefore} · 核实时间 ${ev.verifiedAt}`,
+        );
+      }
+      if (sv.activeVerification && sv.activeVerification.status === "proposed") {
+        const av = sv.activeVerification;
+        lines.push(
+          `  待批准验证披露：${av.sessionName} · 账号 ${av.disclosure.accountAlias} · 硬件 ${av.disclosure.hardware.toUpperCase()} · 最长 ${av.disclosure.maxDurationMinutes} 分钟 · 上限 ${av.disclosure.cuCap} CU（授权前绝不开机，仅本人在右栏批准一次，严禁 stop --all）`,
         );
       }
     }

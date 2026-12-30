@@ -195,6 +195,9 @@ export interface ColabCalibrationEntrySummary {
   guidance: string;
   officialManageUrl: string;
   recommendedSteps: string[];
+  // R08 (#56): Truthful supervised verification evidence vs manual boolean flag separation
+  hasSupervisedEvidence?: boolean;
+  manualBooleanBypassDetected?: boolean;
 }
 
 export interface ColabReleasePendingAlertView {
@@ -445,6 +448,8 @@ export interface PlatformStatusSummary {
   colabRecognition?: ColabNativeRecognitionSummary;
   // R07 (#55): Managed Colab CLI (google-colab-cli==0.8.1) staged installer state & disclosure
   colabManagedInstall?: ColabManagedInstallSummary;
+  // R08 (#56): One-time supervised first-launch verification & separate evidence ledger
+  colabSupervisedVerify?: ColabSupervisedVerifySummary;
 }
 
 // V11 (#31): Verified Colab runtime file browser & transfer types
@@ -884,6 +889,166 @@ export interface ColabSetupOperationResult {
   rollbackPerformed?: boolean;
   stagingCleaned?: boolean;
   executionUnlocked: false;
+  errorCode?: string;
+}
+
+// ============================================================================
+// R08 (#56): One-time supervised Colab first-launch verification & evidence
+// ============================================================================
+
+export type ColabSupervisedVerifyStatus =
+  | "idle"
+  | "proposed"
+  | "running"
+  | "reconciling"
+  | "verifying_release"
+  | "verified_released"
+  | "failed_mismatch"
+  | "failed_not_created"
+  | "release_pending"
+  | "cancelled";
+
+export const COLAB_SUPERVISED_VERIFY_STATUS_LABELS: Record<ColabSupervisedVerifyStatus, string> = {
+  idle: "尚未发起首次开停验证",
+  proposed: "待本人右栏批准（授权前绝不开机）",
+  running: "受监督开停验证执行中",
+  reconciling: "创建超时，正在对账服务端 sessions",
+  verifying_release: "正在复查服务端确认释放",
+  verified_released: "已核实释放并产出验证证据",
+  failed_mismatch: "规格或费率不符，已停机回收（未解锁）",
+  failed_not_created: "未创建实例，已安全退出（未解锁）",
+  release_pending: "待释放核实（RELEASE_PENDING · 执行持续锁定）",
+  cancelled: "已取消（零开机）",
+};
+
+export type ColabVerificationEvidenceMode = "controlled_fake_cli" | "real_live_verified";
+
+export const COLAB_VERIFICATION_EVIDENCE_MODE_LABELS: Record<
+  ColabVerificationEvidenceMode,
+  string
+> = {
+  controlled_fake_cli: "受控模拟 CLI 核验（非真实云端开停）",
+  real_live_verified: "真实在线开停并经后端核实释放",
+};
+
+export interface ColabSupervisedVerifyDisclosure {
+  accountAlias: string;
+  hardware: ColabHardware;
+  highMem: boolean;
+  maxDurationMinutes: number;
+  cuRateUpperBound: number;
+  cuCap: number;
+  reclaimPlan: string;
+  failureDisposition: string;
+  cliCommandPreview: string;
+  upstreamPlatformNote: string;
+  zeroLaunchBeforeApproval: true;
+  banStopAll: true;
+  externalSessionsProtected: true;
+}
+
+export interface ColabSupervisedVerifySessionBaselineEntry {
+  sessionName: string;
+  endpoint: string;
+  hardware: string;
+  ownership: "external_owned";
+}
+
+export interface ColabSupervisedVerifyProposalView {
+  verificationId: string;
+  projectId: string;
+  sessionName: string;
+  status: ColabSupervisedVerifyStatus;
+  statusLabel: string;
+  disclosure: ColabSupervisedVerifyDisclosure;
+  /** Redacted to `[REDACTED_PANEL_ONLY]` for model/Agent responses. */
+  challengeToken: string;
+  createdAt: string;
+  expiresAt: string;
+  approvedAt: string | null;
+  approvedByRole: "panel" | null;
+  preLaunchBaseline: ColabSupervisedVerifySessionBaselineEntry[];
+  serverEndpoint: string | null;
+  actualHardware: string | null;
+  actualBurnRateCuPerHour: number | null;
+  usageBeforeCu: number | null;
+  usageAfterCu: number | null;
+  hardwareMatched: boolean | null;
+  rateWithinCap: boolean | null;
+  ownershipVerified: boolean | null;
+  releaseConfirmed: boolean;
+  reconciledAfterTimeout: boolean;
+  newCommandCount: number;
+  stopCommandCount: number;
+  stopAllBlockedCount: number;
+  evidenceId: string | null;
+  lastError: string | null;
+  nextAction: string;
+  updatedAt: string;
+}
+
+/**
+ * Separately persisted verification success evidence (`colab_verification_evidence`).
+ * Only created when server-side hardware/rate/ownership checks AND release confirmation all pass.
+ */
+export interface ColabVerificationEvidenceView {
+  evidenceId: string;
+  verificationId: string;
+  projectId: string;
+  accountAlias: string;
+  sessionName: string;
+  endpoint: string | null;
+  requestedHardware: ColabHardware;
+  actualHardware: string;
+  requestedHighMem: boolean;
+  cuCap: number;
+  cuRateUpperBound: number;
+  actualBurnRateCuPerHour: number | null;
+  usageBeforeCu: number | null;
+  usageAfterCu: number | null;
+  hardwareMatched: boolean;
+  rateWithinCap: boolean;
+  ownershipVerified: boolean;
+  releaseConfirmed: boolean;
+  externalSessionsCountBefore: number;
+  externalSessionsPreservedCount: number;
+  verificationMode: ColabVerificationEvidenceMode;
+  verificationModeLabel: string;
+  cliVersion: string | null;
+  cliPathFingerprint: string | null;
+  verifiedAt: string;
+  summary: string;
+}
+
+export interface ColabSupervisedVerifySummary {
+  status: ColabSupervisedVerifyStatus;
+  statusLabel: string;
+  hasVerifiedEvidence: boolean;
+  evidenceSatisfiedForExecution: boolean;
+  manualBooleanBypassRejected: boolean;
+  releasePendingLocked: boolean;
+  activeVerification: ColabSupervisedVerifyProposalView | null;
+  latestEvidence: ColabVerificationEvidenceView | null;
+  normalExecutionUnlocked: boolean;
+  nextAction: string;
+  updatedAt: string;
+}
+
+export type ColabVerifyAction =
+  | "status"
+  | "propose"
+  | "approve_and_run"
+  | "reconcile_and_stop"
+  | "cancel";
+
+export interface ColabVerifyOperationResult {
+  action: ColabVerifyAction;
+  ok: boolean;
+  summary: ColabSupervisedVerifySummary;
+  verification?: ColabSupervisedVerifyProposalView | null;
+  evidence?: ColabVerificationEvidenceView | null;
+  executionUnlocked: boolean;
+  message: string;
   errorCode?: string;
 }
 

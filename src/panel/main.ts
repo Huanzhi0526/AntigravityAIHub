@@ -2706,6 +2706,53 @@ rootEl.addEventListener("click", (event) => {
       detail,
     };
     state.liveMessage = `${title}：${detail}`;
+    if (platId === "colab" && stepKind === "verify_first_launch") {
+      state.colabVerifyPanelOpen = true;
+      state.colabVerifyHardware = state.colabLaunchHardware || "t4";
+      state.colabVerifyHighMem = Boolean(state.colabLaunchHighMem);
+      if (state.canCallServerTools) {
+        void (async () => {
+          state.busy = true;
+          state.colabVerifyFeedback = null;
+          render();
+          try {
+            const parsedDur = Number.parseInt(state.colabVerifyDurationMinutes.trim(), 10);
+            const parsedCap = Number.parseFloat(state.colabVerifyCuCap.trim());
+            const result = await app.callServerTool({
+              name: "hub_app_colab_verify",
+              arguments: {
+                action: "propose",
+                hardware: state.colabVerifyHardware || "t4",
+                highMem: state.colabVerifyHighMem,
+                ...(Number.isFinite(parsedDur) && parsedDur >= 2 && parsedDur <= 30
+                  ? { maxDurationMinutes: parsedDur }
+                  : {}),
+                ...(Number.isFinite(parsedCap) && parsedCap > 0 ? { cuCap: parsedCap } : {}),
+              },
+            });
+            const structured = result.structuredContent as
+              | { result?: { ok?: boolean; message?: string }; snapshot?: unknown }
+              | undefined;
+            if (structured?.snapshot) {
+              ingestSnapshotFromStructuredContent(structured.snapshot);
+            }
+            const ok = Boolean(structured?.result?.ok && !result.isError);
+            const msg = structured?.result?.message ?? (ok ? "已生成单次验证披露。" : "生成验证披露失败。");
+            state.colabVerifyFeedback = { ok, text: msg };
+            state.liveMessage = msg;
+            state.colabVerifyAckChecked = false;
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : "调用首次受监督开停验证接口失败。";
+            state.colabVerifyFeedback = { ok: false, text: msg };
+            state.liveMessage = msg;
+          } finally {
+            state.busy = false;
+            render("#ack-colab-verify-once");
+          }
+        })();
+        return;
+      }
+    }
     if (platId === "flow" && (stepKind === "install_and_connect" || stepKind === "login" || stepKind === "repair")) {
       state.flowSetupPanelOpen = true;
       if (state.canCallServerTools && stepKind === "install_and_connect") {
@@ -3119,6 +3166,100 @@ rootEl.addEventListener("click", (event) => {
 
   if (action === "colab-setup-remove-confirm") {
     void invokeColabSetup({ action: "remove_managed", userConfirmed: true }, null);
+    return;
+  }
+
+  // R08 (#56): One-time supervised Colab first-launch verification handlers
+  const invokeColabVerify = async (
+    payload: Record<string, unknown>,
+    focusSelector: string | null = null,
+  ): Promise<void> => {
+    if (state.busy || !state.canCallServerTools) return;
+    state.busy = true;
+    state.colabVerifyPanelOpen = true;
+    state.colabVerifyFeedback = null;
+    render(focusSelector);
+    try {
+      const result = await app.callServerTool({
+        name: "hub_app_colab_verify",
+        arguments: payload,
+      });
+      const structured = result.structuredContent as
+        | { result?: { ok?: boolean; message?: string }; snapshot?: unknown }
+        | undefined;
+      if (structured?.snapshot) {
+        ingestSnapshotFromStructuredContent(structured.snapshot);
+      }
+      const ok = Boolean(structured?.result?.ok && !result.isError);
+      const msg =
+        structured?.result?.message ?? (ok ? "操作完成。" : "验证未完成，正常执行入口保持锁定。");
+      state.colabVerifyFeedback = { ok, text: msg };
+      state.liveMessage = msg;
+      state.colabVerifyAckChecked = false;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "调用首次受监督开停验证接口失败。";
+      state.colabVerifyFeedback = { ok: false, text: msg };
+      state.liveMessage = msg;
+    } finally {
+      state.busy = false;
+      render(focusSelector);
+    }
+  };
+
+  if (action === "colab-verify-propose") {
+    const parsedDur = Number.parseInt(state.colabVerifyDurationMinutes.trim(), 10);
+    const parsedCap = Number.parseFloat(state.colabVerifyCuCap.trim());
+    void invokeColabVerify(
+      {
+        action: "propose",
+        hardware: state.colabVerifyHardware || "t4",
+        highMem: state.colabVerifyHighMem,
+        ...(Number.isFinite(parsedDur) && parsedDur >= 2 && parsedDur <= 30
+          ? { maxDurationMinutes: parsedDur }
+          : {}),
+        ...(Number.isFinite(parsedCap) && parsedCap > 0 ? { cuCap: parsedCap } : {}),
+      },
+      "#ack-colab-verify-once",
+    );
+    return;
+  }
+
+  if (action === "colab-verify-approve") {
+    const verificationId = target.dataset.verificationId ?? "";
+    const challengeToken = target.dataset.challengeToken ?? "";
+    void invokeColabVerify(
+      {
+        action: "approve_and_run",
+        verificationId,
+        challengeToken,
+        userConfirmed: state.colabVerifyAckChecked,
+      },
+      null,
+    );
+    return;
+  }
+
+  if (action === "colab-verify-reconcile") {
+    const verificationId = target.dataset.verificationId ?? "";
+    void invokeColabVerify(
+      {
+        action: "reconcile_and_stop",
+        verificationId,
+      },
+      null,
+    );
+    return;
+  }
+
+  if (action === "colab-verify-cancel") {
+    const verificationId = target.dataset.verificationId ?? "";
+    void invokeColabVerify(
+      {
+        action: "cancel",
+        verificationId,
+      },
+      null,
+    );
     return;
   }
 
@@ -5181,6 +5322,14 @@ rootEl.addEventListener("input", (event) => {
     return;
   }
   // V10 (#30): Update duration draft & live estimate numbers in-place without losing focus!
+  if (target.dataset.field === "colab-verify-duration") {
+    state.colabVerifyDurationMinutes = target.value;
+    return;
+  }
+  if (target.dataset.field === "colab-verify-cu-cap") {
+    state.colabVerifyCuCap = target.value;
+    return;
+  }
   if (target.dataset.field === "colab-launch-duration") {
     state.colabLaunchDurationMinutes = target.value;
     const rateEl = rootEl.querySelector<HTMLElement>('[data-testid="colab-launch-rate"]');
@@ -5754,6 +5903,11 @@ rootEl.addEventListener("change", (event) => {
       return;
     }
     // V12 (#32): Colab runtime reuse selectors
+    if (target.dataset.field === "colab-verify-hardware") {
+      state.colabVerifyHardware = target.value;
+      render("#colab-verify-hardware");
+      return;
+    }
     if (target.dataset.field === "colab-reuse-runtime") {
       state.colabReuseRuntimeId = target.value;
       state.colabReuseFeedback = null;
@@ -5811,6 +5965,12 @@ rootEl.addEventListener("change", (event) => {
   if (target.dataset.field === "colab-setup-confirm-ack") {
     state.colabSetupConfirmChecked = target.checked;
     render("#ack-colab-setup-install");
+    return;
+  }
+  // R08 (#56): One-time supervised verification confirmation checkbox
+  if (target.dataset.field === "colab-verify-ack") {
+    state.colabVerifyAckChecked = target.checked;
+    render("#ack-colab-verify-once");
     return;
   }
   if (target.dataset.action === "toggle-global-draft-shared") {

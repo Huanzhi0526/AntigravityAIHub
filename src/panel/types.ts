@@ -345,6 +345,14 @@ export interface PanelViewState {
   colabSetupConfirmChecked: boolean;
   colabSetupRemoveConfirmOpen: boolean;
   colabSetupFeedback: { ok: boolean; text: string } | null;
+  // R08 (#56) one-time supervised Colab first-launch verification UI state
+  colabVerifyPanelOpen: boolean;
+  colabVerifyHardware: string;
+  colabVerifyHighMem: boolean;
+  colabVerifyDurationMinutes: string;
+  colabVerifyCuCap: string;
+  colabVerifyAckChecked: boolean;
+  colabVerifyFeedback: { ok: boolean; text: string } | null;
 }
 
 export interface AiStudioToolDef {
