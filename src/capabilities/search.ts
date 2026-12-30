@@ -154,6 +154,9 @@ export function searchCapabilities(
     if (filters?.onlyDirect && !entry.canRunDirect) {
       return false;
     }
+    if (filters?.readinessState && entry.readinessState !== filters.readinessState) {
+      return false;
+    }
     return true;
   });
 

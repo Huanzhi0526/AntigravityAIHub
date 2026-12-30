@@ -560,6 +560,8 @@ export class AiStudioAdapter implements PlatformAdapter {
       draftId?: string;
       /** V18 (#38): Optional purpose entry toolId binding. */
       toolId?: string | null;
+      /** R01 (#49): Optional account alias for strict cross-account draft isolation. */
+      accountAlias?: string;
       title: string;
       targetModel?: string;
       promptText: string;
@@ -578,7 +580,10 @@ export class AiStudioAdapter implements PlatformAdapter {
           ? inspectLocalAttachments(input.attachmentPaths)
           : [];
     } else if (input.draftId) {
-      const existingDraft = this.store.getDraft(projectId, input.draftId, { reopenView: false });
+      const existingDraft = this.store.getDraft(projectId, input.draftId, {
+        reopenView: false,
+        accountAlias: input.accountAlias,
+      });
       attachments = existingDraft?.attachments ?? [];
     } else {
       attachments = [];
@@ -587,6 +592,7 @@ export class AiStudioAdapter implements PlatformAdapter {
     const draft = this.store.saveDraft(projectId, {
       draftId: input.draftId,
       toolId: input.toolId,
+      accountAlias: input.accountAlias,
       title: input.title,
       targetModel: input.targetModel || defaultModel,
       promptText: input.promptText,
@@ -598,8 +604,8 @@ export class AiStudioAdapter implements PlatformAdapter {
     return { draft, overview };
   }
 
-  listDrafts(projectId: string): AiStudioDraftSummary[] {
-    const drafts = this.store.listDrafts(projectId);
+  listDrafts(projectId: string, options: { accountAlias?: string } = {}): AiStudioDraftSummary[] {
+    const drafts = this.store.listDrafts(projectId, options);
     assertNoSensitiveLeakage(drafts);
     return drafts;
   }
@@ -607,7 +613,7 @@ export class AiStudioAdapter implements PlatformAdapter {
   getDraft(
     projectId: string,
     draftId: string,
-    options: { reopenView?: boolean } = { reopenView: true },
+    options: { reopenView?: boolean; accountAlias?: string } = { reopenView: true },
   ): {
     draft: AiStudioDraftDetail;
     overview: AiStudioOverviewDetail;

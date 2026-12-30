@@ -749,6 +749,8 @@ export interface GlobalDraftSummary {
   draftId: string;
   scopeId: string;
   sessionId: string;
+  /** R01 (#49): Optional account alias scoping for account-isolated draft recovery. */
+  accountAlias?: string;
   platform: PlatformId | "general";
   toolId: string;
   title: string;
@@ -2132,6 +2134,8 @@ export interface AiStudioDraftSummary {
   projectId: string;
   /** V18 (#38): Optional purpose entry toolId binding (chat, image, reasoning, speech, etc.). */
   toolId?: string | null;
+  /** R01 (#49): Optional account alias scoping for account-isolated draft recovery. */
+  accountAlias?: string;
   title: string;
   targetModel: string;
   promptPreview: string;
@@ -3273,6 +3277,44 @@ export interface CapabilityDescriptor {
   icon?: string;
 }
 
+// ============================================================
+// R01 (#49) Five-state readiness & single valid next-step router
+// ============================================================
+
+export type CapabilityReadinessState =
+  | "not_installed"
+  | "login_required"
+  | "readonly_only"
+  | "ready"
+  | "blocked";
+
+export const CAPABILITY_READINESS_LABELS: Record<CapabilityReadinessState, string> = {
+  not_installed: "未装",
+  login_required: "需登录",
+  readonly_only: "只读",
+  ready: "可执行",
+  blocked: "明确受阻",
+};
+
+export type CapabilityNextStepKind =
+  | "install_and_connect"
+  | "login"
+  | "verify_first_launch"
+  | "recheck"
+  | "repair"
+  | "run_direct"
+  | "open_tool"
+  | "blocked_explain";
+
+export interface NextStepAction {
+  kind: CapabilityNextStepKind;
+  label: string;
+  reason: string;
+  inPlaceSupported: boolean;
+  targetPlatform: PlatformId;
+  capabilityId: string;
+}
+
 export interface CapabilityEntryView {
   id: string;
   platform: PlatformId;
@@ -3300,6 +3342,10 @@ export interface CapabilityEntryView {
   blockedReason: string | null;
   retestCondition: string | null;
   nextAction: string;
+  /** R01 (#49): Unified 0.3 five-state readiness & single valid in-place next step. */
+  readinessState?: CapabilityReadinessState;
+  readinessLabel?: string;
+  primaryNextStep?: NextStepAction;
   channelDisclaimer?: string;
   panelRoute: CapabilityPanelRoute;
   degraded: boolean;
@@ -3311,6 +3357,7 @@ export interface CapabilitySearchFilter {
   platform?: PlatformId;
   actionKind?: CapabilityActionKind;
   onlyDirect?: boolean;
+  readinessState?: CapabilityReadinessState;
 }
 
 export interface CapabilitySearchMatch {
@@ -3327,6 +3374,8 @@ export interface CapabilityCatalogSummary {
   draftOnlyCount: number;
   repairRequiredCount: number;
   unavailableCount: number;
+  /** R01 (#49): Count of entries grouped by the five-state readiness model. */
+  byReadiness?: Record<CapabilityReadinessState, number>;
 }
 
 export interface CapabilitySameNameGroup {

@@ -60,6 +60,8 @@ export interface SaveGlobalDraftInput {
   scopeId?: string;
   sessionId: string;
   callerRole: "panel" | "agent";
+  /** R01 (#49): Optional account alias for strict cross-account draft isolation. */
+  accountAlias?: string;
   platform?: GlobalDraftPlatform;
   toolId?: string;
   title: string;
@@ -74,6 +76,8 @@ export interface ListGlobalDraftsParams {
   scopeId?: string;
   sessionId: string;
   callerRole: "panel" | "agent";
+  /** R01 (#49): Optional account alias filter for strict cross-account draft isolation. */
+  accountAlias?: string;
   includeClosed?: boolean;
   platform?: GlobalDraftPlatform;
 }
@@ -83,6 +87,8 @@ export interface GlobalDraftLookupParams {
   scopeId?: string;
   sessionId: string;
   callerRole: "panel" | "agent";
+  /** R01 (#49): Optional account alias filter for strict cross-account draft isolation. */
+  accountAlias?: string;
 }
 
 const VALID_GLOBAL_DRAFT_PLATFORMS = new Set<GlobalDraftPlatform>([
@@ -141,10 +147,20 @@ function makePromptPreview(promptText: string, maxLen = 96): string {
   return `${compact.slice(0, maxLen - 1)}…`;
 }
 
+function normalizeDraftAccountAlias(raw?: string | null): string {
+  if (!raw) return "";
+  const cleaned = sanitizeDisplayText(raw, 64).trim();
+  if (!cleaned || cleaned === "未绑定" || cleaned === "未知") {
+    return "";
+  }
+  return cleaned;
+}
+
 interface GlobalDraftRow {
   draft_id: string;
   scope_id: string;
   session_id: string;
+  account_alias?: string;
   platform: string;
   tool_id: string;
   title: string;
@@ -159,10 +175,12 @@ interface GlobalDraftRow {
 
 function mapGlobalDraftSummary(row: GlobalDraftRow): GlobalDraftSummary {
   const attachments = safeParseStringArray(row.attachments_json);
+  const alias = row.account_alias ? row.account_alias.trim() : "";
   return {
     draftId: row.draft_id,
     scopeId: row.scope_id,
     sessionId: row.session_id,
+    ...(alias ? { accountAlias: alias } : {}),
     platform: normalizeGlobalDraftPlatform(row.platform),
     toolId: row.tool_id || "general",
     title: row.title,
@@ -249,6 +267,17 @@ export class HubDatabase {
       extraMigrations: options?.extraMigrations,
     });
     this.ensureGlobalToolboxProject();
+    this.ensureGlobalDraftAccountColumn();
+  }
+
+  /** R01 (#49): Idempotent column bootstrap for account-isolated global drafts (no migration bump). */
+  private ensureGlobalDraftAccountColumn(): void {
+    const cols = this.db
+      .prepare("PRAGMA table_info(global_drafts)")
+      .all() as Array<{ name: string }>;
+    if (cols.length > 0 && !cols.some((c) => c.name === "account_alias")) {
+      this.db.exec("ALTER TABLE global_drafts ADD COLUMN account_alias TEXT NOT NULL DEFAULT '';");
+    }
   }
 
   ensureGlobalToolboxProject(): ActiveProjectSummary {
@@ -795,6 +824,7 @@ export class HubDatabase {
   saveGlobalDraft(input: SaveGlobalDraftInput): GlobalDraftDetail {
     const scopeId = input.scopeId ? validateProjectId(input.scopeId) : GLOBAL_TOOLBOX_PROJECT_ID;
     const sessionId = sanitizeDisplayText(input.sessionId, 64) || "session_primary";
+    const accountAlias = normalizeDraftAccountAlias(input.accountAlias);
     const title = sanitizeDisplayText(input.title, 160);
     if (!title) {
       throw new HubError({
@@ -845,17 +875,20 @@ export class HubDatabase {
           .prepare("SELECT * FROM global_drafts WHERE draft_id = ? AND scope_id = ?")
           .get(rawDraftId, scopeId) as GlobalDraftRow | undefined;
         if (existing) {
+          const existingAccount = normalizeDraftAccountAlias(existing.account_alias);
+          const accountMatched = existingAccount === accountAlias;
           const accessible =
-            input.callerRole === "agent"
+            accountMatched &&
+            (input.callerRole === "agent"
               ? Number(existing.shared_with_agent) === 1
-              : existing.session_id === sessionId || Number(existing.shared_with_agent) === 1;
+              : existing.session_id === sessionId || Number(existing.shared_with_agent) === 1);
           if (!accessible) {
             throw new HubError({
               code: HUB_ERROR_CODES.DRAFT_NOT_FOUND,
               message: "未找到指定的全局草稿或无权访问。",
               retryable: false,
               possibleCharge: false,
-              nextAction: "请仅访问当前会话或已显式共享的草稿。",
+              nextAction: "请仅访问当前账号、当前会话或已显式共享的草稿。",
             });
           }
           const nextShared =
@@ -867,7 +900,7 @@ export class HubDatabase {
             .prepare(
               `UPDATE global_drafts
                SET platform = ?, tool_id = ?, title = ?, prompt_text = ?, params_json = ?, attachments_json = ?, shared_with_agent = ?, status = ?, updated_at = ?
-               WHERE draft_id = ? AND scope_id = ?`,
+               WHERE draft_id = ? AND scope_id = ? AND COALESCE(account_alias, '') = ?`,
             )
             .run(
               platform,
@@ -881,6 +914,7 @@ export class HubDatabase {
               now,
               rawDraftId,
               scopeId,
+              accountAlias,
             );
           this.bumpStateVersionInTx();
           const updated = conn
@@ -894,14 +928,15 @@ export class HubDatabase {
       conn
         .prepare(
           `INSERT INTO global_drafts (
-            draft_id, scope_id, session_id, platform, tool_id, title, prompt_text,
+            draft_id, scope_id, session_id, account_alias, platform, tool_id, title, prompt_text,
             params_json, attachments_json, shared_with_agent, status, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           draftId,
           scopeId,
           sessionId,
+          accountAlias,
           platform,
           toolId,
           title,
@@ -924,8 +959,9 @@ export class HubDatabase {
   listGlobalDrafts(params: ListGlobalDraftsParams): GlobalDraftSummary[] {
     const scopeId = params.scopeId ? validateProjectId(params.scopeId) : GLOBAL_TOOLBOX_PROJECT_ID;
     const sessionId = sanitizeDisplayText(params.sessionId, 64) || "session_primary";
-    const conditions: string[] = ["scope_id = ?"];
-    const args: Array<string | number> = [scopeId];
+    const accountAlias = normalizeDraftAccountAlias(params.accountAlias);
+    const conditions: string[] = ["scope_id = ?", "COALESCE(account_alias, '') = ?"];
+    const args: Array<string | number> = [scopeId, accountAlias];
 
     if (params.callerRole === "agent") {
       conditions.push("shared_with_agent = 1");
@@ -950,6 +986,7 @@ export class HubDatabase {
   getGlobalDraft(params: GlobalDraftLookupParams): GlobalDraftDetail | null {
     const scopeId = params.scopeId ? validateProjectId(params.scopeId) : GLOBAL_TOOLBOX_PROJECT_ID;
     const sessionId = sanitizeDisplayText(params.sessionId, 64) || "session_primary";
+    const accountAlias = normalizeDraftAccountAlias(params.accountAlias);
     const draftId = params.draftId.trim();
     if (!draftId) {
       return null;
@@ -957,12 +994,12 @@ export class HubDatabase {
 
     const sql =
       params.callerRole === "agent"
-        ? "SELECT * FROM global_drafts WHERE draft_id = ? AND scope_id = ? AND shared_with_agent = 1"
-        : "SELECT * FROM global_drafts WHERE draft_id = ? AND scope_id = ? AND (session_id = ? OR shared_with_agent = 1)";
+        ? "SELECT * FROM global_drafts WHERE draft_id = ? AND scope_id = ? AND COALESCE(account_alias, '') = ? AND shared_with_agent = 1"
+        : "SELECT * FROM global_drafts WHERE draft_id = ? AND scope_id = ? AND COALESCE(account_alias, '') = ? AND (session_id = ? OR shared_with_agent = 1)";
     const row =
       params.callerRole === "agent"
-        ? (this.db.prepare(sql).get(draftId, scopeId) as GlobalDraftRow | undefined)
-        : (this.db.prepare(sql).get(draftId, scopeId, sessionId) as GlobalDraftRow | undefined);
+        ? (this.db.prepare(sql).get(draftId, scopeId, accountAlias) as GlobalDraftRow | undefined)
+        : (this.db.prepare(sql).get(draftId, scopeId, accountAlias, sessionId) as GlobalDraftRow | undefined);
 
     return row ? mapGlobalDraftDetail(row) : null;
   }
@@ -970,6 +1007,7 @@ export class HubDatabase {
   closeGlobalDraft(params: GlobalDraftLookupParams): GlobalDraftDetail | null {
     const scopeId = params.scopeId ? validateProjectId(params.scopeId) : GLOBAL_TOOLBOX_PROJECT_ID;
     const sessionId = sanitizeDisplayText(params.sessionId, 64) || "session_primary";
+    const accountAlias = normalizeDraftAccountAlias(params.accountAlias);
     const draftId = params.draftId.trim();
     if (!draftId) {
       return null;
@@ -979,20 +1017,22 @@ export class HubDatabase {
     return this.runInTransaction((conn) => {
       const sql =
         params.callerRole === "agent"
-          ? "SELECT * FROM global_drafts WHERE draft_id = ? AND scope_id = ? AND shared_with_agent = 1"
-          : "SELECT * FROM global_drafts WHERE draft_id = ? AND scope_id = ? AND (session_id = ? OR shared_with_agent = 1)";
+          ? "SELECT * FROM global_drafts WHERE draft_id = ? AND scope_id = ? AND COALESCE(account_alias, '') = ? AND shared_with_agent = 1"
+          : "SELECT * FROM global_drafts WHERE draft_id = ? AND scope_id = ? AND COALESCE(account_alias, '') = ? AND (session_id = ? OR shared_with_agent = 1)";
       const existing =
         params.callerRole === "agent"
-          ? (conn.prepare(sql).get(draftId, scopeId) as GlobalDraftRow | undefined)
-          : (conn.prepare(sql).get(draftId, scopeId, sessionId) as GlobalDraftRow | undefined);
+          ? (conn.prepare(sql).get(draftId, scopeId, accountAlias) as GlobalDraftRow | undefined)
+          : (conn.prepare(sql).get(draftId, scopeId, accountAlias, sessionId) as GlobalDraftRow | undefined);
 
       if (!existing) {
         return null;
       }
 
       conn
-        .prepare("UPDATE global_drafts SET status = 'closed', updated_at = ? WHERE draft_id = ? AND scope_id = ?")
-        .run(now, draftId, scopeId);
+        .prepare(
+          "UPDATE global_drafts SET status = 'closed', updated_at = ? WHERE draft_id = ? AND scope_id = ? AND COALESCE(account_alias, '') = ?",
+        )
+        .run(now, draftId, scopeId, accountAlias);
       this.bumpStateVersionInTx();
       const updated = conn
         .prepare("SELECT * FROM global_drafts WHERE draft_id = ? AND scope_id = ?")

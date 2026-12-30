@@ -53,6 +53,8 @@ export interface SaveDraftRecordInput {
   draftId?: string;
   /** V18 (#38): Optional purpose entry toolId binding. */
   toolId?: string | null;
+  /** R01 (#49): Optional account alias for strict cross-account draft isolation. */
+  accountAlias?: string;
   title: string;
   targetModel?: string;
   promptText: string;
@@ -452,6 +454,10 @@ export class AiStudioStore {
     if (!draftCols.some((c) => c.name === "tool_id")) {
       this.db.exec("ALTER TABLE aistudio_drafts ADD COLUMN tool_id TEXT NULL;");
     }
+    // R01 (#49): Idempotently add account_alias column to aistudio_drafts for account isolation
+    if (!draftCols.some((c) => c.name === "account_alias")) {
+      this.db.exec("ALTER TABLE aistudio_drafts ADD COLUMN account_alias TEXT NOT NULL DEFAULT '';");
+    }
   }
 
   close(): void {
@@ -625,11 +631,21 @@ export class AiStudioStore {
     return this.getLocalCounter(projectId, model, dateKey);
   }
 
+  private normalizeDraftAccountAlias(raw?: string | null): string {
+    if (!raw) return "";
+    const cleaned = sanitizeDisplayText(raw, 64).trim();
+    if (!cleaned || cleaned === "未绑定" || cleaned === "未知") {
+      return "";
+    }
+    return cleaned;
+  }
+
   saveDraft(rawProjectId: string, input: SaveDraftRecordInput): AiStudioDraftDetail {
     const projectId = validateProjectId(rawProjectId);
     const title = sanitizeDraftTitle(input.title);
     const targetModel = sanitizeModelName(input.targetModel) ?? "gemini-2.5-pro";
     const toolId = sanitizeAiStudioToolId(input.toolId);
+    const accountAlias = this.normalizeDraftAccountAlias(input.accountAlias);
     const promptText = sanitizeDraftPrompt(input.promptText);
     const promptPreview = buildPromptPreview(promptText, 88);
     const promptCharCount = promptText.length;
@@ -640,6 +656,7 @@ export class AiStudioStore {
       title,
       targetModel,
       toolId,
+      accountAlias,
       promptText,
       promptPreview,
       attachments: safeAttachments,
@@ -656,18 +673,20 @@ export class AiStudioStore {
 
       if (requestedDraftId) {
         const existing = this.db
-          .prepare("SELECT draft_id, created_at, tool_id FROM aistudio_drafts WHERE draft_id = ? AND project_id = ?")
+          .prepare(
+            "SELECT draft_id, created_at, tool_id, COALESCE(account_alias, '') AS account_alias FROM aistudio_drafts WHERE draft_id = ? AND project_id = ?",
+          )
           .get(requestedDraftId, projectId) as
-          | { draft_id: string; created_at: string; tool_id: string | null }
+          | { draft_id: string; created_at: string; tool_id: string | null; account_alias: string }
           | undefined;
 
-        if (!existing) {
+        if (!existing || this.normalizeDraftAccountAlias(existing.account_alias) !== accountAlias) {
           throw new HubError({
             code: HUB_ERROR_CODES.DRAFT_NOT_FOUND,
-            message: "当前项目中未找到指定的草稿标识（不支持跨项目访问）。",
+            message: "当前项目与账号下未找到指定的草稿标识（不支持跨项目或跨账号访问）。",
             retryable: false,
             possibleCharge: false,
-            nextAction: "请留空 draftId 创建新草稿，或从当前项目已保存草稿中选择。",
+            nextAction: "请留空 draftId 创建新草稿，或从当前账号已保存草稿中选择。",
           });
         }
 
@@ -679,7 +698,7 @@ export class AiStudioStore {
             `UPDATE aistudio_drafts
              SET title = ?, target_model = ?, tool_id = ?, prompt_text = ?, prompt_preview = ?,
                  prompt_char_count = ?, prompt_sha256 = ?, view_state = 'open', updated_at = ?
-             WHERE draft_id = ? AND project_id = ?`,
+             WHERE draft_id = ? AND project_id = ? AND COALESCE(account_alias, '') = ?`,
           )
           .run(
             title,
@@ -692,6 +711,7 @@ export class AiStudioStore {
             now,
             draftId,
             projectId,
+            accountAlias,
           );
         this.db
           .prepare("DELETE FROM aistudio_draft_attachments WHERE draft_id = ? AND project_id = ?")
@@ -701,13 +721,14 @@ export class AiStudioStore {
         this.db
           .prepare(
             `INSERT INTO aistudio_drafts (
-               draft_id, project_id, title, target_model, tool_id, prompt_text, prompt_preview,
+               draft_id, project_id, account_alias, title, target_model, tool_id, prompt_text, prompt_preview,
                prompt_char_count, prompt_sha256, view_state, created_at, updated_at
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)`,
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)`,
           )
           .run(
             draftId,
             projectId,
+            accountAlias,
             title,
             targetModel,
             effectiveToolId,
@@ -759,6 +780,7 @@ export class AiStudioStore {
         draftId,
         projectId,
         ...(effectiveToolId ? { toolId: effectiveToolId } : {}),
+        ...(accountAlias ? { accountAlias } : {}),
         title,
         targetModel,
         promptText,
@@ -816,36 +838,64 @@ export class AiStudioStore {
     }));
   }
 
-  listDrafts(rawProjectId: string): AiStudioDraftSummary[] {
+  listDrafts(rawProjectId: string, options: { accountAlias?: string } = {}): AiStudioDraftSummary[] {
     const projectId = validateProjectId(rawProjectId);
-    const rows = this.db
-      .prepare(
-        `SELECT draft_id, project_id, tool_id, title, target_model, prompt_preview,
-                prompt_char_count, prompt_sha256, view_state, created_at, updated_at
-         FROM aistudio_drafts
-         WHERE project_id = ?
-         ORDER BY updated_at DESC, draft_id ASC`,
-      )
-      .all(projectId) as Array<{
-      draft_id: string;
-      project_id: string;
-      tool_id: string | null;
-      title: string;
-      target_model: string;
-      prompt_preview: string;
-      prompt_char_count: number;
-      prompt_sha256: string;
-      view_state: string;
-      created_at: string;
-      updated_at: string;
-    }>;
+    const hasAccountFilter = options.accountAlias !== undefined;
+    const accountAlias = this.normalizeDraftAccountAlias(options.accountAlias);
+    const rows = hasAccountFilter
+      ? (this.db
+          .prepare(
+            `SELECT draft_id, project_id, tool_id, COALESCE(account_alias, '') AS account_alias, title, target_model, prompt_preview,
+                    prompt_char_count, prompt_sha256, view_state, created_at, updated_at
+             FROM aistudio_drafts
+             WHERE project_id = ? AND COALESCE(account_alias, '') = ?
+             ORDER BY updated_at DESC, draft_id ASC`,
+          )
+          .all(projectId, accountAlias) as Array<{
+          draft_id: string;
+          project_id: string;
+          tool_id: string | null;
+          account_alias: string;
+          title: string;
+          target_model: string;
+          prompt_preview: string;
+          prompt_char_count: number;
+          prompt_sha256: string;
+          view_state: string;
+          created_at: string;
+          updated_at: string;
+        }>)
+      : (this.db
+          .prepare(
+            `SELECT draft_id, project_id, tool_id, COALESCE(account_alias, '') AS account_alias, title, target_model, prompt_preview,
+                    prompt_char_count, prompt_sha256, view_state, created_at, updated_at
+             FROM aistudio_drafts
+             WHERE project_id = ?
+             ORDER BY updated_at DESC, draft_id ASC`,
+          )
+          .all(projectId) as Array<{
+          draft_id: string;
+          project_id: string;
+          tool_id: string | null;
+          account_alias: string;
+          title: string;
+          target_model: string;
+          prompt_preview: string;
+          prompt_char_count: number;
+          prompt_sha256: string;
+          view_state: string;
+          created_at: string;
+          updated_at: string;
+        }>);
 
     return rows.map((row) => {
       const attachments = this.loadAttachmentsForDraft(projectId, row.draft_id);
+      const alias = row.account_alias ? row.account_alias.trim() : "";
       return {
         draftId: row.draft_id,
         projectId: row.project_id,
         ...(row.tool_id ? { toolId: row.tool_id } : {}),
+        ...(alias ? { accountAlias: alias } : {}),
         title: row.title,
         targetModel: row.target_model,
         promptPreview: row.prompt_preview,
@@ -863,14 +913,16 @@ export class AiStudioStore {
   getDraft(
     rawProjectId: string,
     rawDraftId: string,
-    options: { reopenView?: boolean } = {},
+    options: { reopenView?: boolean; accountAlias?: string } = {},
   ): AiStudioDraftDetail | null {
     const projectId = validateProjectId(rawProjectId);
     const draftId = validateDraftId(rawDraftId);
+    const hasAccountFilter = options.accountAlias !== undefined;
+    const accountAlias = this.normalizeDraftAccountAlias(options.accountAlias);
 
     const row = this.db
       .prepare(
-        `SELECT draft_id, project_id, tool_id, title, target_model, prompt_text, prompt_preview,
+        `SELECT draft_id, project_id, tool_id, COALESCE(account_alias, '') AS account_alias, title, target_model, prompt_text, prompt_preview,
                 prompt_char_count, prompt_sha256, view_state, created_at, updated_at
          FROM aistudio_drafts
          WHERE draft_id = ? AND project_id = ?`,
@@ -880,6 +932,7 @@ export class AiStudioStore {
           draft_id: string;
           project_id: string;
           tool_id: string | null;
+          account_alias: string;
           title: string;
           target_model: string;
           prompt_text: string;
@@ -893,6 +946,10 @@ export class AiStudioStore {
       | undefined;
 
     if (!row) {
+      return null;
+    }
+
+    if (hasAccountFilter && this.normalizeDraftAccountAlias(row.account_alias) !== accountAlias) {
       return null;
     }
 
@@ -924,10 +981,12 @@ export class AiStudioStore {
     }
 
     const attachments = this.loadAttachmentsForDraft(projectId, draftId);
+    const alias = row.account_alias ? row.account_alias.trim() : "";
     return {
       draftId: row.draft_id,
       projectId: row.project_id,
       ...(row.tool_id ? { toolId: row.tool_id } : {}),
+      ...(alias ? { accountAlias: alias } : {}),
       title: row.title,
       targetModel: row.target_model,
       promptText: row.prompt_text,

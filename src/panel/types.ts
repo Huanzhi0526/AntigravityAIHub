@@ -312,6 +312,14 @@ export interface PanelViewState {
   flowSceneSelectedSceneId: string | null;
   flowSceneTitleDraft: string;
   flowSceneFeedback: { ok: boolean; text: string } | null;
+  // R01 (#49): In-place next-step guidance banner (zero diagnostics redirects, zero fake submits)
+  inPlaceNextStepNotice: {
+    platform: "colab" | "flow" | "aistudio";
+    capabilityId: string;
+    kind: string;
+    title: string;
+    detail: string;
+  } | null;
   flowSceneExportPreview: {
     sceneId: string;
     parityHash: string;

@@ -147,7 +147,7 @@ function renderStandaloneLaunchSection(
     .join("");
 
   const blockedBanner = !windowsVerified
-    ? `<div class="notice notice-warn" data-testid="colab-win-unverified-block">Windows 执行渠道尚未核验（windowsExecutionVerified=false），已锁定真实开机；可先点击「预估用量」执行零消费预检，或在「设置 → 预算」完成受监督校准核验。</div>`
+    ? `<div class="notice notice-warn" data-testid="colab-win-unverified-block" data-readiness-state="readonly_only">Colab 当前处于<strong>只读</strong>状态（windowsExecutionVerified=false），已锁定真实开机；可先「预估用量」，或在当前任务原处发起首次受监督开停验证（不跳转设置页）。</div>`
     : !selectedOpt.cliSupported
       ? `<div class="notice notice-warn" data-testid="colab-hw-unsupported-block">${escapeHtml(selectedOpt.reason)}</div>`
       : !selectedOpt.available
@@ -185,7 +185,11 @@ function renderStandaloneLaunchSection(
         ${blockedBanner}
         <div class="action-row">
           <button type="button" class="btn-outline" data-action="colab-preview-runtime" data-testid="btn-colab-preview-runtime" ${state.canCallServerTools && !state.busy ? "" : "disabled"}>预估用量</button>
-          <button type="button" class="btn-primary" data-action="colab-launch-runtime" data-testid="btn-colab-launch-runtime" ${canLaunch ? "" : "disabled"}>启动运行时</button>
+          ${
+            !windowsVerified
+              ? `<button type="button" class="btn-solid" data-action="r01-in-place-next-step" data-platform="colab" data-cap-id="colab:runtime" data-step-kind="verify_first_launch" data-testid="colab-verify-first-launch-btn">首次受监督开停验证</button>`
+              : `<button type="button" class="btn-primary" data-action="colab-launch-runtime" data-testid="btn-colab-launch-runtime" ${canLaunch ? "" : "disabled"}>启动运行时</button>`
+          }
         </div>
         ${
           state.colabLaunchPreviewText
@@ -921,17 +925,33 @@ export function renderColabView(state: PanelViewState, snapshot: HubSnapshot): s
       `
       : "";
 
+    const isColabNotInstalled = plat.dependency?.installed === false;
     const unconfiguredGuide =
-      plat.connectionStatus === "unconfigured"
+      isColabNotInstalled || plat.connectionStatus === "unconfigured"
         ? `
-          <div class="notice" data-testid="colab-setup-notice">
-            <div class="priority-title">Colab 尚未连接</div>
-            <p class="sub-text">${escapeHtml(plat.nextStep)}</p>
-            ${
-              state.canOpenLinks
-                ? `<div class="action-row"><button type="button" class="btn-outline" data-action="open-link" data-url="${escapeHtml(plat.officialUrl)}">打开 Colab 官网</button></div>`
-                : ""
-            }
+          <div class="notice" data-testid="colab-setup-notice" data-readiness-state="${isColabNotInstalled ? "not_installed" : "login_required"}">
+            <div class="row-nowrap">
+              <div class="priority-title">${isColabNotInstalled ? "未检测到 Colab CLI" : "Colab 尚未登录"}</div>
+              <span class="tag tag-warn" data-testid="colab-readiness-badge">${isColabNotInstalled ? "未装" : "需登录"}</span>
+            </div>
+            <p class="sub-text">${isColabNotInstalled ? "请在当前 Colab 页安装并连接兼容 CLI 后再核对算力与运行时。" : "已定位 Colab CLI，请在当前页完成账号登录后再刷新用量。"}</p>
+            <div class="action-row">
+              <button type="button" class="btn-solid" data-action="r01-in-place-next-step" data-platform="colab" data-cap-id="colab:usage" data-step-kind="${isColabNotInstalled ? "install_and_connect" : "login"}" data-testid="colab-install-connect-btn">${isColabNotInstalled ? "安装并连接 Colab" : "登录账号"}</button>
+              <button type="button" class="btn-outline" data-action="refresh" ${state.busy ? "disabled" : ""}>重新检查</button>
+            </div>
+          </div>
+        `
+        : "";
+
+    const colabInPlaceNoticeHtml =
+      state.inPlaceNextStepNotice && state.inPlaceNextStepNotice.platform === "colab"
+        ? `
+          <div class="notice notice-warn" role="status" data-testid="colab-in-place-guidance">
+            <div class="row-nowrap">
+              <strong>${escapeHtml(state.inPlaceNextStepNotice.title)}</strong>
+              <button type="button" class="btn-link" data-action="r01-dismiss-notice">收起</button>
+            </div>
+            <p class="sub-text">${escapeHtml(state.inPlaceNextStepNotice.detail)}</p>
           </div>
         `
         : "";
@@ -1004,6 +1024,7 @@ export function renderColabView(state: PanelViewState, snapshot: HubSnapshot): s
         ${renderRecognitionSection(recognition)}
       </section>
       ${unconfiguredGuide}
+      ${colabInPlaceNoticeHtml}
       ${renderStandaloneLaunchSection(
         state,
         plat.colabHardwareOptions ?? DEFAULT_HW_OPTIONS,

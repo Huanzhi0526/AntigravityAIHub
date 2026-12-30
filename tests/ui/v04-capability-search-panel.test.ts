@@ -253,11 +253,11 @@ describe("V04 (#24) sidebar cross-platform purpose search, honest action gating 
       await frame.getByTestId("overview-cap-result-flow:image").waitFor({ state: "visible" });
       await frame.getByTestId("overview-same-name-notice-nano-banana").waitFor({ state: "visible" });
 
-      // Offline isolated env: Flow image MUST show "修复连接" (never fake Run button!)
+      // Offline isolated env (R01 #49): uninstalled Flow MUST show "安装并连接 Flow" (never fake Run button!)
       const flowActionText = (
         await frame.getByTestId("overview-cap-action-flow:image").textContent()
       )?.trim();
-      assert.equal(flowActionText, "修复连接");
+      assert.equal(flowActionText, "安装并连接 Flow");
 
       // Check zero horizontal overflow at 320px with expanded search results
       await page.setViewportSize({ width: 320, height: 760 });
@@ -268,10 +268,11 @@ describe("V04 (#24) sidebar cross-platform purpose search, honest action gating 
       assert.ok(overflow320.scrollWidth <= overflow320.clientWidth + 1);
       await page.setViewportSize({ width: 375, height: 760 });
 
-      // Clicking "修复连接" on Flow image routes cleanly to Settings -> Diagnostics
+      // R01 (#49): Clicking "安装并连接 Flow" stays in-place on Flow page (never redirects to Settings -> Diagnostics!)
       await frame.getByTestId("overview-cap-action-flow:image").click();
-      await frame.getByTestId("panel-settings").waitFor({ state: "visible" });
-      await frame.getByTestId("settings-diagnostics-section").waitFor({ state: "visible" });
+      await frame.getByTestId("platform-card-flow").waitFor({ state: "visible" });
+      await frame.getByTestId("flow-setup-notice").waitFor({ state: "visible" });
+      await frame.getByTestId("flow-in-place-guidance").waitFor({ state: "visible" });
 
       // 3. Return to Overview, search "配音" -> enters AI Studio speech tool with honest metadata
       await frame.locator("#tab-overview").click();

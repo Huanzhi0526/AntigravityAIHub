@@ -1271,6 +1271,8 @@ const HUB_APP_GLOBAL_DRAFT_INPUT_SCHEMA = z
     attachments: z.array(z.string().min(1).max(240)).max(20).optional(),
     sharedWithAgent: z.boolean().optional(),
     includeClosed: z.boolean().optional(),
+    // R01 (#49) optional account scoping for draft isolation
+    accountAlias: z.string().min(1).max(64).optional(),
   })
   .strict();
 
@@ -1285,6 +1287,8 @@ const HUB_OPEN_INPUT_SCHEMA = z
     targetToolId: z.string().min(1).max(64).optional(),
     refresh: z.boolean().optional(),
     sinceVersion: z.number().int().min(0).optional(),
+    // R01 (#49) optional account scoping for draft isolation
+    accountAlias: z.string().min(1).max(64).optional(),
   })
   .strict();
 
@@ -1300,6 +1304,8 @@ const HUB_STATUS_INPUT_SCHEMA = z
     capabilityQuery: z.string().max(120).optional(),
     capabilityPlatform: PLATFORM_ENUM.optional(),
     includeCapabilities: z.boolean().optional(),
+    // R01 (#49) optional account scoping for draft isolation
+    accountAlias: z.string().min(1).max(64).optional(),
   })
   .strict();
 

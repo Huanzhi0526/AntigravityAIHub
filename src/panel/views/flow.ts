@@ -262,7 +262,12 @@ function renderFlowImageComposer(
   snapshot: HubSnapshot,
   plat: PlatformStatusSummary,
 ): string {
+  const isFlowUnready =
+    plat.dependency?.installed === false ||
+    plat.connectionStatus === "unconfigured" ||
+    plat.connectionStatus === "disconnected";
   const canSubmit =
+    !isFlowUnready &&
     Boolean(state.flowImageLastPlan?.canDispatch) &&
     state.canCallServerTools &&
     !state.busy;
@@ -330,14 +335,27 @@ function renderFlowImageComposer(
               data-action="flow-image-estimate"
               ${state.busy || !state.canCallServerTools ? "disabled" : ""}
             >预估用量</button>
-            <button
-              type="button"
-              class="btn-solid"
-              id="btn-flow-image-generate"
-              data-testid="btn-flow-image-generate"
-              data-action="flow-image-generate"
-              ${canSubmit ? "" : "disabled"}
-            >${renderIcon("send")}<span>生成图片</span></button>
+            ${
+              isFlowUnready
+                ? `<button
+                    type="button"
+                    class="btn-outline"
+                    id="btn-flow-image-in-place-step"
+                    data-testid="flow-image-in-place-next-step"
+                    data-action="r01-in-place-next-step"
+                    data-platform="flow"
+                    data-cap-id="flow:image"
+                    data-step-kind="${plat.dependency?.installed === false ? "install_and_connect" : plat.connectionStatus === "unconfigured" ? "login" : "repair"}"
+                  >${plat.dependency?.installed === false ? "安装并连接 Flow" : plat.connectionStatus === "unconfigured" ? "登录账号" : "修复连接"}</button>`
+                : `<button
+                    type="button"
+                    class="btn-solid"
+                    id="btn-flow-image-generate"
+                    data-testid="btn-flow-image-generate"
+                    data-action="flow-image-generate"
+                    ${canSubmit ? "" : "disabled"}
+                  >${renderIcon("send")}<span>生成图片</span></button>`
+            }
           </div>
         </div>
       </div>
@@ -447,7 +465,7 @@ function computeVideoCompatHint(state: PanelViewState): string | null {
 
 function renderFlowVideoComposerSection(
   state: PanelViewState,
-  plat: { flowVideoDisabled?: boolean; flowVideoDisabledReason?: string },
+  plat: PlatformStatusSummary,
   creditMetrics: string,
 ): string {
   const inputMode = state.flowVideoInputMode;
@@ -556,9 +574,24 @@ function renderFlowVideoComposerSection(
             <button type="button" class="btn-outline" id="btn-flow-video-estimate" data-testid="btn-flow-video-estimate" data-action="flow-video-estimate" ${
               plat.flowVideoDisabled || state.busy ? "disabled" : ""
             }>按规格核价</button>
-            <button type="button" class="btn-solid" id="btn-flow-video-generate" data-testid="btn-flow-video-generate" data-action="flow-video-generate" ${
-              plat.flowVideoDisabled || state.busy || !est || !est.canDispatch ? "disabled" : ""
-            }>${renderIcon("send")}<span>生成视频</span></button>
+            ${
+              plat.dependency?.installed === false ||
+              plat.connectionStatus === "unconfigured" ||
+              plat.connectionStatus === "disconnected"
+                ? `<button
+                    type="button"
+                    class="btn-outline"
+                    id="btn-flow-video-in-place-step"
+                    data-testid="flow-video-in-place-next-step"
+                    data-action="r01-in-place-next-step"
+                    data-platform="flow"
+                    data-cap-id="flow:video"
+                    data-step-kind="${plat.dependency?.installed === false ? "install_and_connect" : plat.connectionStatus === "unconfigured" ? "login" : "repair"}"
+                  >${plat.dependency?.installed === false ? "安装并连接 Flow" : plat.connectionStatus === "unconfigured" ? "登录账号" : "修复连接"}</button>`
+                : `<button type="button" class="btn-solid" id="btn-flow-video-generate" data-testid="btn-flow-video-generate" data-action="flow-video-generate" ${
+                    plat.flowVideoDisabled || state.busy || !est || !est.canDispatch ? "disabled" : ""
+                  }>${renderIcon("send")}<span>生成视频</span></button>`
+            }
           </div>
         </div>
       </div>
@@ -1164,12 +1197,30 @@ export function renderFlowView(state: PanelViewState, snapshot: HubSnapshot): st
             ? `<span class="tag tag-danger" data-testid="guard-badge-flow">风控停试</span>`
             : "";
 
+    const inPlaceNoticeHtml =
+      state.inPlaceNextStepNotice && state.inPlaceNextStepNotice.platform === "flow"
+        ? `
+          <div class="notice notice-warn" role="status" data-testid="flow-in-place-guidance">
+            <div class="row-nowrap">
+              <strong>${escapeHtml(state.inPlaceNextStepNotice.title)}</strong>
+              <button type="button" class="btn-link" data-action="r01-dismiss-notice">收起</button>
+            </div>
+            <p class="sub-text">${escapeHtml(state.inPlaceNextStepNotice.detail)}</p>
+          </div>
+        `
+        : "";
+
+    const isFlowNotInstalled = plat.dependency?.installed === false;
     const connectionNotice =
       plat.error && plat.connectionStatus === "disconnected"
         ? `
           <div class="notice notice-danger" role="alert" data-testid="flow-error-banner">
             <div data-testid="error-flow"><strong>连接提示 [${escapeHtml(plat.error.code)}]：</strong>${escapeHtml(plat.error.message)}</div>
-            <div class="sub-text">下一步：${escapeHtml(plat.error.nextAction)}</div>
+            <div class="sub-text">下一步：请在当前 Flow 页修复连接或重新检查。</div>
+            <div class="action-row">
+              <button type="button" class="btn-outline" data-action="r01-in-place-next-step" data-platform="flow" data-cap-id="flow:image" data-step-kind="repair" data-testid="flow-repair-btn">修复连接</button>
+              <button type="button" class="btn-outline" data-action="refresh" ${state.busy ? "disabled" : ""}>重新检查</button>
+            </div>
           </div>
         `
         : plat.error
@@ -1179,18 +1230,17 @@ export function renderFlowView(state: PanelViewState, snapshot: HubSnapshot): st
               <div class="sub-text">${escapeHtml(plat.error.nextAction)}</div>
             </div>
           `
-          : plat.connectionStatus === "unconfigured"
+          : isFlowNotInstalled || plat.connectionStatus === "unconfigured"
           ? `
-            <div class="notice" data-testid="flow-setup-notice">
-              <div class="priority-title">Flow 尚未连接</div>
-              <p class="sub-text">${escapeHtml(plat.nextStep)}</p>
+            <div class="notice" data-testid="flow-setup-notice" data-readiness-state="${isFlowNotInstalled ? "not_installed" : "login_required"}">
+              <div class="row-nowrap">
+                <div class="priority-title">${isFlowNotInstalled ? "未安装隔离版 gflow-cli" : "Flow 尚未登录"}</div>
+                <span class="tag tag-warn" data-testid="flow-readiness-badge">${isFlowNotInstalled ? "未装" : "需登录"}</span>
+              </div>
+              <p class="sub-text">${isFlowNotInstalled ? "输入内容可继续编辑保存；安装并连接 Flow 后才会开放生成。此版本不执行真实下载或登录。" : "已检测到 Flow 组件，请在当前任务原处完成账号登录后再核对可用限额。"}</p>
               <div class="action-row">
-                <button type="button" class="btn-outline" data-action="open-settings-section" data-section="diagnostics">查看连接指南</button>
-                ${
-                  state.canOpenLinks
-                    ? `<button type="button" class="btn-link" data-action="open-link" data-url="${escapeHtml(plat.officialUrl)}">打开 Flow 官网</button>`
-                    : ""
-                }
+                <button type="button" class="btn-solid" data-action="r01-in-place-next-step" data-platform="flow" data-cap-id="flow:image" data-step-kind="${isFlowNotInstalled ? "install_and_connect" : "login"}" data-testid="flow-install-connect-btn">${isFlowNotInstalled ? "安装并连接 Flow" : "登录账号"}</button>
+                <button type="button" class="btn-outline" data-action="refresh" data-testid="flow-recheck-btn" ${state.busy ? "disabled" : ""}>重新检查</button>
               </div>
             </div>
           `
@@ -1306,6 +1356,7 @@ export function renderFlowView(state: PanelViewState, snapshot: HubSnapshot): st
       ${segmentedHtml}
       ${guardBadgeHtml && !connectionNotice.includes("error-flow") ? `<div class="inline-group">${guardBadgeHtml}</div>` : ""}
       ${connectionNotice}
+      ${inPlaceNoticeHtml}
       ${renderFlowCommandContractCard(plat)}
       ${contentHtml}
       ${flowDetailsHtml}
