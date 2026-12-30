@@ -32,6 +32,7 @@ import {
   formatControlResultAsText,
   formatDiagnosticsResultAsText,
   formatFlowSetupAsText,
+  formatFlowVideoT2vAsText,
   formatJobsResultAsText,
   formatPlanPreviewAsText,
   formatPolicyResultAsText,
@@ -2935,6 +2936,98 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
       return {
         isError: outcome.isError,
         content: [{ type: "text", text: formatFlowSetupAsText(outcome.result) }],
+        structuredContent: {
+          ...outcome.result,
+          snapshot: redactSnapshotForModel(outcome.snapshot),
+        } as unknown as Record<string, unknown>,
+      };
+    },
+  );
+
+  // R16 (#64): Verified gflow-cli 0.124.0 5-dim text-to-video check/run/inspect shared between panel & Agent
+  const FLOW_VIDEO_T2V_INPUT_SCHEMA = z
+    .object({
+      action: z.enum(["check_limits", "run_t2v", "inspect_result"]),
+      model: z.string().min(1).max(64).optional(),
+      durationSeconds: z.number().int().min(1).max(60).optional(),
+      resolution: z.string().min(1).max(24).optional(),
+      count: z.number().int().min(1).max(4).optional(),
+      inputMode: z.string().min(1).max(32).optional(),
+      aspect: z.string().min(1).max(16).optional(),
+      prompt: z.string().max(1000).optional(),
+      authorizedMaxCredits: z.number().int().min(0).max(100000).nullable().optional(),
+      onlyPool: z.string().min(1).max(64).nullable().optional(),
+      poolIsolationProven: z.boolean().optional(),
+      availableTotalCredits: z.number().min(0).nullable().optional(),
+      lastCheckedSpecFingerprint: z.string().min(1).max(64).nullable().optional(),
+      requestKey: z.string().min(1).max(80).optional(),
+      jobId: z.string().min(1).max(80).optional(),
+      stepId: z.string().min(1).max(64).optional(),
+      projectId: z.string().min(1).max(64).optional(),
+      sessionId: z.string().min(1).max(64).optional(),
+    })
+    .strict();
+
+  registerAppTool(
+    server,
+    "hub_app_flow_video_t2v",
+    {
+      title: "面板 Flow 文字视频 5 维控费与执行",
+      description:
+        "仅限右侧栏界面调用：基于真实 gflow-cli 0.124.0 契约按模型/时长/分辨率/数量/输入方式 5 维独立核算上限、检验分池诚实隔离边界、执行受控文生视频并验证可播放 MP4/WebM 容器；超时锁定 outcome_unknown 绝不重投。",
+      inputSchema: FLOW_VIDEO_T2V_INPUT_SCHEMA,
+      annotations: {
+        readOnlyHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: {
+          visibility: ["app"],
+        },
+      },
+    },
+    async (args, ctx): Promise<CallToolResult> => {
+      const host = extractHostDiagnostics(server, ctx);
+      service.markPanelConnected(args.sessionId);
+      const outcome = await service.handleFlowVideoT2v(args, host, "panel");
+      return {
+        isError: outcome.isError,
+        content: [{ type: "text", text: formatFlowVideoT2vAsText(outcome.result) }],
+        structuredContent: {
+          ...outcome.result,
+          snapshot: outcome.snapshot,
+        } as unknown as Record<string, unknown>,
+      };
+    },
+  );
+
+  registerAppTool(
+    server,
+    "hub_flow_video_t2v",
+    {
+      title: "Flow 文字视频 5 维控费与受控执行（Agent 入口）",
+      description:
+        "与右侧栏共用同一 Hub 能力：按模型/时长/分辨率/数量/输入方式 5 维核查视频独立上限与分池诚实隔离边界，拦截未知价/超限/虚构 video quote 或 --pool，校验可播放视频容器并持久化防重；创建超时进入 outcome_unknown 绝不盲目重投。",
+      inputSchema: FLOW_VIDEO_T2V_INPUT_SCHEMA,
+      annotations: {
+        readOnlyHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: {
+          resourceUri: PANEL_RESOURCE_URI,
+          visibility: ["model", "app"],
+        },
+      },
+    },
+    async (args, ctx): Promise<CallToolResult> => {
+      const host = extractHostDiagnostics(server, ctx);
+      const outcome = await service.handleFlowVideoT2v(args, host, "agent");
+      return {
+        isError: outcome.isError,
+        content: [{ type: "text", text: formatFlowVideoT2vAsText(outcome.result) }],
         structuredContent: {
           ...outcome.result,
           snapshot: redactSnapshotForModel(outcome.snapshot),

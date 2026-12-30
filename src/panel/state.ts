@@ -273,6 +273,16 @@ export function createInitialViewState(): PanelViewState {
     // R13 (#61)
     flowSetupPanelOpen: false,
     flowSetupFeedback: null,
+    // R16 (#64)
+    flowVideoT2vModel: "omni-1.2-flash",
+    flowVideoT2vDuration: "5",
+    flowVideoT2vResolution: "720p",
+    flowVideoT2vAspect: "16:9",
+    flowVideoT2vCount: "1",
+    flowVideoT2vMaxCredits: "30",
+    flowVideoOnlyPool: "",
+    flowVideo5DimCheck: null,
+    flowVideo5DimDirty: false,
     // V07 (#27)
     taskSourceFilter: "all",
     taskPlatformFilter: "all",

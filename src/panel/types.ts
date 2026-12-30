@@ -353,6 +353,16 @@ export interface PanelViewState {
   colabSetupConfirmChecked: boolean;
   colabSetupRemoveConfirmOpen: boolean;
   colabSetupFeedback: { ok: boolean; text: string } | null;
+  // R16 (#64): gflow-cli 0.124.0 5-dim text-to-video limit & pool-isolation guard state
+  flowVideoT2vModel: string;
+  flowVideoT2vDuration: string;
+  flowVideoT2vResolution: string;
+  flowVideoT2vAspect: string;
+  flowVideoT2vCount: string;
+  flowVideoT2vMaxCredits: string;
+  flowVideoOnlyPool: string;
+  flowVideo5DimCheck: import("../shared/types.js").FlowVideoLimitCheckResult | null;
+  flowVideo5DimDirty: boolean;
 }
 
 export interface AiStudioToolDef {

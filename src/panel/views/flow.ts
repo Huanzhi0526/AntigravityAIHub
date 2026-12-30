@@ -2,6 +2,7 @@ import { renderIcon } from "../icons.js";
 import type { FlowModeId, PanelViewState } from "../types.js";
 import { escapeHtml, getPlatformSummary, safeRenderPlatformSection } from "../utils.js";
 import { renderFlowManagedSetupCard } from "./flow-setup.js";
+import { renderFlowVideoLimitsCard } from "./flow-video-limits.js";
 import type {
   FlowImageEditOperation,
   FlowImageItemView,
@@ -1353,8 +1354,10 @@ export function renderFlowView(state: PanelViewState, snapshot: HubSnapshot): st
         : "";
 
       // V15 (#35): Dedicated spec-bound Flow video composer (Image mode above stays intact!)
+      // R16 (#64): Mount verified gflow-cli 0.124.0 5-dim limits & pool-isolation guard card inside Video mode ONLY
       contentHtml = `
         ${videoDisabledBanner}
+        ${renderFlowVideoLimitsCard(state, plat)}
         ${itemsHtml}
         ${renderFlowVideoComposerSection(state, plat, creditMetrics)}
       `;

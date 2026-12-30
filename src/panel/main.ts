@@ -2737,6 +2737,60 @@ rootEl.addEventListener("click", (event) => {
     return;
   }
 
+  // R16 (#64) Verified gflow-cli 0.124.0 5-dim text-to-video limit & pool-isolation check
+  if (action === "flow-video-check-5dim") {
+    if (!state.canCallServerTools) return;
+    const durationSeconds = Number.parseInt(state.flowVideoT2vDuration, 10) || 5;
+    const count = Number.parseInt(state.flowVideoT2vCount, 10) || 1;
+    const maxRaw = state.flowVideoT2vMaxCredits.trim();
+    const authorizedMaxCredits = maxRaw === "" ? null : Number.parseInt(maxRaw, 10);
+    const prevFp = state.flowVideo5DimCheck?.specFingerprint ?? null;
+    state.busy = true;
+    render("#btn-flow-video-check-5dim");
+    void (async () => {
+      try {
+        const result = await app.callServerTool({
+          name: "hub_app_flow_video_t2v",
+          arguments: {
+            action: "check_limits",
+            model: state.flowVideoT2vModel,
+            durationSeconds,
+            resolution: state.flowVideoT2vResolution,
+            aspect: state.flowVideoT2vAspect,
+            count,
+            inputMode: "t2v",
+            prompt: state.flowPromptDraft || undefined,
+            authorizedMaxCredits: Number.isFinite(authorizedMaxCredits) ? authorizedMaxCredits : null,
+            onlyPool: state.flowVideoOnlyPool || null,
+            lastCheckedSpecFingerprint: prevFp,
+            sessionId: state.snapshot?.session.sessionId,
+          },
+        });
+        const structured = result.structuredContent as
+          | {
+              limitCheck?: import("../shared/types.js").FlowVideoLimitCheckResult;
+              snapshot?: unknown;
+              message?: string;
+            }
+          | undefined;
+        if (structured?.snapshot) {
+          ingestSnapshotFromStructuredContent(structured.snapshot);
+        }
+        if (structured?.limitCheck) {
+          state.flowVideo5DimCheck = structured.limitCheck;
+          state.flowVideo5DimDirty = false;
+        }
+        state.liveMessage = structured?.message ?? "已完成 5 维视频上限核查。";
+      } catch (err) {
+        state.liveMessage = `5 维上限核查失败：${err instanceof Error ? err.message : String(err)}`;
+      } finally {
+        state.busy = false;
+        render("#btn-flow-video-check-5dim");
+      }
+    })();
+    return;
+  }
+
   // R01 (#49) In-place next-step handler (zero diagnostics redirects, zero fake submits/spends)
   if (action === "r01-dismiss-notice") {
     state.inPlaceNextStepNotice = null;
@@ -5354,6 +5408,14 @@ rootEl.addEventListener("input", (event) => {
     state.flowVideoEstimate = null;
     return;
   }
+  // R16 (#64)
+  if (target.dataset.flowT2vInput === "maxCredits") {
+    state.flowVideoT2vMaxCredits = target.value;
+    if (state.flowVideo5DimCheck) {
+      state.flowVideo5DimDirty = true;
+    }
+    return;
+  }
   const toolDraftId = target.dataset.aistudioToolDraft;
   if (toolDraftId) {
     state.aiStudioToolDrafts[toolDraftId] = target.value;
@@ -5743,6 +5805,22 @@ rootEl.addEventListener("change", (event) => {
         state.flowVideoSubmitError = null;
         render("#flow-video-pool");
       }
+    }
+
+    // R16 (#64): Any 5-dim parameter change invalidates previous limit check & forces re-check
+    const t2vParam = target.dataset.flowT2vParam;
+    if (t2vParam) {
+      if (t2vParam === "model") state.flowVideoT2vModel = target.value;
+      if (t2vParam === "durationSeconds") state.flowVideoT2vDuration = target.value;
+      if (t2vParam === "resolution") state.flowVideoT2vResolution = target.value;
+      if (t2vParam === "aspect") state.flowVideoT2vAspect = target.value;
+      if (t2vParam === "count") state.flowVideoT2vCount = target.value;
+      if (t2vParam === "onlyPool") state.flowVideoOnlyPool = target.value;
+      if (state.flowVideo5DimCheck) {
+        state.flowVideo5DimDirty = true;
+      }
+      render(`#${target.id || "btn-flow-video-check-5dim"}`);
+      return;
     }
 
     // V16 (#36): Flow video & scene editor selectors

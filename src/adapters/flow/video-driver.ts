@@ -3834,3 +3834,7 @@ export class FlowCombinedStepDriver implements StepExecutionDriver {
     };
   }
 }
+
+// R16 (#64): Re-export verified gflow-cli 0.124.0 5-dim text-to-video contract driver
+// while keeping all 0.2 FlowVideoStepDriver symbols backward-compatible.
+export * from "./video-contract-driver.js";

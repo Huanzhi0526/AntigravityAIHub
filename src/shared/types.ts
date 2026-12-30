@@ -437,6 +437,8 @@ export interface PlatformStatusSummary {
   flowCommandContract?: FlowCommandContractSummary;
   // R13 (#61): Flow managed isolated setup, dedicated login & account-switch state
   flowManagedSetup?: FlowManagedSetupSummary;
+  // R16 (#64): Verified gflow-cli 0.124.0 5-dim text-to-video contract & pool-isolation guard
+  flowVideoContractSummary?: FlowVideoContractSummary;
   // V12 (#32)
   colabApprovedScripts?: ColabApprovedScriptSummary[];
   colabRuntimeHandoffs?: ColabRuntimeHandoffView[];
@@ -6211,4 +6213,169 @@ export interface ComponentMaintenanceResult {
   userInstallsUntouched: true;
   mainConfigUntouched: true;
   executionUnlocked: false;
+}
+
+// --- R16 (#64): Flow Text-to-Video (gflow-cli 0.124.0) 5-dim limits, pool-isolation guard & durable execution ---
+
+export type FlowVideo0124Model = "omni-1.2-flash" | "omni-1.2" | "veo-lite" | "veo-lite-lp";
+export type FlowVideo0124Resolution = "360p" | "720p";
+export type FlowVideo0124Aspect = "9:16" | "16:9";
+export type FlowVideo0124InputMode = "t2v" | "i2v" | "first_last_frame" | "r2v";
+
+export type FlowVideoPoolIsolationStatus =
+  | "not_restricted"
+  | "isolation_proven"
+  | "unverifiable_blocked";
+
+export type FlowVideoSettlementStatus =
+  | "settled"
+  | "pending_settlement"
+  | "not_charged"
+  | "unknown";
+
+export type FlowVideoGuardErrorCode =
+  | "INVALID_INPUT"
+  | "COST_UNKNOWN"
+  | "BUDGET_BLOCKED"
+  | "CREDIT_POOL_UNVERIFIABLE"
+  | "POLICY_CONFLICT"
+  | "SUBMISSION_UNKNOWN"
+  | "ADAPTER_UNAVAILABLE";
+
+export interface FlowVideo5DimSpec {
+  model: FlowVideo0124Model;
+  durationSeconds: number;
+  resolution: FlowVideo0124Resolution;
+  count: number;
+  inputMode: FlowVideo0124InputMode;
+  aspect: FlowVideo0124Aspect;
+}
+
+export interface FlowVideoLimitCheckRequest {
+  model: string;
+  durationSeconds: number;
+  resolution: string;
+  count?: number;
+  inputMode?: string;
+  aspect?: string;
+  prompt?: string;
+  authorizedMaxCredits?: number | null;
+  onlyPool?: string | null;
+  poolIsolationProven?: boolean;
+  availableTotalCredits?: number | null;
+  lastCheckedSpecFingerprint?: string | null;
+  outDir?: string;
+  profile?: string | null;
+}
+
+export interface FlowVideoLimitCheckResult {
+  ok: boolean;
+  guardCode: FlowVideoGuardErrorCode | null;
+  hubErrorCode: HubErrorCode | null;
+  reason: string | null;
+  nextAction: string | null;
+  model: string;
+  durationSeconds: number;
+  resolution: string;
+  count: number;
+  inputMode: string;
+  aspect: string;
+  specKey: string;
+  specFingerprint: string;
+  recheckRequired: boolean;
+  staleSpecInvalidated: boolean;
+  officialDocsUrl: string;
+  pricingSource: "official_spec_matrix" | "unknown";
+  perClipCredits: number | null;
+  totalEstimatedCredits: number | null;
+  authorizedMaxCredits: number | null;
+  effectiveCliMaxCredits: number | null;
+  restrictedPool: string | null;
+  poolIsolationStatus: FlowVideoPoolIsolationStatus;
+  poolIsolationMessage: string;
+  paidApiFallbackAllowed: false;
+  cliArgvPreview: string[] | null;
+  summaryNote: string;
+  checkedAt: string;
+}
+
+export interface FlowVideoRealRunResult {
+  ok: boolean;
+  submissionPhase: SubmissionPhase;
+  submissionPhaseLabel: string;
+  jobId: string;
+  stepId: string;
+  requestKey: string;
+  deduplicated: boolean;
+  duplicateGenerationCount: 0;
+  paidApiFallbackCount: 0;
+  cliArgv: string[] | null;
+  cliExitCode: number | null;
+  timedOut: boolean;
+  specKey: string;
+  specFingerprint: string;
+  mediaId: string | null;
+  settlementStatus: FlowVideoSettlementStatus;
+  chargedCredits: number | null;
+  outputPath: string | null;
+  playableVerified: boolean;
+  containerFormat: "mp4" | "webm" | "unknown" | null;
+  durationVerifiedSeconds: number | null;
+  resolutionVerified: string | null;
+  sizeBytes: number | null;
+  sha256: string | null;
+  limitCheck: FlowVideoLimitCheckResult;
+  errorCode: FlowVideoGuardErrorCode | null;
+  errorMessage: string | null;
+  nextAction: string | null;
+  liveOnlineVerified: boolean;
+}
+
+export interface FlowVideoContractSummary {
+  cliVersion: string;
+  officialVideoUsageUrl: string;
+  supportedModels: readonly FlowVideo0124Model[];
+  supportedResolutions: readonly FlowVideo0124Resolution[];
+  supportedAspects: readonly FlowVideo0124Aspect[];
+  supportedDurations: readonly number[];
+  supportedInputModes: readonly FlowVideo0124InputMode[];
+  dimensionsLabel: string;
+  poolIsolationDefaultNote: string;
+  forbiddenLegacyTokens: readonly string[];
+  paidApiFallbackAllowed: false;
+  lastCheckResult: FlowVideoLimitCheckResult | null;
+}
+
+export interface FlowVideoT2vActionRequest {
+  action: "check_limits" | "run_t2v" | "inspect_result";
+  model?: string;
+  durationSeconds?: number;
+  resolution?: string;
+  count?: number;
+  inputMode?: string;
+  aspect?: string;
+  prompt?: string;
+  authorizedMaxCredits?: number | null;
+  onlyPool?: string | null;
+  poolIsolationProven?: boolean;
+  availableTotalCredits?: number | null;
+  lastCheckedSpecFingerprint?: string | null;
+  requestKey?: string;
+  jobId?: string;
+  stepId?: string;
+  projectId?: string;
+  sessionId?: string;
+}
+
+export interface FlowVideoT2vActionResult {
+  ok: boolean;
+  action: "check_limits" | "run_t2v" | "inspect_result";
+  limitCheck?: FlowVideoLimitCheckResult;
+  runResult?: FlowVideoRealRunResult;
+  inspectedLifecycle?: SubmissionLifecycleRecordView | null;
+  message: string;
+  errorCode?: string;
+  paidApiFallbackCount: 0;
+  duplicateGenerationCount: 0;
+  liveOnlineVerified: boolean;
 }
