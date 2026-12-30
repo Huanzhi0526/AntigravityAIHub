@@ -579,6 +579,9 @@ function buildCanonicalSpeakerAssignments(
     const firstDeclared = declaredSpeakers?.[0];
     const roleName = sanitizeDisplayText(firstDeclared?.roleName || "旁白", 64) || "旁白";
     const voice = resolveVoiceOption(spec, firstDeclared?.voiceId, 0);
+    const readingStyle = firstDeclared?.readingStyle
+      ? sanitizeDisplayText(firstDeclared.readingStyle, 160)
+      : undefined;
     const sampleLine = lines[0]?.slice(0, 80) ?? "";
     const charCount = lines.reduce((sum, l) => sum + l.length, 0);
     return [
@@ -587,6 +590,7 @@ function buildCanonicalSpeakerAssignments(
         roleName,
         voiceId: voice.voiceId,
         voiceDisplayName: voice.displayName,
+        ...(readingStyle ? { readingStyle } : {}),
         lineCount: lines.length,
         charCount,
         sampleLine,
@@ -601,6 +605,7 @@ function buildCanonicalSpeakerAssignments(
       roleId: string;
       roleName: string;
       requestedVoiceId?: string;
+      readingStyle?: string;
       lineCount: number;
       charCount: number;
       sampleLine: string;
@@ -617,6 +622,7 @@ function buildCanonicalSpeakerAssignments(
         roleId: normalizeRoleId(roleName),
         roleName,
         requestedVoiceId: decl.voiceId,
+        readingStyle: decl.readingStyle ? sanitizeDisplayText(decl.readingStyle, 160) : undefined,
         lineCount: 0,
         charCount: 0,
         sampleLine: "",
@@ -683,6 +689,7 @@ function buildCanonicalSpeakerAssignments(
       roleName: entry.roleName,
       voiceId: voice.voiceId,
       voiceDisplayName: voice.displayName,
+      ...(entry.readingStyle ? { readingStyle: entry.readingStyle } : {}),
       lineCount: entry.lineCount,
       charCount: entry.charCount,
       sampleLine: entry.sampleLine,
@@ -766,6 +773,21 @@ function rowToRunView(row: SpeechRunRow): AiStudioSpeechRunView {
     paidApiFallbackCount: 0,
     thirdPartyVendorCalls: 0,
     voiceQualityAudit: { ...AI_STUDIO_VOICE_QUALITY_AUDIT_NOT_RUN },
+    platformOrigin: "aistudio_web",
+    fileValidityStatus:
+      row.playable_verified === 1
+        ? "valid"
+        : row.file_name || (row.size_bytes !== null && row.size_bytes > 0)
+          ? "invalid"
+          : "not_generated",
+    humanListeningEvaluation: {
+      naturalness: "NOT_RUN",
+      speakerDistinction: "NOT_RUN",
+      humanAudited: false,
+      note: "人工主观试听（自然度、角色区分度）尚未由真人执行；自动化容器校验通过不代表人工试听通过。",
+    },
+    lineOrderPreserved: true,
+    speakerMappingIntegrity: true,
     createdAt: row.created_at,
   };
 }

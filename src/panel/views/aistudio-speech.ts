@@ -68,8 +68,16 @@ function renderRunItem(run: AiStudioSpeechRunView): string {
   const playableBadge = run.playableVerified
     ? `<span class="tag tag-ok" data-testid="aistudio-speech-playable-${escapeHtml(run.runId)}">可播放已核验</span>`
     : `<span class="tag" data-testid="aistudio-speech-playable-${escapeHtml(run.runId)}">未核验</span>`;
+  const fileValidity = run.fileValidityStatus ?? (run.playableVerified ? "valid" : "not_generated");
+  const fileValidityBadge =
+    fileValidity === "valid"
+      ? `<span class="tag tag-ok" data-testid="aistudio-speech-file-validity-${escapeHtml(run.runId)}">文件有效性：通过</span>`
+      : fileValidity === "invalid"
+        ? `<span class="tag tag-danger" data-testid="aistudio-speech-file-validity-${escapeHtml(run.runId)}">文件有效性：损坏</span>`
+        : `<span class="tag" data-testid="aistudio-speech-file-validity-${escapeHtml(run.runId)}">文件有效性：未生成</span>`;
+  const humanListeningBadge = `<span class="tag tag-warn" data-testid="aistudio-speech-human-listening-${escapeHtml(run.runId)}">人工试听：NOT_RUN</span>`;
   const speakerSummary = run.speakers
-    .map((s) => `${s.roleName}→${s.voiceId}`)
+    .map((s) => `${s.roleName}→${s.voiceId}${s.readingStyle ? `(${s.readingStyle})` : ""}`)
     .join("、");
   return `
     <li class="flat-item speech-run-item" data-testid="aistudio-speech-run-${escapeHtml(run.runId)}">
@@ -77,16 +85,25 @@ function renderRunItem(run: AiStudioSpeechRunView): string {
         <strong class="speech-wrap">${escapeHtml(run.runId)} · ${escapeHtml(run.modeLabel)}</strong>
         <span class="${statusClass}">${escapeHtml(run.statusLabel)}</span>
       </div>
-      <div class="sub-text speech-wrap">
+      <div class="sub-text speech-wrap speech-badge-row">
         ${playableBadge}
-        <span>来源：${escapeHtml(run.executionOriginLabel)}</span> ·
+        ${fileValidityBadge}
+        ${humanListeningBadge}
+      </div>
+      <div class="sub-text speech-wrap">
+        <span>平台来源：${escapeHtml(run.platformOrigin ?? "aistudio_web")}</span> ·
+        <span>入口来源：${escapeHtml(run.executionOriginLabel)}</span> ·
         <span>模型：${escapeHtml(run.modelId)}</span> ·
         <span>任务：${escapeHtml(run.jobId)}</span>
       </div>
-      <div class="sub-text speech-wrap">角色分配：${escapeHtml(speakerSummary || "无")}</div>
+      <div class="sub-text speech-wrap">角色分配：${escapeHtml(speakerSummary || "无")} · 台词保序：${run.lineOrderPreserved !== false ? "是" : "否"}</div>
       ${
         run.fileName
-          ? `<div class="sub-text speech-wrap">保存位置：${escapeHtml(run.audioPath ?? run.fileName)} · 时长 ${run.durationMs ?? 0}ms · SHA-256 ${escapeHtml((run.sha256 ?? "").slice(0, 12))}…</div>`
+          ? `<div class="sub-text speech-wrap">保存位置：${escapeHtml(run.audioPath ?? run.fileName)} · 格式 ${escapeHtml(run.format ?? "未知")} · 时长 ${run.durationMs ?? 0}ms · SHA-256 ${escapeHtml((run.sha256 ?? "").slice(0, 12))}…</div>
+             <div class="speech-audio-preview" data-testid="aistudio-speech-audio-slot-${escapeHtml(run.runId)}">
+               <audio class="speech-audio-player" controls preload="none" aria-label="试听 ${escapeHtml(run.fileName)}" data-testid="aistudio-speech-audio-player-${escapeHtml(run.runId)}"></audio>
+               <span class="sub-text speech-wrap">已校验保存文件：${escapeHtml(run.fileName)}（真实音频播放与本地另存需宿主加载受管音频文件）</span>
+             </div>`
           : `<div class="sub-text speech-wrap">${escapeHtml(run.playableReason || "尚无已核验音频文件")}</div>`
       }
       ${
@@ -94,7 +111,7 @@ function renderRunItem(run: AiStudioSpeechRunView): string {
           ? `<div class="notice notice-danger speech-wrap">${escapeHtml(run.errorReason)}</div>`
           : ""
       }
-      <div class="sub-text speech-wrap">付费 API 回退：0 · 第三方供应商：0 · 音质审计：NOT_RUN（${escapeHtml(run.voiceQualityAudit.note)}）</div>
+      <div class="sub-text speech-wrap">付费 API 回退：0 · 第三方供应商：0 · 自然度：NOT_RUN · 角色区分度：NOT_RUN（${escapeHtml(run.humanListeningEvaluation?.note ?? run.voiceQualityAudit.note)}）</div>
     </li>
   `;
 }
@@ -111,6 +128,38 @@ export function renderAiStudioSpeechView(
   const speakers = state.aiStudioSpeechSpeakers;
   const plan = state.aiStudioSpeechPlan;
   const runs = snapshot.aistudioSpeechRuns ?? [];
+  const memberStatus = snapshot.aistudioSpeechMemberStatus;
+  const memberGateState = memberStatus?.memberGateState ?? "r04_blocked";
+  const memberGateLabel =
+    memberStatus?.memberGateStateLabel ?? "R04 阻塞（未解锁生产会员连接）";
+  const memberProductionUnlocked = memberStatus?.productionUnlocked ?? false;
+
+  const memberStatusCardHtml = `
+    <section
+      class="card-section speech-card speech-member-card"
+      data-patch-key="aistudio-speech-member-status"
+      data-testid="aistudio-speech-member-status"
+      data-gate-state="${escapeHtml(memberGateState)}"
+      data-production-unlocked="${memberProductionUnlocked ? "true" : "false"}"
+    >
+      <div class="row-nowrap speech-run-head">
+        <strong>R20 会员配音通道状态（aistudio_web）</strong>
+        <span class="${memberProductionUnlocked ? "tag tag-ok" : "tag tag-warn"}" data-testid="aistudio-speech-member-gate-badge">${escapeHtml(memberGateLabel)}</span>
+      </div>
+      <div class="speech-badge-row">
+        <span class="tag" data-testid="aistudio-speech-file-validity-badge">文件有效性：${escapeHtml(memberStatus?.defaultFileValidityStatus ?? "not_generated")}</span>
+        <span class="tag tag-warn" data-testid="aistudio-speech-human-listening-badge">人工试听：NOT_RUN</span>
+      </div>
+      <div class="sub-text speech-wrap">
+        支持模式：single_narrator / multi_speaker · 非破坏性版本化保存（失败/取消/换号绝不覆盖旧成品与原台词） · 结果不明仅查原任务对账不重投（R06） · 付费 API 回退：0 · 回环桥降级：0
+      </div>
+      ${
+        !memberProductionUnlocked
+          ? `<div class="notice notice-warn speech-wrap" role="status">当前生产在线配音受 R04 阻塞（尚未解除）：仅开放本地保序预览、受控试听校验与网页接手导入，严禁假装在线合成或回退开发者付费 API。</div>`
+          : ""
+      }
+    </section>
+  `;
 
   const speakerRowsHtml = speakers
     .map((sp, idx) => {
@@ -138,6 +187,16 @@ export function renderAiStudioSpeechView(
             data-speech-speaker-field="voiceId"
             data-testid="aistudio-speech-voice-${idx}"
           >${voiceOpts}</select>
+          <input
+            type="text"
+            class="field-input speech-reading-style-input"
+            aria-label="语气风格 ${idx + 1}"
+            data-speech-speaker-index="${idx}"
+            data-speech-speaker-field="readingStyle"
+            data-testid="aistudio-speech-reading-style-${idx}"
+            value="${escapeHtml(sp.readingStyle ?? "")}"
+            placeholder="语气/风格，如：沉稳叙事"
+          />
           ${
             canRemove
               ? `<button type="button" class="btn-outline" data-action="aistudio-speech-remove-speaker" data-speaker-index="${idx}" ${state.busy ? "disabled" : ""}>移除</button>`
@@ -167,13 +226,13 @@ export function renderAiStudioSpeechView(
             .map(
               (s) => `
               <li class="sub-text speech-wrap">
-                <strong>${escapeHtml(s.roleName)}</strong>（${escapeHtml(s.roleId)}）→ 音色 <strong>${escapeHtml(s.voiceId)}</strong> · ${s.lineCount} 句 / ${s.charCount} 字
+                <strong>${escapeHtml(s.roleName)}</strong>（${escapeHtml(s.roleId)}）→ 音色 <strong>${escapeHtml(s.voiceId)}</strong>${s.readingStyle ? ` · 风格：${escapeHtml(s.readingStyle)}` : ""} · ${s.lineCount} 句 / ${s.charCount} 字
               </li>
             `,
             )
             .join("")}
         </ul>
-        <div class="sub-text speech-wrap">付费 API 回退：${plan.paidApiFallbackCount} · 第三方供应商调用：${plan.thirdPartyVendorCalls} · 音质审计：${escapeHtml(plan.voiceQualityAudit.status)}（${escapeHtml(plan.voiceQualityAudit.note)}）</div>
+        <div class="sub-text speech-wrap">台词顺序保留：是 · 角色映射完整：是 · 付费 API 回退：${plan.paidApiFallbackCount} · 第三方供应商调用：${plan.thirdPartyVendorCalls} · 人工试听：${escapeHtml(plan.voiceQualityAudit.status)}（${escapeHtml(plan.voiceQualityAudit.note)}）</div>
         ${
           plan.blockingReasons.length > 0
             ? `<div class="notice notice-warn speech-wrap" role="status">${plan.blockingReasons.map((r) => `<div>${escapeHtml(r)}</div>`).join("")}</div>`
@@ -207,13 +266,14 @@ export function renderAiStudioSpeechView(
       ${slots.surfaceStripHtml}
       ${slots.capMetaHtml}
       ${slots.riskNoticeHtml}
+      ${memberStatusCardHtml}
 
       <section class="card-section speech-card" data-patch-key="aistudio-speech-workbench" data-testid="aistudio-speech-workbench">
         <div class="row-nowrap speech-run-head">
           <h3>单人旁白与多人对白工作台</h3>
           <span class="tag">${escapeHtml(AI_STUDIO_SPEECH_MODE_LABELS[mode])}</span>
         </div>
-        <div class="sub-text speech-wrap">付费 API 回退：0 · 第三方供应商调用：0 · 语音自然度与音质审计：NOT_RUN（需人工真实试听单独记录）</div>
+        <div class="sub-text speech-wrap">付费 API 回退：0 · 第三方供应商调用：0 · 文件有效性由容器与 SHA-256 校验 · 人工试听自然度与角色区分度：NOT_RUN（需人工真实试听单独记录）</div>
         ${errHtml}
         ${feedbackHtml}
 
@@ -221,8 +281,8 @@ export function renderAiStudioSpeechView(
           <div class="field-stack">
             <label class="field-label" for="aistudio-speech-mode">模式</label>
             <select id="aistudio-speech-mode" class="field-input" data-testid="aistudio-speech-mode-select">
-              <option value="single" ${mode === "single" ? "selected" : ""}>单人旁白</option>
-              <option value="multi_speaker" ${mode === "multi_speaker" ? "selected" : ""}>多人对白</option>
+              <option value="single" ${mode === "single" ? "selected" : ""}>单人旁白（single_narrator）</option>
+              <option value="multi_speaker" ${mode === "multi_speaker" ? "selected" : ""}>多人对白（multi_speaker）</option>
             </select>
           </div>
           <div class="field-stack">

@@ -765,6 +765,8 @@ const AISTUDIO_HANDOFF_ACTION_ENUM = z.enum([
   "speech_synthesize",
   "speech_import_audio",
   "speech_list_runs",
+  // R24 (#72) AI Studio speech member-channel status & two-dimension acceptance
+  "speech_member_status",
   // V20 (#40) AI Studio Nano Banana image & iterative edit actions
   "image_inspect",
   "image_generate",
@@ -888,6 +890,7 @@ const AISTUDIO_SPEECH_SPEAKER_SCHEMA = z
     roleId: z.string().min(1).max(64).optional(),
     roleName: z.string().min(1).max(64),
     voiceId: z.string().min(1).max(64),
+    readingStyle: z.string().max(160).optional(),
   })
   .strict();
 
@@ -1270,6 +1273,7 @@ const HUB_APP_AISTUDIO_SPEECH_INPUT_SCHEMA = z
       "speech_synthesize",
       "speech_import_audio",
       "speech_list_runs",
+      "speech_member_status",
     ]),
     projectId: z.string().min(1).max(64).optional(),
     sessionId: z.string().min(1).max(64).optional(),
