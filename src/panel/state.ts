@@ -222,6 +222,11 @@ export function createInitialViewState(): PanelViewState {
     aiStudioReasoningActiveRun: null,
     aiStudioReasoningFeedback: null,
     aiStudioReasoningError: null,
+    // R23 (#71): Default multi-option candidates & dedicated decision state
+    aiStudioReasoningOptionsDraft: "plan_a:方案 A（稳健架构）:优先复用已有模块与低风险改造\nplan_b:方案 B（全新重写）:架构最简但迁移成本与验证周期较长",
+    aiStudioReasoningEligibility: null,
+    aiStudioReasoningMemberActiveRun: null,
+    aiStudioReasoningMemberHandoff: null,
     panelConnected: false,
     showProjectSwitcher: false,
     showPolicyForm: false,

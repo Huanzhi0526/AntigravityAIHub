@@ -62,6 +62,13 @@ export type NativeMessageType =
   | "image_edit_result"
   | "image_reconcile"
   | "image_reconcile_result"
+  // R23 (#71): 受控推理与专用决策模型核验/执行/只读对账消息
+  | "reasoning_probe_model"
+  | "reasoning_probe_model_result"
+  | "reasoning_execute"
+  | "reasoning_execute_result"
+  | "reasoning_reconcile"
+  | "reasoning_reconcile_result"
   | "error";
 
 export interface NativeMessageEnvelope<TPayload extends Record<string, unknown> = Record<string, unknown>> {
@@ -105,6 +112,13 @@ const VALID_MESSAGE_TYPES = new Set<string>([
   "image_edit_result",
   "image_reconcile",
   "image_reconcile_result",
+  // R23 (#71)
+  "reasoning_probe_model",
+  "reasoning_probe_model_result",
+  "reasoning_execute",
+  "reasoning_execute_result",
+  "reasoning_reconcile",
+  "reasoning_reconcile_result",
   "error",
 ]);
 

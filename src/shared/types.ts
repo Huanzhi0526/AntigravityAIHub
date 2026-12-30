@@ -3006,6 +3006,8 @@ export interface HubSnapshot {
   aistudioImageVersions?: AiStudioImageVersionView[];
   // V23 (#43) Model-based reasoning, scoring & developer tools runs summary
   aistudioReasoningRuns?: AiStudioReasoningRunSummary[];
+  // R23 (#71) Member-channel multi-option reasoning & dedicated decision runs
+  aistudioReasoningMemberRuns?: AiStudioReasoningMemberRunRecord[];
   // V16 (#36)
   flowVideoScenes?: FlowVideoScenesSnapshotSummary;
   // V24 (#44) AI Studio music, video, live & experimental availability matrix
@@ -5934,6 +5936,134 @@ export interface AiStudioReasoningExportResult {
   sizeBytes: number;
   schemaValid: boolean;
   exportedAt: string;
+}
+
+// ============================================================================
+// R23 (#71): AI Studio Member-Channel Multi-Option Reasoning & Dedicated Decision
+// ============================================================================
+
+export type AiStudioReasoningMemberMode = "standard_reasoning" | "dedicated_decision";
+
+export type AiStudioReasoningEligibilityStatus = "eligible" | "blocked";
+
+export type AiStudioReasoningModelAvailability =
+  | "available"
+  | "missing"
+  | "access_denied"
+  | "paid_required"
+  | "unknown";
+
+export type AiStudioReasoningDecisionBillingStatus =
+  | "member_web_free_verified"
+  | "paid_required"
+  | "developer_api_required"
+  | "unknown";
+
+export type AiStudioReasoningMemberRunStatus =
+  | "succeeded"
+  | "blocked"
+  | "outcome_unknown"
+  | "failed_before_submit";
+
+export interface AiStudioReasoningCandidateOption {
+  optionId: string;
+  label: string;
+  summary: string;
+}
+
+export interface AiStudioReasoningCriterionScore {
+  criterionKey: string;
+  label: string;
+  weight: number;
+  score: number;
+  weightedScore: number;
+  rationale: string;
+}
+
+export interface AiStudioReasoningOptionEvaluation {
+  optionId: string;
+  label: string;
+  totalWeightedScore: number;
+  rank: number;
+  summaryRationale: string;
+  criterionScores: AiStudioReasoningCriterionScore[];
+}
+
+export interface AiStudioDedicatedDecisionEligibilityResult {
+  requestedModelId: string;
+  status: AiStudioReasoningEligibilityStatus;
+  allowed: boolean;
+  productionUnlocked: boolean;
+  availability: AiStudioReasoningModelAvailability;
+  billingStatus: AiStudioReasoningDecisionBillingStatus;
+  fallbackToOrdinaryChatAllowed: false;
+  paidApiFallbackCount: 0;
+  errorCode: string | null;
+  reason: string;
+  blockingReasons: string[];
+  /** 结构化证据字段严格标注 NOT_RUN；日常面板文案映射为自然中文“待人工核验”。 */
+  liveOnlineStatus: "NOT_RUN" | "verified";
+  checkedAt: string;
+}
+
+export interface AiStudioReasoningMemberArtifactResult {
+  runId: string;
+  filePath: string;
+  fileName: string;
+  sha256: string;
+  sizeBytes: number;
+  actualModelId: string;
+  savedAt: string;
+}
+
+export interface AiStudioReasoningHandoffPayload {
+  handoffId: string;
+  runId: string;
+  projectId: string;
+  mode: AiStudioReasoningMemberMode;
+  requestedModelId: string;
+  actualModelId: string;
+  winnerOptionId: string | null;
+  selectedFields: string[];
+  criteria: AiStudioReasoningCriterion[];
+  evaluations: AiStudioReasoningOptionEvaluation[];
+  comparisonRationale: string;
+  grantsNewSpendAuth: false;
+  paidApiFallbackCount: 0;
+  fallbackToOrdinaryChatUsed: false;
+  createdAt: string;
+}
+
+export interface AiStudioReasoningMemberRunRecord {
+  runId: string;
+  projectId: string;
+  requestKey: string;
+  mode: AiStudioReasoningMemberMode;
+  requestedModelId: string;
+  actualModelId: string | null;
+  status: AiStudioReasoningMemberRunStatus;
+  submissionPhase: "unsubmitted" | "outcome_unknown" | "accepted" | "saved";
+  remoteRef: string | null;
+  options: AiStudioReasoningCandidateOption[];
+  criteria: AiStudioReasoningCriterion[];
+  evaluations: AiStudioReasoningOptionEvaluation[];
+  winnerOptionId: string | null;
+  comparisonRationale: string;
+  eligibility: AiStudioDedicatedDecisionEligibilityResult | null;
+  artifactPath: string | null;
+  artifactSha256: string | null;
+  handoffId: string | null;
+  handoffPayload: AiStudioReasoningHandoffPayload | null;
+  deduplicated: boolean;
+  reconcileRequired: boolean;
+  grantsNewSpendAuth: false;
+  paidApiFallbackCount: 0;
+  fallbackToOrdinaryChatUsed: false;
+  errorCode: string | null;
+  errorReason: string | null;
+  liveOnlineStatus: "NOT_RUN" | "verified";
+  createdAt: string;
+  updatedAt: string;
 }
 
 // ============================================================================

@@ -68,6 +68,15 @@ export function renderAiStudioReasoningView(
   const recentRuns = snapshot.aistudioReasoningRuns ?? [];
   const activeRun = state.aiStudioReasoningActiveRun;
   const reconciled = state.aiStudioReasoningReconciled;
+  const decisionEligibility = state.aiStudioReasoningEligibility;
+  const memberActiveRun =
+    state.aiStudioReasoningMemberActiveRun ??
+    (snapshot.aistudioReasoningMemberRuns && snapshot.aistudioReasoningMemberRuns.length > 0
+      ? snapshot.aistudioReasoningMemberRuns[0]!
+      : null);
+  const memberHandoff = state.aiStudioReasoningMemberHandoff ?? memberActiveRun?.handoffPayload ?? null;
+  const isDedicatedDecisionSelected = activeModel.category === "dedicated_decision";
+  const r04Unlocked = ai?.feasibility?.liveMemberExecutionUnlocked === true;
 
   const generalModels = models.filter((m) => m.category === "general_reasoning");
   const decisionModels = models.filter((m) => m.category === "dedicated_decision");
@@ -200,6 +209,140 @@ export function renderAiStudioReasoningView(
     : "";
   const feedbackHtml = state.aiStudioReasoningFeedback
     ? `<div class="notice" role="status" data-patch-key="aistudio-reasoning-feedback" data-testid="aistudio-reasoning-feedback">${escapeHtml(state.aiStudioReasoningFeedback)}</div>`
+    : "";
+
+  // R23 (#71): 专用决策模型独立资格核验与受阻横幅（自然中文文案，零字面量工程标识）
+  const liveStatusText = (s?: "NOT_RUN" | "verified") =>
+    s === "verified" ? "已真实核验" : "待人工核验";
+  const decisionEligibilityHtml = `
+    <section class="notice ${decisionEligibility?.allowed ? "notice-ok" : "notice-warn"}" style="overflow-wrap:anywhere;word-break:break-word;" data-patch-key="aistudio-decision-eligibility" data-testid="aistudio-decision-eligibility-banner" data-eligibility-status="${escapeHtml(decisionEligibility?.status ?? (r04Unlocked ? "pending" : "blocked"))}">
+      <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
+        <strong>专用决策模型访问核验（gemini-decision）</strong>
+        <span class="${decisionEligibility?.allowed ? "tag tag-ok" : "tag tag-danger"}" data-testid="aistudio-decision-eligibility-badge">${
+          decisionEligibility?.allowed ? "已核实可用" : "受阻"
+        }</span>
+        <span class="tag" data-testid="aistudio-decision-live-label">${escapeHtml(liveStatusText(decisionEligibility?.liveOnlineStatus))}</span>
+      </div>
+      <div class="sub-text" style="margin-top:4px;overflow-wrap:anywhere;">
+        ${
+          decisionEligibility
+            ? escapeHtml(decisionEligibility.reason)
+            : r04Unlocked
+              ? "尚未核验当前账号是否可访问专用决策模型。请先点击下方核验按钮；缺失、无权或需付费项目时将保持受阻。"
+              : "当前生产环境尚未解锁会员在线连接，专用决策模型暂保持受阻，禁止回退开发者付费 API。"
+        }
+      </div>
+      <div class="sub-text" style="margin-top:2px;overflow-wrap:anywhere;" data-testid="aistudio-decision-no-fallback-warning">
+        严禁用普通 Gemini 对话模型（如 gemini-2.5-pro / gemini-2.5-flash）冒充或模拟专用决策模型的评分。
+      </div>
+      <div class="action-row" style="flex-wrap:wrap;gap:6px;margin-top:6px;">
+        <button
+          type="button"
+          class="btn-outline"
+          data-action="aistudio-reasoning-check-eligibility"
+          data-testid="aistudio-reasoning-eligibility-btn"
+          ${state.busy ? "disabled" : ""}
+        >核实专用决策模型资格</button>
+      </div>
+    </section>
+  `;
+
+  // R23 (#71): 多方案推理/专用决策会员通道运行结果卡片（含 actualModelId 归因、判断依据、对账、保存、交接）
+  const memberRunCardHtml = memberActiveRun
+    ? `
+      <section class="card-section" style="max-width:100%;overflow-wrap:anywhere;word-break:break-word;" data-patch-key="aistudio-reasoning-member-result" data-testid="aistudio-reasoning-member-result" data-member-status="${escapeHtml(memberActiveRun.status)}">
+        <div class="row-nowrap" style="flex-wrap:wrap;gap:6px;">
+          <strong style="overflow-wrap:anywhere;">多方案比较结果 · ${escapeHtml(memberActiveRun.runId)}</strong>
+          <span class="${
+            memberActiveRun.status === "succeeded"
+              ? "tag tag-ok"
+              : memberActiveRun.status === "outcome_unknown"
+                ? "tag tag-warn"
+                : "tag tag-danger"
+          }" data-testid="aistudio-reasoning-member-status-badge">${
+            memberActiveRun.status === "succeeded"
+              ? "已核验评分"
+              : memberActiveRun.status === "outcome_unknown"
+                ? "结果未明（禁止重投）"
+                : "受阻"
+          }</span>
+          <span class="tag">${escapeHtml(liveStatusText(memberActiveRun.liveOnlineStatus))}</span>
+        </div>
+        <div class="sub-text" style="margin-top:4px;overflow-wrap:anywhere;" data-testid="aistudio-reasoning-actual-model">
+          请求模型：<strong>${escapeHtml(memberActiveRun.requestedModelId)}</strong> · 实际调用模型：<strong>${escapeHtml(memberActiveRun.actualModelId ?? "未执行")}</strong> · 付费 API 回退：0 · 普通对话冒充：否
+        </div>
+        ${
+          memberActiveRun.errorReason
+            ? `<div class="notice ${memberActiveRun.status === "outcome_unknown" ? "notice-warn" : "notice-danger"}" role="alert" style="margin-top:6px;overflow-wrap:anywhere;" data-testid="aistudio-reasoning-member-error-reason">${escapeHtml(memberActiveRun.errorReason)}</div>`
+            : ""
+        }
+        ${
+          memberActiveRun.status === "succeeded" && memberActiveRun.evaluations.length > 0
+            ? `
+              <div class="sub-text" style="margin-top:6px;overflow-wrap:anywhere;" data-testid="aistudio-reasoning-comparison-rationale">
+                <strong>综合依据：</strong>${escapeHtml(memberActiveRun.comparisonRationale)}
+              </div>
+              <ul class="flat-list" data-testid="aistudio-reasoning-evaluations">
+                ${memberActiveRun.evaluations
+                  .map(
+                    (ev) => `
+                      <li class="flat-item flat-item-subtle" style="overflow-wrap:anywhere;word-break:break-word;">
+                        <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
+                          <span class="${ev.rank === 1 ? "tag tag-ok" : "tag"}">#${ev.rank}</span>
+                          <strong>${escapeHtml(ev.label)}</strong>
+                          <span class="sub-text">加权分：${ev.totalWeightedScore}</span>
+                        </div>
+                        <div class="sub-text">${escapeHtml(ev.summaryRationale)}</div>
+                        <ul class="flat-list" style="margin-top:4px;">
+                          ${ev.criterionScores
+                            .map(
+                              (sc) => `<li class="sub-text" style="overflow-wrap:anywhere;">${escapeHtml(sc.label)}（权重 ${sc.weight}）：${sc.score} 分（加权 ${sc.weightedScore}）— ${escapeHtml(sc.rationale)}</li>`,
+                            )
+                            .join("")}
+                        </ul>
+                      </li>
+                    `,
+                  )
+                  .join("")}
+              </ul>
+            `
+            : ""
+        }
+        <div class="action-row" style="flex-wrap:wrap;gap:6px;margin-top:6px;">
+          ${
+            memberActiveRun.reconcileRequired
+              ? `<button type="button" class="btn-outline" data-action="aistudio-reasoning-member-reconcile" data-run-id="${escapeHtml(memberActiveRun.runId)}" data-testid="aistudio-reasoning-member-reconcile-btn" ${state.busy ? "disabled" : ""}>只读对账（不重投）</button>`
+              : ""
+          }
+          <button
+            type="button"
+            class="btn-outline"
+            data-action="aistudio-reasoning-member-save"
+            data-run-id="${escapeHtml(memberActiveRun.runId)}"
+            data-testid="aistudio-reasoning-member-save-btn"
+            ${state.busy || memberActiveRun.status !== "succeeded" ? "disabled" : ""}
+          >保存为本地成果</button>
+          <button
+            type="button"
+            class="btn-outline"
+            data-action="aistudio-reasoning-member-handoff"
+            data-run-id="${escapeHtml(memberActiveRun.runId)}"
+            data-testid="aistudio-reasoning-member-handoff-btn"
+            ${state.busy || memberActiveRun.status !== "succeeded" ? "disabled" : ""}
+          >选择性交接给 Agent</button>
+        </div>
+        ${
+          memberActiveRun.artifactSha256
+            ? `<div class="sub-text" style="margin-top:4px;overflow-wrap:anywhere;">已保存成果 · 校验摘要 ${escapeHtml(memberActiveRun.artifactSha256.slice(0, 12))}…</div>`
+            : ""
+        }
+        ${
+          memberHandoff
+            ? `<div class="sub-text" style="margin-top:4px;overflow-wrap:anywhere;" data-testid="aistudio-reasoning-handoff-badge">已交接给 Agent（编号 ${escapeHtml(memberHandoff.handoffId)} · 不新增消费授权 · 实际模型 ${escapeHtml(memberHandoff.actualModelId)}）</div>`
+            : ""
+        }
+      </section>
+    `
     : "";
 
   const activeRunHtml = activeRun
@@ -335,8 +478,13 @@ export function renderAiStudioReasoningView(
         <div class="sub-text" style="margin-top:4px;overflow-wrap:anywhere;" data-testid="aistudio-tool-channel-disclaimer">${escapeHtml(activeModel.note)}（注：Gemini Decision 仅作专门决策模型示例，不单独设为发布门槛。）</div>
       </div>
       ${strippedBannerHtml}
+      ${decisionEligibilityHtml}
       ${paramsHtml}
       <div class="composer-box" data-patch-key="aistudio-reasoning-form">
+        <div class="field-stack">
+          <label class="field-label" for="aistudio-reasoning-options">候选方案（id:方案名:说明，每行一套，至少 2 套）</label>
+          <textarea id="aistudio-reasoning-options" class="field-textarea" style="width:100%;box-sizing:border-box;" data-testid="aistudio-reasoning-options">${escapeHtml(state.aiStudioReasoningOptionsDraft)}</textarea>
+        </div>
         <div class="field-stack">
           <label class="field-label" for="aistudio-reasoning-conditions">约束条件（每行一条）</label>
           <textarea id="aistudio-reasoning-conditions" class="field-textarea" style="width:100%;box-sizing:border-box;" data-testid="aistudio-reasoning-conditions">${escapeHtml(state.aiStudioReasoningConditionsDraft)}</textarea>
@@ -367,11 +515,13 @@ export function renderAiStudioReasoningView(
         </div>
         <div class="action-row" style="flex-wrap:wrap;gap:6px;">
           <button type="button" class="btn-solid" data-action="aistudio-reasoning-run" data-tool-id="${escapeHtml(toolId)}" data-testid="aistudio-reasoning-run-btn" ${state.busy ? "disabled" : ""}>运行受控评估与校验</button>
+          <button type="button" class="btn-outline" data-action="aistudio-reasoning-compare-member" data-testid="aistudio-reasoning-compare-member-btn" ${state.busy ? "disabled" : ""}>${isDedicatedDecisionSelected ? "核验并执行专用决策评分" : "执行多方案推理比较"}</button>
           <button type="button" class="btn-outline" data-action="aistudio-reasoning-reconcile" data-testid="aistudio-reasoning-reconcile-btn" ${state.busy ? "disabled" : ""}>核对模型兼容性</button>
         </div>
       </div>
       ${errHtml}
       ${feedbackHtml}
+      ${memberRunCardHtml}
       ${activeRunHtml}
       ${historyHtml}
       <p class="sub-text" style="overflow-wrap:anywhere;">本视图严格运行于零消费受控模式，不会调用开发者付费 API 或扩大授权边界。</p>

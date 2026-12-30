@@ -28,6 +28,10 @@ import type {
   AiStudioReasoningRunDetail,
   AiStudioReasoningToolId,
   AiStudioReconciledToolConfig,
+  // R23 (#71)
+  AiStudioDedicatedDecisionEligibilityResult,
+  AiStudioReasoningHandoffPayload,
+  AiStudioReasoningMemberRunRecord,
   // V21 (#41)
   AiStudioSpeechMode,
   AiStudioSpeechPlanPreview,
@@ -1077,6 +1081,10 @@ async function callAiStudioReasoningTool(
       reasoningModels?: AiStudioReasoningModelSpec[];
       reasoningReconciled?: AiStudioReconciledToolConfig;
       reasoningRun?: AiStudioReasoningRunDetail;
+      // R23 (#71)
+      decisionEligibility?: AiStudioDedicatedDecisionEligibilityResult;
+      reasoningMemberRun?: AiStudioReasoningMemberRunRecord;
+      reasoningMemberHandoff?: AiStudioReasoningHandoffPayload;
       snapshot?: HubSnapshot;
       error?: { message?: string };
     };
@@ -1092,6 +1100,15 @@ async function callAiStudioReasoningTool(
     }
     if (structured.reasoningRun) {
       state.aiStudioReasoningActiveRun = structured.reasoningRun;
+    }
+    if (structured.decisionEligibility) {
+      state.aiStudioReasoningEligibility = structured.decisionEligibility;
+    }
+    if (structured.reasoningMemberRun) {
+      state.aiStudioReasoningMemberActiveRun = structured.reasoningMemberRun;
+    }
+    if (structured.reasoningMemberHandoff) {
+      state.aiStudioReasoningMemberHandoff = structured.reasoningMemberHandoff;
     }
     if (result.isError || structured.ok === false) {
       state.aiStudioReasoningError =
@@ -4962,6 +4979,104 @@ rootEl.addEventListener("click", (event) => {
     return;
   }
 
+  // R23 (#71): Dedicated decision model eligibility check & multi-option comparison
+  if (action === "aistudio-reasoning-check-eligibility") {
+    const requestedModel =
+      state.aiStudioReasoningModelId === "gemini-decision"
+        ? "gemini-decision"
+        : "gemini-decision";
+    void callAiStudioReasoningTool(
+      {
+        action: "reasoning_decision_eligibility",
+        targetModel: requestedModel,
+      },
+      { focusAfter: `[data-testid="aistudio-reasoning-eligibility-btn"]` },
+    );
+    return;
+  }
+
+  if (action === "aistudio-reasoning-compare-member") {
+    const options = state.aiStudioReasoningOptionsDraft
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .map((line, idx) => {
+        const parts = line.split(":").map((p) => p.trim());
+        const optionId = parts[0] || `opt_${idx + 1}`;
+        const label = parts[1] || optionId;
+        const summary = parts.slice(2).join(":") || label;
+        return { optionId, label, summary };
+      });
+    const criteria = state.aiStudioReasoningRubricDraft
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .map((line, idx) => {
+        const parts = line.split(":").map((p) => p.trim());
+        const key = parts[0] || `criterion_${idx + 1}`;
+        const label = parts[1] || key;
+        const weight = parts[2] ? Number(parts[2]) : 1;
+        return { key, label, weight: Number.isFinite(weight) && weight > 0 ? weight : 1 };
+      });
+    const mode =
+      state.aiStudioReasoningModelId === "gemini-decision"
+        ? "dedicated_decision"
+        : "standard_reasoning";
+    void callAiStudioReasoningTool(
+      {
+        action: "reasoning_compare_member",
+        reasoningMemberMode: mode,
+        targetModel: state.aiStudioReasoningModelId,
+        reasoningOptions: options,
+        reasoningCriteria: criteria,
+      },
+      { focusAfter: `[data-testid="aistudio-reasoning-compare-member-btn"]` },
+    );
+    return;
+  }
+
+  if (action === "aistudio-reasoning-member-reconcile") {
+    const runId = target.dataset.runId || state.aiStudioReasoningMemberActiveRun?.runId;
+    if (runId) {
+      void callAiStudioReasoningTool(
+        {
+          action: "reasoning_member_reconcile",
+          reasoningMemberRunId: runId,
+        },
+        { focusAfter: `[data-testid="aistudio-reasoning-member-reconcile-btn"]` },
+      );
+    }
+    return;
+  }
+
+  if (action === "aistudio-reasoning-member-save") {
+    const runId = target.dataset.runId || state.aiStudioReasoningMemberActiveRun?.runId;
+    if (runId) {
+      void callAiStudioReasoningTool(
+        {
+          action: "reasoning_member_save_artifact",
+          reasoningMemberRunId: runId,
+        },
+        { focusAfter: `[data-testid="aistudio-reasoning-member-save-btn"]` },
+      );
+    }
+    return;
+  }
+
+  if (action === "aistudio-reasoning-member-handoff") {
+    const runId = target.dataset.runId || state.aiStudioReasoningMemberActiveRun?.runId;
+    if (runId) {
+      void callAiStudioReasoningTool(
+        {
+          action: "reasoning_member_handoff",
+          reasoningMemberRunId: runId,
+        },
+        { focusAfter: `[data-testid="aistudio-reasoning-member-handoff-btn"]` },
+      );
+    }
+    return;
+  }
+
   if (action === "aistudio-chat-share-reply") {
     const turnId = target.dataset.turnId;
     if (turnId && state.aiStudioChatSession) {
@@ -5756,6 +5871,10 @@ rootEl.addEventListener("input", (event) => {
   }
   if (target.id === "aistudio-reasoning-proposal") {
     state.aiStudioReasoningProposalDraft = target.value;
+    return;
+  }
+  if (target.id === "aistudio-reasoning-options") {
+    state.aiStudioReasoningOptionsDraft = target.value;
     return;
   }
   // V19 (#39): Multi-turn Gemini chat text inputs
