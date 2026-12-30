@@ -582,9 +582,10 @@ function renderFlowVideoComposerSection(
               plat.flowVideoDisabled || state.busy ? "disabled" : ""
             }>按规格核价</button>
             ${
-              plat.dependency?.installed === false ||
-              plat.connectionStatus === "unconfigured" ||
-              plat.connectionStatus === "disconnected"
+              !est?.canDispatch &&
+              (plat.dependency?.installed === false ||
+                plat.connectionStatus === "unconfigured" ||
+                plat.connectionStatus === "disconnected")
                 ? `<button
                     type="button"
                     class="btn-outline"
