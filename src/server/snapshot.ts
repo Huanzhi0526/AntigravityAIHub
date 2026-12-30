@@ -21,6 +21,8 @@ import {
   // V20 (#40)
   AiStudioNanoBananaStudio,
   type AiStudioImageControlledDriver,
+  // R22 (#70)
+  AiStudioImageMemberChannel,
   // V23 (#43)
   AiStudioReasoningEngine,
   // V22 (#42)
@@ -172,6 +174,9 @@ import {
   type AiStudioImagePreviewResult,
   type AiStudioImageRunMode,
   type AiStudioImageVersionView,
+  // R22 (#70)
+  type AiStudioImageMemberChannelStatus,
+  type AiStudioImageReconcileResult,
   // V23 (#43)
   type AiStudioBillingState,
   type AiStudioReasoningCitation,
@@ -386,6 +391,9 @@ export type AiStudioHandoffAction =
   | "image_list_versions"
   | "image_select_version"
   | "image_preview"
+  // R22 (#70) AI Studio Nano Banana member channel & R06 reconcile actions
+  | "image_member_status"
+  | "image_reconcile_turn"
   // V23 (#43) Model-based reasoning, scoring & developer tools actions
   | "reasoning_models"
   | "reasoning_reconcile_config"
@@ -535,6 +543,8 @@ export interface AiStudioHandoffInput {
   imageBytesBase64?: string;
   localImagePath?: string;
   verifyAspectRatio?: boolean;
+  // R22 (#70) Reconcile-only lookup fields
+  remoteTaskRef?: string;
   // V23 (#43) Model-based reasoning, scoring & developer tools fields
   reasoningRunId?: string;
   reasoningMode?: AiStudioReasoningMode;
@@ -646,6 +656,11 @@ export interface AiStudioHandoffResult {
   flowFallbackCount?: 0;
   paidApiFallbackCount?: 0;
   providerLocked?: "aistudio_web";
+  // R22 (#70) AI Studio Nano Banana member channel & R06 reconcile result fields
+  imageMemberChannel?: AiStudioImageMemberChannelStatus;
+  imageReconcile?: AiStudioImageReconcileResult;
+  channelLocked?: "aistudio_web";
+  flowCrossChargeCount?: 0;
   // V23 (#43) Model-based reasoning, scoring & developer tools result fields
   reasoningModels?: AiStudioReasoningModelSpec[];
   reasoningReconciled?: AiStudioReconciledToolConfig;
@@ -976,6 +991,8 @@ export class HubService {
   readonly geminiChat: GeminiChatEngine;
   // V20 (#40)
   readonly nanoBananaStudio: AiStudioNanoBananaStudio;
+  // R22 (#70)
+  readonly imageMemberChannel: AiStudioImageMemberChannel;
   // V23 (#43)
   readonly aiStudioReasoning: AiStudioReasoningEngine;
   // V22 (#42)
@@ -1095,6 +1112,14 @@ export class HubService {
     this.geminiChat = new GeminiChatEngine(this.aiStudio.store, { clock: this.clock });
     // V20 (#40): Co-located idempotent AI Studio Nano Banana image engine
     this.nanoBananaStudio = new AiStudioNanoBananaStudio(this.aiStudio.store, {
+      clock: this.clock,
+    });
+    // R22 (#70): Exclusive AI Studio image member channel, lineage & R06 reconcile engine
+    this.imageMemberChannel = new AiStudioImageMemberChannel({
+      store: this.aiStudio.store,
+      memberConnector: this.aiStudio.memberConnector,
+      nanoBananaStudio: this.nanoBananaStudio,
+      guardDb: this.db,
       clock: this.clock,
     });
     // V23 (#43): Co-located idempotent reasoning, scoring & developer tools engine
@@ -4210,7 +4235,7 @@ export class HubService {
         }
       }
 
-      // V20 (#40) AI Studio Nano Banana image generation & iterative editing
+      // V20 (#40) / R22 (#70) AI Studio Nano Banana image generation, iterative editing & member channel
       if (
         input.action === "image_inspect" ||
         input.action === "image_generate" ||
@@ -4218,7 +4243,9 @@ export class HubService {
         input.action === "image_import" ||
         input.action === "image_list_versions" ||
         input.action === "image_select_version" ||
-        input.action === "image_preview"
+        input.action === "image_preview" ||
+        input.action === "image_member_status" ||
+        input.action === "image_reconcile_turn"
       ) {
         if (callerRole === "panel") {
           this.markPanelConnected(sessionId);
@@ -4240,18 +4267,124 @@ export class HubService {
         resolvedProject = activeProj;
         const overview = this.aiStudio.getOverviewDetail(activeProj.projectId);
 
-        if (input.action === "image_inspect") {
-          const imageInspect = this.nanoBananaStudio.inspectCapabilities(
+        if (input.action === "image_member_status") {
+          const imageMemberChannel = this.imageMemberChannel.getMemberChannelStatus(
+            activeProj.projectId,
             {
-              projectId: activeProj.projectId,
-              modelId: input.imageModelId ?? input.targetModel,
-              aspectRatio: input.imageAspectRatio,
-              count: input.imageCount,
-              referencePaths: input.attachmentPaths,
-              provider: input.imageProvider,
+              requiredModel: input.imageModelId ?? input.targetModel,
+              expectedAccountAlias: input.accountAlias ?? input.expectedAccountAlias,
             },
-            overview,
           );
+          const imageVersions = this.nanoBananaStudio.listVersions(activeProj.projectId, {
+            chainId: input.imageChainId,
+            limit: 50,
+          });
+          const snapshot = await this.buildSnapshot({
+            sessionId,
+            activeProject: activeProj,
+            reusedExistingSession,
+            refresh: false,
+            host,
+            reason: `已获取 AI Studio 会员图像渠道状态（${imageMemberChannel.channelIsolationBadge} · gate=${imageMemberChannel.memberGateState} · Flow 跨渠道扣量=0）。`,
+            callerRole,
+          });
+          const result: AiStudioHandoffResult = {
+            ok: true,
+            action: input.action,
+            platform: "aistudio",
+            projectId: activeProj.projectId,
+            summary: `${imageMemberChannel.channelIsolationBadge} · 门禁=${imageMemberChannel.memberGateLabel}（productionUnlocked=${imageMemberChannel.productionUnlocked} · r04Verdict=${imageMemberChannel.r04Verdict}）· 已核验版本=${imageMemberChannel.totalVerifiedVersions} · 待核对轮次=${imageMemberChannel.pendingOutcomeUnknownTurns.length} · Flow 跨渠道扣量=0`,
+            aistudio: {
+              ...overview,
+              imageMemberChannel,
+            },
+            imageMemberChannel,
+            imageVersions,
+            flowFallbackCount: 0,
+            paidApiFallbackCount: 0,
+            flowCrossChargeCount: 0,
+            providerLocked: "aistudio_web",
+            channelLocked: "aistudio_web",
+            counters: overview.counters,
+            snapshot,
+          };
+          assertNoSensitiveLeakage(result);
+          return { result, isError: false };
+        }
+
+        if (input.action === "image_reconcile_turn") {
+          const imageReconcile = await this.imageMemberChannel.reconcileMemberImageTurn({
+            projectId: activeProj.projectId,
+            turnId: input.turnId,
+            requestKey: input.requestKey,
+            remoteSessionRef: input.remoteSessionRef,
+            versionId: input.imageVersionId ?? input.targetVersionId,
+          });
+          const imageMemberChannel = this.imageMemberChannel.getMemberChannelStatus(
+            activeProj.projectId,
+          );
+          const imageVersions = this.nanoBananaStudio.listVersions(activeProj.projectId, {
+            chainId: input.imageChainId,
+            limit: 50,
+          });
+          const snapshot = await this.buildSnapshot({
+            sessionId,
+            activeProject: activeProj,
+            reusedExistingSession,
+            refresh: false,
+            host,
+            reason: imageReconcile.message,
+            callerRole,
+          });
+          const result: AiStudioHandoffResult = {
+            ok: imageReconcile.ok,
+            action: input.action,
+            platform: "aistudio",
+            projectId: activeProj.projectId,
+            summary: imageReconcile.message,
+            aistudio: {
+              ...overview,
+              imageMemberChannel,
+            },
+            imageMemberChannel,
+            imageReconcile,
+            imageVersion: imageReconcile.version ?? undefined,
+            imageVersions,
+            originalUntouchedVerified: imageReconcile.originalUntouchedVerified,
+            flowFallbackCount: 0,
+            paidApiFallbackCount: 0,
+            flowCrossChargeCount: 0,
+            providerLocked: "aistudio_web",
+            channelLocked: "aistudio_web",
+            counters: overview.counters,
+            snapshot,
+          };
+          assertNoSensitiveLeakage(result);
+          return { result, isError: !imageReconcile.ok };
+        }
+
+        if (input.action === "image_inspect") {
+          const imageMemberChannel = this.imageMemberChannel.getMemberChannelStatus(
+            activeProj.projectId,
+            {
+              requiredModel: input.imageModelId ?? input.targetModel,
+              expectedAccountAlias: input.accountAlias ?? input.expectedAccountAlias,
+            },
+          );
+          const imageInspect = {
+            ...this.nanoBananaStudio.inspectCapabilities(
+              {
+                projectId: activeProj.projectId,
+                modelId: input.imageModelId ?? input.targetModel,
+                aspectRatio: input.imageAspectRatio,
+                count: input.imageCount,
+                referencePaths: input.attachmentPaths,
+                provider: input.imageProvider,
+              },
+              overview,
+            ),
+            imageMemberChannel,
+          };
           const imageVersions = this.nanoBananaStudio.listVersions(activeProj.projectId, {
             chainId: input.imageChainId,
             limit: 30,
@@ -4270,13 +4403,19 @@ export class HubService {
             action: input.action,
             platform: "aistudio",
             projectId: activeProj.projectId,
-            summary: `模型：${imageInspect.activeModel.displayName} · 账号：${imageInspect.accountAlias} · 渠道：ai_studio_web（已锁定）· 计费：${imageInspect.billingStateLabel} · 自动提交：${imageInspect.canAutoSubmit ? "受控就绪" : "已拦截（仅草稿或网页接手）"} · Flow 回退 0 / 付费 API 回退 0。`,
-            aistudio: overview,
+            summary: `模型：${imageInspect.activeModel.displayName} · 账号：${imageInspect.accountAlias} · 渠道：ai_studio_web（已锁定，不混用 Flow）· 计费：${imageInspect.billingStateLabel} · 自动提交：${imageInspect.canAutoSubmit ? "受控就绪" : "已拦截（仅草稿或网页接手）"} · Flow 跨渠道扣量 0 / 付费 API 回退 0。`,
+            aistudio: {
+              ...overview,
+              imageMemberChannel,
+            },
             imageInspect,
+            imageMemberChannel,
             imageVersions,
             flowFallbackCount: 0,
             paidApiFallbackCount: 0,
+            flowCrossChargeCount: 0,
             providerLocked: "aistudio_web",
+            channelLocked: "aistudio_web",
             counters: overview.counters,
             snapshot,
           };
@@ -6873,7 +7012,8 @@ export class HubService {
             accountAlias: effectiveDraftAccountAlias,
           })
         : [];
-    const aistudio: AiStudioOverviewDetail =
+    const imageMemberChannel = this.imageMemberChannel.getMemberChannelStatus(projectId);
+    const aistudioBase: AiStudioOverviewDetail =
       params.accountAlias !== undefined && projectId
         ? (() => {
             const scopedDrafts = this.aiStudio.listDrafts(projectId, {
@@ -6886,6 +7026,10 @@ export class HubService {
             };
           })()
         : aistudioRaw;
+    const aistudio: AiStudioOverviewDetail = {
+      ...aistudioBase,
+      imageMemberChannel,
+    };
     const tasks = this.worker.getOverview(projectId, recentEvents);
     // V05 (#25): Attach per-task workspace binding summaries to recent jobs & expose toolbox storage summary
     const workspaceStorage = getWorkspaceStorageSnapshotSummary(this.db);
@@ -7763,6 +7907,12 @@ export function formatSnapshotAsText(snapshot: HubSnapshot): string {
       const mc = ai.memberConnection;
       lines.push(
         `  R20 会员连接：${mc.stateLabel}（state=${mc.state} · productionUnlocked=${mc.productionUnlocked} · connector=${mc.connectorKind} · requiresUserDeployServer=${mc.requiresUserDeployServer} · openTcpPort=${mc.openTcpPort} · isolatedFromLoopbackBridge=${mc.isolatedFromLoopbackBridge}）`,
+      );
+    }
+    if (ai.imageMemberChannel) {
+      const imc = ai.imageMemberChannel;
+      lines.push(
+        `  R22 生图改图渠道：${imc.channelIsolationBadge}（platform=${imc.platform} · channelLocked=${imc.channelLocked} · gate=${imc.memberGateState} · productionUnlocked=${imc.productionUnlocked} · flowCrossChargeCount=${imc.flowCrossChargeCount} · verified=${imc.totalVerifiedVersions} · pendingUnknown=${imc.pendingOutcomeUnknownTurns.length}）`,
       );
     }
     if (ai.pendingHandoffs && ai.pendingHandoffs.length > 0) {
@@ -8829,6 +8979,31 @@ export function formatAiStudioHandoffAsText(result: AiStudioHandoffResult): stri
     if (mc.pauseReason) {
       lines.push(`  暂停/阻塞原因：${mc.pauseReason}`);
     }
+  }
+
+  // R22 (#70) AI Studio Nano Banana member channel & R06 reconcile
+  if (result.imageMemberChannel) {
+    const imc = result.imageMemberChannel;
+    lines.push(
+      `R22 图像会员渠道：${imc.channelIsolationBadge}（platform=${imc.platform} · channelLocked=${imc.channelLocked} · gate=${imc.memberGateState} · productionUnlocked=${imc.productionUnlocked} · r04Verdict=${imc.r04Verdict} · flowCrossChargeCount=${imc.flowCrossChargeCount}）`,
+    );
+    const usageText = imc.modelUsageByModel
+      .map((u) => `${u.displayName}:已核验${u.verifiedCount}/待核对${u.outcomeUnknownCount}/失败取消${u.failedOrCancelledCount}`)
+      .join(" · ");
+    lines.push(`  模型独立用量：${usageText}`);
+    if (imc.pendingOutcomeUnknownTurns.length > 0) {
+      lines.push(
+        `  待核对轮次（禁止盲目重投）：${imc.pendingOutcomeUnknownTurns
+          .map((t) => `${t.turnId}[${t.submissionPhase}]`)
+          .join(", ")}`,
+      );
+    }
+  }
+  if (result.imageReconcile) {
+    const rec = result.imageReconcile;
+    lines.push(
+      `R22 只读核对结果：outcome=${rec.outcome} · reconciled=${rec.reconciled} · canRetry=${rec.canRetry} · blindResubmitPrevented=${rec.blindResubmitPrevented} · originalUntouchedVerified=${rec.originalUntouchedVerified}`,
+    );
   }
 
   lines.push(

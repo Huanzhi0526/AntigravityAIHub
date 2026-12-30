@@ -48,6 +48,13 @@ export type NativeMessageType =
   | "session_recover_result"
   | "attachment_chunk"
   | "attachment_chunk_ack"
+  // R22 (#70): AI Studio Nano Banana image generate / edit / reconcile-only IPC messages
+  | "image_generate"
+  | "image_generate_result"
+  | "image_edit"
+  | "image_edit_result"
+  | "image_reconcile"
+  | "image_reconcile_result"
   | "error";
 
 export interface NativeMessageEnvelope<TPayload extends Record<string, unknown> = Record<string, unknown>> {
@@ -77,6 +84,13 @@ const VALID_MESSAGE_TYPES = new Set<string>([
   "session_recover_result",
   "attachment_chunk",
   "attachment_chunk_ack",
+  // R22 (#70)
+  "image_generate",
+  "image_generate_result",
+  "image_edit",
+  "image_edit_result",
+  "image_reconcile",
+  "image_reconcile_result",
   "error",
 ]);
 
