@@ -16,6 +16,10 @@ import {
   // R13 (#61)
   FlowManagedSetupManager,
   type FlowSetupTransport,
+  // R16 (#64)
+  FlowRealTextToVideoRunner,
+  buildFlowVideoContractSummary,
+  type FlowRealCliExecutor,
   // V19 (#39)
   GeminiChatEngine,
   // V20 (#40)
@@ -212,6 +216,9 @@ import {
   // R13 (#61)
   type FlowManagedSetupActionRequest,
   type FlowManagedSetupActionResult,
+  // R16 (#64)
+  type FlowVideoT2vActionRequest,
+  type FlowVideoT2vActionResult,
   type GlobalDraftDetail,
   type GlobalDraftSummary,
   type HostDiagnostics,
@@ -700,6 +707,10 @@ export interface HubServiceDependencies {
   // R13 (#61)
   flowManagedSetupManager?: FlowManagedSetupManager;
   flowSetupTransport?: FlowSetupTransport;
+  // R16 (#64)
+  flowVideoT2vRunner?: FlowRealTextToVideoRunner;
+  flowVideoCliExecutor?: FlowRealCliExecutor;
+  flowVideoCliExecutablePath?: string | null;
   supervisionConfig?: Partial<SupervisionConfig>;
   clock?: () => Date;
   trustedWorkspaceEnv?: string;
@@ -1000,6 +1011,8 @@ export class HubService {
   readonly flowImageEditor: FlowImageEditor;
   // R13 (#61)
   readonly flowManagedSetup: FlowManagedSetupManager;
+  // R16 (#64)
+  readonly flowVideoT2vRunner: FlowRealTextToVideoRunner;
   private readonly ownedAiStudioStore: AiStudioStore | null;
   private readonly adapters: AdapterRegistry;
   private readonly policy: PolicyProvider;
@@ -1081,6 +1094,21 @@ export class HubService {
         managedRootDir: managedFlowRootDir,
         transport: deps.flowSetupTransport,
         clock: this.clock,
+      });
+    // R16 (#64): Co-located real-contract gflow-cli 0.124.0 5-dim text-to-video runner
+    const flowT2vOutDir =
+      deps.db.dbPath === ":memory:"
+        ? path.join(os.tmpdir(), "ai-hub-ephemeral-flow-videos")
+        : path.join(path.dirname(deps.db.dbPath), "artifacts", "flow-video-t2v");
+    this.flowVideoT2vRunner =
+      deps.flowVideoT2vRunner ??
+      new FlowRealTextToVideoRunner({
+        db: deps.db,
+        managedRootDir: managedFlowRootDir,
+        outRootDir: flowT2vOutDir,
+        executablePath: deps.flowVideoCliExecutablePath ?? null,
+        executor: deps.flowVideoCliExecutor ?? null,
+        now: this.clock,
       });
     if (deps.aiStudio) {
       this.aiStudio = deps.aiStudio;
@@ -1429,6 +1457,126 @@ export class HubService {
       },
       host,
     );
+    return {
+      isError: !result.ok,
+      result,
+      snapshot,
+    };
+  }
+
+  // R16 (#64): Shared public HubService entry for 5-dim Flow text-to-video check/run/inspect
+  async handleFlowVideoT2v(
+    input: FlowVideoT2vActionRequest,
+    host: HostDiagnostics,
+    callerRole: "panel" | "agent" = "panel",
+  ): Promise<FlowVideoT2vOperationOutcome> {
+    if (callerRole === "panel") {
+      this.markPanelConnected(input.sessionId);
+    }
+    const projectId =
+      input.projectId?.trim() ||
+      this.db.ensureGlobalToolboxProject().projectId;
+
+    let result: FlowVideoT2vActionResult;
+
+    if (input.action === "check_limits") {
+      const limitCheck = this.flowVideoT2vRunner.checkLimits({
+        model: input.model ?? "omni-1.2-flash",
+        durationSeconds: input.durationSeconds ?? 5,
+        resolution: input.resolution ?? "720p",
+        count: input.count ?? 1,
+        inputMode: input.inputMode ?? "t2v",
+        aspect: input.aspect ?? "16:9",
+        prompt: input.prompt,
+        authorizedMaxCredits: input.authorizedMaxCredits,
+        onlyPool: input.onlyPool,
+        poolIsolationProven: input.poolIsolationProven,
+        availableTotalCredits: input.availableTotalCredits,
+        lastCheckedSpecFingerprint: input.lastCheckedSpecFingerprint,
+      });
+      result = {
+        ok: limitCheck.ok,
+        action: "check_limits",
+        limitCheck,
+        message: limitCheck.ok
+          ? limitCheck.summaryNote
+          : limitCheck.reason ?? "5 维视频上限核查未通过。",
+        errorCode: limitCheck.guardCode ?? undefined,
+        paidApiFallbackCount: 0,
+        duplicateGenerationCount: 0,
+        liveOnlineVerified: false,
+      };
+    } else if (input.action === "inspect_result") {
+      const jobId = input.jobId?.trim();
+      if (!jobId) {
+        result = {
+          ok: false,
+          action: "inspect_result",
+          inspectedLifecycle: null,
+          message: "缺少 jobId，无法只读核对原视频任务记录。",
+          errorCode: "INVALID_INPUT",
+          paidApiFallbackCount: 0,
+          duplicateGenerationCount: 0,
+          liveOnlineVerified: false,
+        };
+      } else {
+        const rec = this.flowVideoT2vRunner.getLifecycle(jobId, input.stepId?.trim() || "t2v_1");
+        result = {
+          ok: Boolean(rec),
+          action: "inspect_result",
+          inspectedLifecycle: rec,
+          message: rec
+            ? `已读取任务 ${jobId} 生命周期：${rec.submissionPhase}（${rec.submissionPhaseLabel}）· 远端引用=${rec.remoteRef ?? "无"}（零重生成）。`
+            : `未找到任务 ${jobId} 的提交前固化记录。`,
+          errorCode: rec ? undefined : "INVALID_INPUT",
+          paidApiFallbackCount: 0,
+          duplicateGenerationCount: 0,
+          liveOnlineVerified: false,
+        };
+      }
+    } else {
+      const runResult = await this.flowVideoT2vRunner.runTextToVideo({
+        projectId,
+        jobId: input.jobId,
+        stepId: input.stepId,
+        requestKey: input.requestKey,
+        prompt: input.prompt ?? "",
+        model: input.model ?? "omni-1.2-flash",
+        durationSeconds: input.durationSeconds ?? 5,
+        resolution: input.resolution ?? "720p",
+        count: input.count ?? 1,
+        aspect: input.aspect ?? "16:9",
+        authorizedMaxCredits: input.authorizedMaxCredits,
+        onlyPool: input.onlyPool,
+        poolIsolationProven: input.poolIsolationProven,
+        availableTotalCredits: input.availableTotalCredits,
+        lastCheckedSpecFingerprint: input.lastCheckedSpecFingerprint,
+      });
+      result = {
+        ok: runResult.ok,
+        action: "run_t2v",
+        limitCheck: runResult.limitCheck,
+        runResult,
+        message: runResult.ok
+          ? `视频已生成并校验可播放（${runResult.containerFormat?.toUpperCase() ?? "MP4"} · 时长 ${String(runResult.durationVerifiedSeconds ?? "未知")}s · 分辨率 ${runResult.resolutionVerified ?? "未知"} · mediaId=${runResult.mediaId ?? "未返回"} · 结算=${runResult.settlementStatus}）。`
+          : runResult.errorMessage ?? "视频提交未完成。",
+        errorCode: runResult.errorCode ?? undefined,
+        paidApiFallbackCount: 0,
+        duplicateGenerationCount: 0,
+        liveOnlineVerified: runResult.liveOnlineVerified,
+      };
+    }
+
+    const { snapshot } = await this.getStatus(
+      {
+        sessionId: input.sessionId,
+        projectId: input.projectId,
+        callerRole,
+        refresh: false,
+      },
+      host,
+    );
+
     return {
       isError: !result.ok,
       result,
@@ -6958,11 +7106,16 @@ export class HubService {
 
         // R13 (#61): Attach managed isolated setup/login state summary
         const flowManagedSetup = this.flowManagedSetup.getSummary();
+        // R16 (#64): Attach 5-dim real-contract text-to-video guard summary
+        const flowVideoContractSummary = buildFlowVideoContractSummary(
+          this.flowVideoT2vRunner.getLastCheckResult(),
+        );
 
         return {
           ...plat,
           flowCommandContract,
           flowManagedSetup,
+          flowVideoContractSummary,
           ...(recentFlowImages.length > 0 ? { flowImageItems: recentFlowImages } : {}),
           ...(recentFlowVideos.length > 0 ? { flowVideoItems: recentFlowVideos } : {}),
           ...(flowImageVersions.length > 0 ? { flowImageVersions } : {}),
@@ -7689,6 +7842,19 @@ export function formatSnapshotAsText(snapshot: HubSnapshot): string {
           `    已保留草稿：${ms.draft.draftId}（${ms.draft.mode} · ${ms.draft.modelId} · ${ms.draft.aspectRatio}${
             ms.draft.restoredAfterRecheck ? " · 复查后已回到原稿" : ""
           }）`,
+        );
+      }
+    }
+    if (platform.flowVideoContractSummary) {
+      const vc = platform.flowVideoContractSummary;
+      lines.push(
+        `  Flow 视频 5 维控费契约（gflow-cli ${vc.cliVersion}）：支持模型 ${vc.supportedModels.join("/")} · 分辨率 ${vc.supportedResolutions.join("/")} · 画幅 ${vc.supportedAspects.join("/")} · 时长 ${vc.supportedDurations[0]}–${vc.supportedDurations[vc.supportedDurations.length - 1]}s（禁回退开发者 API）。`,
+      );
+      lines.push(`    分池诚实边界：${vc.poolIsolationDefaultNote}`);
+      if (vc.lastCheckResult) {
+        const lc = vc.lastCheckResult;
+        lines.push(
+          `    最近 5 维核查：${lc.ok ? "通过" : `拦截[${lc.guardCode ?? "ERROR"}]`} · ${lc.specKey}（指纹 ${lc.specFingerprint}）· 预估 ${lc.totalEstimatedCredits ?? "未知"} 积分 · 分池隔离=${lc.poolIsolationStatus}`,
         );
       }
     }
@@ -9031,5 +9197,53 @@ export function formatFlowSetupAsText(result: FlowManagedSetupActionResult): str
     );
   }
   lines.push(`下一步：${result.nextStepLabel}`);
+  return lines.join("\n");
+}
+
+// R16 (#64): Shared formatter for Flow real-contract 5-dim text-to-video check/run/inspect
+export interface FlowVideoT2vOperationOutcome {
+  isError: boolean;
+  result: FlowVideoT2vActionResult;
+  snapshot: HubSnapshot;
+}
+
+export function formatFlowVideoT2vAsText(result: FlowVideoT2vActionResult): string {
+  const lines: string[] = [];
+  lines.push(
+    `Flow 文字视频 [${result.action}] · ${result.ok ? "通过/成功" : `拦截/待核对${result.errorCode ? ` [${result.errorCode}]` : ""}`}`,
+  );
+  lines.push(`说明：${result.message}`);
+  if (result.limitCheck) {
+    const lc = result.limitCheck;
+    lines.push(
+      `5 维规格：${lc.specKey}（指纹 ${lc.specFingerprint} · 变更重查=${lc.staleSpecInvalidated ? "旧核查已作废" : "当前"}）`,
+    );
+    lines.push(
+      `独立上限：单条 ${lc.perClipCredits ?? "未知"} 积分 × ${lc.count} = ${lc.totalEstimatedCredits ?? "未知"} 积分 · 授权上限 ${lc.authorizedMaxCredits ?? "未设置"} · CLI --max-credits=${lc.effectiveCliMaxCredits ?? "未下发"}`,
+    );
+    lines.push(
+      `分池隔离：${lc.poolIsolationStatus}（${lc.poolIsolationMessage}）`,
+    );
+    if (lc.cliArgvPreview) {
+      lines.push(`真实命令预览：gflow ${lc.cliArgvPreview.join(" ")}`);
+    }
+  }
+  if (result.runResult) {
+    const rr = result.runResult;
+    lines.push(
+      `提交状态：${rr.submissionPhase}（${rr.submissionPhaseLabel}）· 任务 ${rr.jobId} · 防重命中=${rr.deduplicated ? "是" : "否"} · 重复生成次数=${rr.duplicateGenerationCount} · 付费 API 回退=${rr.paidApiFallbackCount}`,
+    );
+    if (rr.playableVerified || rr.mediaId) {
+      lines.push(
+        `产物核验：mediaId=${rr.mediaId ?? "未返回"} · 容器=${rr.containerFormat ?? "无"}（可播放=${rr.playableVerified ? "是" : "否"}）· 时长=${String(rr.durationVerifiedSeconds ?? "未知")}s · 分辨率=${rr.resolutionVerified ?? "未知"} · 结算=${rr.settlementStatus}`,
+      );
+    }
+  }
+  if (result.inspectedLifecycle) {
+    const rec = result.inspectedLifecycle;
+    lines.push(
+      `原记录核对：${rec.jobId}/${rec.stepId} · ${rec.submissionPhase}（${rec.submissionPhaseLabel}）· remoteRef=${rec.remoteRef ?? "无"}`,
+    );
+  }
   return lines.join("\n");
 }

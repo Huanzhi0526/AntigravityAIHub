@@ -907,3 +907,5 @@ export * from "./reconcile-recovery.js";
 export * from "./command-contract.js";
 // R13 (#61): Flow on-demand isolated managed setup, dedicated login & account-switch guard
 export * from "./managed-setup.js";
+// R16 (#64): Real gflow-cli 0.124.0 5-dim video contract & text-to-video runner
+export * from "./video-contract-driver.js";
