@@ -3959,6 +3959,123 @@ rootEl.addEventListener("click", (event) => {
     return;
   }
 
+  // R12 (#60): Selective runtime reuse handoff & supervised long-job recovery handlers
+  const invokeColabR12 = async (
+    payload: Record<string, unknown>,
+    focusSelector: string | null = null,
+  ): Promise<void> => {
+    if (state.busy || !state.canCallServerTools) return;
+    state.busy = true;
+    state.colabR12Feedback = null;
+    render(focusSelector);
+    try {
+      const result = await app.callServerTool({
+        name: "hub_app_colab_long_r12",
+        arguments: payload,
+      });
+      const structured = result.structuredContent as
+        | { result?: { ok?: boolean; message?: string }; snapshot?: unknown }
+        | undefined;
+      if (structured?.snapshot) {
+        ingestSnapshotFromStructuredContent(structured.snapshot);
+      }
+      const ok = Boolean(structured?.result?.ok && !result.isError);
+      const msg =
+        structured?.result?.message ?? (ok ? "操作已完成。" : "操作未完成，请核对实例与授权状态。");
+      state.colabR12Feedback = { ok, text: msg };
+      state.liveMessage = msg;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "调用复用机器与长任务接口失败。";
+      state.colabR12Feedback = { ok: false, text: msg };
+      state.liveMessage = msg;
+    } finally {
+      state.busy = false;
+      render(focusSelector);
+    }
+  };
+
+  if (action === "colab-r12-handoff") {
+    const paths = state.colabR12SelectedPaths
+      .split(/[,，]/)
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0);
+    const isHubRelease =
+      state.colabR12Ownership === "hub_owned" &&
+      state.colabR12ReleasePolicy === "release_after_run";
+    void invokeColabR12({
+      action: "handoff",
+      runtimeId: state.colabR12RuntimeId.trim(),
+      sessionName: state.colabR12SessionName.trim(),
+      ownership: state.colabR12Ownership,
+      releasePolicy: state.colabR12ReleasePolicy,
+      explicitReleaseAuthorized: isHubRelease,
+      selectedPaths: paths,
+      selectedContentSummary: state.colabR12SelectedPaths.trim() || "已选择指定实例上下文",
+    });
+    return;
+  }
+
+  if (action === "colab-r12-start") {
+    const handoffId = target.dataset.handoffId ?? "";
+    void invokeColabR12({
+      action: "start",
+      handoffId,
+      jobName: state.colabR12JobName.trim() || undefined,
+    });
+    return;
+  }
+
+  if (action === "colab-r12-revoke") {
+    const handoffId = target.dataset.handoffId ?? "";
+    void invokeColabR12({ action: "revoke_handoff", handoffId });
+    return;
+  }
+
+  if (action === "colab-r12-heartbeat") {
+    const jobId = target.dataset.jobId ?? "";
+    void invokeColabR12({ action: "heartbeat", jobId });
+    return;
+  }
+
+  if (action === "colab-r12-run-stage") {
+    const jobId = target.dataset.jobId ?? "";
+    void invokeColabR12({ action: "run_stage", jobId });
+    return;
+  }
+
+  if (action === "colab-r12-resume") {
+    const jobId = target.dataset.jobId ?? "";
+    void invokeColabR12({ action: "resume", jobId });
+    return;
+  }
+
+  if (action === "colab-r12-restart-confirmed") {
+    const jobId = target.dataset.jobId ?? "";
+    void invokeColabR12({
+      action: "resume",
+      jobId,
+      confirmRestartFromStart: true,
+    });
+    return;
+  }
+
+  if (action === "colab-r12-stop") {
+    const jobId = target.dataset.jobId ?? "";
+    void invokeColabR12({ action: "stop", jobId });
+    return;
+  }
+
+  if (action === "colab-r12-verify-release") {
+    const jobId = target.dataset.jobId ?? "";
+    void invokeColabR12({ action: "verify_release", jobId });
+    return;
+  }
+
+  if (action === "colab-r12-refresh") {
+    void invokeColabR12({ action: "status" });
+    return;
+  }
+
   // V10 (#30): Standalone Colab runtime preview, launch, early-stop, and verify_release handlers
   if (action === "colab-preview-runtime") {
     if (state.busy || !state.canCallServerTools) return;
@@ -6436,6 +6553,35 @@ rootEl.addEventListener("input", (event) => {
     state.colabR10RemotePath = target.value;
     return;
   }
+  // R12 (#60): Selective runtime reuse handoff text inputs (preserve focus)
+  if (target.dataset.field === "colab-r12-runtime-id") {
+    state.colabR12RuntimeId = target.value;
+    const btn = document.querySelector<HTMLButtonElement>('[data-testid="btn-colab-r12-handoff"]');
+    if (btn) {
+      btn.disabled =
+        !state.canCallServerTools ||
+        state.busy ||
+        state.colabR12RuntimeId.trim().length === 0 ||
+        state.colabR12SessionName.trim().length === 0;
+    }
+    return;
+  }
+  if (target.dataset.field === "colab-r12-session-name") {
+    state.colabR12SessionName = target.value;
+    const btn = document.querySelector<HTMLButtonElement>('[data-testid="btn-colab-r12-handoff"]');
+    if (btn) {
+      btn.disabled =
+        !state.canCallServerTools ||
+        state.busy ||
+        state.colabR12RuntimeId.trim().length === 0 ||
+        state.colabR12SessionName.trim().length === 0;
+    }
+    return;
+  }
+  if (target.dataset.field === "colab-r12-selected-paths") {
+    state.colabR12SelectedPaths = target.value;
+    return;
+  }
   // V08 (#28)
   if (target.dataset.agentSharePurpose !== undefined) {
     state.agentSharePurposeDraft = target.value;
@@ -7054,6 +7200,31 @@ rootEl.addEventListener("change", (event) => {
       state.colabR11Disposition =
         target.value === "keep_for_user" ? "keep_for_user" : "release_after_run";
       render("#colab-r11-disposition");
+      return;
+    }
+    // R12 (#60): Ownership & release policy selectors
+    if (target.dataset.field === "colab-r12-ownership") {
+      state.colabR12Ownership =
+        target.value === "hub_owned" ? "hub_owned" : "external_user_owned";
+      if (
+        state.colabR12Ownership === "external_user_owned" &&
+        state.colabR12ReleasePolicy === "release_after_run"
+      ) {
+        state.colabR12ReleasePolicy = "keep_for_user";
+      }
+      render("#colab-r12-ownership");
+      return;
+    }
+    if (target.dataset.field === "colab-r12-release-policy") {
+      const next =
+        target.value === "read_only_reuse" || target.value === "release_after_run"
+          ? target.value
+          : "keep_for_user";
+      state.colabR12ReleasePolicy =
+        state.colabR12Ownership === "external_user_owned" && next === "release_after_run"
+          ? "keep_for_user"
+          : next;
+      render("#colab-r12-release-policy");
       return;
     }
     if (target.dataset.field === "colab-reuse-runtime") {

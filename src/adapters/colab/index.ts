@@ -17,6 +17,8 @@ export * from "./supervised-verify.js";
 export * from "./daily-runtime.js";
 // R11 (#59)
 export * from "./script-notebook-runner.js";
+// R12 (#60)
+export * from "./reuse-long-job.js";
 export * from "./adapter.js";
 export * from "./checkpoint-inspector.js";
 export * from "./short-job-driver.js";

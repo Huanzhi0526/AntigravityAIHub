@@ -368,6 +368,14 @@ export function createInitialViewState(): PanelViewState {
     colabR11ScriptId: "",
     colabR11Disposition: "release_after_run",
     colabR11Feedback: null,
+    // R12 (#60)
+    colabR12RuntimeId: "",
+    colabR12SessionName: "",
+    colabR12Ownership: "external_user_owned",
+    colabR12ReleasePolicy: "keep_for_user",
+    colabR12SelectedPaths: "",
+    colabR12JobName: "",
+    colabR12Feedback: null,
     // V11 (#31)
     colabFilesRuntimeId: "",
     colabFilesRemoteDir: "/content",

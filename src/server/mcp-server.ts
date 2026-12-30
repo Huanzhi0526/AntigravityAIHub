@@ -4285,5 +4285,137 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
     },
   );
 
+  // R12 (#60): Shared schema & dual MCP tools for selective runtime reuse handoff & supervised long-job recovery
+  const COLAB_LONG_R12_INPUT_SCHEMA = z
+    .object({
+      action: z.enum([
+        "status",
+        "handoff",
+        "revoke_handoff",
+        "start",
+        "run_stage",
+        "heartbeat",
+        "simulate_sleep",
+        "simulate_disconnect",
+        "resume",
+        "stop",
+        "verify_release",
+        "get_job",
+      ]),
+      handoffId: z.string().min(1).max(64).optional(),
+      runtimeId: z.string().min(1).max(64).optional(),
+      sessionName: z.string().min(1).max(64).optional(),
+      endpoint: z.string().max(128).nullable().optional(),
+      hardware: z.string().min(1).max(32).optional(),
+      accountAlias: z.string().min(1).max(128).optional(),
+      expectedAccountAlias: z.string().min(1).max(128).optional(),
+      ownership: z.enum(["hub_owned", "external_user_owned"]).optional(),
+      releasePolicy: z
+        .enum(["read_only_reuse", "keep_for_user", "release_after_run"])
+        .optional(),
+      explicitReleaseAuthorized: z.boolean().optional(),
+      selectedContentSummary: z.string().max(240).optional(),
+      selectedPaths: z.array(z.string().min(1).max(240)).max(20).optional(),
+      healthState: z
+        .enum(["healthy", "released", "destroyed", "expired", "reclaimed", "unknown_zombie"])
+        .optional(),
+      jobId: z.string().min(1).max(64).optional(),
+      jobName: z.string().min(1).max(120).optional(),
+      stages: z
+        .array(
+          z.object({
+            stageId: z.string().min(1).max(48),
+            label: z.string().min(1).max(80),
+            estimatedSeconds: z.number().int().min(1).max(86400),
+            producesCheckpoint: z.boolean(),
+          }),
+        )
+        .min(1)
+        .max(20)
+        .optional(),
+      maxDurationSeconds: z.number().int().min(60).max(86400).optional(),
+      reclaimMarginSeconds: z.number().int().min(30).max(43200).optional(),
+      heartbeatLeaseSeconds: z.number().int().min(10).max(3600).optional(),
+      stageId: z.string().min(1).max(48).optional(),
+      artifactName: z.string().min(1).max(96).optional(),
+      artifactPayload: z.string().max(16384).optional(),
+      skipCheckpoint: z.boolean().optional(),
+      gapSeconds: z.number().int().min(1).max(604800).optional(),
+      confirmRestartFromStart: z.boolean().optional(),
+      runRemainingStages: z.boolean().optional(),
+      sessionId: z.string().min(1).max(64).optional(),
+      projectId: z.string().min(1).max(64).optional(),
+    })
+    .strict();
+
+  registerAppTool(
+    server,
+    "hub_app_colab_long_r12",
+    {
+      title: "面板 Colab 复用机器与长任务监督",
+      description:
+        "仅限右侧栏界面调用：选择性移交单个健康实例与上下文（账号一致、归属清晰、不扩权、零新建实例），并在可靠监督下运行长任务（心跳、检查点、剩余时间、回收余量、断线按原编号零重复恢复、睡眠/重启/撤销/无检查点/外部实例保护）。",
+      inputSchema: COLAB_LONG_R12_INPUT_SCHEMA,
+      annotations: {
+        readOnlyHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: {
+          visibility: ["app"],
+        },
+      },
+    },
+    async (args, ctx): Promise<CallToolResult> => {
+      const host = extractHostDiagnostics(server, ctx);
+      service.markPanelConnected(args.sessionId);
+      const outcome = await service.handleColabLongJobR12(args, host, "panel");
+      return {
+        isError: outcome.isError,
+        content: [{ type: "text", text: outcome.result.message }],
+        structuredContent: {
+          result: outcome.result,
+          snapshot: outcome.snapshot,
+        },
+      };
+    },
+  );
+
+  registerAppTool(
+    server,
+    "hub_colab_long_r12",
+    {
+      title: "Colab 复用机器与长任务监督（Agent 与面板共用）",
+      description:
+        "与右侧栏共用同一 Hub 服务：在已有授权内复用指定实例运行受监督长任务（零新建实例、外部实例一律保留不释放、不扩权），支持心跳、检查点、按原任务编号断点续跑（已完成阶段零重复执行）以及释放核验。",
+      inputSchema: COLAB_LONG_R12_INPUT_SCHEMA,
+      annotations: {
+        readOnlyHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: {
+          resourceUri: PANEL_RESOURCE_URI,
+          visibility: ["model", "app"],
+        },
+      },
+    },
+    async (args, ctx): Promise<CallToolResult> => {
+      const host = extractHostDiagnostics(server, ctx);
+      const outcome = await service.handleColabLongJobR12(args, host, "agent");
+      const modelSafe = redactSnapshotForModel(outcome.snapshot);
+      return {
+        isError: outcome.isError,
+        content: [{ type: "text", text: outcome.result.message }],
+        structuredContent: {
+          result: outcome.result,
+          snapshot: modelSafe,
+        } as unknown as Record<string, unknown>,
+      };
+    },
+  );
+
   return server;
 }

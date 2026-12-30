@@ -466,6 +466,8 @@ export interface PlatformStatusSummary {
   colabDailyRuntime?: ColabDailyRuntimeSummary;
   // R11 (#59): Approved Python script & Notebook execution with live logs and post-run disposition
   colabScriptR11?: ColabScriptNotebookSummaryR11;
+  // R12 (#60): Selective runtime reuse handoff & supervised long-job checkpoint recovery
+  colabLongJobR12?: ColabLongJobSummaryR12;
   // R10 (#58): Real 0.8.1 Colab plain-text file listing, safe roundtrip & independent Drive auth
   colabFileRoundtrip?: ColabRealFileRoundtripSummary;
 }
@@ -1556,6 +1558,258 @@ export interface ColabScriptR11OperationResult {
   run?: ColabScriptRunViewR11 | null;
   errorCode?: string;
   message: string;
+}
+
+// =============================================================================
+// R12 (#60): Selective Colab runtime reuse handoff & supervised long-job recovery
+// =============================================================================
+
+export type ColabReuseOwnershipR12 = "hub_owned" | "external_user_owned";
+
+export const COLAB_REUSE_OWNERSHIP_LABELS_R12: Record<ColabReuseOwnershipR12, string> = {
+  hub_owned: "Hub 自建实例",
+  external_user_owned: "用户外部实例",
+};
+
+export type ColabReuseReleasePolicyR12 =
+  | "read_only_reuse"
+  | "keep_for_user"
+  | "release_after_run";
+
+export const COLAB_REUSE_RELEASE_POLICY_LABELS_R12: Record<ColabReuseReleasePolicyR12, string> = {
+  read_only_reuse: "只读复用（禁止释放）",
+  keep_for_user: "保留实例供本人继续使用",
+  release_after_run: "完成后释放（仅限自建且已授权）",
+};
+
+export type ColabReuseHealthStateR12 =
+  | "healthy"
+  | "released"
+  | "destroyed"
+  | "expired"
+  | "reclaimed"
+  | "unknown_zombie";
+
+export const COLAB_REUSE_HEALTH_LABELS_R12: Record<ColabReuseHealthStateR12, string> = {
+  healthy: "健康可复用",
+  released: "已释放",
+  destroyed: "已销毁",
+  expired: "已过期",
+  reclaimed: "已被回收",
+  unknown_zombie: "状态异常（疑似失联）",
+};
+
+export type ColabLongJobStatusR12 =
+  | "handed_off"
+  | "running"
+  | "suspended_sleep"
+  | "paused_revoked"
+  | "interrupted_disconnected"
+  | "interrupted_no_checkpoint"
+  | "runtime_lost"
+  | "completed"
+  | "stopped"
+  | "failed";
+
+export const COLAB_LONG_JOB_STATUS_LABELS_R12: Record<ColabLongJobStatusR12, string> = {
+  handed_off: "已移交待启动",
+  running: "运行监督中",
+  suspended_sleep: "睡眠唤醒待核验",
+  paused_revoked: "权限已撤销（已暂停）",
+  interrupted_disconnected: "已断线可断点恢复",
+  interrupted_no_checkpoint: "中断且无检查点",
+  runtime_lost: "原实例已失活",
+  completed: "已完成",
+  stopped: "已主动停止",
+  failed: "执行失败",
+};
+
+export type ColabReclaimWarningLevelR12 = "safe" | "caution" | "critical" | "expired";
+
+export const COLAB_RECLAIM_WARNING_LABELS_R12: Record<ColabReclaimWarningLevelR12, string> = {
+  safe: "回收余量充足",
+  caution: "回收余量偏紧",
+  critical: "接近回收告警",
+  expired: "已超运行上限",
+};
+
+export type ColabLongJobDispositionStatusR12 =
+  | "pending"
+  | "kept_for_user"
+  | "released_verified"
+  | "release_pending"
+  | "blocked_external"
+  | "not_applicable";
+
+export const COLAB_LONG_JOB_DISPOSITION_LABELS_R12: Record<
+  ColabLongJobDispositionStatusR12,
+  string
+> = {
+  pending: "待运行结束处置",
+  kept_for_user: "已保留实例供本人使用",
+  released_verified: "已停止并复查确认释放",
+  release_pending: "待确认释放（可能仍计费）",
+  blocked_external: "已保护外部实例未触碰",
+  not_applicable: "未发生释放操作",
+};
+
+export type ColabLongJobRecoveryModeR12 =
+  | "resume_from_checkpoint"
+  | "no_checkpoint_recoverable_only_from_start"
+  | "runtime_lost"
+  | "revoked"
+  | "completed";
+
+export const COLAB_REUSE_R12_ERROR_CODES = {
+  ACCOUNT_MISMATCH: "ACCOUNT_MISMATCH",
+  RUNTIME_UNAVAILABLE: "RUNTIME_UNAVAILABLE",
+  RUNTIME_NOT_REUSABLE: "RUNTIME_NOT_REUSABLE",
+  PERMISSION_ESCALATION_DENIED: "PERMISSION_ESCALATION_DENIED",
+  PERMISSION_REVOKED: "PERMISSION_REVOKED",
+  NO_CHECKPOINT_CONFIRM_REQUIRED: "NO_CHECKPOINT_CONFIRM_REQUIRED",
+  RUNTIME_LOST_AFTER_DISCONNECT: "RUNTIME_LOST_AFTER_DISCONNECT",
+  JOB_NOT_FOUND: "JOB_NOT_FOUND",
+  HANDOFF_NOT_FOUND: "HANDOFF_NOT_FOUND",
+  RELEASE_PENDING: "RELEASE_PENDING",
+  EXTERNAL_RELEASE_FORBIDDEN: "EXTERNAL_RELEASE_FORBIDDEN",
+  NEW_RUNTIME_FORBIDDEN: "NEW_RUNTIME_FORBIDDEN",
+  INVALID_STAGE_SPEC: "INVALID_STAGE_SPEC",
+} as const;
+
+export type ColabReuseR12ErrorCode =
+  (typeof COLAB_REUSE_R12_ERROR_CODES)[keyof typeof COLAB_REUSE_R12_ERROR_CODES];
+
+export interface ColabReuseHandoffViewR12 {
+  handoffId: string;
+  projectId: string;
+  accountAlias: string;
+  runtimeId: string;
+  sessionName: string;
+  endpoint: string | null;
+  hardware: string;
+  ownership: ColabReuseOwnershipR12;
+  ownershipLabel: string;
+  releasePolicy: ColabReuseReleasePolicyR12;
+  releasePolicyLabel: string;
+  selectedContentSummary: string;
+  selectedPaths: string[];
+  healthState: ColabReuseHealthStateR12;
+  healthLabel: string;
+  status: "active" | "revoked";
+  createdAt: string;
+  revokedAt: string | null;
+  updatedAt: string;
+}
+
+export interface ColabLongJobStageSpecR12 {
+  stageId: string;
+  label: string;
+  estimatedSeconds: number;
+  producesCheckpoint: boolean;
+}
+
+export interface ColabLongJobCheckpointR12 {
+  checkpointId: string;
+  jobId: string;
+  runtimeId: string;
+  stageId: string;
+  stageIndex: number;
+  artifactName: string;
+  artifactSha256: string;
+  shortSha256: string;
+  sizeBytes: number;
+  savedAt: string;
+  note: string;
+}
+
+export interface ColabLongJobViewR12 {
+  jobId: string;
+  handoffId: string;
+  projectId: string;
+  jobName: string;
+  accountAlias: string;
+  runtimeId: string;
+  sessionName: string;
+  endpoint: string | null;
+  hardware: string;
+  ownership: ColabReuseOwnershipR12;
+  ownershipLabel: string;
+  releasePolicy: ColabReuseReleasePolicyR12;
+  releasePolicyLabel: string;
+  status: ColabLongJobStatusR12;
+  statusLabel: string;
+  stages: ColabLongJobStageSpecR12[];
+  completedStages: string[];
+  currentStage: string | null;
+  stageExecutionCounts: Record<string, number>;
+  duplicateStageExecutions: number;
+  progressPercent: number;
+  lastHeartbeatAt: string | null;
+  heartbeatLeaseSeconds: number;
+  heartbeatSequence: number;
+  heartbeatStale: boolean;
+  latestCheckpoint: ColabLongJobCheckpointR12 | null;
+  checkpoints: ColabLongJobCheckpointR12[];
+  hasValidCheckpoint: boolean;
+  recoveryMode: ColabLongJobRecoveryModeR12;
+  startedAt: string;
+  updatedAt: string;
+  finishedAt: string | null;
+  maxDurationSeconds: number;
+  elapsedSeconds: number;
+  remainingSeconds: number;
+  reclaimMarginSeconds: number;
+  reclaimWarningLevel: ColabReclaimWarningLevelR12;
+  reclaimWarningLabel: string;
+  dispositionStatus: ColabLongJobDispositionStatusR12;
+  dispositionStatusLabel: string;
+  dispositionNotice: string;
+  releaseEvidence: ColabReleaseEvidenceView | null;
+  newRuntimeCalls: number;
+  externalReleaseCalls: number;
+  sleepDetected: boolean;
+  restartRecovered: boolean;
+  revocationBlocked: boolean;
+  lastEventSummary: string;
+  errorCode: string | null;
+  errorMessage: string | null;
+}
+
+export interface ColabLongJobSummaryR12 {
+  handoffs: ColabReuseHandoffViewR12[];
+  jobs: ColabLongJobViewR12[];
+  activeJobId: string | null;
+  pendingReleaseCount: number;
+  newRuntimeCallsTotal: number;
+  externalReleaseCallsTotal: number;
+  nextAction: string;
+  updatedAt: string;
+}
+
+export type ColabLongJobActionR12 =
+  | "status"
+  | "handoff"
+  | "revoke_handoff"
+  | "start"
+  | "run_stage"
+  | "heartbeat"
+  | "simulate_sleep"
+  | "simulate_disconnect"
+  | "resume"
+  | "stop"
+  | "verify_release"
+  | "get_job";
+
+export interface ColabLongJobOperationResultR12 {
+  action: ColabLongJobActionR12;
+  ok: boolean;
+  summary: ColabLongJobSummaryR12;
+  handoff?: ColabReuseHandoffViewR12 | null;
+  job?: ColabLongJobViewR12 | null;
+  errorCode?: string;
+  message: string;
+  /** Structured JSON verification status; never rendered verbatim inside daily panel views. */
+  liveVerificationStatus: "NOT_RUN";
 }
 
 export type ProjectResolution = "resolved" | "selection_required";
