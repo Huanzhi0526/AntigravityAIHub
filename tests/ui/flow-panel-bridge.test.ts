@@ -269,7 +269,7 @@ describe("Real Chromium UI rendering for T03 Flow credit pools, risk disclaimer,
       await frame.locator("#tab-flow").click();
       const flowCard = frame.getByTestId("platform-card-flow");
       await flowCard.waitFor({ state: "visible", timeout: 10000 });
-      await flowCard.locator("details summary").click();
+      await flowCard.locator('details[data-patch-key="flow-details"] > summary').click();
 
       assert.equal(await frame.getByTestId("metric-flow-daily_flow_credits").textContent(), "35 / 50 积分");
       assert.equal(await frame.getByTestId("metric-flow-monthly_flow_credits").textContent(), "680 / 1000 积分");

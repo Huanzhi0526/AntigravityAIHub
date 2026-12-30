@@ -1063,6 +1063,82 @@ function renderFlowVideoSceneSection(
   `;
 }
 
+// R03 (#51): Flow real gflow-cli command contract inspection readout
+function renderFlowCommandContractCard(plat: PlatformStatusSummary): string {
+  const cc = plat.flowCommandContract;
+  if (!cc) {
+    return "";
+  }
+  const badgeClass =
+    cc.status === "verified"
+      ? "tag tag-ok"
+      : cc.status === "drifted"
+        ? "tag tag-warn"
+        : "tag tag-danger";
+  const noticeClass =
+    cc.status === "verified"
+      ? "notice"
+      : cc.status === "drifted"
+        ? "notice notice-warn"
+        : "notice notice-danger";
+  const verText = cc.detectedVersion
+    ? `v${escapeHtml(cc.detectedVersion)}`
+    : `基线 v${escapeHtml(cc.expectedVersion)}`;
+  const unsupportedRows = cc.unsupportedActions
+    .slice(0, 12)
+    .map(
+      (item) => `
+      <li class="flat-item flat-item-subtle" data-testid="flow-contract-unsupported-${escapeHtml(item.actionId)}">
+        <div class="row-nowrap">
+          <strong>${escapeHtml(item.commandPath)}</strong>
+          <span class="tag ${item.status === "drifted" ? "tag-warn" : "tag-danger"}">${escapeHtml(
+            item.status === "drifted"
+              ? "参数漂移"
+              : item.status === "missing_cli"
+                ? "CLI 缺失"
+                : "上游不支持",
+          )}</span>
+        </div>
+        <div class="sub-text">${escapeHtml(item.reason)}</div>
+      </li>`,
+    )
+    .join("");
+  const blockedSummary = `已拦截虚构命令：${cc.blockedFakeCommands
+    .map((c) => c.token)
+    .join("、")}；已拦截虚构/错配参数：${cc.blockedFakeFlags
+    .map((f) => (f.scope && f.scope !== "*" ? `${f.token}(${f.scope})` : f.token))
+    .join("、")}`;
+  const driftBlock =
+    cc.status !== "verified" && cc.driftDetails.length > 0
+      ? `<div class="sub-text" data-testid="flow-contract-drift-details">差异原因：${escapeHtml(
+          cc.driftDetails.slice(0, 5).join("；"),
+        )}</div>`
+      : "";
+
+  return `
+    <section class="${noticeClass}" data-testid="flow-command-contract-card" data-contract-status="${escapeHtml(cc.status)}" data-patch-key="flow-command-contract">
+      <div class="row-nowrap">
+        <strong>真实命令契约检查（${escapeHtml(cc.toolName)} ${verText}）</strong>
+        <span class="${badgeClass}" data-testid="flow-contract-status-badge">${escapeHtml(cc.status)} · ${escapeHtml(cc.statusLabel)}</span>
+      </div>
+      <div class="sub-text" data-testid="flow-contract-disclaimer">${escapeHtml(cc.offlineOnlyDisclaimer)}</div>
+      <div class="sub-text" data-testid="flow-contract-online-ready">线上可执行状态：<strong>未核实（--help 不代表已登录或可用）</strong>${
+        cc.helpDigest ? ` · 帮助摘要 ${escapeHtml(cc.helpDigest)}` : ""
+      }</div>
+      ${driftBlock}
+      <div class="sub-text" data-testid="flow-contract-blocked">${escapeHtml(blockedSummary)}</div>
+      ${
+        unsupportedRows
+          ? `<details class="flat-details" ${cc.status !== "verified" ? "open" : ""}>
+              <summary><span>不可执行 / 漂移项明细（${cc.unsupportedActions.length}）</span></summary>
+              <ul class="flat-list" data-testid="flow-contract-unsupported-list">${unsupportedRows}</ul>
+            </details>`
+          : ""
+      }
+    </section>
+  `;
+}
+
 export function renderFlowView(state: PanelViewState, snapshot: HubSnapshot): string {
   const body = safeRenderPlatformSection("flow", "Flow", () => {
     const plat = getPlatformSummary(snapshot, "flow");
@@ -1230,6 +1306,7 @@ export function renderFlowView(state: PanelViewState, snapshot: HubSnapshot): st
       ${segmentedHtml}
       ${guardBadgeHtml && !connectionNotice.includes("error-flow") ? `<div class="inline-group">${guardBadgeHtml}</div>` : ""}
       ${connectionNotice}
+      ${renderFlowCommandContractCard(plat)}
       ${contentHtml}
       ${flowDetailsHtml}
     `;

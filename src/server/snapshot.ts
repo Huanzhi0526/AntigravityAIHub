@@ -35,6 +35,7 @@ import {
   probeColabRuntimeControlCapabilities,
   createColabAdapter,
   createFlowAdapter,
+  flowAdapter,
   assertNoSensitiveLeakage,
   // V16 (#36)
   buildFlowVideoScenesSummary,
@@ -6489,8 +6490,20 @@ export class HubService {
           ? this.flowImageEditor.listVersions(projectId, { limit: 20 })
           : [];
 
+        // R03 (#51): Ensure Flow real CLI command contract summary is always present for both UI & Agent
+        const flowCommandContract =
+          plat.flowCommandContract ??
+          flowAdapter.buildMissingFlowCommandContractSummary(
+            plat.dependency?.installed
+              ? "尚未执行真实 gflow-cli --help --json 契约核对；帮助未验证前绝不视作线上可用。"
+              : plat.dependency?.locationLabel ??
+                  "未在隔离配置或本机 PATH 中检测到 gflow-cli（基线 v0.124.0）。",
+            plat.sampledAt,
+          );
+
         return {
           ...plat,
+          flowCommandContract,
           ...(recentFlowImages.length > 0 ? { flowImageItems: recentFlowImages } : {}),
           ...(recentFlowVideos.length > 0 ? { flowVideoItems: recentFlowVideos } : {}),
           ...(flowImageVersions.length > 0 ? { flowImageVersions } : {}),
@@ -6993,6 +7006,34 @@ export function formatSnapshotAsText(snapshot: HubSnapshot): string {
     }
     if (platform.missingPreconditions.length > 0) {
       lines.push(`  缺失条件与提示：${platform.missingPreconditions.join("；")}`);
+    }
+    if (platform.flowCommandContract) {
+      const cc = platform.flowCommandContract;
+      const verTag = cc.detectedVersion ? `v${cc.detectedVersion}` : `预期基线 v${cc.expectedVersion}`;
+      lines.push(
+        `  Flow 真实命令契约（${cc.status} / ${cc.statusLabel} · ${cc.toolName} ${verTag}${
+          cc.helpDigest ? ` · 摘要 ${cc.helpDigest}` : ""
+        }）：${cc.summaryNote}`,
+      );
+      lines.push(`    边界声明：${cc.offlineOnlyDisclaimer}`);
+      if (cc.driftDetails.length > 0 && cc.status !== "verified") {
+        lines.push(`    漂移/缺失原因：${cc.driftDetails.slice(0, 6).join("；")}`);
+      }
+      if (cc.unsupportedActions.length > 0) {
+        const preview = cc.unsupportedActions
+          .slice(0, 8)
+          .map((a) => `${a.commandPath}（${a.status}：${a.reason}）`)
+          .join("；");
+        lines.push(`    不可执行/漂移项（共 ${cc.unsupportedActions.length} 项）：${preview}`);
+      }
+      lines.push(
+        `    已拦截虚构命令：${cc.blockedFakeCommands.map((c) => c.token).join("、")}`,
+      );
+      lines.push(
+        `    已拦截虚构/错配参数：${cc.blockedFakeFlags
+          .map((f) => (f.scope && f.scope !== "*" ? `${f.token}(${f.scope})` : f.token))
+          .join("、")}`,
+      );
     }
     if (platform.flowImageItems && platform.flowImageItems.length > 0) {
       lines.push(`  Flow 逐张图片状态（共 ${platform.flowImageItems.length} 张）：`);

@@ -2,6 +2,7 @@ import {
   CAPABILITY_LEVEL_LABELS,
   CONNECTION_STATUS_LABELS,
   HUB_ERROR_CODES,
+  type FlowCommandContractSummary,
   type HubErrorPayload,
   type PlatformDependencyInfo,
   type PlatformStatusSummary,
@@ -9,6 +10,11 @@ import {
 import type { AdapterReadOnlyContext, PlatformAdapter } from "../types.js";
 import { assertReadOnlyArgv, assertReadOnlyFlowOperation } from "./allowlist.js";
 import { InMemoryFlowReadOnlyCache, markMetricsAsStale } from "./cache.js";
+import {
+  DefaultFlowCommandContractInspector,
+  buildMissingFlowCommandContractSummary,
+  type FlowCommandContractInspector,
+} from "./command-contract.js";
 import {
   FLOW_OFFICIAL_ACTIVITY_ITEM,
   FLOW_OFFICIAL_URL,
@@ -47,6 +53,9 @@ export class FlowReadOnlyAdapter implements PlatformAdapter {
   private readonly locator: FlowExecutableLocator;
   private readonly executor: FlowCommandExecutor;
   private readonly cache: FlowReadOnlySnapshotCache;
+  private readonly contractInspector: FlowCommandContractInspector;
+  private lastCommandContract: FlowCommandContractSummary | null;
+  private readonly hasExplicitContractInspector: boolean;
   private readonly now: () => Date;
 
   constructor(options: FlowAdapterOptions = {}) {
@@ -56,6 +65,30 @@ export class FlowReadOnlyAdapter implements PlatformAdapter {
     this.executor = options.executor ?? new NodeFlowCommandExecutor();
     this.cache = options.cache ?? new InMemoryFlowReadOnlyCache();
     this.now = options.now ?? (() => new Date());
+    this.hasExplicitContractInspector = Boolean(options.contractInspector);
+    this.contractInspector =
+      options.contractInspector ??
+      new DefaultFlowCommandContractInspector({
+        expectedVersion: this.expectedVersion,
+        timeoutMs: this.timeoutMs,
+        now: this.now,
+      });
+    this.lastCommandContract = options.contractSummary ?? null;
+  }
+
+  /**
+   * R03 (#51): 执行严格隔离、未登录的真实命令帮助契约检查（仅 --version / --help --json / 子命令 --help）。
+   * 绝不登录、绝不上传、绝不生成，且不会把 --help 通过当作线上可用。
+   */
+  async inspectCommandContract(): Promise<FlowCommandContractSummary> {
+    const probe = this.locator.locate();
+    const summary = await this.contractInspector.inspect(probe);
+    this.lastCommandContract = summary;
+    return summary;
+  }
+
+  getLastCommandContract(): FlowCommandContractSummary | null {
+    return this.lastCommandContract;
   }
 
   /**
@@ -103,6 +136,31 @@ export class FlowReadOnlyAdapter implements PlatformAdapter {
 
     // 2. Isolated gflow-cli not installed
     if (!probe.found || !probe.executablePath) {
+      return this.buildNotInstalledSummary(probe);
+    }
+
+    // R03 (#51): Ensure explicitly injected contract inspector runs once before status branches
+    // so auth_required / rate_limited / error states never mask real drifted/verified contract facts.
+    if (this.hasExplicitContractInspector && this.lastCommandContract === null) {
+      await this.inspectCommandContract();
+    }
+
+    const summary = await this.getInstalledStatus(probe);
+    return this.attachLastCommandContract(summary);
+  }
+
+  private attachLastCommandContract(summary: PlatformStatusSummary): PlatformStatusSummary {
+    if (summary.flowCommandContract || !this.lastCommandContract) {
+      return summary;
+    }
+    return {
+      ...summary,
+      flowCommandContract: this.lastCommandContract,
+    };
+  }
+
+  private async getInstalledStatus(probe: FlowExecutableProbeResult): Promise<PlatformStatusSummary> {
+    if (!probe.executablePath) {
       return this.buildNotInstalledSummary(probe);
     }
 
@@ -292,6 +350,14 @@ export class FlowReadOnlyAdapter implements PlatformAdapter {
       },
       disabled: false,
       guardState: "normal",
+      flowCommandContract:
+        this.lastCommandContract ??
+        (this.hasExplicitContractInspector
+          ? await this.inspectCommandContract()
+          : buildMissingFlowCommandContractSummary(
+              "尚未执行真实 gflow-cli --help --json 契约核对；帮助未验证前绝不视作线上可用。",
+              nowIso,
+            )),
     };
 
     if (parsedCredits.hasAnyVerifiedMetric) {
@@ -389,6 +455,10 @@ export class FlowReadOnlyAdapter implements PlatformAdapter {
       },
       disabled: true,
       guardState: "disabled",
+      flowCommandContract: buildMissingFlowCommandContractSummary(
+        "Flow 接入已单独禁用，未执行真实命令契约检查。",
+        null,
+      ),
     };
   }
 
@@ -440,6 +510,11 @@ export class FlowReadOnlyAdapter implements PlatformAdapter {
       },
       disabled: false,
       guardState: "normal",
+      flowCommandContract: buildMissingFlowCommandContractSummary(
+        probe.warning ??
+          `尚未检测到隔离版 ${GFLOW_TOOL_NAME}（基线 v${this.expectedVersion}），命令契约状态为缺失。`,
+        null,
+      ),
     };
   }
 
@@ -828,3 +903,5 @@ export * from "./video-driver.js";
 export * from "./video-scene-editor.js";
 // V17 (#37): Unified Flow disconnected item reconcile & redownload-only recovery
 export * from "./reconcile-recovery.js";
+// R03 (#51): Real gflow-cli v0.124.0 command contract inspection & anti-fake guard
+export * from "./command-contract.js";

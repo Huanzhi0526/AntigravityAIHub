@@ -431,6 +431,8 @@ export interface PlatformStatusSummary {
   colabDriveArchiveAuthorized?: boolean;
   // V14 (#34)
   flowImageVersions?: FlowImageVersionView[];
+  // R03 (#51): Flow real gflow-cli command contract inspection summary
+  flowCommandContract?: FlowCommandContractSummary;
   // V12 (#32)
   colabApprovedScripts?: ColabApprovedScriptSummary[];
   colabRuntimeHandoffs?: ColabRuntimeHandoffView[];
@@ -4747,4 +4749,72 @@ export interface CrossPlatformRunRecordView {
   summary: string;
   createdAt: string;
   updatedAt: string;
+}
+
+// R03 (#51): Flow real gflow-cli command contract inspection types
+export type FlowCommandContractStatus = "missing" | "drifted" | "verified";
+
+export const FLOW_COMMAND_CONTRACT_STATUS_LABELS: Record<FlowCommandContractStatus, string> = {
+  missing: "缺失",
+  drifted: "漂移",
+  verified: "已识别真实帮助契约",
+};
+
+export type FlowContractActionStatus =
+  | "supported"
+  | "drifted"
+  | "unsupported_by_cli"
+  | "missing_cli";
+
+export const FLOW_CONTRACT_ACTION_STATUS_LABELS: Record<FlowContractActionStatus, string> = {
+  supported: "帮助契约已匹配",
+  drifted: "命令/参数漂移",
+  unsupported_by_cli: "上游 CLI 不支持",
+  missing_cli: "CLI 未安装/未探测",
+};
+
+export interface FlowContractBlockedEntry {
+  kind: "command" | "flag";
+  token: string;
+  scope?: string;
+  reason: string;
+  replacement: string;
+}
+
+export interface FlowContractActionCheck {
+  actionId: string;
+  label: string;
+  group: "auth" | "credits" | "image" | "video" | "data" | "media" | "scene";
+  status: FlowContractActionStatus;
+  commandPath: string;
+  reason: string;
+  spendsCredits: boolean | null;
+  deprecated?: boolean;
+  replacedBy?: string | null;
+  driftedFlags?: string[];
+  missingFlags?: string[];
+  contractNotes?: string;
+}
+
+export interface FlowCommandContractSummary {
+  status: FlowCommandContractStatus;
+  statusLabel: string;
+  toolName: string;
+  expectedVersion: string;
+  detectedVersion: string | null;
+  schemaVersion: number | null;
+  totalCommands: number;
+  helpDigest: string | null;
+  helpSource: "help_json" | "help_text" | "none";
+  checkedAt: string | null;
+  isolatedHomeUsed: boolean;
+  helpVerifiedDoesNotImplyOnlineReady: true;
+  onlineReadyClaimed: false;
+  offlineOnlyDisclaimer: string;
+  driftDetails: string[];
+  blockedFakeCommands: FlowContractBlockedEntry[];
+  blockedFakeFlags: FlowContractBlockedEntry[];
+  actions: FlowContractActionCheck[];
+  unsupportedActions: FlowContractActionCheck[];
+  summaryNote: string;
 }
