@@ -3684,39 +3684,6 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
     },
   );
 
-  registerAppTool(
-    server,
-    "hub_app_set_tab",
-    {
-      title: "面板持久化当前标签页",
-      description:
-        "仅限右侧栏界面调用：记录当前活动标签页（总览/Colab/Flow/AI Studio/任务中心/设置，兼容旧值 budget 自动归入 settings），便于关闭重开后恢复。",
-      inputSchema: HUB_APP_SET_TAB_INPUT_SCHEMA,
-      annotations: {
-        readOnlyHint: false,
-        idempotentHint: true,
-        openWorldHint: false,
-      },
-      _meta: {
-        ui: {
-          visibility: ["app"],
-        },
-      },
-    },
-    async (args, ctx): Promise<CallToolResult> => {
-      const host = extractHostDiagnostics(server, ctx);
-      const normalizedTab = normalizeHubTab(args.tab);
-      const snapshot = await service.setActiveTab(
-        { ...args, tab: normalizedTab, callerRole: "panel" },
-        host,
-      );
-      return {
-        content: [{ type: "text", text: `已切换至标签页：${normalizedTab}` }],
-        structuredContent: snapshot as unknown as Record<string, unknown>,
-      };
-    },
-  );
-
 
   return server;
 }
