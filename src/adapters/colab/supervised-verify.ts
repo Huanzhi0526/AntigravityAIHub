@@ -554,6 +554,8 @@ export class ColabSupervisedVerifyService {
            AND rate_within_cap = 1
            AND ownership_verified = 1
            AND release_confirmed = 1
+           AND cli_version IS NOT NULL
+           AND TRIM(cli_version) != ''
          ORDER BY verified_at DESC
          LIMIT 1`,
       )
@@ -1074,7 +1076,7 @@ export class ColabSupervisedVerifyService {
     const verificationMode = this.resolveEffectiveVerificationMode(executablePath, located.source);
     const cliPathFingerprint = computePathFingerprint(executablePath);
 
-    // Optional read-only `version` probe
+    // Mandatory read-only `version` probe BEFORE launching a verification VM (never write NULL cli_version!)
     let cliVersion: string | null = null;
     try {
       const verRes = await this.execSafe(executablePath, ["version"], this.controlTimeoutMs);
@@ -1083,6 +1085,18 @@ export class ColabSupervisedVerifyService {
       }
     } catch {
       cliVersion = null;
+    }
+    if (!cliVersion) {
+      return {
+        action: "approve_and_run",
+        ok: false,
+        summary: this.getSummary(input.projectId, { legacyWindowsBooleanFlag: legacyFlag }),
+        verification: mapVerificationRow(row),
+        executionUnlocked: this.hasVerifiedExecutionEvidence(input.projectId),
+        errorCode: HUB_ERROR_CODES.ADAPTER_UNAVAILABLE,
+        message:
+          "开机前无法核实本机 Colab CLI 版本（探测超时、失败或输出不可解析），已中止首次受监督验证（零开机）。请先检查 CLI 版本后重试。",
+      };
     }
 
     // 3. Snapshot pre-launch `sessions` baseline (ALL pre-existing sessions become permanently protected `external_owned`)
@@ -1961,20 +1975,34 @@ export class ColabSupervisedVerifyService {
     }
 
     // Confirmed absent from backend `sessions`!
+    // Probe `version` only AFTER confirming release so releasing an owned instance is NEVER blocked.
+    let reconciledCliVersion: string | null = null;
+    try {
+      const verRes = await this.execSafe(located.executablePath, ["version"], this.controlTimeoutMs);
+      if (!verRes.timedOut && verRes.exitCode === 0) {
+        reconciledCliVersion = parseColabVersionOutput(verRes.stdout, verRes.stderr);
+      }
+    } catch {
+      reconciledCliVersion = null;
+    }
+
     const doneIso = this.clock().toISOString();
     const allChecksPreviouslyPassed =
       row.hardware_matched === 1 && row.rate_within_cap === 1 && row.ownership_verified === 1;
-    const finalStatus: ColabSupervisedVerifyStatus = allChecksPreviouslyPassed
+    const canRecordEvidence = allChecksPreviouslyPassed && Boolean(reconciledCliVersion);
+    const finalStatus: ColabSupervisedVerifyStatus = canRecordEvidence
       ? "verified_released"
       : "failed_not_created";
-    const summaryText = allChecksPreviouslyPassed
-      ? `复查服务端 sessions 已确认 [${sessionName}] 彻底释放，先前通过的硬件/费率/归属核验已补全独立验证证据。`
-      : `复查服务端 sessions 已确认测试实例 [${sessionName}] 不再活动（已解除 RELEASE_PENDING），但因此前硬件/费率/归属核验未完整通过，未产出解锁证据。`;
+    const summaryText = canRecordEvidence
+      ? `复查服务端 sessions 已确认 [${sessionName}] 彻底释放，先前通过的硬件/费率/归属核验已补全独立验证证据（CLI ${reconciledCliVersion}）。`
+      : allChecksPreviouslyPassed
+        ? `复查服务端 sessions 已确认测试实例 [${sessionName}] 不再活动（已解除 RELEASE_PENDING），但当前无法核实 Colab CLI 版本，未写入缺版本解锁证据，普通开机保持锁定直至重新验证。`
+        : `复查服务端 sessions 已确认测试实例 [${sessionName}] 不再活动（已解除 RELEASE_PENDING），但因此前硬件/费率/归属核验未完整通过，未产出解锁证据。`;
 
     let evidence: ColabVerificationEvidenceView | null = null;
     this.db.runInTransaction((conn) => {
       let evidenceId = row.evidence_id;
-      if (allChecksPreviouslyPassed && !evidenceId) {
+      if (canRecordEvidence && reconciledCliVersion && !evidenceId) {
         evidenceId = `cve_${randomBytes(6).toString("hex")}`;
         const verificationMode = this.resolveEffectiveVerificationMode(
           located.executablePath,
@@ -1989,7 +2017,7 @@ export class ColabSupervisedVerifyService {
               hardware_matched, rate_within_cap, ownership_verified, release_confirmed,
               external_sessions_count_before, external_sessions_preserved_count,
               verification_mode, cli_version, cli_path_fingerprint, verified_at, summary
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, 1, 1, ?, ?, ?, NULL, ?, ?, ?)`,
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, 1, 1, ?, ?, ?, ?, ?, ?, ?)`,
           )
           .run(
             evidenceId,
@@ -2009,6 +2037,7 @@ export class ColabSupervisedVerifyService {
             baseline.length,
             baseline.length,
             verificationMode,
+            reconciledCliVersion,
             computePathFingerprint(located.executablePath),
             doneIso,
             summaryText,
@@ -2031,7 +2060,7 @@ export class ColabSupervisedVerifyService {
           finalStatus,
           stopCount,
           evidenceId,
-          allChecksPreviouslyPassed ? null : summaryText,
+          canRecordEvidence ? null : summaryText,
           summaryText,
           doneIso,
           row.verification_id,

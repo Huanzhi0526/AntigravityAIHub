@@ -793,10 +793,8 @@ export class ColabDailyRuntimeManager {
       nextAction = "存在未确认释放的日常实例，请先复查服务端会话状态直至确认已回收。";
     } else if (verifySummary.releasePendingLocked) {
       nextAction = "首次受监督验证存在未确认释放实例，请先完成核对释放后再开启日常实例。";
-    } else if (!verifySummary.hasVerifiedEvidence) {
-      nextAction = manualBooleanBypassRejected
-        ? "检测到旧版手工开关，但缺少独立的首次开停释放证据；请先完成一次受监督开停验证。"
-        : "请先完成一次受监督开停并取得释放确认证据，当前仍可查看用量预估。";
+    } else if (!eligibility.canLaunchNormal) {
+      nextAction = eligibility.nextAction || eligibility.blockingReason || "请先完成一次受监督开停并取得释放确认证据，当前仍可查看用量预估。";
     } else if (activeRuntimes.some((r) => r.status === "due_for_release")) {
       nextAction = "已有日常实例到达计划时长，请立即执行到期回收并复查服务端释放状态。";
     } else if (activeRuntimes.some((r) => r.status === "reconciling")) {
@@ -909,11 +907,13 @@ export class ColabDailyRuntimeManager {
     if (releasePendingLocked) {
       blockReason = "存在尚未确认释放的实例，为防持续计费已暂停新开机。";
       nextAction = "请先核对并确认原实例已在服务端彻底释放。";
-    } else if (!verifySummary.hasVerifiedEvidence) {
-      blockReason = manualBooleanBypassRejected
-        ? "检测到旧版手工开关为开启状态，但缺少独立的首次开停释放证据，已拒绝绕过。"
-        : "尚未完成首次受监督开停并取得独立释放确认证据。";
-      nextAction = "请先在 Colab 页完成一次受监督开停验证，再进行日常开机。";
+    } else if (!eligibility.canLaunchNormal) {
+      blockReason =
+        eligibility.blockingReason ??
+        (manualBooleanBypassRejected
+          ? "检测到旧版手工开关为开启状态，但缺少独立的首次开停释放证据，已拒绝绕过。"
+          : "尚未完成首次受监督开停并取得独立释放确认证据。");
+      nextAction = eligibility.nextAction || "请先在 Colab 页完成一次受监督开停验证，再进行日常开机。";
     } else if (!selectedOpt || !selectedOpt.cliSupported || !SUPPORTED_COLAB_EXEC_HARDWARE.has(hardware)) {
       blockReason =
         hardware === "v100"

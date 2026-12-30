@@ -27,7 +27,12 @@ import {
   type SubmissionPhase,
 } from "../../shared/index.js";
 import type { HubDatabase } from "../../storage/index.js";
-import { SubmissionGuardLedger } from "../../worker/submission-guard.js";
+import type { DirectBudgetCoordinator } from "../../policy/index.js";
+import {
+  SubmissionGuardLedger,
+  acquireOrDeduplicateSubmissionInTx,
+  ensureSubmissionGuardSchema,
+} from "../../worker/submission-guard.js";
 import { assertFlowArgsMatchRealContract } from "./command-contract.js";
 import {
   GFLOW_BASELINE_VERSION,
@@ -755,6 +760,7 @@ export interface FlowMultiAssetVideoRunInput extends FlowMultiAssetVideoPreviewR
   costConfirmed?: boolean;
   executionApproved?: boolean;
   requireBoundPreview?: boolean;
+  platformVerifiedAvailableCredits?: number | null;
 }
 
 export const DEFAULT_FLOW_VIDEO_PREVIEW_TTL_MS = 15 * 60 * 1000;
@@ -853,6 +859,7 @@ function extractReceiptSha256List(json: Record<string, unknown>): string[] | nul
 export class FlowMultiAssetVideoRunner {
   private readonly db: HubDatabase;
   private readonly submissionGuard: SubmissionGuardLedger;
+  private budgetCoordinator: DirectBudgetCoordinator | null;
   private readonly managedRootDir: string;
   private readonly outRootDir: string;
   private readonly executablePath: string | null;
@@ -865,6 +872,7 @@ export class FlowMultiAssetVideoRunner {
   constructor(options: {
     db: HubDatabase;
     submissionGuard?: SubmissionGuardLedger;
+    budgetCoordinator?: DirectBudgetCoordinator | null;
     managedRootDir: string;
     outRootDir: string;
     executablePath?: string | null;
@@ -877,6 +885,7 @@ export class FlowMultiAssetVideoRunner {
     this.db = options.db;
     ensureFlowVideoDraftPreviewsSchema(this.db);
     this.submissionGuard = options.submissionGuard ?? new SubmissionGuardLedger(options.db);
+    this.budgetCoordinator = options.budgetCoordinator ?? null;
     this.managedRootDir = path.resolve(options.managedRootDir);
     this.outRootDir = path.resolve(options.outRootDir);
     this.executablePath = options.executablePath ?? null;
@@ -885,6 +894,14 @@ export class FlowMultiAssetVideoRunner {
     this.timeoutMs = options.timeoutMs ?? GFLOW_DEFAULT_TIMEOUT_MS;
     this.liveOnlineMode = options.liveOnlineMode ?? false;
     this.now = options.now ?? (() => new Date());
+  }
+
+  setBudgetCoordinator(coordinator: DirectBudgetCoordinator | null): void {
+    this.budgetCoordinator = coordinator;
+  }
+
+  hasBudgetCoordinator(): boolean {
+    return this.budgetCoordinator !== null;
   }
 
   private computeFingerprintForRequest(
@@ -1119,6 +1136,28 @@ export class FlowMultiAssetVideoRunner {
       submissionPhaseLabel: SUBMISSION_PHASE_LABELS[partial.submissionPhase],
     });
 
+    // 0. Explicit refusal gate FIRST — ALWAYS wins over stored preview flags or standing policy!
+    if (input.costConfirmed === false) {
+      return makeResult({
+        ok: false,
+        submissionPhase: "unsubmitted",
+        jobId: candidateJobId,
+        errorCode: "CONFIRMATION_REQUIRED",
+        errorMessage: "费用上限已被明确拒绝（costConfirmed=false），已阻止提交（未锁定幂等键、上传=0、生成=0）。",
+        nextAction: "请确认预估费用上限后重新提交。",
+      });
+    }
+    if (input.executionApproved === false) {
+      return makeResult({
+        ok: false,
+        submissionPhase: "unsubmitted",
+        jobId: candidateJobId,
+        errorCode: "CONFIRMATION_REQUIRED",
+        errorMessage: "执行已被明确拒绝（executionApproved=false），已阻止提交（未锁定幂等键、上传=0、生成=0）。",
+        nextAction: "请明确批准执行后重新提交。",
+      });
+    }
+
     // 1. Pre-submit strict validation gate (invalid combo / draft bleed / unauthorized / 5-dim / pool)
     if (!preview.ok || !preview.cliArgvPreview) {
       return makeResult({
@@ -1247,7 +1286,7 @@ export class FlowMultiAssetVideoRunner {
       });
     }
 
-    // 2. Durable R06 idempotency dedup check (ZERO duplicate generation on resend/timeout!)
+    // 2. Single atomic BEGIN IMMEDIATE transaction: dedup check + shared budget reserve + idempotency lock!
     const assetDigestKey = preview.assets.map((a) => `${a.role}:${a.sha256}`).join(",");
     const payloadFingerprint = crypto
       .createHash("sha256")
@@ -1255,14 +1294,113 @@ export class FlowMultiAssetVideoRunner {
       .digest("hex")
       .slice(0, 24);
 
-    let acquired;
+    const availableCandidates = [input.availableTotalCredits, input.platformVerifiedAvailableCredits]
+      .filter((v): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0);
+    const resolvedPlatformCredits =
+      availableCandidates.length > 0 ? Math.min(...availableCandidates) : null;
+
+    let reservationId: string | null = null;
+    let txOutcome:
+      | { kind: "deduplicated"; existingJobId: string }
+      | { kind: "budget_blocked"; code: FlowMultiAssetVideoErrorCode; message: string; nextAction: string }
+      | { kind: "acquired"; acquiredJobId: string; reservationId: string | null };
+
     try {
-      acquired = this.submissionGuard.acquireOrDeduplicateSubmission({
-        projectId: input.projectId,
-        requestKey,
-        payloadFingerprint,
-        jobId: candidateJobId,
-        createdAt: nowIso,
+      txOutcome = this.db.runInTransaction((conn) => {
+        ensureSubmissionGuardSchema(conn);
+        const existingLock = conn
+          .prepare(
+            `SELECT payload_fingerprint, job_id
+             FROM submission_idempotency_locks
+             WHERE project_id = ? AND request_key = ?`,
+          )
+          .get(input.projectId, requestKey) as
+          | { payload_fingerprint: string; job_id: string }
+          | undefined;
+
+        if (existingLock) {
+          if (existingLock.payload_fingerprint !== payloadFingerprint) {
+            throw new HubError({
+              code: HUB_ERROR_CODES.IDEMPOTENCY_CONFLICT,
+              message: `幂等防重锁检测到相同 requestKey（${sanitizeDisplayText(requestKey, 48)}）但载荷不一致（既有任务 ${existingLock.job_id}），已阻止重复提交与双倍扣费。`,
+              retryable: false,
+              possibleCharge: false,
+              nextAction: "如确需发起不同内容的新任务，请更换新的 requestKey；如需查看原任务请核对既有 jobId。",
+            });
+          }
+          return { kind: "deduplicated" as const, existingJobId: existingLock.job_id };
+        }
+
+        const existingJob = conn
+          .prepare(
+            `SELECT job_id, payload_fingerprint
+             FROM jobs
+             WHERE project_id = ? AND request_key = ?`,
+          )
+          .get(input.projectId, requestKey) as
+          | { job_id: string; payload_fingerprint: string }
+          | undefined;
+        if (existingJob) {
+          if (existingJob.payload_fingerprint !== payloadFingerprint) {
+            throw new HubError({
+              code: HUB_ERROR_CODES.IDEMPOTENCY_CONFLICT,
+              message: `请求唯一键（${sanitizeDisplayText(requestKey, 48)}）已被既有任务 ${existingJob.job_id} 占用，但本次载荷不一致，已拒绝重复提交。`,
+              retryable: false,
+              possibleCharge: false,
+              nextAction: "如确需发起不同内容的新任务，请更换新的 requestKey。",
+            });
+          }
+          return { kind: "deduplicated" as const, existingJobId: existingJob.job_id };
+        }
+
+        let resId: string | null = null;
+        if (this.budgetCoordinator) {
+          const reserve = this.budgetCoordinator.reserveInTx(conn, {
+            projectId: input.projectId,
+            actionSource: `flow_video_${input.mode}`,
+            requestKey,
+            units: [
+              {
+                platform: "flow",
+                unitKey: "flow_credits",
+                unitLabel: "积分",
+                scale: 1,
+                requiredMinor: preview.limitCheck.effectiveCliMaxCredits!,
+                platformVerifiedAvailableMinor: resolvedPlatformCredits,
+              },
+              {
+                platform: "flow",
+                unitKey: "video_count",
+                unitLabel: "条",
+                scale: 1,
+                requiredMinor: preview.limitCheck.count,
+              },
+            ],
+            now: nowDate,
+          });
+          if (!reserve.ok) {
+            return {
+              kind: "budget_blocked" as const,
+              code: reserve.code as FlowMultiAssetVideoErrorCode,
+              message: reserve.message,
+              nextAction: reserve.nextAction,
+            };
+          }
+          resId = reserve.reservationId;
+        }
+
+        const acq = acquireOrDeduplicateSubmissionInTx(conn, {
+          projectId: input.projectId,
+          requestKey,
+          payloadFingerprint,
+          jobId: candidateJobId,
+          createdAt: nowIso,
+        });
+        return {
+          kind: "acquired" as const,
+          acquiredJobId: acq.acquiredJobId,
+          reservationId: resId,
+        };
       });
     } catch (err) {
       return makeResult({
@@ -1275,13 +1413,24 @@ export class FlowMultiAssetVideoRunner {
       });
     }
 
-    if (acquired.deduplicated && acquired.existingJobId) {
-      const existingLifecycle = this.submissionGuard.getStepLifecycle(acquired.existingJobId, stepId);
+    if (txOutcome.kind === "budget_blocked") {
+      return makeResult({
+        ok: false,
+        submissionPhase: "unsubmitted",
+        jobId: candidateJobId,
+        errorCode: txOutcome.code,
+        errorMessage: txOutcome.message,
+        nextAction: txOutcome.nextAction,
+      });
+    }
+
+    if (txOutcome.kind === "deduplicated") {
+      const existingLifecycle = this.submissionGuard.getStepLifecycle(txOutcome.existingJobId, stepId);
       const existingPhase: SubmissionPhase = existingLifecycle?.submissionPhase ?? "outcome_unknown";
       return makeResult({
         ok: false,
         submissionPhase: existingPhase,
-        jobId: acquired.existingJobId,
+        jobId: txOutcome.existingJobId,
         deduplicated: true,
         mediaId: existingLifecycle?.remoteRef ?? null,
         settlementStatus:
@@ -1291,7 +1440,7 @@ export class FlowMultiAssetVideoRunner {
               ? "pending_settlement"
               : "unknown",
         errorCode: existingPhase === "outcome_unknown" ? "SUBMISSION_UNKNOWN" : "POLICY_CONFLICT",
-        errorMessage: `幂等防重已拦截重复提交（既有任务 ${acquired.existingJobId}，状态：${SUBMISSION_PHASE_LABELS[existingPhase]}），严禁再次生成。`,
+        errorMessage: `幂等防重已拦截重复提交（既有任务 ${txOutcome.existingJobId}，状态：${SUBMISSION_PHASE_LABELS[existingPhase]}），严禁再次生成。`,
         nextAction:
           existingPhase === "outcome_unknown"
             ? "请先使用 data media <MEDIA_ID> --check --json 核对原记录，严禁盲目重投。"
@@ -1299,9 +1448,12 @@ export class FlowMultiAssetVideoRunner {
       });
     }
 
+    const acquiredJobId = txOutcome.acquiredJobId;
+    reservationId = txOutcome.reservationId;
+
     // 3. Persist durable pre-submit commitment BEFORE any upload/CLI call
     this.submissionGuard.recordPreSubmitCommitment({
-      jobId: acquired.acquiredJobId,
+      jobId: acquiredJobId,
       stepId,
       projectId: input.projectId,
       requestKey,
@@ -1312,7 +1464,7 @@ export class FlowMultiAssetVideoRunner {
       updatedAt: nowIso,
     });
 
-    // 4. Optional upload stage: if upload fails, MUST stop with generateCalls === 0!
+    // 4. Optional upload stage: if upload fails, MUST stop with generateCalls === 0 and release budget!
     if (this.uploader) {
       uploadCalls += 1;
       let uploadRes: FlowMultiAssetUploadResult;
@@ -1320,7 +1472,7 @@ export class FlowMultiAssetVideoRunner {
         uploadRes = await this.uploader.upload({
           mode: input.mode,
           draftId: preview.draftId,
-          jobId: acquired.acquiredJobId,
+          jobId: acquiredJobId,
           assets: preview.assets,
         });
       } catch (err) {
@@ -1330,8 +1482,14 @@ export class FlowMultiAssetVideoRunner {
         };
       }
       if (!uploadRes.ok) {
+        if (reservationId) {
+          this.budgetCoordinator?.releaseReservation(
+            reservationId,
+            `素材上传失败（${uploadRes.errorMessage ?? "未知错误"}），未触发生成`,
+          );
+        }
         this.submissionGuard.transitionLifecycle({
-          jobId: acquired.acquiredJobId,
+          jobId: acquiredJobId,
           stepId,
           submissionPhase: "unsubmitted",
           evidenceSummary: `素材上传失败（${uploadRes.errorMessage ?? "未知上传错误"}），已硬性停止，生成调用次数=0。`,
@@ -1340,7 +1498,7 @@ export class FlowMultiAssetVideoRunner {
         return makeResult({
           ok: false,
           submissionPhase: "unsubmitted",
-          jobId: acquired.acquiredJobId,
+          jobId: acquiredJobId,
           uploadCalls,
           generateCalls: 0,
           errorCode: "UPLOAD_FAILED",
@@ -1384,8 +1542,14 @@ export class FlowMultiAssetVideoRunner {
       });
     } catch (err) {
       const msg = sanitizeDisplayText(err instanceof Error ? err.message : String(err), 200);
+      if (reservationId) {
+        this.budgetCoordinator?.markPendingReconcile(
+          reservationId,
+          `video ${cliSubcommand} 异常中断：${msg}`,
+        );
+      }
       this.submissionGuard.transitionLifecycle({
-        jobId: acquired.acquiredJobId,
+        jobId: acquiredJobId,
         stepId,
         submissionPhase: "outcome_unknown",
         evidenceSummary: `调用 gflow video ${cliSubcommand} 异常中断（结果未明）：${msg}。严禁重投！`,
@@ -1394,7 +1558,7 @@ export class FlowMultiAssetVideoRunner {
       return makeResult({
         ok: false,
         submissionPhase: "outcome_unknown",
-        jobId: acquired.acquiredJobId,
+        jobId: acquiredJobId,
         cliArgv: argv,
         settlementStatus: "unknown",
         errorCode: "SUBMISSION_UNKNOWN",
@@ -1404,8 +1568,14 @@ export class FlowMultiAssetVideoRunner {
     }
 
     if (cliRes.timedOut) {
+      if (reservationId) {
+        this.budgetCoordinator?.markPendingReconcile(
+          reservationId,
+          `video ${cliSubcommand} 创建超时（outcome_unknown）`,
+        );
+      }
       this.submissionGuard.transitionLifecycle({
-        jobId: acquired.acquiredJobId,
+        jobId: acquiredJobId,
         stepId,
         submissionPhase: "outcome_unknown",
         evidenceSummary: `gflow video ${cliSubcommand} 创建超时（结果未明），已进入 outcome_unknown 待对账状态，严禁再发一次生成。`,
@@ -1414,7 +1584,7 @@ export class FlowMultiAssetVideoRunner {
       return makeResult({
         ok: false,
         submissionPhase: "outcome_unknown",
-        jobId: acquired.acquiredJobId,
+        jobId: acquiredJobId,
         cliArgv: argv,
         cliExitCode: cliRes.exitCode,
         timedOut: true,
@@ -1426,8 +1596,14 @@ export class FlowMultiAssetVideoRunner {
     }
 
     if (cliRes.exitCode === GFLOW_EXIT_CODE_CREDIT_CAP) {
+      if (reservationId) {
+        this.budgetCoordinator?.releaseReservation(
+          reservationId,
+          `CLI exit ${GFLOW_EXIT_CODE_CREDIT_CAP} 提交前超限拒绝`,
+        );
+      }
       this.submissionGuard.transitionLifecycle({
-        jobId: acquired.acquiredJobId,
+        jobId: acquiredJobId,
         stepId,
         submissionPhase: "unsubmitted",
         evidenceSummary: `gflow video ${cliSubcommand} 提交前因 --max-credits 超限拒绝（退出码 ${GFLOW_EXIT_CODE_CREDIT_CAP}）。`,
@@ -1436,7 +1612,7 @@ export class FlowMultiAssetVideoRunner {
       return makeResult({
         ok: false,
         submissionPhase: "unsubmitted",
-        jobId: acquired.acquiredJobId,
+        jobId: acquiredJobId,
         cliArgv: argv,
         cliExitCode: cliRes.exitCode,
         settlementStatus: "not_charged",
@@ -1450,8 +1626,21 @@ export class FlowMultiAssetVideoRunner {
       const combined = `${cliRes.stdout}\n${cliRes.stderr}`;
       const clearlyPreSubmit = /unknown\s+price|no\s+pricing|unsupported\s+spec|invalid\s+value/i.test(combined);
       const nextPhase: SubmissionPhase = clearlyPreSubmit ? "unsubmitted" : "outcome_unknown";
+      if (reservationId) {
+        if (clearlyPreSubmit) {
+          this.budgetCoordinator?.releaseReservation(
+            reservationId,
+            `CLI exit ${String(cliRes.exitCode)} 提交前拒绝`,
+          );
+        } else {
+          this.budgetCoordinator?.markPendingReconcile(
+            reservationId,
+            `CLI exit ${String(cliRes.exitCode)} 结果未明`,
+          );
+        }
+      }
       this.submissionGuard.transitionLifecycle({
-        jobId: acquired.acquiredJobId,
+        jobId: acquiredJobId,
         stepId,
         submissionPhase: nextPhase,
         evidenceSummary: clearlyPreSubmit
@@ -1462,7 +1651,7 @@ export class FlowMultiAssetVideoRunner {
       return makeResult({
         ok: false,
         submissionPhase: nextPhase,
-        jobId: acquired.acquiredJobId,
+        jobId: acquiredJobId,
         cliArgv: argv,
         cliExitCode: cliRes.exitCode,
         settlementStatus: clearlyPreSubmit ? "not_charged" : "unknown",
@@ -1507,8 +1696,14 @@ export class FlowMultiAssetVideoRunner {
         (remoteReportedMode === "i2v" && cliSubcommand !== "i2v") ||
         (remoteReportedMode === "first_last_frame" && input.mode !== "first_last_frame"))
     ) {
+      if (reservationId) {
+        this.budgetCoordinator?.markPendingReconcile(
+          reservationId,
+          `检测到异常降级（${remoteReportedMode}），保留预留待对账`,
+        );
+      }
       this.submissionGuard.transitionLifecycle({
-        jobId: acquired.acquiredJobId,
+        jobId: acquiredJobId,
         stepId,
         submissionPhase: "outcome_unknown",
         remoteRef: mediaId,
@@ -1518,7 +1713,7 @@ export class FlowMultiAssetVideoRunner {
       return makeResult({
         ok: false,
         submissionPhase: "outcome_unknown",
-        jobId: acquired.acquiredJobId,
+        jobId: acquiredJobId,
         cliArgv: argv,
         cliExitCode: 0,
         mediaId,
@@ -1537,8 +1732,14 @@ export class FlowMultiAssetVideoRunner {
       const reportedSet = new Set(reportedSha256s);
       const missingHashes = expectedSha256s.filter((h) => !reportedSet.has(h));
       if (missingHashes.length > 0) {
+        if (reservationId) {
+          this.budgetCoordinator?.markPendingReconcile(
+            reservationId,
+            `远端输入引用哈希缺失 ${missingHashes.length} 项，保留预留待对账`,
+          );
+        }
         this.submissionGuard.transitionLifecycle({
-          jobId: acquired.acquiredJobId,
+          jobId: acquiredJobId,
           stepId,
           submissionPhase: "outcome_unknown",
           remoteRef: mediaId,
@@ -1548,7 +1749,7 @@ export class FlowMultiAssetVideoRunner {
         return makeResult({
           ok: false,
           submissionPhase: "outcome_unknown",
-          jobId: acquired.acquiredJobId,
+          jobId: acquiredJobId,
           cliArgv: argv,
           cliExitCode: 0,
           mediaId,
@@ -1614,8 +1815,14 @@ export class FlowMultiAssetVideoRunner {
     }
 
     if (!resolvedVideoPath) {
+      if (reservationId) {
+        this.budgetCoordinator?.markPendingReconcile(
+          reservationId,
+          mediaId ? `本地缺失文件（mediaId=${mediaId}）` : "退出 0 但无视频文件",
+        );
+      }
       this.submissionGuard.transitionLifecycle({
-        jobId: acquired.acquiredJobId,
+        jobId: acquiredJobId,
         stepId,
         submissionPhase: mediaId ? "pending_settlement" : "outcome_unknown",
         remoteRef: mediaId,
@@ -1627,7 +1834,7 @@ export class FlowMultiAssetVideoRunner {
       return makeResult({
         ok: false,
         submissionPhase: mediaId ? "pending_settlement" : "outcome_unknown",
-        jobId: acquired.acquiredJobId,
+        jobId: acquiredJobId,
         cliArgv: argv,
         cliExitCode: 0,
         mediaId,
@@ -1651,8 +1858,14 @@ export class FlowMultiAssetVideoRunner {
     });
 
     if (!playable.ok) {
+      if (reservationId) {
+        this.budgetCoordinator?.markPendingReconcile(
+          reservationId,
+          `视频容器校验未通过（${playable.issues.join("；")}）`,
+        );
+      }
       this.submissionGuard.transitionLifecycle({
-        jobId: acquired.acquiredJobId,
+        jobId: acquiredJobId,
         stepId,
         submissionPhase: "pending_settlement",
         remoteRef: mediaId,
@@ -1662,7 +1875,7 @@ export class FlowMultiAssetVideoRunner {
       return makeResult({
         ok: false,
         submissionPhase: "pending_settlement",
-        jobId: acquired.acquiredJobId,
+        jobId: acquiredJobId,
         cliArgv: argv,
         cliExitCode: 0,
         mediaId,
@@ -1686,8 +1899,25 @@ export class FlowMultiAssetVideoRunner {
     }
 
     const finalPhase: SubmissionPhase = settlementStatus === "settled" ? "saved" : "pending_settlement";
+    if (reservationId) {
+      if (settlementStatus === "settled") {
+        this.budgetCoordinator?.settleReservation(
+          reservationId,
+          {
+            flow_credits: chargedCredits ?? preview.limitCheck.effectiveCliMaxCredits!,
+            video_count: preview.limitCheck.count,
+          },
+          `video ${cliSubcommand} settled (mediaId=${mediaId ?? "none"})`,
+        );
+      } else {
+        this.budgetCoordinator?.markPendingReconcile(
+          reservationId,
+          `video ${cliSubcommand} pending_settlement (mediaId=${mediaId ?? "none"})`,
+        );
+      }
+    }
     this.submissionGuard.transitionLifecycle({
-      jobId: acquired.acquiredJobId,
+      jobId: acquiredJobId,
       stepId,
       submissionPhase: finalPhase,
       remoteRef: mediaId,
@@ -1700,7 +1930,7 @@ export class FlowMultiAssetVideoRunner {
     return makeResult({
       ok: true,
       submissionPhase: finalPhase,
-      jobId: acquired.acquiredJobId,
+      jobId: acquiredJobId,
       cliArgv: argv,
       cliExitCode: 0,
       mediaId,

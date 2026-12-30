@@ -59,6 +59,83 @@ export const TAB_LABELS: Record<HubTabId, string> = {
   settings: "设置",
 };
 
+export const DEFAULT_FLOW_VIDEO_MODEL = "omni-1.2-flash";
+export const DEFAULT_FLOW_VIDEO_DURATION = "5";
+export const DEFAULT_FLOW_VIDEO_RESOLUTION = "720p";
+export const DEFAULT_FLOW_VIDEO_ASPECT = "16:9";
+export const DEFAULT_FLOW_VIDEO_COUNT = "1";
+export const DEFAULT_FLOW_VIDEO_MAX_CREDITS = "30";
+export const DEFAULT_FLOW_VIDEO_MULTI_MODE = "i2v" as const;
+export const DEFAULT_FLOW_VIDEO_DRAFT_ID = "draft-1";
+
+export function captureFlowVideoDraftFromState(
+  state: PanelViewState,
+): import("./types.js").FlowVideoMultiFormDraft {
+  return {
+    mode: state.flowVideoMultiMode,
+    prompt: state.flowPromptDraft,
+    maxCredits: state.flowVideoT2vMaxCredits,
+    model: state.flowVideoT2vModel,
+    duration: state.flowVideoT2vDuration,
+    resolution: state.flowVideoT2vResolution,
+    aspect: state.flowVideoT2vAspect,
+    count: state.flowVideoT2vCount,
+    onlyPool: state.flowVideoOnlyPool,
+    authorizedDir: state.flowVideoMultiAuthorizedDir,
+    startFramePath: state.flowVideoMultiStartFramePath,
+    endFramePath: state.flowVideoMultiEndFramePath,
+    refPathsText: state.flowVideoMultiRefPathsText,
+  };
+}
+
+export function resetFlowVideoDraftFieldsToDefaults(
+  state: PanelViewState,
+  options?: { keepDraftId?: boolean },
+): void {
+  state.flowPromptDraft = "";
+  state.flowVideoT2vModel = DEFAULT_FLOW_VIDEO_MODEL;
+  state.flowVideoT2vDuration = DEFAULT_FLOW_VIDEO_DURATION;
+  state.flowVideoT2vResolution = DEFAULT_FLOW_VIDEO_RESOLUTION;
+  state.flowVideoT2vAspect = DEFAULT_FLOW_VIDEO_ASPECT;
+  state.flowVideoT2vCount = DEFAULT_FLOW_VIDEO_COUNT;
+  state.flowVideoT2vMaxCredits = DEFAULT_FLOW_VIDEO_MAX_CREDITS;
+  state.flowVideoOnlyPool = "";
+  state.flowVideo5DimCheck = null;
+  state.flowVideo5DimDirty = false;
+  state.flowVideoMultiMode = DEFAULT_FLOW_VIDEO_MULTI_MODE;
+  if (!options?.keepDraftId) {
+    state.flowVideoMultiDraftId = DEFAULT_FLOW_VIDEO_DRAFT_ID;
+  }
+  state.flowVideoMultiAuthorizedDir = "";
+  state.flowVideoMultiStartFramePath = "";
+  state.flowVideoMultiEndFramePath = "";
+  state.flowVideoMultiRefPathsText = "";
+  state.flowVideoMultiPreview = null;
+}
+
+export function applyFlowVideoDraftToState(
+  state: PanelViewState,
+  draft: import("./types.js").FlowVideoMultiFormDraft,
+): void {
+  state.flowVideoMultiMode = draft.mode;
+  state.flowPromptDraft = draft.prompt;
+  state.flowVideoT2vMaxCredits = draft.maxCredits;
+  state.flowVideoT2vModel = draft.model;
+  state.flowVideoT2vDuration = draft.duration;
+  state.flowVideoT2vResolution = draft.resolution;
+  state.flowVideoT2vAspect = draft.aspect;
+  state.flowVideoT2vCount = draft.count;
+  state.flowVideoOnlyPool = draft.onlyPool;
+  state.flowVideoMultiAuthorizedDir = draft.authorizedDir;
+  state.flowVideoMultiStartFramePath = draft.startFramePath;
+  state.flowVideoMultiEndFramePath = draft.endFramePath;
+  state.flowVideoMultiRefPathsText = draft.refPathsText;
+  // Never carry over old preview confirmations or passed manifests across scope/draft switches.
+  state.flowVideoMultiPreview = null;
+  state.flowVideo5DimCheck = null;
+  state.flowVideo5DimDirty = false;
+}
+
 export function createInitialPolicyFormDraft(): PolicyFormDraft {
   return {
     accountAlias: "",
@@ -314,6 +391,7 @@ export function createInitialViewState(): PanelViewState {
     flowVideoMultiPreview: null,
     flowVideoMultiDirty: false,
     flowVideoMultiDraftsByScope: {},
+    flowVideoMultiLastDraftIdByScope: {},
     flowVideoMultiActiveDraftKey: "",
     flowVideoMultiTracker: new FlowVideoDraftClientTracker(),
     // V07 (#27)
@@ -481,6 +559,7 @@ export function resetAiStudioDraftEditor(
 export function resetProjectScopedPanelState(
   state: PanelViewState,
   nextDefaultModel = "gemini-2.5-pro",
+  options?: { preserveScopedDraftCache?: boolean },
 ): void {
   state.expandedJobId = null;
   state.expandedLogsJobId = null;
@@ -504,27 +583,31 @@ export function resetProjectScopedPanelState(
   // V13 (#33) / V14 (#34) / V15 (#35) / V16 (#36) / R16 (#64) / R17 (#65) / R18 (#66)
   state.flowImageLastPlan = null;
   state.flowImageEstimateError = null;
+  state.flowImageRefsDraft = "";
+  state.flowCreditsPerItemDraft = "";
   state.flowEditCapability = null;
   state.flowEditFeedback = null;
   state.flowVideoEstimate = null;
   state.flowVideoSubmitError = null;
   state.flowVideoSubmitStatus = null;
-  state.flowVideo5DimCheck = null;
-  state.flowVideo5DimDirty = false;
+  state.flowVideoModel = "veo-3-fast";
+  state.flowVideoDuration = "5s";
+  state.flowVideoResolution = "720p";
+  state.flowVideoAspectRatio = "16:9";
+  state.flowVideoInputMode = "text_to_video";
+  state.flowVideoMode = "text_to_video";
+  state.flowVideoCreditPool = "daily_flow_credits";
+  state.flowVideoCreditUpperBound = "";
   state.flowVideoEditR18Disclosures = [];
-  state.flowPromptDraft = "";
   state.flowVideoStartFramePath = "";
   state.flowVideoEndFramePath = "";
   state.flowVideoReferencePaths = "";
-  state.flowVideoMultiMode = "i2v";
-  state.flowVideoMultiDraftId = "draft-1";
-  state.flowVideoMultiAuthorizedDir = "";
-  state.flowVideoMultiStartFramePath = "";
-  state.flowVideoMultiEndFramePath = "";
-  state.flowVideoMultiRefPathsText = "";
-  state.flowVideoMultiPreview = null;
+  resetFlowVideoDraftFieldsToDefaults(state);
   state.flowVideoMultiDirty = false;
-  state.flowVideoMultiDraftsByScope = {};
+  if (!options?.preserveScopedDraftCache) {
+    state.flowVideoMultiDraftsByScope = {};
+    state.flowVideoMultiLastDraftIdByScope = {};
+  }
   state.flowVideoMultiActiveDraftKey = "";
   state.flowVideoMultiTracker.resetForScopeChange(state.loadedProjectId ?? "global_toolbox");
   state.flowSceneSelectedVersionId = null;

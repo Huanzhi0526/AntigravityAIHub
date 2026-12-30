@@ -7988,7 +7988,8 @@ export type FlowVideoGuardErrorCode =
   | "CREDIT_POOL_UNVERIFIABLE"
   | "POLICY_CONFLICT"
   | "SUBMISSION_UNKNOWN"
-  | "ADAPTER_UNAVAILABLE";
+  | "ADAPTER_UNAVAILABLE"
+  | "CONFIRMATION_REQUIRED";
 
 export interface FlowVideo5DimSpec {
   model: FlowVideo0124Model;
@@ -9240,6 +9241,8 @@ export interface FlowVideoEditR18ActionRequest {
   reconcileRemoteRef?: string;
   reconcileCreditsUsed?: number;
   reconcileNote?: string;
+  costConfirmed?: boolean;
+  executionApproved?: boolean;
 }
 
 export interface FlowVideoEditR18ActionResult {

@@ -24,7 +24,8 @@ export function renderFlowVideoLimitsCard(
     summary?.poolIsolationDefaultNote ??
     "gflow credits user --json 仅返回总积分，不保证每日/月度/额外购买积分池拆分；若授权限定单一积分池且无法证明分池隔离，Hub 必须在提交前硬性停止（绝不回退开发者 API）。";
 
-  const lastCheck = state.flowVideo5DimCheck ?? summary?.lastCheckResult ?? null;
+  const lastCheck =
+    state.flowVideo5DimCheck ?? (!state.flowVideo5DimDirty ? summary?.lastCheckResult ?? null : null);
   const dirty = state.flowVideo5DimDirty;
   const isRestrictedPool = Boolean(state.flowVideoOnlyPool.trim());
 

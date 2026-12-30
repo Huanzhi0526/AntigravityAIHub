@@ -3954,6 +3954,8 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
       reconcileRemoteRef: z.string().max(160).optional(),
       reconcileCreditsUsed: z.number().int().min(0).optional(),
       reconcileNote: z.string().max(240).optional(),
+      costConfirmed: z.boolean().optional(),
+      executionApproved: z.boolean().optional(),
     })
     .strict();
 

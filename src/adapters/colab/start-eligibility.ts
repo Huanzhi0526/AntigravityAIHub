@@ -760,10 +760,10 @@ export class ColabStartEligibilityEvaluator {
     }
 
     // Environment drift check (CLI path fingerprint & version)
-    // Issue #81 Codex review 02: Fail-closed when current CLI version cannot be verified (timeout/error/unparseable)!
+    // Issue #81 Round 2 (Finding C): Fail-closed when current CLI version cannot be verified
+    // OR when historical evidence row is missing `cli_version`!
     if (
       params.hasLocatedCli &&
-      completeRow.cli_version &&
       !params.cliVersion &&
       params.versionProbeAttempted !== false
     ) {
@@ -777,7 +777,25 @@ export class ColabStartEligibilityEvaluator {
         cliVersion: completeRow.cli_version,
         cliPathFingerprint: completeRow.cli_path_fingerprint,
         accountAlias: completeRow.account_alias,
-        reason: `无法核实当前 Colab CLI 版本（探测超时、失败或输出不可解析；证据版本=${completeRow.cli_version}），已阻止普通开机，请重新检查（仍可核对与释放自建实例）。`,
+        reason: `无法核实当前 Colab CLI 版本（探测超时、失败或输出不可解析${
+          completeRow.cli_version ? `；证据版本=${completeRow.cli_version}` : "；历史证据版本亦缺失"
+        }），已阻止普通开机，请重新完成首次受监督开停验证（仍可核对与释放自建实例）。`,
+      };
+    }
+    const storedCliVersion = completeRow.cli_version?.trim() || null;
+    if (!storedCliVersion) {
+      return {
+        valid: false,
+        evidenceId: completeRow.evidence_id,
+        verificationMode: completeRow.verification_mode,
+        applicability: "env_drifted",
+        legacyWindowsBooleanFlag: params.legacyWindowsBooleanFlag,
+        manualBooleanBypassDetected: false,
+        cliVersion: null,
+        cliPathFingerprint: completeRow.cli_path_fingerprint,
+        accountAlias: completeRow.account_alias,
+        reason:
+          "历史验证证据缺少 Colab CLI 版本记录（cli_version 为空），无法确定当前执行环境是否一致，已阻止普通开机，请重新完成首次受监督开停验证（仍可核对与释放自建实例）。",
       };
     }
     if (
@@ -792,17 +810,13 @@ export class ColabStartEligibilityEvaluator {
         applicability: "env_drifted",
         legacyWindowsBooleanFlag: params.legacyWindowsBooleanFlag,
         manualBooleanBypassDetected: false,
-        cliVersion: completeRow.cli_version,
+        cliVersion: storedCliVersion,
         cliPathFingerprint: completeRow.cli_path_fingerprint,
         accountAlias: completeRow.account_alias,
         reason: "检测到 Colab CLI 安装位置指纹已变化，原有验证证据已失效，请重新验证。",
       };
     }
-    if (
-      params.cliVersion &&
-      completeRow.cli_version &&
-      params.cliVersion !== completeRow.cli_version
-    ) {
+    if (params.cliVersion && params.cliVersion !== storedCliVersion) {
       return {
         valid: false,
         evidenceId: completeRow.evidence_id,
@@ -810,10 +824,10 @@ export class ColabStartEligibilityEvaluator {
         applicability: "env_drifted",
         legacyWindowsBooleanFlag: params.legacyWindowsBooleanFlag,
         manualBooleanBypassDetected: false,
-        cliVersion: completeRow.cli_version,
+        cliVersion: storedCliVersion,
         cliPathFingerprint: completeRow.cli_path_fingerprint,
         accountAlias: completeRow.account_alias,
-        reason: `检测到 Colab CLI 版本已变化（证据=${completeRow.cli_version}，当前=${params.cliVersion}），请重新验证。`,
+        reason: `检测到 Colab CLI 版本已变化（证据=${storedCliVersion}，当前=${params.cliVersion}），请重新验证。`,
       };
     }
 

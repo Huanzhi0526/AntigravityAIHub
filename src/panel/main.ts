@@ -59,7 +59,10 @@ import { patchDom } from "./dom-patch.js";
 import { buildFlowVideoMultiDraftKey } from "./views/flow-video-multi-asset.js";
 import {
   AISTUDIO_TOOLS,
+  DEFAULT_FLOW_VIDEO_MAX_CREDITS,
+  applyFlowVideoDraftToState,
   applyGlobalDraftDetailToForm,
+  captureFlowVideoDraftFromState,
   createInitialPolicyFormDraft,
   createInitialViewState,
   getNextTabByKey,
@@ -69,6 +72,7 @@ import {
   renderHubMarkup,
   resetAiStudioDraftEditor,
   resetDiagnosticsUiState,
+  resetFlowVideoDraftFieldsToDefaults,
   resetGlobalDraftForm,
   resetProjectScopedPanelState,
   type FlowModeId,
@@ -426,23 +430,48 @@ function ingestSnapshotFromStructuredContent(
   highestAppliedStateVersion = Math.max(highestAppliedStateVersion, candidate.stateVersion);
 
   const nextProjectId = candidate.activeProject?.projectId ?? null;
-  const nextAccountAliasRaw =
-    typeof candidate.policy?.accountAlias === "string"
-      ? candidate.policy.accountAlias.trim()
-      : "";
-  const nextAccountAlias = nextAccountAliasRaw || null;
-  const projectChanged = nextProjectId !== state.loadedProjectId;
+  const nextAccountScope = resolveSnapshotAccountScope(candidate);
+  const projectChanged = hasReceivedInitialSnapshot && nextProjectId !== state.loadedProjectId;
   const accountChanged =
-    state.loadedAccountAlias !== null &&
-    nextAccountAlias !== null &&
-    nextAccountAlias !== state.loadedAccountAlias;
-  if (projectChanged || accountChanged) {
+    hasReceivedInitialSnapshot && nextAccountScope !== (state.loadedAccountAlias ?? "");
+
+  if (!hasReceivedInitialSnapshot) {
+    state.loadedProjectId = nextProjectId;
+    state.loadedAccountAlias = nextAccountScope;
+    if (nextProjectId) {
+      hydrateFlowVideoDraftFromSnapshot(candidate, nextProjectId, nextAccountScope);
+    }
+  } else if (projectChanged || accountChanged) {
+    if (state.loadedProjectId) {
+      const prevScopeKey = `${state.loadedProjectId}\0${state.loadedAccountAlias ?? ""}`;
+      const outgoingDraftId = state.flowVideoMultiDraftId.trim() || "draft-1";
+      state.flowVideoMultiLastDraftIdByScope[prevScopeKey] = outgoingDraftId;
+      state.flowVideoMultiDraftsByScope[`${prevScopeKey}\0${outgoingDraftId}`] =
+        captureFlowVideoDraftFromState(state);
+    }
     activeScopeEpoch += 1;
     state.loadedProjectId = nextProjectId;
-    state.loadedAccountAlias = nextAccountAlias;
-    resetProjectScopedPanelState(state, candidate.aistudio?.selectedModel ?? "gemini-2.5-pro");
-  } else if (nextAccountAlias !== null) {
-    state.loadedAccountAlias = nextAccountAlias;
+    state.loadedAccountAlias = nextAccountScope;
+    resetProjectScopedPanelState(state, candidate.aistudio?.selectedModel ?? "gemini-2.5-pro", {
+      preserveScopedDraftCache: true,
+    });
+    if (nextProjectId) {
+      const nextScopeKey = `${nextProjectId}\0${nextAccountScope}`;
+      const savedDraftId = state.flowVideoMultiLastDraftIdByScope[nextScopeKey] ?? "draft-1";
+      const saved = state.flowVideoMultiDraftsByScope[`${nextScopeKey}\0${savedDraftId}`];
+      if (saved) {
+        state.flowVideoMultiDraftId = savedDraftId;
+        state.flowVideoMultiActiveDraftKey = `${nextScopeKey}\0${savedDraftId}`;
+        applyFlowVideoDraftToState(state, saved);
+        state.flowVideoMultiDirty = false;
+        state.flowVideoMultiTracker.resetForScopeChange(nextProjectId);
+        state.flowVideoMultiTracker.syncContext(buildFlowVideoMultiDraftKey(state));
+      } else {
+        hydrateFlowVideoDraftFromSnapshot(candidate, nextProjectId, nextAccountScope);
+      }
+    }
+  } else {
+    state.loadedAccountAlias = nextAccountScope;
   }
 
   hasReceivedInitialSnapshot = true;
@@ -478,6 +507,62 @@ function ingestSnapshotFromStructuredContent(
   }
 
   return true;
+}
+
+// Issue #81 Round 2 (Finding D): Resolve stable account scope key & hydrate ONLY editable draft fields
+function resolveSnapshotAccountScope(candidate: HubSnapshot): string {
+  const placeholders = new Set(["未绑定", "未知", "未登录"]);
+  const policyAlias =
+    typeof candidate.policy?.accountAlias === "string" ? candidate.policy.accountAlias.trim() : "";
+  if (policyAlias && !placeholders.has(policyAlias)) {
+    return policyAlias;
+  }
+  const flowPlat = candidate.platforms.find((p) => p.id === "flow");
+  const flowVerifiedAlias =
+    typeof flowPlat?.flowManagedSetup?.verifiedAccountAlias === "string"
+      ? flowPlat.flowManagedSetup.verifiedAccountAlias.trim()
+      : "";
+  if (flowVerifiedAlias && !placeholders.has(flowVerifiedAlias)) {
+    return flowVerifiedAlias;
+  }
+  return "";
+}
+
+function hydrateFlowVideoDraftFromSnapshot(
+  candidate: HubSnapshot,
+  targetProjectId: string,
+  targetAccountScope: string,
+): void {
+  const flowPlat = candidate.platforms.find((p) => p.id === "flow");
+  const lastPreview = flowPlat?.flowMultiAssetVideoSummary?.lastPreview;
+  if (
+    !lastPreview ||
+    lastPreview.projectId !== targetProjectId ||
+    (lastPreview.accountAlias ?? "").trim() !== targetAccountScope
+  ) {
+    return;
+  }
+  state.flowVideoMultiDraftId = lastPreview.draftId || "draft-1";
+  state.flowVideoMultiMode = lastPreview.mode;
+  state.flowPromptDraft =
+    lastPreview.prompt && lastPreview.prompt !== "多素材视频预览" ? lastPreview.prompt : "";
+  state.flowVideoT2vModel = lastPreview.limitCheck.model || "omni-1.2-flash";
+  state.flowVideoT2vDuration = String(lastPreview.limitCheck.durationSeconds || 5);
+  state.flowVideoT2vResolution = lastPreview.limitCheck.resolution || "720p";
+  state.flowVideoT2vAspect = lastPreview.limitCheck.aspect || "16:9";
+  state.flowVideoT2vCount = String(lastPreview.limitCheck.count || 1);
+  state.flowVideoT2vMaxCredits =
+    lastPreview.limitCheck.authorizedMaxCredits !== null &&
+    lastPreview.limitCheck.authorizedMaxCredits !== undefined
+      ? String(lastPreview.limitCheck.authorizedMaxCredits)
+      : DEFAULT_FLOW_VIDEO_MAX_CREDITS;
+  state.flowVideoOnlyPool = lastPreview.limitCheck.restrictedPool ?? "";
+  // CRITICAL: Never restore old confirmation/passed manifest on reopen!
+  state.flowVideoMultiPreview = null;
+  state.flowVideo5DimCheck = null;
+  state.flowVideo5DimDirty = false;
+  state.flowVideoMultiDirty = false;
+  state.flowVideoMultiTracker.syncContext(buildFlowVideoMultiDraftKey(state));
 }
 
 // R13 (#61): Call panel-only hub_app_flow_setup while preserving & restoring Flow draft
@@ -2976,6 +3061,9 @@ rootEl.addEventListener("click", (event) => {
     const maxRaw = state.flowVideoT2vMaxCredits.trim();
     const authorizedMaxCredits = maxRaw === "" ? null : Number.parseInt(maxRaw, 10);
     const prevFp = state.flowVideo5DimCheck?.specFingerprint ?? null;
+    const requestScopeEpoch = activeScopeEpoch;
+    const requestProjectId =
+      state.loadedProjectId ?? state.snapshot?.activeProject?.projectId ?? null;
     state.busy = true;
     render("#btn-flow-video-check-5dim");
     void (async () => {
@@ -2984,6 +3072,7 @@ rootEl.addEventListener("click", (event) => {
           name: "hub_app_flow_video_t2v",
           arguments: {
             action: "check_limits",
+            ...(requestProjectId ? { projectId: requestProjectId } : {}),
             model: state.flowVideoT2vModel,
             durationSeconds,
             resolution: state.flowVideoT2vResolution,
@@ -2997,6 +3086,12 @@ rootEl.addEventListener("click", (event) => {
             sessionId: state.snapshot?.session.sessionId,
           },
         });
+        if (
+          requestScopeEpoch !== activeScopeEpoch ||
+          (requestProjectId !== null && requestProjectId !== state.loadedProjectId)
+        ) {
+          return;
+        }
         const structured = result.structuredContent as
           | {
               limitCheck?: import("../shared/types.js").FlowVideoLimitCheckResult;
@@ -3005,7 +3100,10 @@ rootEl.addEventListener("click", (event) => {
             }
           | undefined;
         if (structured?.snapshot) {
-          ingestSnapshotFromStructuredContent(structured.snapshot);
+          ingestSnapshotFromStructuredContent(structured.snapshot, {
+            requestProjectId,
+            requestScopeEpoch,
+          });
         }
         if (structured?.limitCheck) {
           state.flowVideo5DimCheck = structured.limitCheck;
@@ -3013,10 +3111,15 @@ rootEl.addEventListener("click", (event) => {
         }
         state.liveMessage = structured?.message ?? "已完成 5 维视频上限核查。";
       } catch (err) {
+        if (requestScopeEpoch !== activeScopeEpoch) {
+          return;
+        }
         state.liveMessage = `5 维上限核查失败：${err instanceof Error ? err.message : String(err)}`;
       } finally {
-        state.busy = false;
-        render("#btn-flow-video-check-5dim");
+        if (requestScopeEpoch === activeScopeEpoch) {
+          state.busy = false;
+          render("#btn-flow-video-check-5dim");
+        }
       }
     })();
     return;
@@ -6594,41 +6697,23 @@ rootEl.addEventListener("input", (event) => {
       const accountScope = (
         state.loadedAccountAlias ?? state.snapshot?.policy.accountAlias ?? ""
       ).trim();
+      const scopeKey = `${projectScope}\0${accountScope}`;
       const outgoingDraftId = state.flowVideoMultiDraftId.trim() || "draft-1";
-      const outgoingKey =
-        state.flowVideoMultiActiveDraftKey || `${projectScope}\0${accountScope}\0${outgoingDraftId}`;
-      state.flowVideoMultiDraftsByScope[outgoingKey] = {
-        mode: state.flowVideoMultiMode,
-        authorizedDir: state.flowVideoMultiAuthorizedDir,
-        startFramePath: state.flowVideoMultiStartFramePath,
-        endFramePath: state.flowVideoMultiEndFramePath,
-        refPathsText: state.flowVideoMultiRefPathsText,
-        preview: state.flowVideoMultiPreview,
-        dirty: state.flowVideoMultiDirty,
-      };
+      const outgoingKey = state.flowVideoMultiActiveDraftKey || `${scopeKey}\0${outgoingDraftId}`;
+      state.flowVideoMultiDraftsByScope[outgoingKey] = captureFlowVideoDraftFromState(state);
       state.flowVideoMultiDraftId = target.value;
       const incomingDraftId = target.value.trim() || "draft-1";
-      const incomingKey = `${projectScope}\0${accountScope}\0${incomingDraftId}`;
+      const incomingKey = `${scopeKey}\0${incomingDraftId}`;
       state.flowVideoMultiActiveDraftKey = incomingKey;
+      state.flowVideoMultiLastDraftIdByScope[scopeKey] = incomingDraftId;
       const saved = state.flowVideoMultiDraftsByScope[incomingKey];
       if (saved) {
-        state.flowVideoMultiMode = saved.mode;
-        state.flowVideoMultiAuthorizedDir = saved.authorizedDir;
-        state.flowVideoMultiStartFramePath = saved.startFramePath;
-        state.flowVideoMultiEndFramePath = saved.endFramePath;
-        state.flowVideoMultiRefPathsText = saved.refPathsText;
-        state.flowVideoMultiPreview = saved.preview;
-        const edit = state.flowVideoMultiTracker.markEdited(buildFlowVideoMultiDraftKey(state));
-        state.flowVideoMultiDirty = saved.dirty || edit.dirty;
+        applyFlowVideoDraftToState(state, saved);
       } else {
-        state.flowVideoMultiAuthorizedDir = "";
-        state.flowVideoMultiStartFramePath = "";
-        state.flowVideoMultiEndFramePath = "";
-        state.flowVideoMultiRefPathsText = "";
-        state.flowVideoMultiPreview = null;
-        const edit = state.flowVideoMultiTracker.markEdited(buildFlowVideoMultiDraftKey(state));
-        state.flowVideoMultiDirty = edit.dirty;
+        resetFlowVideoDraftFieldsToDefaults(state, { keepDraftId: true });
       }
+      const edit = state.flowVideoMultiTracker.markEdited(buildFlowVideoMultiDraftKey(state));
+      state.flowVideoMultiDirty = edit.dirty;
       if (!isImeComposing) {
         render("#flow-multi-draft-id");
       }

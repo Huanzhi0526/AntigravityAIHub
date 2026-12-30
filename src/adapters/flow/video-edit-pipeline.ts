@@ -23,6 +23,7 @@ import {
   type SubmissionPhase,
 } from "../../shared/index.js";
 import type { HubDatabase } from "../../storage/index.js";
+import type { DirectBudgetCoordinator } from "../../policy/index.js";
 import { SubmissionGuardLedger } from "../../worker/submission-guard.js";
 import { assertFlowArgsMatchRealContract } from "./command-contract.js";
 import { GFLOW_BASELINE_VERSION } from "./constants.js";
@@ -737,6 +738,7 @@ export type FlowVideoEditCloudExecutor = (
 export interface FlowVideoEditPipelineEngineOptions {
   db: HubDatabase;
   storageRootDir?: string;
+  budgetCoordinator?: DirectBudgetCoordinator | null;
   cloudExecutor?: FlowVideoEditCloudExecutor | null;
   now?: () => Date;
   beforeExportWrite?: (context: { pipelineId: string; stepId: string }) => void;
@@ -977,6 +979,7 @@ export class FlowVideoEditPipelineEngine {
   private readonly db: HubDatabase;
   private readonly storageRootDir: string;
   private readonly guardLedger: SubmissionGuardLedger;
+  private budgetCoordinator: DirectBudgetCoordinator | null;
   private cloudExecutor: FlowVideoEditCloudExecutor | null;
   private beforeExportWrite: FlowVideoEditPipelineEngineOptions["beforeExportWrite"];
   private readonly now: () => Date;
@@ -984,6 +987,7 @@ export class FlowVideoEditPipelineEngine {
   constructor(options: FlowVideoEditPipelineEngineOptions) {
     this.db = options.db;
     this.guardLedger = new SubmissionGuardLedger(options.db);
+    this.budgetCoordinator = options.budgetCoordinator ?? null;
     this.cloudExecutor = options.cloudExecutor ?? null;
     this.beforeExportWrite = options.beforeExportWrite;
     this.now = options.now ?? (() => new Date());
@@ -1003,6 +1007,18 @@ export class FlowVideoEditPipelineEngine {
    */
   setCloudExecutor(executor: FlowVideoEditCloudExecutor | null): void {
     this.cloudExecutor = executor;
+  }
+
+  hasCloudExecutor(): boolean {
+    return this.cloudExecutor !== null;
+  }
+
+  setBudgetCoordinator(coordinator: DirectBudgetCoordinator | null): void {
+    this.budgetCoordinator = coordinator;
+  }
+
+  hasBudgetCoordinator(): boolean {
+    return this.budgetCoordinator !== null;
   }
 
   setBeforeExportWriteHook(hook: FlowVideoEditPipelineEngineOptions["beforeExportWrite"]): void {
@@ -2335,9 +2351,43 @@ export class FlowVideoEditPipelineEngine {
       return { ok: false };
     }
 
-    // 4. R06 SubmissionGuardLedger durable pre-submit commitment!
+    // 4. R06 SubmissionGuardLedger + atomic shared project/account budget reservation!
     const requestKey = `${pipeRow.pipeline_id}:${stepRow.step_id}`;
     const nowIso = this.now().toISOString();
+    let reservationId: string | null = null;
+    if (this.budgetCoordinator) {
+      const reserve = this.budgetCoordinator.reserveOrReject({
+        projectId: pipeRow.project_id,
+        actionSource: `flow_r18_${kind}`,
+        requestKey,
+        units: [
+          {
+            platform: "flow",
+            unitKey: "flow_credits",
+            unitLabel: "积分",
+            scale: 1,
+            requiredMinor: quoteCheck.effectiveMaxCredits,
+            platformVerifiedAvailableMinor: plan.availableTotalCredits ?? null,
+          },
+        ],
+        now: this.now(),
+      });
+      if (!reserve.ok) {
+        conn
+          .prepare(
+            `UPDATE flow_r18_edit_steps
+             SET status = 'failed', submission_phase = 'unsubmitted', error_code = ?, error_message = ?, updated_at = ?
+             WHERE pipeline_id = ? AND step_id = ?`,
+          )
+          .run(reserve.code, sanitizeDisplayText(reserve.message, 240), nowIso, pipeRow.pipeline_id, stepRow.step_id);
+        conn
+          .prepare("UPDATE flow_r18_edit_pipelines SET status = 'failed', updated_at = ? WHERE pipeline_id = ?")
+          .run(nowIso, pipeRow.pipeline_id);
+        return { ok: false };
+      }
+      reservationId = reserve.reservationId;
+    }
+
     this.guardLedger.recordPreSubmitCommitment({
       jobId: pipeRow.pipeline_id,
       stepId: stepRow.step_id,
@@ -2350,21 +2400,51 @@ export class FlowVideoEditPipelineEngine {
       updatedAt: nowIso,
     });
 
-    const execRes = await this.cloudExecutor({
-      pipelineId: pipeRow.pipeline_id,
-      stepId: stepRow.step_id,
-      kind,
-      sourceVersion: sourceNode,
-      argv,
-      maxCredits: quoteCheck.effectiveMaxCredits,
-      idempotencyToken: sha256Hex(requestKey).slice(0, 16),
-    });
+    let execRes: FlowVideoEditCloudExecResult;
+    try {
+      execRes = await this.cloudExecutor({
+        pipelineId: pipeRow.pipeline_id,
+        stepId: stepRow.step_id,
+        kind,
+        sourceVersion: sourceNode,
+        argv,
+        maxCredits: quoteCheck.effectiveMaxCredits,
+        idempotencyToken: sha256Hex(requestKey).slice(0, 16),
+      });
+    } catch (err) {
+      const msg = sanitizeDisplayText(err instanceof Error ? err.message : String(err), 240);
+      if (reservationId) {
+        this.budgetCoordinator?.markPendingReconcile(reservationId, `云端视频编辑异常中断：${msg}`);
+      }
+      this.guardLedger.transitionLifecycle({
+        jobId: pipeRow.pipeline_id,
+        stepId: stepRow.step_id,
+        submissionPhase: "outcome_unknown",
+        evidenceSummary: msg,
+        updatedAt: this.now().toISOString(),
+      });
+      conn
+        .prepare(
+          `UPDATE flow_r18_edit_steps
+           SET status = 'outcome_unknown', submission_phase = 'outcome_unknown',
+               error_code = 'OUTCOME_UNKNOWN', error_message = ?, updated_at = ?
+           WHERE pipeline_id = ? AND step_id = ?`,
+        )
+        .run(msg, this.now().toISOString(), pipeRow.pipeline_id, stepRow.step_id);
+      conn
+        .prepare("UPDATE flow_r18_edit_pipelines SET status = 'outcome_unknown', updated_at = ? WHERE pipeline_id = ?")
+        .run(this.now().toISOString(), pipeRow.pipeline_id);
+      return { ok: false };
+    }
 
-    // 5. Disconnect or timeout -> outcome_unknown (0 blind resubmit!)
+    // 5. Disconnect or timeout -> outcome_unknown (hold reservation, 0 blind resubmit!)
     if (execRes.disconnected || execRes.timedOut) {
       const msg =
         execRes.errorMessage ??
         "云端视频编辑请求在途中失联或超时，结果未明（outcome_unknown）；已锁定防重，严禁盲目重投！";
+      if (reservationId) {
+        this.budgetCoordinator?.markPendingReconcile(reservationId, msg);
+      }
       this.guardLedger.transitionLifecycle({
         jobId: pipeRow.pipeline_id,
         stepId: stepRow.step_id,
@@ -2396,6 +2476,9 @@ export class FlowVideoEditPipelineEngine {
 
     if (!execRes.ok || !execRes.outputBytes) {
       const msg = execRes.errorMessage ?? "云端视频编辑执行失败，原片与前序版本未受影响。";
+      if (reservationId) {
+        this.budgetCoordinator?.releaseReservation(reservationId, msg);
+      }
       conn
         .prepare(
           `UPDATE flow_r18_edit_steps
@@ -2419,6 +2502,9 @@ export class FlowVideoEditPipelineEngine {
     const vidCheck = inspectFlowVideoBytes(execRes.outputBytes);
     if (!vidCheck.openable) {
       const msg = `云端返回视频容器不可播放，已拒绝写入并保留原片：${vidCheck.summary}`;
+      if (reservationId) {
+        this.budgetCoordinator?.markPendingReconcile(reservationId, msg);
+      }
       this.guardLedger.transitionLifecycle({
         jobId: pipeRow.pipeline_id,
         stepId: stepRow.step_id,
@@ -2457,6 +2543,13 @@ export class FlowVideoEditPipelineEngine {
     const doneAt = this.now().toISOString();
 
     this.writeAtomicNoOverwrite(pipeRow.pipeline_id, relPath, execRes.outputBytes);
+    if (reservationId) {
+      this.budgetCoordinator?.settleReservation(
+        reservationId,
+        { flow_credits: creditsUsed },
+        `${kind} settled (${label})`,
+      );
+    }
 
     conn
       .prepare(

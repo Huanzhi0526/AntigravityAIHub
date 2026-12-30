@@ -118,3 +118,30 @@
 - 基线：`4f55bd2` → 首轮提交：`0656b39`、`3870067`、`5504b4b`、`b3d0c21`、`ecf9258`、`2d81644`、`5100a03`、`fd420b6`、`b6c692b` → **复核修复提交：`04c135b`**（以及本轮文档同步提交）。
 - 建议复核重点：复跑 `tmp/issue81-review/01-scope.ps1`..`05-draft.ps1`、核对 `evaluateFlowVideoExecutionGates` 与 `lastObservedVersion` / `versionProbeAttempted` 的失败关闭边界、确认 `panel.html` 作用域切换不再保护旧输入，以及核对 `0.3.0` ZIP 哈希 `3e4e4a1a5b07e333...`。
 - 本轮仍未执行真实云端只读复查、登录、上传、开机、生成、扣量、释放、桌面完整交互验收、语音试听与 5 人试用（均保持 `NOT_RUN`）；AI Studio R04/R20 保持 `BLOCKED`。
+
+---
+
+## 六、Codex 第二轮独立验收反例修复（A/B/C/D 架构级收口）
+
+针对[第二轮独立验收报告](./ISSUE_81_INDEPENDENT_REVIEW_2.md)与本机 `tmp/issue81-round2/` 复现材料（未改动任何评审报告或复现脚本），从业务规则与架构层面逐项修复并排查全部同类执行路径（SQLite Schema 保持 `v5`，仅新增幂等辅助表 `direct_budget_reservations`）：
+
+| 编号 | 原反例与风险 | 架构级修复（单一真相源） | 同类路径排查与正式回归测试 |
+| :--- | :--- | :--- | :--- |
+| **A（高）** | Flow 独立视频工具仅核对 `taskLimitMinor`，忽略项目上限、账号周期上限、条数、已用/预留、安全边际与并发竞态 | 新增 `src/policy/direct-budget.ts`（`DirectBudgetCoordinator`），与 `WorkerEngine` / `PolicyEngine` 复用同一 `account_cycle_budgets`、`project_budget_usage`、`computeBudgetCycleKey` 与 `computeUnitBudgetAvailability`；`HubService` 统一复用 `this.policyEngine`（移除重复构造） | 已接入 R16（`video-contract-driver.ts`）、R17（`video-multi-asset.ts`）与 R18（`video-edit-pipeline.ts` 云端扩展/编辑）；R16/R17 在同一 `BEGIN IMMEDIATE` 事务内原子组合防重读检查 + 预留 + 锁，失败释放（含上传失败与退出码 45），超时挂起保持预留。新增 `tests/integration/issue81-round2-flow-budget-and-consent.test.ts`（stdio 四入口矩阵、并发竞态、跨项目共享账号周期、视频条数、安全边际、超时挂起与失败释放）；扩展 `tests/integration/r18-flow-video-edit-stdio.test.ts`（云端超额拦截且本地 0 积分步骤不受影响） |
+| **B（高）** | 文生视频忽略显式 `costConfirmed=false` / `executionApproved=false`；多素材在数据库预览已记录确认时存在被旧值覆盖的隐患 | 在 `src/server/snapshot.ts`（`evaluateFlowVideoExecutionGates`）、`src/adapters/flow/video-contract-driver.ts`、`src/adapters/flow/video-multi-asset.ts`、`src/shared/types.ts`、`src/server/mcp-server.ts` 中统一：显式 `false` 无条件最先拦截并返回 `CONFIRMATION_REQUIRED`（零上传、零 CLI、不污染 `requestKey`），不得被常设策略或旧预览覆盖 | 已同步覆盖 R16（`hub_flow_video_t2v` / `hub_app_flow_video_t2v`）、R17（`hub_flow_video_multi` / `hub_app_flow_video_multi`）与 R18（`hub_flow_video_edit_r18` / `hub_app_flow_video_edit_r18`）；省略两布尔字段（`undefined`）时仍保留常设策略授权下 Agent 独立执行文生视频能力。已纳入上述两份集成测试（含预置 `cost_confirmed=1, execution_approved=1` 仍被拒绝及同 `requestKey` 获批重试成功） |
+| **C（高）** | 历史证据 `cli_version` 为 `NULL` 时，当前 `version` 探测失败仍绕过拦截；首次验证与对账路径存在写入 `NULL` 版本的隐患 | `src/adapters/colab/start-eligibility.ts`（`evaluateEvidence`）移除 `completeRow.cli_version &&` 前置限制，并对历史 `cli_version` 为 `NULL`/空一律失败关闭为 `READ_ONLY_BLOCKED`（`env_drifted`），始终保持 `canReconcileOrReleaseOwned: true`；`src/adapters/colab/daily-runtime.ts` 统一按 `!eligibility.canLaunchNormal` 门控；`src/server/index.ts` 将 `colabAdapter` 观测版本传入 `hub_plan` 资格检查 | `src/adapters/colab/supervised-verify.ts`：`getLatestVerifiedEvidence` 过滤空版本；`approveAndRunFirstVerification` 在 `colab new` 前强制执行 `version` 探测；`reconcileAndStopVerification` 始终先完成核对与释放，释放后才探测实时版本，失败时解除 `RELEASE_PENDING` 但绝不写入空版本解锁证据。已扩展 `tests/integration/issue81-stage02-colab-eligibility.test.ts`（覆盖独立、日常、短任务、长任务全部 4 条创建路径 + `NULL`/超时组合）与 `tests/unit/r08-colab-supervised-verify.test.ts` |
+| **D（中）** | 切草稿与切项目时 `flowVideoT2vMaxCredits`（如 `73`）和 `flowPromptDraft` 残留跨作用域串用 | `src/panel/{types.ts,state.ts,main.ts,views/flow-video-multi-asset.ts,views/flow-video-limits.ts}` 将所有可编辑视频草稿字段（`mode`、`prompt`、`maxCredits`、`model`、`duration`、`resolution`、`aspect`、`count`、`onlyPool`、`authorizedDir`、`startFramePath`、`endFramePath`、`refPathsText`）按 `(projectId, accountAlias, draftId)` 隔离缓存，刻意排除确认态与通过清单；`flow-video-check-5dim` 显式携带 `projectId` 并丢弃跨作用域迟到响应 | 支持切草稿重置（默认 `"30"`/`""`）、`A → B → A` 恢复可编辑草稿而不复活旧清单、切账号重置、重开面板仅恢复同作用域可编辑字段（不同作用域保持默认）。已扩展 `tests/ui/r17-flow-multi-asset-video-panel.test.ts`（375 px Playwright 全链路验证） |
+
+### 第三轮离线验证结果（提交待复核）
+
+- **类型检查与构建**：`npm run typecheck`、`npm run build` 均通过；`build/plugin/bin/panel.html` 零 `node:` 依赖（`hits = 0`）。
+- **包校验与敏感扫描**：`npm run validate:plugin` PASS（目录与 ZIP 均 `errors=0, warnings=0, notes=0`）；`node scripts/lifecycle-cli.mjs verify-package --zip dist/ai-hub-0.3.0.zip` PASS（`valid: true`，`sensitiveHits: 0`，`fileCount: 7`，`zipSizeBytes: 1551415`）：
+  - `zipSha256`: `8bbe97201a225ac0c8139e3f9ab31bc584a330cb97d2cfbbb3ed0a1acfc41758`
+  - `bin/ai-hub-server.mjs`: `2712e66f716506a620ac98c3df805a1005b53e1e41e934c795dd14280f6b40a6`
+  - `bin/panel.html`: `024962500f810649e5d542ee2402d8b9c66387d3fe3517c41a96cc189c403471`
+- **两轮复现探针**：`tmp/issue81-round2/*`（7/7：`valid`、`task`、`project`、`cumulative`、`deny`、`colab`、`draft`）与 `tmp/issue81-review/*`（5/5：`01-scope`..`05-draft`）共 **12/12 EXIT=0 PASS**（未改动任何探针脚本）。
+- **全量自动化测试**：`npm test` PASS（`tests: 587` · `suites: 249` · `pass: 587` · `fail: 0` · `cancelled: 0` · `skipped: 0` · `todo: 0` · `duration_ms: 542733.3232`）。
+- **R12 窄栏稳定性**：`tests/ui/r12-colab-reuse-long-job-panel.test.ts` 连续单跑 **3/3 PASS**（2.59 s / 2.81 s / 2.71 s）。
+- **隔离临时目录生命周期演练**：`$env:TEMP` 下执行 `verify-package` → `install` → `prepare-upgrade` → `rollback` → `preflight-uninstall` → `uninstall` 全部 PASS，已清理临时目录，未触碰 `%USERPROFILE%\.gemini\config*`。
+- **双换行设置确定性重建校验**：提交后于 `$env:TEMP` 双克隆（`core.autocrlf=true` 与 `false`）复测并核对与上述 `zipSha256` 一致。
+- **诚实边界保留**：真实线上云端登录、上传、开机、生成、扣量、释放，真实桌面完整交互走查，主观试听与 5 人试用仍为 `NOT_RUN`；AI Studio R04/R20 生产门禁保持 `BLOCKED`。

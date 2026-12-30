@@ -46,6 +46,7 @@ class ControlledFakeColabRunner implements ColabCliRunner {
   version = "0.8.1";
   returnedHardwareOverride: string | null = null;
   returnedBurnRateAfterNew = 1.96;
+  failVersion = false;
   failNewMode: "none" | "timeout_not_created" | "timeout_actually_created" = "none";
   failSessionsAfterNew = false;
   failStopLeaveAlive = false;
@@ -70,6 +71,16 @@ class ControlledFakeColabRunner implements ColabCliRunner {
     const sub = args[0]?.toLowerCase() ?? "";
 
     if (sub === "version") {
+      if (this.failVersion) {
+        return {
+          args,
+          exitCode: null,
+          stdout: "",
+          stderr: "version probe timed out",
+          timedOut: true,
+          durationMs: 5,
+        };
+      }
       return {
         args,
         exitCode: 0,
@@ -572,6 +583,108 @@ describe("R08 (#56) Colab supervised first-launch verification", () => {
       });
       assert.equal(okRes.ok, true);
       assert.equal(okRes.evidence?.verificationMode, "controlled_fake_cli");
+      assert.equal(okRes.evidence?.cliVersion, "0.8.1");
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("Issue #81 Round-2 Finding C: aborts before colab new when version probe fails, persists non-NULL cli_version on normal/reconcile, and releases owned instances without writing NULL evidence", async () => {
+    const { db, cleanup } = makeTempDb();
+    try {
+      // 1. Version probe failure MUST abort BEFORE any `colab new`
+      const runnerFailVer = new ControlledFakeColabRunner();
+      runnerFailVer.failVersion = true;
+      const svcFail = new ColabSupervisedVerifyService({
+        db,
+        runner: runnerFailVer,
+        verificationMode: "controlled_fake_cli",
+      });
+      const propFail = await svcFail.proposeFirstVerification({
+        projectId: "proj_r08_verfail",
+        hardware: "t4",
+        maxDurationMinutes: 10,
+        cuCap: 0.6,
+      });
+      const resFail = await svcFail.approveAndRunFirstVerification({
+        projectId: "proj_r08_verfail",
+        verificationId: propFail.verification!.verificationId,
+        callerRole: "panel",
+        userConfirmed: true,
+        challengeToken: propFail.verification!.challengeToken,
+      });
+      assert.equal(resFail.ok, false);
+      assert.equal(resFail.errorCode, "ADAPTER_UNAVAILABLE");
+      assert.equal(runnerFailVer.calls.filter((c) => c[0] === "new").length, 0);
+
+      // 2. Reconcile with working version probe writes non-NULL cli_version
+      const runnerRecOk = new ControlledFakeColabRunner();
+      runnerRecOk.failStopLeaveAlive = true;
+      const svcRecOk = new ColabSupervisedVerifyService({
+        db,
+        runner: runnerRecOk,
+        verificationMode: "controlled_fake_cli",
+      });
+      const propRecOk = await svcRecOk.proposeFirstVerification({
+        projectId: "proj_r08_rec_ok",
+        hardware: "t4",
+        maxDurationMinutes: 10,
+        cuCap: 0.6,
+      });
+      await svcRecOk.approveAndRunFirstVerification({
+        projectId: "proj_r08_rec_ok",
+        verificationId: propRecOk.verification!.verificationId,
+        callerRole: "panel",
+        userConfirmed: true,
+        challengeToken: propRecOk.verification!.challengeToken,
+      });
+      runnerRecOk.failStopLeaveAlive = false;
+      const recOk = await svcRecOk.reconcileAndStopVerification({
+        projectId: "proj_r08_rec_ok",
+        verificationId: propRecOk.verification!.verificationId,
+        callerRole: "panel",
+      });
+      assert.equal(recOk.ok, true);
+      assert.equal(recOk.evidence?.cliVersion, "0.8.1");
+
+      // 3. Reconcile when live version probe fails STILL releases owned instance & clears RELEASE_PENDING without writing NULL evidence
+      const runnerRecVerFail = new ControlledFakeColabRunner();
+      runnerRecVerFail.failStopLeaveAlive = true;
+      const svcRecFail = new ColabSupervisedVerifyService({
+        db,
+        runner: runnerRecVerFail,
+        verificationMode: "controlled_fake_cli",
+      });
+      const propRecFail = await svcRecFail.proposeFirstVerification({
+        projectId: "proj_r08_rec_vf",
+        hardware: "t4",
+        maxDurationMinutes: 10,
+        cuCap: 0.6,
+      });
+      await svcRecFail.approveAndRunFirstVerification({
+        projectId: "proj_r08_rec_vf",
+        verificationId: propRecFail.verification!.verificationId,
+        callerRole: "panel",
+        userConfirmed: true,
+        challengeToken: propRecFail.verification!.challengeToken,
+      });
+      runnerRecVerFail.failStopLeaveAlive = false;
+      runnerRecVerFail.failVersion = true;
+      const recFail = await svcRecFail.reconcileAndStopVerification({
+        projectId: "proj_r08_rec_vf",
+        verificationId: propRecFail.verification!.verificationId,
+        callerRole: "panel",
+      });
+      assert.equal(recFail.ok, true);
+      assert.equal(recFail.summary.releasePendingLocked, false);
+      assert.equal(recFail.evidence, null);
+      assert.equal(svcRecFail.listReleasePendingAlertsForProject("proj_r08_rec_vf").length, 0);
+      assert.equal(runnerRecVerFail.sessions.length, 0);
+      const badRow = db
+        .getConnection()
+        .prepare("SELECT cli_version FROM colab_verification_evidence WHERE project_id = 'proj_r08_rec_vf'")
+        .get();
+      assert.equal(badRow, undefined, "Must NOT insert a NULL cli_version evidence row");
     } finally {
       cleanup();
     }

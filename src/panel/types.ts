@@ -88,12 +88,20 @@ export interface PolicyFormDraft {
 
 export interface FlowVideoMultiFormDraft {
   mode: import("../shared/types.js").FlowMultiAssetVideoMode;
+  prompt: string;
+  maxCredits: string;
+  model: string;
+  duration: string;
+  resolution: string;
+  aspect: string;
+  count: string;
+  onlyPool: string;
   authorizedDir: string;
   startFramePath: string;
   endFramePath: string;
   refPathsText: string;
-  preview: import("../shared/types.js").FlowMultiAssetVideoPreviewResult | null;
-  dirty: boolean;
+  // NOTE: Intentionally NEVER stores `preview`, `costConfirmed`, or `executionApproved`
+  // so old confirmations/passed manifests can NEVER be carried across scope or draft switches.
 }
 
 export interface PanelViewState {
@@ -420,8 +428,9 @@ export interface PanelViewState {
   flowVideoMultiRefPathsText: string;
   flowVideoMultiPreview: import("../shared/types.js").FlowMultiAssetVideoPreviewResult | null;
   flowVideoMultiDirty: boolean;
-  // Issue #81 Stage 05: Per-(project, account, draftId) isolated form state
+  // Issue #81 Stage 05 + Round 2 (Finding D): Per-(project, account, draftId) isolated form state
   flowVideoMultiDraftsByScope: Record<string, FlowVideoMultiFormDraft>;
+  flowVideoMultiLastDraftIdByScope: Record<string, string>;
   flowVideoMultiActiveDraftKey: string;
   // Issue #81 Stage 05: Race-proof client tracker binding draft edits & preview responses
   flowVideoMultiTracker: import("../shared/flow-video-draft.js").FlowVideoDraftClientTracker;

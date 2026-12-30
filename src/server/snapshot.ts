@@ -162,6 +162,7 @@ import {
 } from "../lifecycle/component-maintenance.js";
 import { buildLifecycleSnapshotSummary } from "../lifecycle/uninstall-guard.js";
 import {
+  DirectBudgetCoordinator,
   PolicyEngine,
   markPlanSetupCompleted,
   resolveAndValidateAttachmentFile,
@@ -1309,6 +1310,8 @@ export class HubService {
   readonly flowVideoEditPipeline: FlowVideoEditPipelineEngine;
   // R17 (#65)
   readonly flowVideoMultiAssetRunner: FlowMultiAssetVideoRunner;
+  // Issue #81 Round 2: Shared atomic budget coordinator for direct execution paths
+  readonly directBudgetCoordinator: DirectBudgetCoordinator;
   // R14 (#62)
   readonly flowImageQuota: FlowImageQuotaManager;
   // R15 (#63)
@@ -1504,6 +1507,20 @@ export class HubService {
         transport: deps.flowSetupTransport,
         clock: this.clock,
       });
+    // Issue #81 Round 2: Shared atomic budget coordinator plugged into the SAME
+    // `account_cycle_budgets` / `project_budget_usage` ledger as WorkerEngine & PolicyEngine.
+    this.policyEngine =
+      deps.policyEngine ??
+      new PolicyEngine({
+        db: deps.db,
+        quoteProvider: deps.quoteProvider,
+        clock: deps.clock,
+      });
+    this.directBudgetCoordinator = new DirectBudgetCoordinator({
+      db: deps.db,
+      policyEngine: this.policyEngine,
+      clock: this.clock,
+    });
     // R16 (#64): Co-located real-contract gflow-cli 0.124.0 5-dim text-to-video runner
     const flowT2vOutDir =
       deps.db.dbPath === ":memory:"
@@ -1513,12 +1530,16 @@ export class HubService {
       deps.flowVideoT2vRunner ??
       new FlowRealTextToVideoRunner({
         db: deps.db,
+        budgetCoordinator: this.directBudgetCoordinator,
         managedRootDir: managedFlowRootDir,
         outRootDir: flowT2vOutDir,
         executablePath: deps.flowVideoCliExecutablePath ?? null,
         executor: deps.flowVideoCliExecutor ?? null,
         now: this.clock,
       });
+    if (!this.flowVideoT2vRunner.hasBudgetCoordinator()) {
+      this.flowVideoT2vRunner.setBudgetCoordinator(this.directBudgetCoordinator);
+    }
     // R17 (#65): Co-located real-contract gflow-cli 0.124.0 multi-asset video (i2v/first_last_frame/r2v) runner
     const flowMultiOutDir =
       deps.db.dbPath === ":memory:"
@@ -1528,6 +1549,7 @@ export class HubService {
       deps.flowVideoMultiAssetRunner ??
       new FlowMultiAssetVideoRunner({
         db: deps.db,
+        budgetCoordinator: this.directBudgetCoordinator,
         managedRootDir: managedFlowRootDir,
         outRootDir: flowMultiOutDir,
         executablePath: deps.flowVideoCliExecutablePath ?? null,
@@ -1535,6 +1557,9 @@ export class HubService {
         uploader: deps.flowVideoMultiAssetUploader ?? null,
         now: this.clock,
       });
+    if (!this.flowVideoMultiAssetRunner.hasBudgetCoordinator()) {
+      this.flowVideoMultiAssetRunner.setBudgetCoordinator(this.directBudgetCoordinator);
+    }
     // R14 (#62): Flow official 0-credit per-model rolling 24h quota & retained queue manager
     this.flowImageQuota =
       deps.flowImageQuotaManager ??
@@ -1552,9 +1577,13 @@ export class HubService {
       new FlowVideoEditPipelineEngine({
         db: deps.db,
         storageRootDir: flowR18RootDir,
+        budgetCoordinator: this.directBudgetCoordinator,
         cloudExecutor: deps.flowVideoEditCloudExecutor ?? null,
         now: this.clock,
       });
+    if (!this.flowVideoEditPipeline.hasBudgetCoordinator()) {
+      this.flowVideoEditPipeline.setBudgetCoordinator(this.directBudgetCoordinator);
+    }
     // R15 (#63): Real-contract gflow-cli 0.124.0 Flow image edit matrix, mask guard & lineage runner
     const flowEditR15OutDir =
       deps.db.dbPath === ":memory:"
@@ -1670,13 +1699,6 @@ export class HubService {
         createFlowAdapter(),
         this.aiStudio,
       ]);
-    this.policyEngine =
-      deps.policyEngine ??
-      new PolicyEngine({
-        db: deps.db,
-        quoteProvider: deps.quoteProvider,
-        clock: deps.clock,
-      });
     this.policy = deps.policy ?? this.policyEngine;
     this.workerEngine =
       deps.workerEngine ??
@@ -2264,10 +2286,34 @@ export class HubService {
    */
   private async evaluateFlowVideoExecutionGates(params: {
     projectId: string;
-    requiredSubcommand: "t2v" | "i2v" | "r2v";
+    requiredSubcommand: "t2v" | "i2v" | "r2v" | "extend" | "edit";
     authorizedMaxCredits?: number | null;
     assetPaths?: readonly string[];
-  }): Promise<{ ok: true } | { ok: false; code: string; message: string }> {
+    costConfirmed?: boolean;
+    executionApproved?: boolean;
+  }): Promise<
+    | { ok: true; platformVerifiedAvailableCredits: number | null; accountAlias: string | null }
+    | { ok: false; code: string; message: string }
+  > {
+    // Issue #81 Round 2 (Finding B): Explicit refusal ALWAYS takes precedence and
+    // MUST NOT be overridden by standing policy, stored preview flags, or any caller role!
+    if (params.costConfirmed === false) {
+      return {
+        ok: false,
+        code: HUB_ERROR_CODES.CONFIRMATION_REQUIRED,
+        message:
+          "费用上限已被明确拒绝（costConfirmed=false），已阻止提交（未锁定幂等键、上传=0、生成=0）。",
+      };
+    }
+    if (params.executionApproved === false) {
+      return {
+        ok: false,
+        code: HUB_ERROR_CODES.CONFIRMATION_REQUIRED,
+        message:
+          "执行已被明确拒绝（executionApproved=false），已阻止提交（未锁定幂等键、上传=0、生成=0）。",
+      };
+    }
+
     const statuses = await this.adapters.collectAllStatuses({
       projectId: params.projectId,
       refresh: false,
@@ -2332,7 +2378,12 @@ export class HubService {
         contract,
         videoDisabled,
       });
-      const readinessKey = params.requiredSubcommand === "t2v" ? "video_t2v" : "video_multi_asset";
+      const readinessKey =
+        params.requiredSubcommand === "t2v"
+          ? "video_t2v"
+          : params.requiredSubcommand === "extend" || params.requiredSubcommand === "edit"
+            ? "video_edit_r18"
+            : "video_multi_asset";
       const entry = readinessMap[readinessKey];
       if (!entry.ready) {
         return {
@@ -2398,16 +2449,6 @@ export class HubService {
         message: "缺少明确的积分上限授权（authorizedMaxCredits），已阻止视频派发。",
       };
     }
-    if (
-      policy.flow.flowCredits.taskLimitMinor !== null &&
-      maxCredits > policy.flow.flowCredits.taskLimitMinor
-    ) {
-      return {
-        ok: false,
-        code: HUB_ERROR_CODES.BUDGET_BLOCKED,
-        message: `请求的积分上限（${maxCredits}）超过项目单任务限额（${policy.flow.flowCredits.taskLimitMinor}），已阻止派发。`,
-      };
-    }
 
     // Caller-supplied authorizedInputDirs MUST NOT bypass project policy.allowedInputDirs!
     if (params.assetPaths && params.assetPaths.length > 0) {
@@ -2423,7 +2464,20 @@ export class HubService {
       }
     }
 
-    return { ok: true };
+    // Extract verified platform-reported total Flow credits if available (never mock/unknown).
+    const totalCreditsMetric = flowPlat.metrics.find(
+      (m) => m.key === "flow_total_credits" && m.source !== "unknown" && typeof m.value === "number",
+    );
+    const platformVerifiedAvailableCredits =
+      totalCreditsMetric && typeof totalCreditsMetric.value === "number" && Number.isFinite(totalCreditsMetric.value)
+        ? Math.max(0, totalCreditsMetric.value)
+        : null;
+
+    return {
+      ok: true,
+      platformVerifiedAvailableCredits,
+      accountAlias: policy.accountAlias,
+    };
   }
 
   // R16 (#64): Shared public HubService entry for 5-dim Flow text-to-video check/run/inspect
@@ -2460,20 +2514,25 @@ export class HubService {
     let result: FlowVideoT2vActionResult;
 
     if (input.action === "check_limits") {
-      const limitCheck = this.flowVideoT2vRunner.checkLimits({
-        model: input.model ?? "omni-1.2-flash",
-        durationSeconds: input.durationSeconds ?? 5,
-        resolution: input.resolution ?? "720p",
-        count: input.count ?? 1,
-        inputMode: input.inputMode ?? "t2v",
-        aspect: input.aspect ?? "16:9",
-        prompt: input.prompt,
-        authorizedMaxCredits: input.authorizedMaxCredits,
-        onlyPool: input.onlyPool,
-        poolIsolationProven: input.poolIsolationProven,
-        availableTotalCredits: input.availableTotalCredits,
-        lastCheckedSpecFingerprint: input.lastCheckedSpecFingerprint,
-      });
+      const scopedAccountAlias =
+        this.policyEngine.getStoredPolicyState(projectId, this.clock())?.accountAlias ?? null;
+      const limitCheck = this.flowVideoT2vRunner.checkLimits(
+        {
+          model: input.model ?? "omni-1.2-flash",
+          durationSeconds: input.durationSeconds ?? 5,
+          resolution: input.resolution ?? "720p",
+          count: input.count ?? 1,
+          inputMode: input.inputMode ?? "t2v",
+          aspect: input.aspect ?? "16:9",
+          prompt: input.prompt,
+          authorizedMaxCredits: input.authorizedMaxCredits,
+          onlyPool: input.onlyPool,
+          poolIsolationProven: input.poolIsolationProven,
+          availableTotalCredits: input.availableTotalCredits,
+          lastCheckedSpecFingerprint: input.lastCheckedSpecFingerprint,
+        },
+        { projectId, accountAlias: scopedAccountAlias },
+      );
       result = {
         ok: limitCheck.ok,
         action: "check_limits",
@@ -2523,6 +2582,8 @@ export class HubService {
         projectId,
         requiredSubcommand: "t2v",
         authorizedMaxCredits: input.authorizedMaxCredits,
+        costConfirmed: input.costConfirmed,
+        executionApproved: input.executionApproved,
       });
       if (!gate.ok) {
         result = {
@@ -2537,6 +2598,7 @@ export class HubService {
       } else {
         const runResult = await this.flowVideoT2vRunner.runTextToVideo({
           projectId,
+          accountAlias: gate.accountAlias,
           jobId: input.jobId,
           stepId: input.stepId,
           requestKey: input.requestKey,
@@ -2550,7 +2612,10 @@ export class HubService {
           onlyPool: input.onlyPool,
           poolIsolationProven: input.poolIsolationProven,
           availableTotalCredits: input.availableTotalCredits,
+          platformVerifiedAvailableCredits: gate.platformVerifiedAvailableCredits,
           lastCheckedSpecFingerprint: input.lastCheckedSpecFingerprint,
+          costConfirmed: input.costConfirmed,
+          executionApproved: input.executionApproved,
         });
         result = {
           ok: runResult.ok,
@@ -3035,6 +3100,8 @@ export class HubService {
         requiredSubcommand: requiredSub,
         authorizedMaxCredits: input.authorizedMaxCredits,
         assetPaths: (input.assets ?? []).map((a) => a.filePath),
+        costConfirmed: input.costConfirmed,
+        executionApproved: input.executionApproved,
       });
       if (!gate.ok) {
         result = {
@@ -3051,12 +3118,12 @@ export class HubService {
       } else {
         const runResult = await this.flowVideoMultiAssetRunner.runMultiAssetVideo({
           projectId,
-          accountAlias:
-            this.policyEngine.getStoredPolicyState(projectId, this.clock())?.accountAlias ?? null,
+          accountAlias: gate.accountAlias,
           previewId: input.previewId,
           costConfirmed: input.costConfirmed,
           executionApproved: input.executionApproved,
           requireBoundPreview: true,
+          platformVerifiedAvailableCredits: gate.platformVerifiedAvailableCredits,
           jobId: input.jobId,
           stepId: input.stepId,
           requestKey: input.requestKey,
@@ -3280,24 +3347,103 @@ export class HubService {
             liveOnlineVerified: false,
           };
         } else {
-          const run = await this.flowVideoEditPipeline.resumeVideoEditPipeline(
-            input.pipelineId,
-            projectId,
+          const existingPipe = this.flowVideoEditPipeline.getPipeline(input.pipelineId, projectId);
+          const pendingCloudStep = existingPipe?.steps.find(
+            (s) => s.status !== "completed" && (s.kind === "video_extend" || s.kind === "video_edit"),
           );
-          const blockedStep = run.pipeline.steps.find((s) => s.status !== "completed");
-          result = {
-            ok: run.pipeline.status === "completed",
-            action: input.action,
-            pipeline: run.pipeline,
-            skippedCompletedSteps: run.skippedCompletedSteps,
-            regeneratedExistingClips: run.regeneratedExistingClips,
-            errorCode: blockedStep?.errorCode ?? undefined,
-            message:
-              run.pipeline.status === "completed"
-                ? `流水线已完成（跳过已完成 ${run.skippedCompletedSteps} 步，重生成片段=${run.regeneratedExistingClips}，本机成片=${run.pipeline.exportedDeliverablePath ?? "无"}）。`
-                : `流水线暂停在「${blockedStep?.title ?? "未知步骤"}」（状态 ${blockedStep?.status ?? run.pipeline.status} · 跳过已完成 ${run.skippedCompletedSteps} 步 · 重生成片段=${run.regeneratedExistingClips}）：${blockedStep?.errorMessage ?? run.pipeline.resumeRecommendedAction ?? ""}`,
-            liveOnlineVerified: run.pipeline.liveOnlineVerified,
-          };
+          if (pendingCloudStep) {
+            // Explicit refusal always wins BEFORE touching any cloud executor!
+            if (input.costConfirmed === false || input.executionApproved === false) {
+              result = {
+                ok: false,
+                action: input.action,
+                pipeline: existingPipe,
+                regeneratedExistingClips: 0,
+                errorCode: HUB_ERROR_CODES.CONFIRMATION_REQUIRED,
+                message:
+                  input.costConfirmed === false
+                    ? "费用上限已被明确拒绝（costConfirmed=false），已阻止云端视频编辑提交。"
+                    : "执行已被明确拒绝（executionApproved=false），已阻止云端视频编辑提交。",
+                liveOnlineVerified: false,
+              };
+            } else if (this.flowVideoEditPipeline.hasCloudExecutor()) {
+              const gate = await this.evaluateFlowVideoExecutionGates({
+                projectId,
+                requiredSubcommand: pendingCloudStep.kind === "video_extend" ? "extend" : "edit",
+                authorizedMaxCredits: pendingCloudStep.estimatedCredits ?? 0,
+                costConfirmed: input.costConfirmed,
+                executionApproved: input.executionApproved,
+              });
+              if (!gate.ok) {
+                result = {
+                  ok: false,
+                  action: input.action,
+                  pipeline: existingPipe,
+                  regeneratedExistingClips: 0,
+                  errorCode: gate.code,
+                  message: gate.message,
+                  liveOnlineVerified: false,
+                };
+              } else {
+                const run = await this.flowVideoEditPipeline.resumeVideoEditPipeline(
+                  input.pipelineId,
+                  projectId,
+                );
+                const blockedStep = run.pipeline.steps.find((s) => s.status !== "completed");
+                result = {
+                  ok: run.pipeline.status === "completed",
+                  action: input.action,
+                  pipeline: run.pipeline,
+                  skippedCompletedSteps: run.skippedCompletedSteps,
+                  regeneratedExistingClips: run.regeneratedExistingClips,
+                  errorCode: blockedStep?.errorCode ?? undefined,
+                  message:
+                    run.pipeline.status === "completed"
+                      ? `流水线已完成（跳过已完成 ${run.skippedCompletedSteps} 步，重生成片段=${run.regeneratedExistingClips}，本机成片=${run.pipeline.exportedDeliverablePath ?? "无"}）。`
+                      : `流水线暂停在「${blockedStep?.title ?? "未知步骤"}」（状态 ${blockedStep?.status ?? run.pipeline.status} · 跳过已完成 ${run.skippedCompletedSteps} 步 · 重生成片段=${run.regeneratedExistingClips}）：${blockedStep?.errorMessage ?? run.pipeline.resumeRecommendedAction ?? ""}`,
+                  liveOnlineVerified: run.pipeline.liveOnlineVerified,
+                };
+              }
+            } else {
+              const run = await this.flowVideoEditPipeline.resumeVideoEditPipeline(
+                input.pipelineId,
+                projectId,
+              );
+              const blockedStep = run.pipeline.steps.find((s) => s.status !== "completed");
+              result = {
+                ok: run.pipeline.status === "completed",
+                action: input.action,
+                pipeline: run.pipeline,
+                skippedCompletedSteps: run.skippedCompletedSteps,
+                regeneratedExistingClips: run.regeneratedExistingClips,
+                errorCode: blockedStep?.errorCode ?? undefined,
+                message:
+                  run.pipeline.status === "completed"
+                    ? `流水线已完成（跳过已完成 ${run.skippedCompletedSteps} 步，重生成片段=${run.regeneratedExistingClips}，本机成片=${run.pipeline.exportedDeliverablePath ?? "无"}）。`
+                    : `流水线暂停在「${blockedStep?.title ?? "未知步骤"}」（状态 ${blockedStep?.status ?? run.pipeline.status} · 跳过已完成 ${run.skippedCompletedSteps} 步 · 重生成片段=${run.regeneratedExistingClips}）：${blockedStep?.errorMessage ?? run.pipeline.resumeRecommendedAction ?? ""}`,
+                liveOnlineVerified: run.pipeline.liveOnlineVerified,
+              };
+            }
+          } else {
+            const run = await this.flowVideoEditPipeline.resumeVideoEditPipeline(
+              input.pipelineId,
+              projectId,
+            );
+            const blockedStep = run.pipeline.steps.find((s) => s.status !== "completed");
+            result = {
+              ok: run.pipeline.status === "completed",
+              action: input.action,
+              pipeline: run.pipeline,
+              skippedCompletedSteps: run.skippedCompletedSteps,
+              regeneratedExistingClips: run.regeneratedExistingClips,
+              errorCode: blockedStep?.errorCode ?? undefined,
+              message:
+                run.pipeline.status === "completed"
+                  ? `流水线已完成（跳过已完成 ${run.skippedCompletedSteps} 步，重生成片段=${run.regeneratedExistingClips}，本机成片=${run.pipeline.exportedDeliverablePath ?? "无"}）。`
+                  : `流水线暂停在「${blockedStep?.title ?? "未知步骤"}」（状态 ${blockedStep?.status ?? run.pipeline.status} · 跳过已完成 ${run.skippedCompletedSteps} 步 · 重生成片段=${run.regeneratedExistingClips}）：${blockedStep?.errorMessage ?? run.pipeline.resumeRecommendedAction ?? ""}`,
+              liveOnlineVerified: run.pipeline.liveOnlineVerified,
+            };
+          }
         }
       } else if (input.action === "cancel_pipeline") {
         if (!input.pipelineId) {
@@ -9785,14 +9931,19 @@ export class HubService {
 
         // R13 (#61): Attach managed isolated setup/login state summary
         const flowManagedSetup = this.flowManagedSetup.getSummary();
-        // R16 (#64): Attach 5-dim real-contract text-to-video guard summary (strictly empty when projectId is null)
-        const flowVideoContractSummary = buildFlowVideoContractSummary(
-          projectId ? this.flowVideoT2vRunner.getLastCheckResult() : null,
-        );
-        // R17 (#65) & Issue #81 Stage 05 + review 01: Strictly empty on scope error (projectId === null)
+        // R16 (#64): Attach 5-dim real-contract text-to-video guard summary (strictly scoped by project & account)
         const scopedAccountAlias = projectId
           ? (this.policyEngine.getStoredPolicyState(projectId, this.clock())?.accountAlias ?? null)
           : null;
+        const flowVideoContractSummary = buildFlowVideoContractSummary(
+          projectId
+            ? this.flowVideoT2vRunner.getLastCheckResult({
+                projectId,
+                accountAlias: scopedAccountAlias,
+              })
+            : null,
+        );
+        // R17 (#65) & Issue #81 Stage 05 + review 01: Strictly empty on scope error (projectId === null)
         const flowMultiAssetVideoSummary = buildFlowMultiAssetVideoSummary(
           projectId
             ? this.flowVideoMultiAssetRunner.getLastPreview({

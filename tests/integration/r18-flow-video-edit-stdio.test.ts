@@ -564,4 +564,227 @@ describe("R18 (#66) Flow video edit dual-entry parity over MCP stdio & shared Hu
       fs.rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
   });
+
+  it("Issue #81 Round-2: enforces explicit refusal and shared budget on R18 cloud edit/extend while preserving 0-credit local steps", async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "ai-hub-r18-r2-"));
+    const db = new HubDatabase(path.join(dataDir, "hub.sqlite"));
+    const [clientT, serverT] = InMemoryTransport.createLinkedPair();
+    let service: HubService | null = null;
+    try {
+      const { PolicyEngine } = await import("../../src/policy/index.js");
+      const { evaluateFlowCommandContract, parseGflowHelpJson } = await import("../../src/adapters/flow/index.js");
+      const helpFixtureRaw = fs.readFileSync(
+        path.join(repoRoot, "tests", "fixtures", "gflow-0.124.0-help-sample.json"),
+        "utf-8",
+      );
+      const parsed = parseGflowHelpJson(helpFixtureRaw)!;
+      const flowAdapter = new FlowReadOnlyAdapter({
+        allowPathFallback: false,
+        locator: {
+          locate: () => ({
+            found: true,
+            disabled: false,
+            executablePath: "gflow-mock",
+            source: "option_bin",
+            locationLabel: "隔离测试 mock",
+          }),
+        },
+        executor: {
+          async run(req) {
+            if (req.action === "version") {
+              return { exitCode: 0, stdout: "gflow, version 0.124.0\n", stderr: "", timedOut: false };
+            }
+            if (req.action === "auth_status") {
+              return { exitCode: 0, stdout: "Status: authenticated\nProfile: default\n", stderr: "", timedOut: false };
+            }
+            return { exitCode: 0, stdout: JSON.stringify({ provider: "flow", credits: 200, profile: "default" }), stderr: "", timedOut: false };
+          },
+        },
+        contractInspector: {
+          async inspect() {
+            return evaluateFlowCommandContract(parsed, {
+              checkedAt: "2026-12-30T10:00:00.000Z",
+              isolatedHomeUsed: true,
+            });
+          },
+        },
+      });
+
+      const projectId = db.ensureGlobalToolboxProject().projectId;
+      const policy = new PolicyEngine({ db });
+      const prop = policy.handlePolicyRequest(
+        {
+          action: "propose",
+          projectId,
+          reason: "R18 Round-2 budget policy",
+          changes: {
+            accountAlias: "default",
+            allowedPlatforms: ["flow"],
+            allowedActions: ["flow:generate_video"],
+            flow: {
+              flowCredits: { accountCycleLimit: 500, projectLimit: 40, taskLimit: 100, safetyMargin: 0 },
+              videoCount: { accountCycleLimit: 20, projectLimit: 20, taskLimit: 10 },
+              allowedCreditPools: ["daily_flow_credits"],
+            },
+          },
+        },
+        "panel",
+      );
+      policy.confirmPolicyProposal({
+        projectId,
+        proposalId: prop.proposal!.proposalId,
+        decision: "approve",
+        basePolicyVersion: prop.policy.policyVersion,
+        challengeToken: prop.proposal!.challengeToken,
+      });
+
+      let cloudCalls = 0;
+      service = new HubService({
+        db,
+        adapters: new AdapterRegistry([
+          createColabAdapter({ runner: NOT_INSTALLED_COLAB_RUNNER }),
+          flowAdapter,
+          createAiStudioAdapter(),
+        ]),
+        flowVideoEditCloudExecutor: async () => {
+          cloudCalls += 1;
+          return {
+            ok: true,
+            outputBytes: encodeValidMp4({ seed: 77, durationSeconds: 5 }),
+            durationSeconds: 5,
+            remoteRef: `ext_media_${cloudCalls}`,
+            actualCreditsUsed: 24,
+            settlementStatus: "settled",
+          };
+        },
+      });
+
+      const future = new Date(Date.now() + 3600_000).toISOString();
+      const fp1 = computeFlowVideoEditSpecFingerprint({
+        operation: "video_extend",
+        sourceVersionId: "v0_r18_b",
+        aspect: "16:9",
+        durationSeconds: 5,
+        segments: 1,
+      });
+      service.flowVideoEditPipeline.createPipeline({
+        pipelineId: "pipe_r18_cloud_1",
+        projectId,
+        title: "R18 云端扩展 1",
+        originalBytes: encodeValidMp4({ seed: 11, durationSeconds: 5 }),
+        originalVersionId: "v0_r18_b",
+        originalDurationSeconds: 5,
+        steps: [
+          {
+            stepId: "s_ext",
+            kind: "video_extend",
+            sourceVersionId: "v0_r18_b",
+            prompt: "continue",
+            aspect: "16:9",
+            durationSeconds: 5,
+            segments: 1,
+            quote: {
+              quoteId: "q_ext_r2_1",
+              quoteKind: "independent_extend_quote",
+              operation: "video_extend",
+              sourceVersionId: "v0_r18_b",
+              specFingerprint: fp1,
+              quotedCredits: 24,
+              authorizedMaxCredits: 30,
+              expiresAt: future,
+            },
+          },
+        ],
+      });
+      const fp2 = computeFlowVideoEditSpecFingerprint({
+        operation: "video_extend",
+        sourceVersionId: "v0_r18_b2",
+        aspect: "16:9",
+        durationSeconds: 5,
+        segments: 1,
+      });
+      service.flowVideoEditPipeline.createPipeline({
+        pipelineId: "pipe_r18_cloud_2",
+        projectId,
+        title: "R18 云端扩展 2（超额拦截）",
+        originalBytes: encodeValidMp4({ seed: 12, durationSeconds: 5 }),
+        originalVersionId: "v0_r18_b2",
+        originalDurationSeconds: 5,
+        steps: [
+          {
+            stepId: "s_ext",
+            kind: "video_extend",
+            sourceVersionId: "v0_r18_b2",
+            prompt: "continue 2",
+            aspect: "16:9",
+            durationSeconds: 5,
+            segments: 1,
+            quote: {
+              quoteId: "q_ext_r2_2",
+              quoteKind: "independent_extend_quote",
+              operation: "video_extend",
+              sourceVersionId: "v0_r18_b2",
+              specFingerprint: fp2,
+              quotedCredits: 24,
+              authorizedMaxCredits: 30,
+              expiresAt: future,
+            },
+          },
+        ],
+      });
+
+      const server = createHubMcpServer({ service });
+      const client = new Client({ name: "r18-r2", version: "1.0.0" }, {});
+      await server.connect(serverT);
+      await client.connect(clientT);
+      try {
+        // Explicit refusal blocks BEFORE cloud call on both tools
+        for (const tool of ["hub_flow_video_edit_r18", "hub_app_flow_video_edit_r18"] as const) {
+          const deniedCost = await client.callTool({
+            name: tool,
+            arguments: { action: "run_pipeline", pipelineId: "pipe_r18_cloud_1", costConfirmed: false },
+          });
+          assert.equal(deniedCost.isError, true);
+          assert.equal((deniedCost.structuredContent as { errorCode?: string }).errorCode, "CONFIRMATION_REQUIRED");
+          const deniedExec = await client.callTool({
+            name: tool,
+            arguments: { action: "run_pipeline", pipelineId: "pipe_r18_cloud_1", executionApproved: false },
+          });
+          assert.equal(deniedExec.isError, true);
+          assert.equal((deniedExec.structuredContent as { errorCode?: string }).errorCode, "CONFIRMATION_REQUIRED");
+        }
+        assert.equal(cloudCalls, 0);
+
+        // Approved run #1 succeeds & settles 24 credits into shared budget ledger
+        const ok1 = await client.callTool({
+          name: "hub_flow_video_edit_r18",
+          arguments: { action: "run_pipeline", pipelineId: "pipe_r18_cloud_1", costConfirmed: true, executionApproved: true },
+        });
+        assert.equal(Boolean(ok1.isError), false);
+        assert.equal(cloudCalls, 1);
+        const projRow = db
+          .getConnection()
+          .prepare("SELECT used_minor, reserved_minor FROM project_budget_usage WHERE project_id = ? AND platform = 'flow' AND unit_key = 'flow_credits'")
+          .get(projectId) as { used_minor: number; reserved_minor: number };
+        assert.equal(Number(projRow.used_minor), 24);
+        assert.equal(Number(projRow.reserved_minor), 0);
+
+        // Run #2 needs 30 max credits while only 16 remain (40 - 24 = 16) -> BUDGET_BLOCKED, 0 cloud calls!
+        const blocked2 = await client.callTool({
+          name: "hub_app_flow_video_edit_r18",
+          arguments: { action: "run_pipeline", pipelineId: "pipe_r18_cloud_2", costConfirmed: true, executionApproved: true },
+        });
+        assert.equal(blocked2.isError, true);
+        assert.equal((blocked2.structuredContent as { errorCode?: string }).errorCode, "BUDGET_BLOCKED");
+        assert.equal(cloudCalls, 1);
+      } finally {
+        await client.close();
+        await server.close();
+      }
+    } finally {
+      service?.close();
+      db.close();
+      fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
 });

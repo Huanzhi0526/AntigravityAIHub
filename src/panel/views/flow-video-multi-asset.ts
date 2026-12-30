@@ -68,7 +68,7 @@ export function buildFlowVideoMultiDraftKey(state: PanelViewState): FlowVideoDra
   }
   return {
     projectId: state.loadedProjectId ?? state.snapshot?.activeProject?.projectId ?? "global_toolbox",
-    accountAlias: state.snapshot?.policy.accountAlias ?? "",
+    accountAlias: (state.loadedAccountAlias ?? state.snapshot?.policy.accountAlias ?? "").trim(),
     mode: state.flowVideoMultiMode,
     draftId,
     prompt: state.flowPromptDraft || "多素材视频预览",
@@ -101,12 +101,9 @@ export function renderFlowVideoMultiAssetCard(
   const maxRefs = summary?.maxReferenceAssets ?? 4;
 
   const dirty = state.flowVideoMultiDirty || state.flowVideoMultiTracker.isDirty();
-  const currentKey = buildFlowVideoMultiDraftKey(state);
-  const preview: FlowMultiAssetVideoPreviewResult | null =
-    state.flowVideoMultiPreview ??
-    (!dirty && state.flowVideoMultiTracker.canAcceptSnapshotPreview(summary?.lastPreview, currentKey)
-      ? summary?.lastPreview ?? null
-      : null);
+  // Issue #81 Round 2 (Finding D): Never resurrect a passed preview manifest from
+  // snapshot polling after scope/draft switch or panel reopen; require explicit re-preview.
+  const preview: FlowMultiAssetVideoPreviewResult | null = state.flowVideoMultiPreview;
 
   const assetFieldsHtml =
     mode === "i2v"

@@ -202,12 +202,37 @@ async function main(): Promise<void> {
     allowControlledTestEvidence: colabVerifyMode === "controlled_fake_cli",
     clock,
   });
+  const colabAdapter = createColabAdapter({
+    runner: colabReadOnlyRunner,
+    ownedRuntimeLookup: colabRuntimeLedger.asOwnedRuntimeLookup(),
+    cacheFilePath: path.join(config.dataDir, "colab-readonly-cache.json"),
+    freshTtlMs: explicitColabCliPath ? 0 : undefined,
+    platform: targetPlatform,
+  });
+
   policyEngine.setColabEligibilityChecker((req) => {
+    const liveLocated = locateColabCli(sharedColabLocateOptions);
+    const cliDetected = liveLocated.found || initialColabLocate.found || Boolean(explicitColabCliPath);
+    const colabExecPath =
+      (liveLocated.found ? liveLocated.executablePath : null) ?? explicitColabCliPath ?? null;
+    const observedVer =
+      colabAdapter instanceof ColabReadOnlyAdapter
+        ? colabAdapter.getLastObservedVersion(colabExecPath)
+        : { probed: false, version: null };
     const elig = colabEligibilityEvaluator.evaluateSync({
       projectId: req.projectId,
       requiredAction: req.requiredAction,
       requestedHardware: req.requestedHardware,
       legacyWindowsBooleanFlag: req.legacyWindowsBooleanFlag,
+      locatedCli: cliDetected
+        ? {
+            found: true,
+            executablePath: colabExecPath,
+            source: liveLocated.found ? liveLocated.source : null,
+            version: observedVer.probed ? observedVer.version : null,
+            versionProbeAttempted: observedVer.probed,
+          }
+        : { found: false, executablePath: null, source: null, version: null },
     });
     return {
       canLaunchNormal: elig.canLaunchNormal,
@@ -249,14 +274,6 @@ async function main(): Promise<void> {
           managedRootDir: managedFlowRootDir,
         })
       : null;
-
-  const colabAdapter = createColabAdapter({
-    runner: colabReadOnlyRunner,
-    ownedRuntimeLookup: colabRuntimeLedger.asOwnedRuntimeLookup(),
-    cacheFilePath: path.join(config.dataDir, "colab-readonly-cache.json"),
-    freshTtlMs: explicitColabCliPath ? 0 : undefined,
-    platform: targetPlatform,
-  });
 
   const adapters = new AdapterRegistry([
     colabAdapter,

@@ -626,4 +626,188 @@ describe("Issue #81 Stage 02: Unified Colab runtime start eligibility (6-case ma
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("Issue #81 Round-2 Finding C: blocks NULL cli_version historical evidence across standalone, daily, short-job, and long-job creation while keeping reconcile/release allowed", async () => {
+    const { ColabShortJobDriver, ColabLongJobDriver } = await import("../../src/adapters/colab/index.js");
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ai-hub-r2-colab-nullver-"));
+    const fakeBin = path.join(tmpDir, "fake-colab-081.mjs");
+    fs.writeFileSync(fakeBin, "// fake colab marker\n", "utf-8");
+
+    const db = new HubDatabase(path.join(tmpDir, "hub.sqlite"));
+    const projectId = db.ensureGlobalToolboxProject().projectId;
+    const ledger = new ColabRuntimeLedger(db);
+    const fake = createFakeColabRunner({
+      executablePath: fakeBin,
+      version: "0.8.1",
+      accountAlias: "acct#a1b2",
+      existingExternalSessions: ["user-external-nb"],
+    });
+    const policyEngine = new PolicyEngine({ db });
+    const prop = policyEngine.handlePolicyRequest(
+      {
+        action: "propose",
+        projectId,
+        reason: "round2 null cli_version test",
+        changes: {
+          accountAlias: "acct#a1b2",
+          allowedPlatforms: ["colab"],
+          allowedActions: ["colab:inspect", "colab:provision_runtime", "colab:run_script"],
+          colab: {
+            allowedHardware: ["cpu", "t4"],
+            windowsExecutionVerified: true,
+            cu: { accountCycleLimit: 50, projectLimit: 50, taskLimit: 10 },
+            durationMinutes: { accountCycleLimit: 300, projectLimit: 300, taskLimit: 60 },
+            maxConcurrentRuntimes: 2,
+            minReclaimMarginMinutes: 2,
+          },
+        },
+      },
+      "panel",
+    );
+    const confirmed = policyEngine.confirmPolicyProposal({
+      projectId,
+      proposalId: prop.proposal!.proposalId,
+      decision: "approve",
+      basePolicyVersion: prop.policy.policyVersion,
+      challengeToken: prop.proposal!.challengeToken,
+    });
+
+    const evalIso = new ColabStartEligibilityEvaluator({
+      db,
+      policyEngine,
+      runner: fake.runner,
+      allowControlledTestEvidence: true,
+    });
+    const verifySvc = new ColabSupervisedVerifyService({
+      db,
+      runner: fake.runner,
+      runtimeLedger: ledger,
+      targetPlatform: "win32",
+      verificationMode: "controlled_fake_cli",
+    });
+    const standaloneIso = new ColabStandaloneRuntimeDriver({
+      db,
+      policyEngine,
+      runtimeLedger: ledger,
+      eligibilityEvaluator: evalIso,
+      runner: fake.runner,
+      targetPlatform: "win32",
+    });
+    const dailyIso = new ColabDailyRuntimeManager({
+      db,
+      runner: fake.runner,
+      supervisedVerifyService: verifySvc,
+      policyEngine,
+      eligibilityEvaluator: evalIso,
+      runtimeLedger: ledger,
+    });
+    const shortIso = new ColabShortJobDriver({
+      db,
+      policyEngine,
+      runtimeLedger: ledger,
+      eligibilityEvaluator: evalIso,
+      runner: fake.runner,
+      targetPlatform: "win32",
+    });
+    const longIso = new ColabLongJobDriver({
+      db,
+      policyEngine,
+      runtimeLedger: ledger,
+      eligibilityEvaluator: evalIso,
+      runner: fake.runner,
+      targetPlatform: "win32",
+    });
+
+    // Seed valid-looking historical evidence row via test helper, then NULL out cli_version
+    recordControlledVerificationEvidenceForTest(db, {
+      projectId,
+      accountAlias: "acct#a1b2",
+      executablePath: fakeBin,
+      cliVersion: "0.8.1",
+      hardware: "t4",
+      verificationMode: "controlled_fake_cli",
+    });
+    db.getConnection()
+      .prepare("UPDATE colab_verification_evidence SET cli_version = NULL WHERE project_id = ?")
+      .run(projectId);
+
+    try {
+      for (const mode of ["timeout", "ok"] as const) {
+        fake.setVersionMode(mode);
+        const ctx = makeStandaloneCtx(projectId, "acct#a1b2", confirmed.policy.policyVersion);
+
+        const elig = await evalIso.evaluate({
+          projectId,
+          requiredAction: "colab:provision_runtime",
+          requestedHardware: "t4",
+          liveAccountAlias: "acct#a1b2",
+        });
+        assert.equal(elig.canLaunchNormal, false, `null+version=${mode}: must block launch`);
+        assert.equal(elig.canReconcileOrReleaseOwned, true, `null+version=${mode}: must allow reconcile/release`);
+        assert.equal(elig.blockingCode, HUB_ERROR_CODES.READ_ONLY_BLOCKED);
+        assert.equal(elig.verificationEvidence.applicability, "env_drifted");
+
+        const precheck = await dailyIso.buildDailyLaunchPrecheck({
+          projectId,
+          hardware: "t4",
+          memoryTier: "standard",
+          durationMinutes: 15,
+          accountAlias: "acct#a1b2",
+        });
+        assert.equal(precheck.allowed, false, `null+version=${mode}: daily precheck must block`);
+        assert.equal(precheck.evidenceReady, false, `null+version=${mode}: daily precheck evidenceReady must be false`);
+
+        const s = await standaloneIso.executeStep(ctx);
+        assert.equal(s.outcome, "failed_before_submit");
+        assert.equal(s.code, HUB_ERROR_CODES.READ_ONLY_BLOCKED);
+
+        const d = await dailyIso.launchDailyRuntime({
+          projectId,
+          hardware: "t4",
+          memoryTier: "standard",
+          durationMinutes: 15,
+          accountAlias: "acct#a1b2",
+          callerRole: "panel",
+          requestKey: `nullver-daily-${mode}`,
+        });
+        assert.equal(d.ok, false);
+        assert.equal(d.errorCode, HUB_ERROR_CODES.READ_ONLY_BLOCKED);
+
+        const sh = await shortIso.executeStep({
+          ...ctx,
+          step: { ...ctx.step, action: "colab:run_script" },
+        });
+        assert.equal(sh.outcome, "failed_before_submit");
+        assert.equal(sh.code, HUB_ERROR_CODES.READ_ONLY_BLOCKED);
+
+        const lg = await longIso.executeStep({
+          ...ctx,
+          step: { ...ctx.step, action: "colab:run_script", maxDurationMinutes: 60 },
+        });
+        assert.equal(lg.outcome, "failed_before_submit");
+        assert.equal(lg.code, HUB_ERROR_CODES.READ_ONLY_BLOCKED);
+
+        assert.equal(fake.newCalls.length, 0, `null+version=${mode}: creates must be 0 across all paths`);
+      }
+
+      // Now verify valid non-NULL cli_version + version timeout still fails closed
+      db.getConnection()
+        .prepare("UPDATE colab_verification_evidence SET cli_version = '0.8.1' WHERE project_id = ?")
+        .run(projectId);
+      fake.setVersionMode("timeout");
+      const eligTimeout = await evalIso.evaluate({
+        projectId,
+        requiredAction: "colab:provision_runtime",
+        requestedHardware: "t4",
+        liveAccountAlias: "acct#a1b2",
+      });
+      assert.equal(eligTimeout.canLaunchNormal, false);
+      assert.equal(eligTimeout.canReconcileOrReleaseOwned, true);
+      assert.equal(eligTimeout.blockingCode, HUB_ERROR_CODES.READ_ONLY_BLOCKED);
+      assert.equal(fake.newCalls.length, 0);
+    } finally {
+      db.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });
