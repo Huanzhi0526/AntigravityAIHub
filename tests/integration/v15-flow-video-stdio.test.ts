@@ -83,6 +83,12 @@ const st = loadState();
 const head = args[0] + " " + args[1];
 st.calls.push({ head, argv: args });
 
+if (args.includes("--help") || args.includes("--version")) {
+  saveState(st);
+  process.stderr.write("Unsupported fake CLI command: " + head);
+  process.exit(1);
+}
+
 const model = getFlag("--model") || "veo-3-fast";
 const durNum = Number.parseInt(getFlag("--duration") || "5s", 10) || 5;
 const res = getFlag("--resolution") || "720p";
