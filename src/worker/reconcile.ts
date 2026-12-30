@@ -26,6 +26,11 @@ import {
   type StepUnitCostView,
 } from "../shared/index.js";
 import type { HubDatabase } from "../storage/index.js";
+import {
+  assertEligibleForUnsubmittedRetry,
+  ensureSubmissionGuardSchema,
+  transitionSubmissionLifecycleInTx,
+} from "./submission-guard.js";
 import type {
   ArtifactWriteFailureMode,
   HubControlInput,
@@ -732,6 +737,7 @@ export class ReconcileCoordinator {
   constructor(host: WorkerReconcileHost) {
     this.host = host;
     ensureReconcileSchema(host.db);
+    ensureSubmissionGuardSchema(host.db);
   }
 
   /**
@@ -1289,6 +1295,9 @@ export class ReconcileCoordinator {
       });
     }
 
+    // R06 (#54): Hard gate via SubmissionGuardLedger — ONLY explicitly verified `unsubmitted` may retry!
+    assertEligibleForUnsubmittedRetry(this.host.db, jobId, targetStep.step_id);
+
     // Ensure any old reservation on the confirmed-unsubmitted attempt is already released (idempotent!)
     this.host.releaseAttemptReservation({
       attemptId: latestAttempt.attempt_id,
@@ -1625,6 +1634,15 @@ export class ReconcileCoordinator {
             `任务 ${jobId} 产物「${ref.title}」已按原远端引用原子补取并校验通过（重新生成次数 0）。`,
             nowIso,
           );
+          transitionSubmissionLifecycleInTx(tx, {
+            jobId,
+            stepId: ref.step_id,
+            attemptId: ref.attempt_id,
+            submissionPhase: "saved",
+            remoteRef: ref.remote_artifact_ref,
+            evidenceSummary: `已按原远端引用补取并校验产物「${ref.title}」（fetchOnlyZeroRegeneration=true，重新生成 0 次）。`,
+            updatedAt: nowIso,
+          });
           this.host.db.bumpStateVersionInTx();
         });
       }
@@ -1960,6 +1978,19 @@ export class ReconcileCoordinator {
             note: settleSummary,
             nowIso,
           });
+          transitionSubmissionLifecycleInTx(tx, {
+            jobId: params.jobId,
+            stepId: stepRow.step_id,
+            attemptId: att.attempt_id,
+            submissionPhase:
+              artResult.allVerified && lookupRes.settlementSource !== "estimated"
+                ? "saved"
+                : "pending_settlement",
+            resourceState: "released_verified",
+            remoteRef: lookupRes.remoteTaskId,
+            evidenceSummary: settleSummary,
+            updatedAt: nowIso,
+          });
           this.host.refreshJobSummaryInTx(tx, params.jobId, nowIso);
           this.host.db.bumpStateVersionInTx();
         });
@@ -2047,6 +2078,15 @@ export class ReconcileCoordinator {
             note: runningNote,
             nowIso,
           });
+          transitionSubmissionLifecycleInTx(tx, {
+            jobId: params.jobId,
+            stepId: stepRow.step_id,
+            attemptId: att.attempt_id,
+            submissionPhase: "accepted",
+            remoteRef: lookupRes.remoteTaskId,
+            evidenceSummary: runningNote,
+            updatedAt: nowIso,
+          });
           this.host.refreshJobSummaryInTx(tx, params.jobId, nowIso);
           this.host.db.bumpStateVersionInTx();
         });
@@ -2091,6 +2131,16 @@ export class ReconcileCoordinator {
             settlementSource: "not_settled",
             note: notSubmittedNote,
             nowIso,
+          });
+          transitionSubmissionLifecycleInTx(tx, {
+            jobId: params.jobId,
+            stepId: stepRow.step_id,
+            attemptId: att.attempt_id,
+            submissionPhase: "unsubmitted",
+            resourceState: "none",
+            evidenceSummary: notSubmittedNote,
+            allowRegressFromSaved: false,
+            updatedAt: nowIso,
           });
           this.host.refreshJobSummaryInTx(tx, params.jobId, nowIso);
           this.host.db.bumpStateVersionInTx();
@@ -2170,6 +2220,16 @@ export class ReconcileCoordinator {
             settlementSource: "unknown",
             note: unknownNote,
             nowIso,
+          });
+          transitionSubmissionLifecycleInTx(tx, {
+            jobId: params.jobId,
+            stepId: stepRow.step_id,
+            attemptId: att.attempt_id,
+            submissionPhase: "outcome_unknown",
+            ...(isReleasePending ? { resourceState: "release_pending" } : {}),
+            remoteRef: lookupRes.remoteTaskId ?? null,
+            evidenceSummary: unknownNote,
+            updatedAt: nowIso,
           });
           this.host.refreshJobSummaryInTx(tx, params.jobId, nowIso);
           this.host.db.bumpStateVersionInTx();

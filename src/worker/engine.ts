@@ -144,6 +144,11 @@ import {
   type StepChannelInspectContext,
   type StepChannelInspector,
 } from "./execution-channel.js";
+import {
+  SubmissionGuardLedger,
+  ensureSubmissionGuardSchema,
+  transitionSubmissionLifecycleInTx,
+} from "./submission-guard.js";
 import { SimulatedStepDriver } from "./simulated-driver.js";
 import {
   ensureWorkflowSchema,
@@ -459,6 +464,7 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
   readonly reconciler: ReconcileCoordinator;
   readonly flowImageLedger: FlowImageLedger;
   readonly flowVideoLedger: FlowVideoLedger;
+  readonly submissionGuard: SubmissionGuardLedger;
   private readonly activeJobLoops = new Map<string, Promise<void>>();
   private readonly activeStepHandles = new Map<string, ActiveStepAbortHandle>();
 
@@ -509,9 +515,11 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
       },
     });
     ensureReconcileSchema(this.db);
+    ensureSubmissionGuardSchema(this.db); // R06 (#54)
     ensureDiagnosticsSchema(this.db);
     ensureWorkflowSchema(this.db);
     ensureJobOriginMetaSchema(this.db.getConnection()); // V07 (#27)
+    this.submissionGuard = new SubmissionGuardLedger(this.db);
     this.flowImageLedger = new FlowImageLedger(this.db);
     this.flowVideoLedger = new FlowVideoLedger(this.db);
     this.reconciler = new ReconcileCoordinator(this);
@@ -737,6 +745,31 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
           accountAlias: existing.account_alias,
           outputDir: existing.output_dir,
         };
+      }
+
+      // R06 (#54): Atomic idempotency & double-click / Agent-resend lock inside BEGIN IMMEDIATE
+      const lockResult = this.submissionGuard.acquireOrDeduplicateSubmissionInTx(conn, {
+        projectId,
+        requestKey,
+        payloadFingerprint,
+        jobId: `job_pending_${crypto.randomBytes(4).toString("hex")}`,
+      });
+      if (lockResult.deduplicated && lockResult.existingJobId) {
+        const existingJobRow = conn
+          .prepare(
+            `SELECT job_id, account_alias, output_dir FROM jobs WHERE job_id = ? AND project_id = ?`,
+          )
+          .get(lockResult.existingJobId, projectId) as
+          | { job_id: string; account_alias: string; output_dir: string }
+          | undefined;
+        if (existingJobRow) {
+          return {
+            kind: "idempotent_replay",
+            jobId: existingJobRow.job_id,
+            accountAlias: existingJobRow.account_alias,
+            outputDir: existingJobRow.output_dir,
+          };
+        }
       }
 
       // Check cleaned-history idempotency tombstone BEFORE looking up task_plans (prevents re-execution & double-charge after cleanup/restart!)
@@ -1301,7 +1334,28 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
           isProjectPaused ? "当前项目处于暂停新派发状态，未派发该步骤。" : null,
           nowIso,
         );
+        // R06 (#54): Durably commit pre-submit lifecycle record before ANY external call!
+        this.submissionGuard.recordPreSubmitCommitmentInTx(conn, {
+          jobId,
+          stepId,
+          projectId,
+          requestKey,
+          platform: spec.platform,
+          submissionPhase: "unsubmitted",
+          resourceState: "none",
+          evidenceSummary: isProjectPaused
+            ? "任务已固化（项目暂停中），明确未提交（unsubmitted）。"
+            : "已在发起任何外部提交前持久化固化 jobId 与 requestKey（unsubmitted）。",
+          updatedAt: nowIso,
+        });
       });
+
+      // Align idempotency lock with actual assigned jobId inside the same transaction
+      conn
+        .prepare(
+          `UPDATE submission_idempotency_locks SET job_id = ? WHERE project_id = ? AND request_key = ?`,
+        )
+        .run(jobId, projectId, requestKey);
 
       // Pre-seed Flow per-image ledger entries when Flow image driver is active so waiting images (#4 etc.)
       // are immediately visible with per-item status even before dispatch!
@@ -1997,6 +2051,17 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
           submittedAt: runStartIso,
           reserveCycleKey,
         });
+        transitionSubmissionLifecycleInTx(tx, {
+          jobId,
+          stepId: storedStep.step_id,
+          attemptId: reserveDecision.attemptId,
+          submissionPhase: hasPreSubmitWindow ? "unsubmitted" : "outcome_unknown",
+          remoteRef: hasPreSubmitWindow ? null : expectedRemoteRef,
+          evidenceSummary: hasPreSubmitWindow
+            ? "进入提交前窗口（尚未发出请求，unsubmitted）。"
+            : "即将发出外部请求（结果暂未确认，outcome_unknown），严禁盲目重投。",
+          updatedAt: runStartIso,
+        });
         this.control.appendJobLogInTx(tx, {
           jobId,
           projectId,
@@ -2081,6 +2146,18 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
                 });
                 abortHandle.runtimeId = registered.runtimeId;
               }
+              transitionSubmissionLifecycleInTx(tx, {
+                jobId,
+                stepId: storedStep.step_id,
+                attemptId: reserveDecision.attemptId,
+                submissionPhase: "accepted",
+                ...(runtime ? { resourceState: "active" } : {}),
+                remoteRef,
+                evidenceSummary: runtime
+                  ? `远端已接收（accepted），已启动实例 ${runtime.sessionName}（active）。`
+                  : `远端已接收请求（accepted · 引用 ${remoteRef}）。`,
+                updatedAt: subIso,
+              });
               this.db.bumpStateVersionInTx();
             });
           },
@@ -2188,6 +2265,15 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
               message: pendingMsg,
               createdAt: artNowIso,
             });
+            transitionSubmissionLifecycleInTx(tx, {
+              jobId,
+              stepId: storedStep.step_id,
+              attemptId: reserveDecision.attemptId,
+              submissionPhase: "outcome_unknown",
+              resourceState: "release_pending",
+              evidenceSummary: pendingMsg,
+              updatedAt: artNowIso,
+            });
             this.db.bumpStateVersionInTx();
           });
           halted = true;
@@ -2235,6 +2321,15 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
               category: "step",
               message: settleSummary,
             });
+            transitionSubmissionLifecycleInTx(tx, {
+              jobId,
+              stepId: storedStep.step_id,
+              attemptId: reserveDecision.attemptId,
+              submissionPhase: "pending_settlement",
+              remoteRef: execOutcome.remoteRef,
+              evidenceSummary: "远端已完成并单次结算，但本地文件待补取（取回已有文件绝不重新生成）。",
+              updatedAt: this.clock().toISOString(),
+            });
             this.db.bumpStateVersionInTx();
           });
           halted = true;
@@ -2278,6 +2373,19 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
           tx.prepare(
             `UPDATE jobs SET completed_steps = ?, updated_at = ? WHERE job_id = ?`,
           ).run(completedStepIds.size + 1, this.clock().toISOString(), jobId);
+          transitionSubmissionLifecycleInTx(tx, {
+            jobId,
+            stepId: storedStep.step_id,
+            attemptId: reserveDecision.attemptId,
+            submissionPhase:
+              execOutcome.settlementSource === "estimated" ? "pending_settlement" : "saved",
+            remoteRef: execOutcome.remoteRef,
+            evidenceSummary:
+              execOutcome.settlementSource === "estimated"
+                ? "产物已保存，结算为估算口径（pending_settlement），待核验。"
+                : `产物已校验保存（saved · 远端引用 ${execOutcome.remoteRef}）。`,
+            updatedAt: this.clock().toISOString(),
+          });
           this.db.bumpStateVersionInTx();
         });
         completedStepIds.add(storedStep.step_id);
@@ -2395,6 +2503,15 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
             reconcileNote: execOutcome.reason,
             nowIso: failIso,
           });
+          transitionSubmissionLifecycleInTx(tx, {
+            jobId,
+            stepId: storedStep.step_id,
+            attemptId: reserveDecision.attemptId,
+            submissionPhase: "unsubmitted",
+            resourceState: "none",
+            evidenceSummary: `提交前明确失败（unsubmitted），已允许安全重试：${execOutcome.reason}`,
+            updatedAt: failIso,
+          });
         });
         try {
           this.releaseAttemptReservation({
@@ -2508,6 +2625,18 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
             reconcileNote: execOutcome.reason,
             expectedRemoteRef: execOutcome.remoteRef ?? expectedRemoteRef,
             nowIso,
+          });
+          transitionSubmissionLifecycleInTx(tx, {
+            jobId,
+            stepId: storedStep.step_id,
+            attemptId: reserveDecision.attemptId,
+            submissionPhase: "outcome_unknown",
+            ...(execOutcome.code === HUB_ERROR_CODES.RELEASE_PENDING
+              ? { resourceState: "release_pending" }
+              : {}),
+            remoteRef: execOutcome.remoteRef ?? expectedRemoteRef,
+            evidenceSummary: `结果未明（outcome_unknown），已硬性禁止盲目重投：${execOutcome.reason}`,
+            updatedAt: nowIso,
           });
           this.control.appendJobLogInTx(tx, {
             jobId,
@@ -5507,7 +5636,7 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
     const deliveryManifest = loadPersistedDeliveryManifest(this.db, projectId, jobRow.job_id);
 
     if (flowImageItems.length === 0 && flowVideoItems.length === 0) {
-      return {
+      return this.submissionGuard.enrichJobDetailWithSubmissionGuard({
         ...enriched,
         ...(jobExecutionTruth ? { executionTruth: jobExecutionTruth } : {}),
         ...(workflowContext ? { workflowContext } : {}),
@@ -5521,7 +5650,7 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
         usageSummary,
         ongoingChargeWarning,
         preservedArtifactsCount,
-      };
+      });
     }
 
     const flowImgByStep = new Map(flowImageItems.map((item) => [item.stepId, item]));
@@ -5557,7 +5686,7 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
       return art;
     });
 
-    return {
+    return this.submissionGuard.enrichJobDetailWithSubmissionGuard({
       ...enriched,
       artifacts: artifactsWithMeta,
       ...(jobExecutionTruth ? { executionTruth: jobExecutionTruth } : {}),
@@ -5576,7 +5705,7 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
       usageSummary,
       ongoingChargeWarning,
       preservedArtifactsCount,
-    };
+    });
   }
 
   /**
@@ -7459,6 +7588,18 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
               });
               abortHandle.runtimeId = registered.runtimeId;
             }
+            transitionSubmissionLifecycleInTx(tx, {
+              jobId: params.jobId,
+              stepId: params.stepId,
+              attemptId: reserveDecision.attemptId,
+              submissionPhase: "accepted",
+              ...(runtime ? { resourceState: "active" } : {}),
+              remoteRef,
+              evidenceSummary: runtime
+                ? `恢复重试远端已接收（accepted），已启动实例 ${runtime.sessionName}（active）。`
+                : `恢复重试远端已接收（accepted · 引用 ${remoteRef}）。`,
+              updatedAt: subIso,
+            });
             this.db.bumpStateVersionInTx();
           });
         },
@@ -7562,6 +7703,15 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
             message: pendingMsg,
             createdAt: nowIso,
           });
+          transitionSubmissionLifecycleInTx(tx, {
+            jobId: params.jobId,
+            stepId: params.stepId,
+            attemptId: reserveDecision.attemptId,
+            submissionPhase: "outcome_unknown",
+            resourceState: "release_pending",
+            evidenceSummary: pendingMsg,
+            updatedAt: nowIso,
+          });
           this.db.bumpStateVersionInTx();
         });
         return {
@@ -7600,6 +7750,18 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
       });
 
       if (!artResult.allVerified) {
+        this.db.runInTransaction((tx) => {
+          transitionSubmissionLifecycleInTx(tx, {
+            jobId: params.jobId,
+            stepId: params.stepId,
+            attemptId: reserveDecision.attemptId,
+            submissionPhase: "pending_settlement",
+            remoteRef: execOutcome.remoteRef,
+            evidenceSummary: "恢复重试远端已完成并单次结算，本地文件待补取（零重新生成）。",
+            updatedAt: nowIso,
+          });
+          this.db.bumpStateVersionInTx();
+        });
         return {
           stepCompleted: false,
           haltedStatus: "reconciling",
@@ -7608,6 +7770,22 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
           haltedNextAction: "请调用 hub_control(action='redownload_artifact') 或点击面板「补下载原产物」，绝不重新生成。",
         };
       }
+      this.db.runInTransaction((tx) => {
+        transitionSubmissionLifecycleInTx(tx, {
+          jobId: params.jobId,
+          stepId: params.stepId,
+          attemptId: reserveDecision.attemptId,
+          submissionPhase:
+            execOutcome.settlementSource === "estimated" ? "pending_settlement" : "saved",
+          remoteRef: execOutcome.remoteRef,
+          evidenceSummary:
+            execOutcome.settlementSource === "estimated"
+              ? "恢复重试产物已保存，结算为估算口径（pending_settlement）。"
+              : `恢复重试产物已校验保存（saved · 远端引用 ${execOutcome.remoteRef}）。`,
+          updatedAt: nowIso,
+        });
+        this.db.bumpStateVersionInTx();
+      });
       if (
         params.spec.platform === "aistudio" &&
         params.spec.action === "aistudio:analyze" &&
@@ -7685,6 +7863,15 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
           reconcileOutcome: "confirmed_not_submitted",
           reconcileNote: execOutcome.reason,
           nowIso,
+        });
+        transitionSubmissionLifecycleInTx(conn, {
+          jobId: params.jobId,
+          stepId: params.stepId,
+          attemptId: reserveDecision.attemptId,
+          submissionPhase: "unsubmitted",
+          resourceState: "none",
+          evidenceSummary: `恢复重试在提交前失败（unsubmitted）：${execOutcome.reason}`,
+          updatedAt: nowIso,
         });
       });
 
@@ -7791,6 +7978,18 @@ export class WorkerEngine implements WorkerStatusProvider, WorkerReconcileHost {
           reconcileNote: execOutcome.reason,
           expectedRemoteRef: execOutcome.remoteRef ?? expectedRemoteRef,
           nowIso,
+        });
+        transitionSubmissionLifecycleInTx(conn, {
+          jobId: params.jobId,
+          stepId: params.stepId,
+          attemptId: reserveDecision.attemptId,
+          submissionPhase: "outcome_unknown",
+          ...(execOutcome.code === HUB_ERROR_CODES.RELEASE_PENDING
+            ? { resourceState: "release_pending" }
+            : {}),
+          remoteRef: execOutcome.remoteRef ?? expectedRemoteRef,
+          evidenceSummary: `恢复重试出现结果未明（outcome_unknown），已硬性禁止再次重投：${execOutcome.reason}`,
+          updatedAt: nowIso,
         });
         this.db.appendProjectEventInTx(
           params.projectId,

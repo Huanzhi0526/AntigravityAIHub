@@ -34,6 +34,7 @@ import {
   type SupervisionStatusSummary,
 } from "../shared/index.js";
 import type { HubDatabase } from "../storage/index.js";
+import { transitionSubmissionLifecycleInTx } from "./submission-guard.js";
 import type {
   DispatchMode,
   HostExitRecoverySummary,
@@ -811,6 +812,14 @@ export class JobControlController {
             message: stopRes.message,
             createdAt: nowIso,
           });
+          transitionSubmissionLifecycleInTx(conn, {
+            jobId: params.jobId,
+            stepId: params.stepId,
+            attemptId: params.attemptId,
+            resourceState: "released_verified",
+            evidenceSummary: `实例 ${rt.session_name} 已按计划到期回收并获确认（released_verified）。`,
+            updatedAt: nowIso,
+          });
         } else {
           pendingReleaseIds.push(rt.runtime_id);
           conn
@@ -832,6 +841,15 @@ export class JobControlController {
             category: "runtime",
             message: `[RELEASE_PENDING] ${stopRes.message}`,
             createdAt: nowIso,
+          });
+          transitionSubmissionLifecycleInTx(conn, {
+            jobId: params.jobId,
+            stepId: params.stepId,
+            attemptId: params.attemptId,
+            submissionPhase: "outcome_unknown",
+            resourceState: "release_pending",
+            evidenceSummary: `实例 ${rt.session_name} 停机未证实（release_pending），仍可能计费，禁止盲目重投或标为完成。`,
+            updatedAt: nowIso,
           });
         }
         this.db.bumpStateVersionInTx();
@@ -2700,6 +2718,15 @@ export class JobControlController {
             category: "control",
             message: `[RELEASE_PENDING] ${cancelRes.message}`,
           });
+          transitionSubmissionLifecycleInTx(conn, {
+            jobId: params.jobId,
+            stepId: active.stepId,
+            attemptId: active.attemptId,
+            submissionPhase: "outcome_unknown",
+            resourceState: "release_pending",
+            evidenceSummary: "取消请求未获远端确认（取消不代表退款），已标为 release_pending 与结果未明。",
+            updatedAt: this.clock().toISOString(),
+          });
           this.db.bumpStateVersionInTx();
         });
       }
@@ -3126,6 +3153,18 @@ export class JobControlController {
           finishIso,
           runtimeRow.runtime_id,
         );
+
+      transitionSubmissionLifecycleInTx(conn, {
+        jobId: runtimeRow.job_id,
+        stepId: runtimeRow.step_id,
+        attemptId: runtimeRow.attempt_id,
+        ...(stopRes.confirmed ? {} : { submissionPhase: "outcome_unknown" }),
+        resourceState: stopRes.confirmed ? "released_verified" : "release_pending",
+        evidenceSummary: stopRes.confirmed
+          ? "手动提前停止自建实例已获确认（released_verified）；取消不代表退款。"
+          : "手动提前停止自建实例未获确认（release_pending），仍可能计费；取消不代表退款。",
+        updatedAt: finishIso,
+      });
 
       // Prevent downstream steps from dispatching after manual early stop
       conn

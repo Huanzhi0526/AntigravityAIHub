@@ -510,12 +510,36 @@ function renderJobCard(state: PanelViewState, job: JobDetailView, allShares: rea
       const canRetry = state.canCallServerTools && Boolean(s.canSafeRetry);
       const canRedownload = state.canCallServerTools && Boolean(s.needsArtifactRedownload);
       const canReconcile = state.canCallServerTools && s.status === "reconciling";
+      const phaseBadgeClass =
+        s.submissionPhase === "outcome_unknown"
+          ? "tag tag-danger"
+          : s.submissionPhase === "pending_settlement" || s.submissionPhase === "accepted"
+            ? "tag tag-warn"
+            : s.submissionPhase === "saved"
+              ? "tag tag-ok"
+              : "tag";
+      const resourceBadgeClass =
+        s.resourceState === "release_pending"
+          ? "tag tag-danger"
+          : s.resourceState === "active"
+            ? "tag tag-warn"
+            : "tag tag-ok";
       return `
         <li class="flat-item flat-item-subtle">
-          <div class="row-nowrap">
+          <div class="row-nowrap" style="flex-wrap:wrap;gap:6px;">
             <span><strong>${escapeHtml(s.title)}</strong> <span class="sub-text">· ${escapeHtml(s.platform)}</span></span>
             <span class="tag">${escapeHtml(s.statusLabel)}</span>
           </div>
+          ${
+            s.submissionPhaseLabel || (s.resourceState && s.resourceState !== "none")
+              ? `<div class="inline-group" style="flex-wrap:wrap;gap:4px;margin-top:4px;" data-testid="step-lifecycle-${escapeHtml(s.stepId)}">
+                  ${s.submissionPhaseLabel ? `<span class="${phaseBadgeClass}" data-testid="step-phase-${escapeHtml(s.stepId)}" data-submission-phase="${escapeHtml(s.submissionPhase ?? "")}">${escapeHtml(s.submissionPhaseLabel)}</span>` : ""}
+                  ${s.resourceState && s.resourceState !== "none" && s.resourceStateLabel ? `<span class="${resourceBadgeClass}" data-testid="step-resource-state-${escapeHtml(s.stepId)}" data-resource-state="${escapeHtml(s.resourceState)}">${escapeHtml(s.resourceStateLabel)}</span>` : ""}
+                  ${s.cancelDoesNotImplyRefund ? `<span class="tag" data-testid="step-cancel-no-refund-${escapeHtml(s.stepId)}">取消不代表退款</span>` : ""}
+                  ${s.fetchOnlyZeroRegeneration ? `<span class="tag" data-testid="step-fetch-only-${escapeHtml(s.stepId)}">仅补取不重生成</span>` : ""}
+                </div>`
+              : ""
+          }
           ${
             s.executionChannelInfo
               ? `<div class="sub-text" data-testid="step-channel-${escapeHtml(s.stepId)}">${escapeHtml(s.executionChannelInfo.channelLabel)} · ${s.executionChannelInfo.possibleCharge ? "可能扣用" : "零真实扣用"}</div>`
