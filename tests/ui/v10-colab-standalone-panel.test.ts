@@ -249,8 +249,9 @@ describe("V10 (#30) Standalone Colab panel UI (MCP Apps headless Chromium)", () 
       await frame.locator("#tab-colab").click();
       await frame.locator('[data-testid="colab-standalone-launch-form"]').waitFor({ state: "visible", timeout: 10000 });
 
-      // 1. Unverified Windows state: launch button MUST be disabled & warning visible!
-      assert.equal(await frame.locator('[data-testid="btn-colab-launch-runtime"]').isDisabled(), true);
+      // 1. Unverified Windows state (0.3 R01 contract): launch button MUST NOT appear; in-place verify step & warning visible!
+      assert.equal(await frame.locator('[data-testid="btn-colab-launch-runtime"]').count(), 0);
+      await frame.locator('[data-testid="colab-verify-first-launch-btn"]').waitFor({ state: "visible" });
       await frame.locator('[data-testid="colab-win-unverified-block"]').waitFor({ state: "visible" });
 
       // TPU disables high-memory toggle

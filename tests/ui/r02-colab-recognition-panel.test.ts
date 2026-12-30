@@ -261,12 +261,13 @@ describe("R02 (#50) Colab recognition panel UI (SEP-1865 bridge)", () => {
         const metricTriState = await frame.getByTestId("metric-colab-total_cu").getAttribute("data-tri-state");
         assert.equal(metricTriState, c.triState, `${c.scenario}: metric tri-state mismatch`);
 
-        // Execution launch button MUST stay disabled even when readonly_only succeeds!
+        // R01+R02 contract: Execution launch button MUST NOT appear when readonly_only succeeds (replaced by in-place verify step)!
         assert.equal(
-          await frame.getByTestId("btn-colab-launch-runtime").isDisabled(),
-          true,
-          `${c.scenario}: read-only recognition must NEVER unlock execution`,
+          await frame.getByTestId("btn-colab-launch-runtime").count(),
+          0,
+          `${c.scenario}: read-only recognition must NEVER render launch button or unlock execution`,
         );
+        await frame.getByTestId("colab-verify-first-launch-btn").waitFor({ state: "visible", timeout: 5000 });
 
         // Expand details panel if collapsed to verify sanitized content
         const detailsEl = frame.getByTestId("colab-recognition-panel");

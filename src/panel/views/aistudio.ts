@@ -446,7 +446,9 @@ function renderAiStudioChatView(state: PanelViewState, snapshot: HubSnapshot): s
           ${
             hasProdBridge
               ? `<button type="button" class="btn-solid" data-action="aistudio-chat-send" data-testid="aistudio-chat-send-btn" ${state.busy ? "disabled" : ""}>发送 / 准备追问</button>`
-              : `<button type="button" class="btn-outline" data-action="r01-in-place-next-step" data-platform="aistudio" data-cap-id="aistudio:chat" data-step-kind="blocked_explain" data-testid="aistudio-chat-blocked-btn">查看阻塞原因</button>`
+              : selectedMode === "web_handoff"
+                ? `<button type="button" class="btn-outline" data-action="aistudio-chat-send" data-testid="aistudio-chat-send-btn" ${state.busy ? "disabled" : ""}>生成网页接手包</button>`
+                : `<button type="button" class="btn-outline" data-action="r01-in-place-next-step" data-platform="aistudio" data-cap-id="aistudio:chat" data-step-kind="blocked_explain" data-testid="aistudio-chat-blocked-btn">查看阻塞原因</button>`
           }
         </div>
       </div>

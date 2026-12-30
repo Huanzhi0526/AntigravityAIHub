@@ -262,10 +262,16 @@ function renderFlowImageComposer(
   snapshot: HubSnapshot,
   plat: PlatformStatusSummary,
 ): string {
+  const hasVerifiedPlanChannel = Boolean(
+    state.flowImageLastPlan?.steps?.some(
+      (s) => s.platform === "flow" && s.executionChannelInfo?.channelVerified,
+    ),
+  );
   const isFlowUnready =
-    plat.dependency?.installed === false ||
-    plat.connectionStatus === "unconfigured" ||
-    plat.connectionStatus === "disconnected";
+    !hasVerifiedPlanChannel &&
+    (plat.dependency?.installed === false ||
+      plat.connectionStatus === "unconfigured" ||
+      plat.connectionStatus === "disconnected");
   const canSubmit =
     !isFlowUnready &&
     Boolean(state.flowImageLastPlan?.canDispatch) &&
