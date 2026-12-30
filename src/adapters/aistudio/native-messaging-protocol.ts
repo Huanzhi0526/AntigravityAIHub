@@ -48,6 +48,13 @@ export type NativeMessageType =
   | "session_recover_result"
   | "attachment_chunk"
   | "attachment_chunk_ack"
+  // R21 (#69): Gemini continuous chat over per-user Named Pipe / Unix socket IPC
+  | "chat_turn_send"
+  | "chat_turn_result"
+  | "chat_turn_stop"
+  | "chat_turn_stop_result"
+  | "chat_turn_reconcile"
+  | "chat_turn_reconcile_result"
   // R22 (#70): AI Studio Nano Banana image generate / edit / reconcile-only IPC messages
   | "image_generate"
   | "image_generate_result"
@@ -84,6 +91,13 @@ const VALID_MESSAGE_TYPES = new Set<string>([
   "session_recover_result",
   "attachment_chunk",
   "attachment_chunk_ack",
+  // R21 (#69)
+  "chat_turn_send",
+  "chat_turn_result",
+  "chat_turn_stop",
+  "chat_turn_stop_result",
+  "chat_turn_reconcile",
+  "chat_turn_reconcile_result",
   // R22 (#70)
   "image_generate",
   "image_generate_result",
