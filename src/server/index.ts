@@ -12,6 +12,8 @@ import {
   ColabManagedInstaller,
   ColabRuntimeLedger,
   ColabShortJobDriver,
+  // R08 (#56)
+  ColabSupervisedVerifyService,
   // V10 (#30)
   ColabStandaloneRuntimeDriver,
   // V11 (#31)
@@ -284,6 +286,22 @@ async function main(): Promise<void> {
     locatorOptions: sharedColabLocateOptions,
     recognitionRunner: colabReadOnlyRunner,
     targetPlatform,
+    clock,
+  });
+
+  // R08 (#56): One-time supervised Colab first-launch verification service sharing unified locator runner.
+  const colabSupervisedVerifyService = new ColabSupervisedVerifyService({
+    db,
+    runner: colabExecRunner,
+    runtimeLedger: colabRuntimeLedger,
+    targetPlatform,
+    verificationMode:
+      process.env.AI_HUB_COLAB_VERIFY_MODE?.trim().toLowerCase() === "controlled_fake_cli"
+        ? "controlled_fake_cli"
+        : "real_live_verified",
+    controlTimeoutMs: parseOptionalPositiveIntEnv("AI_HUB_COLAB_CONTROL_TIMEOUT_MS"),
+    provisionTimeoutMs: parseOptionalPositiveIntEnv("AI_HUB_COLAB_PROVISION_TIMEOUT_MS"),
+    stopTimeoutMs: parseOptionalPositiveIntEnv("AI_HUB_COLAB_STOP_TIMEOUT_MS"),
     clock,
   });
 
@@ -747,6 +765,8 @@ async function main(): Promise<void> {
     colabFileBrowser,
     // R07 (#55)
     colabManagedInstaller,
+    // R08 (#56)
+    colabSupervisedVerifyService,
     clock,
     trustedWorkspaceEnv: process.env.AI_HUB_TRUSTED_WORKSPACE,
     getFlowVideoDisabledState: () => ({

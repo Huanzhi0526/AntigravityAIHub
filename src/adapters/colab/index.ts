@@ -11,6 +11,8 @@ export * from "./runtime-ledger.js";
 export * from "./native-recognition.js";
 // R07 (#55)
 export * from "./managed-installer.js";
+// R08 (#56)
+export * from "./supervised-verify.js";
 export * from "./adapter.js";
 export * from "./checkpoint-inspector.js";
 export * from "./short-job-driver.js";

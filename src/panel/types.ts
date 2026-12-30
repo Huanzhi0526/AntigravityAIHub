@@ -363,6 +363,14 @@ export interface PanelViewState {
   flowVideoOnlyPool: string;
   flowVideo5DimCheck: import("../shared/types.js").FlowVideoLimitCheckResult | null;
   flowVideo5DimDirty: boolean;
+  // R08 (#56) one-time supervised Colab first-launch verification UI state
+  colabVerifyPanelOpen: boolean;
+  colabVerifyHardware: string;
+  colabVerifyHighMem: boolean;
+  colabVerifyDurationMinutes: string;
+  colabVerifyCuCap: string;
+  colabVerifyAckChecked: boolean;
+  colabVerifyFeedback: { ok: boolean; text: string } | null;
 }
 
 export interface AiStudioToolDef {

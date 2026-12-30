@@ -657,7 +657,10 @@ function redactSnapshotForModel(snapshot: HubSnapshot): HubSnapshot {
   const needsColabTokenRedact = Boolean(
     colab?.colabManagedInstall?.pendingPlan?.confirmationToken,
   );
-  if (!hasProposals && !hasGrants && !needsColabTokenRedact) {
+  const needsColabVerifyTokenRedact = Boolean(
+    colab?.colabSupervisedVerify?.activeVerification?.challengeToken,
+  );
+  if (!hasProposals && !hasGrants && !needsColabTokenRedact && !needsColabVerifyTokenRedact) {
     return snapshot;
   }
   return {
@@ -675,21 +678,36 @@ function redactSnapshotForModel(snapshot: HubSnapshot): HubSnapshot {
           },
         }
       : {}),
-    ...(needsColabTokenRedact
+    ...(needsColabTokenRedact || needsColabVerifyTokenRedact
       ? {
           platforms: snapshot.platforms.map((p) => {
-            if (p.id !== "colab" || !p.colabManagedInstall?.pendingPlan) {
+            if (p.id !== "colab") {
               return p;
             }
             return {
               ...p,
-              colabManagedInstall: {
-                ...p.colabManagedInstall,
-                pendingPlan: {
-                  ...p.colabManagedInstall.pendingPlan,
-                  confirmationToken: "[REDACTED_PANEL_ONLY]",
-                },
-              },
+              ...(p.colabManagedInstall?.pendingPlan
+                ? {
+                    colabManagedInstall: {
+                      ...p.colabManagedInstall,
+                      pendingPlan: {
+                        ...p.colabManagedInstall.pendingPlan,
+                        confirmationToken: "[REDACTED_PANEL_ONLY]",
+                      },
+                    },
+                  }
+                : {}),
+              ...(p.colabSupervisedVerify?.activeVerification
+                ? {
+                    colabSupervisedVerify: {
+                      ...p.colabSupervisedVerify,
+                      activeVerification: {
+                        ...p.colabSupervisedVerify.activeVerification,
+                        challengeToken: "[REDACTED_PANEL_ONLY]",
+                      },
+                    },
+                  }
+                : {}),
             };
           }),
         }
@@ -1458,6 +1476,21 @@ const HUB_APP_COLAB_SETUP_INPUT_SCHEMA = z
   })
   .strict();
 
+const HUB_APP_COLAB_VERIFY_INPUT_SCHEMA = z
+  .object({
+    action: z.enum(["status", "propose", "approve_and_run", "reconcile_and_stop", "cancel"]),
+    verificationId: z.string().min(1).max(64).optional(),
+    hardware: COLAB_HARDWARE_ENUM.optional(),
+    highMem: z.boolean().optional(),
+    maxDurationMinutes: z.number().int().min(2).max(30).optional(),
+    cuCap: z.number().positive().max(1000).optional(),
+    userConfirmed: z.boolean().optional(),
+    challengeToken: z.string().min(1).max(128).optional(),
+    sessionId: z.string().min(1).max(64).optional(),
+    projectId: z.string().min(1).max(64).optional(),
+  })
+  .strict();
+
 const HUB_STATUS_INPUT_SCHEMA = z
   .object({
     projectId: z.string().min(1).max(64).optional(),
@@ -1475,6 +1508,22 @@ const HUB_STATUS_INPUT_SCHEMA = z
     // R07 (#55) Agent may propose/inspect Colab setup plan or trigger read-only post-login recheck (never self-confirm install!)
     colabSetupAction: z.enum(["status", "plan_install", "recheck_after_login"]).optional(),
     colabDraft: COLAB_SETUP_DRAFT_SCHEMA.optional(),
+    // R08 (#56) Agent may view status, propose disclosure, or cancel unapproved proposal (approval strictly blocked server-side!)
+    colabVerifyAction: z
+      .enum(["status", "propose", "approve_and_run", "reconcile_and_stop", "cancel"])
+      .optional(),
+    colabVerifyInput: z
+      .object({
+        verificationId: z.string().min(1).max(64).optional(),
+        hardware: COLAB_HARDWARE_ENUM.optional(),
+        highMem: z.boolean().optional(),
+        maxDurationMinutes: z.number().int().min(2).max(30).optional(),
+        cuCap: z.number().positive().max(1000).optional(),
+        userConfirmed: z.boolean().optional(),
+        challengeToken: z.string().min(1).max(128).optional(),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 
@@ -1725,6 +1774,39 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
           isError: setupOutcome.isError,
           content: [{ type: "text", text }],
           structuredContent: modelSafe as unknown as Record<string, unknown>,
+        };
+      }
+      if (args.colabVerifyAction) {
+        const verifyOutcome = await service.handleColabVerify(
+          {
+            action: args.colabVerifyAction,
+            ...(args.colabVerifyInput ?? {}),
+            sessionId: args.sessionId,
+            projectId: args.projectId,
+          },
+          host,
+          "agent",
+        );
+        const modelSafe = redactSnapshotForModel(verifyOutcome.snapshot);
+        const safeResult = {
+          ...verifyOutcome.result,
+          ...(verifyOutcome.result.verification
+            ? {
+                verification: {
+                  ...verifyOutcome.result.verification,
+                  challengeToken: "[REDACTED_PANEL_ONLY]",
+                },
+              }
+            : {}),
+        };
+        const text = `${verifyOutcome.result.message}\n\n${formatSnapshotAsText(modelSafe)}`;
+        return {
+          isError: verifyOutcome.isError,
+          content: [{ type: "text", text }],
+          structuredContent: {
+            ...modelSafe,
+            colabVerifyResult: safeResult,
+          } as unknown as Record<string, unknown>,
         };
       }
       const { snapshot, isError } = await service.getStatus(
@@ -2828,6 +2910,41 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
       const host = extractHostDiagnostics(server, ctx);
       service.markPanelConnected(args.sessionId);
       const outcome = await service.handleColabSetup(args, host, "panel");
+      return {
+        isError: outcome.isError,
+        content: [{ type: "text", text: outcome.result.message }],
+        structuredContent: {
+          result: outcome.result,
+          snapshot: outcome.snapshot,
+        },
+      };
+    },
+  );
+
+  // R08 (#56): App-only supervised Colab first-launch verification (panel approval required!)
+  registerAppTool(
+    server,
+    "hub_app_colab_verify",
+    {
+      title: "面板 Colab 首次受监督开停验证",
+      description:
+        "仅限右侧栏界面调用：生成单次开停验证披露、仅由本人批准一次后按 google-colab-cli 0.8.1 真实参数创建专属测试实例、核对硬件/费率/归属、停止并复查后端 sessions 确认释放，并独立持久化验证成功证据（严禁 stop --all）。",
+      inputSchema: HUB_APP_COLAB_VERIFY_INPUT_SCHEMA,
+      annotations: {
+        readOnlyHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: {
+          visibility: ["app"],
+        },
+      },
+    },
+    async (args, ctx): Promise<CallToolResult> => {
+      const host = extractHostDiagnostics(server, ctx);
+      service.markPanelConnected(args.sessionId);
+      const outcome = await service.handleColabVerify(args, host, "panel");
       return {
         isError: outcome.isError,
         content: [{ type: "text", text: outcome.result.message }],

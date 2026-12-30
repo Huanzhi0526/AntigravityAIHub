@@ -325,6 +325,14 @@ export function createInitialViewState(): PanelViewState {
     colabSetupConfirmChecked: false,
     colabSetupRemoveConfirmOpen: false,
     colabSetupFeedback: null,
+    // R08 (#56)
+    colabVerifyPanelOpen: false,
+    colabVerifyHardware: "t4",
+    colabVerifyHighMem: false,
+    colabVerifyDurationMinutes: "10",
+    colabVerifyCuCap: "0.5",
+    colabVerifyAckChecked: false,
+    colabVerifyFeedback: null,
     // V11 (#31)
     colabFilesRuntimeId: "",
     colabFilesRemoteDir: "/content",
