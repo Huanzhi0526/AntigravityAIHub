@@ -1,6 +1,6 @@
 # Issue #81 架构重构验收报告（01–06 阶段）
 
-2026-12-30（UTC+8） · Windows · Node.js `v24.16.0` · SQLite Schema `v5`（保持不变） · 基线 `4f55bd2` · 实现提交 `fd420b6` · 分支 `main`（本地提交，未推送）
+2026-12-30（UTC+8） · Windows · Node.js `v24.16.0` · SQLite Schema `v5`（保持不变） · 基线 `4f55bd2` · 实现提交 `fd420b6` · 独立验收修复提交 `04c135b` · 分支 `main`（本地提交，未推送）
 
 本报告记录 [GitHub Issue #81](https://github.com/Huanzhi0526/AntigravityAIHub/issues/81)（`[Spec] AI Hub 0.3.x 架构重构 · 统一任务归属、执行资格与双入口行为`）全部六个阶段（01–06）的独立收口结果，供 Codex 独立验收。**严格区分离线自动化、本机只读、`NOT_RUN` 与 `BLOCKED` 四档证据**，不将任何模拟、离线夹具或本机只读检查冒充为真实线上云端执行、真实桌面交互或人工试听体验验收。
 
@@ -84,7 +84,37 @@
 
 ---
 
-## 四、交接给 Codex 独立验收
+## 四、Codex 首轮独立验收反例修复（提交 `04c135b`）
 
-- 基线：`4f55bd2` → 实现与测试提交：`0656b39`、`3870067`、`5504b4b`、`b3d0c21`、`ecf9258`、`2d81644`、`5100a03`、`fd420b6`（以及本验收文档提交）。
-- 建议复核重点：六阶段各自提交边界、`src/server/project-scope.ts`、`src/adapters/colab/start-eligibility.ts`、`src/adapters/flow/command-selector.ts`、`src/capabilities/readiness.ts`、`src/shared/flow-video-draft.ts`、`src/adapters/aistudio/audio-service.ts`、`src/server/index.ts` 默认打包接线与 [0.3 验收总表](./RELEASE_ACCEPTANCE_0.3.md) 的一致性。
+针对[独立验收报告](./ISSUE_81_INDEPENDENT_REVIEW.md)与本机 `tmp/issue81-review/` 五份复现脚本（均未改动），逐项修复并纳入正式回归测试（未新增功能、未放宽验收标准、Schema 保持 `v5`）：
+
+| 编号 / 阶段 | 原反例与风险 | 修复点（单一真相源） | 正式回归测试与探针结果 |
+| :--- | :--- | :--- | :--- |
+| **01** 错误快照泄漏 | 无效 `proj_deadbeef0000` 返回 `PROJECT_NOT_FOUND` 但 `snapshot` 带出 G/A/B 三组任务 | `src/adapters/flow/video-edit-pipeline.ts`（`null`/空字符串返回 `[]`）与 `src/server/snapshot.ts`（`!projectId` 时隔离 `globalDrafts`、Flow R16/R17/R18/R19 与 Colab 快照） | `tests/integration/r18-flow-video-edit-stdio.test.ts`（双入口断言零 G/A/B 编号与标题泄漏）；`01-scope.ps1` **PASS**（`[]`） |
+| **02** 版本探测未知放行 | 当前 CLI `version` 超时或输出不可解析时仍进入 `colab new` | `src/adapters/colab/start-eligibility.ts`（`evaluateEvidence` 对 `hasLocatedCli && cli_version && !cliVersion && versionProbeAttempted !== false` 失败关闭，`async evaluate()` 始终置 `versionProbeAttempted: true`）、`src/adapters/colab/adapter.ts`（`lastObservedVersion` 记录解析结果与失败 `null`，含 `freshTtlMs=0`）、`src/server/index.ts`（`hub_plan` 接入已观测版本） | `tests/integration/issue81-stage02-colab-eligibility.test.ts`（`version` 超时与不可解析均拦截且允许回收自建资源）；`tests/integration/v02-execution-channel-stdio.test.ts`（假 CLI 响应真实 `Version:` 格式）；`02-version.ps1` **PASS**（`creates: 0`） |
+| **03 / 05** Flow 视频门禁与旧报价 | 契约漂移（缺 `video i2v`）、未登录、未批准或缺预览/确认仍发 `video i2v`；通用 `flow:generate_video` 在 0.124.0 下误报 `canDispatch=true` 并发旧 `video quote`；Windows 下 `AI_HUB_FLOW_CLI_SCRIPT` 触发 `spawn EFTYPE` | `src/server/snapshot.ts`（`evaluateFlowVideoExecutionGates` 共享门禁：校验契约 `verified` 与子命令、连接/登录态（仅放行无 `error` 的 0.124.0 单总分 `degraded` 认证态）、有效未撤销策略与 `flow:generate_video`、项目未暂停、积分上限及 `policy.allowedInputDirs`）、`src/adapters/flow/video-multi-asset.ts`（`requireBoundPreview` + `costConfirmed` + `executionApproved` 全在幂等锁前核验）、`src/adapters/flow/video-driver.ts`（默认 0.124.0 禁发旧报价与旧参数，Windows `.mjs/.js/.cjs` 经 `process.execPath` 启动）、`src/server/index.ts`（`hub_plan` 阻塞通用 `flow:generate_video`）、`src/shared/types.ts` 与 `src/server/mcp-server.ts`（补齐确认布尔字段与 `CONFIRMATION_REQUIRED` 错误码） | `tests/integration/r17-flow-multi-asset-video-stdio.test.ts`（双入口 6 项独立阻塞门禁 + `requestKey` 未污染 + 授权正例）、`tests/integration/r16-flow-text-video-stdio.test.ts`、`tests/integration/issue81-stage03-flow-command-selector.test.ts`（通用 `flow:generate_video` 零 `video quote` / 零 `spawn EFTYPE`）；旧 `v15` / `flow-video-generation` 测试显式声明 `legacy_0_2`；`03-video.ps1` **PASS**（`CONTRACT_DRIFTED`, `video argv []`） |
+| **04** 离线安装按钮误导 | 无下载/交互登录传输能力时，Flow/Colab 页与准备卡片仍渲染可点安装按钮 | `src/panel/views/flow.ts`（顶部提示与图片/视频编辑器三处统一能力门禁）、`src/panel/views/flow-setup.ts`、`src/panel/views/colab.ts`、`src/panel/views/colab-setup.ts`（改为 `capability_unavailable` + `查看本机接入说明` `blocked_explain`，禁用不可执行的安装/重试/登录按钮） | `tests/ui/r01-purpose-next-step-panel.test.ts`（断言 `flow-install-connect-btn=0` 且 Flow/Colab 均无可用安装按钮）；`04-setup.ps1` **PASS**（`[]`） |
+| **05** 切草稿/切项目残留与聚焦保护 | 预览请求未显式传 `projectId`；切草稿保留旧输入；切项目时聚焦中的 `#flow-multi-draft-id` 残留旧编号 | `src/panel/types.ts` & `src/panel/state.ts`（按 `(project, account, draftId)` 隔离 `flowVideoMultiDraftsByScope`，`resetProjectScopedPanelState` 清空全部 Flow 提示词/多素材草稿与预览）、`src/panel/main.ts`（账号变更触发重置、切草稿保存/恢复/清空、预览显式传 `projectId` 并拒绝跨项目响应、`lastRenderedScopeEpoch` 在作用域切换时禁用 `protectFocusedSubtree`） | `tests/ui/r17-flow-multi-asset-video-panel.test.ts`（显式 `projectId`、切草稿清空与回切恢复、切项目完整重置）；`05-draft.ps1` **PASS**（`draft: 'draft-1', dir: false, start: false, manifest: false`） |
+| **R12** 窄栏偶发超时 | 宿主先加载 iframe 再 `page.evaluate` 注入 `pendingInitialResult` 引发偶发竞态 | `tests/ui/r12-colab-reuse-long-job-panel.test.ts`（改为服务 `/` HTML 时直接注入 `initial`，保留原 10s 超时断言） | 连续单跑 **3/3 PASS**（2.75 s / 2.76 s / 2.86 s），并纳入全量 `npm test` |
+
+### 第二轮离线验证结果（提交 `04c135b`）
+
+- **五份复现探针**：`tmp/issue81-review/01-scope.ps1` .. `05-draft.ps1`（未修改）**5/5 EXIT=0 PASS**（离线 / 假 CLI / 隔离环境）。
+- **浏览器包纯净度**：`build/plugin/bin/panel.html` 检查 `from "node:` / `require("node:` **0 命中**。
+- **插件严格校验**：`npm run validate:plugin` PASS（目录与 ZIP 均 `errors=0, warnings=0, notes=0`，manifest 7 文件 SHA-256 一致）。
+- **安装包校验**：`node scripts/lifecycle-cli.mjs verify-package --zip dist/ai-hub-0.3.0.zip` PASS（`valid: true`，`sensitiveHits: 0`，`fileCount: 7`，`zipSizeBytes: 1541752`）：
+  - `zipSha256`: `3e4e4a1a5b07e333664094a456d3d5f7ae668aa0c9945e68ae426f375b80c27b`
+  - `bin/ai-hub-server.mjs`: `f603b26f7b2c79e0d93d81e790302fb5cd522391b73829d6e0b89c38cc1eefde`
+  - `bin/panel.html`: `f75f58b3bd88c488b832f7155bb8ebb35dd2ac26eed780a45d8d9842a98e7a81`
+- **全量自动化测试**：`npm test`（含 `typecheck`、`build` 与全部 unit / integration / ui / plugin 套件）PASS：
+  - `tests: 580` · `suites: 248` · `pass: 580` · `fail: 0` · `cancelled: 0` · `skipped: 0` · `todo: 0` · `duration_ms: 375193.0064`。
+- **双换行设置确定性重建校验**：基于提交 `04c135b` 在两个 `$env:TEMP` 克隆（`core.autocrlf=true` 与 `false`，`robocopy` 复制 `node_modules`）执行 `node scripts/build.mjs`，三份 ZIP SHA-256 逐字节一致（`3e4e4a1a5b07e333664094a456d3d5f7ae668aa0c9945e68ae426f375b80c27b`）。
+- **隔离临时目录生命周期演练**：从 `backups/packages/0.3.0/` 旧包安装 → `prepare-upgrade` → 安装新包（确认 `panel.html` 与 `ai-hub-server.mjs` 哈希均切换）→ `rollback`（确认双文件哈希还原一致）→ `preflight-uninstall` → `uninstall`，全部 PASS；未触碰 `%USERPROFILE%\.gemini\config*`。
+
+---
+
+## 五、交接给 Codex 再次独立验收
+
+- 基线：`4f55bd2` → 首轮提交：`0656b39`、`3870067`、`5504b4b`、`b3d0c21`、`ecf9258`、`2d81644`、`5100a03`、`fd420b6`、`b6c692b` → **复核修复提交：`04c135b`**（以及本轮文档同步提交）。
+- 建议复核重点：复跑 `tmp/issue81-review/01-scope.ps1`..`05-draft.ps1`、核对 `evaluateFlowVideoExecutionGates` 与 `lastObservedVersion` / `versionProbeAttempted` 的失败关闭边界、确认 `panel.html` 作用域切换不再保护旧输入，以及核对 `0.3.0` ZIP 哈希 `3e4e4a1a5b07e333...`。
+- 本轮仍未执行真实云端只读复查、登录、上传、开机、生成、扣量、释放、桌面完整交互验收、语音试听与 5 人试用（均保持 `NOT_RUN`）；AI Studio R04/R20 保持 `BLOCKED`。

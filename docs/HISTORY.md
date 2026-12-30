@@ -12,7 +12,8 @@
   - `2d81644`（05）：新增浏览器安全 `flow-video-draft.ts`、`flow_video_draft_previews` 与 `previewId` 校验，消除迟到预览覆盖与跨项目污染。
   - `5100a03`（06）：拆分统一 `audio-service.ts`、共享 `AISTUDIO_AUDIO_SHARED_FIELDS` 与 `writeAudioArtifactNoOverwrite`（`-v2`/`fail`），收窄 Agent 自断言授权并统一回填纪要元数据。
   - `ecf9258` / `fd420b6`：修复旧假 CLI 探针计数、V26 显式 `legacy_0_2` 声明及受控 Colab 测试证据种子。
-- 验证结果：全量 `npm test` **576/576 通过**（248 套件，0 失败 / 0 跳过 / 0 取消），严格插件校验与敏感扫描 0 命中，双 `core.autocrlf` 克隆复制 `node_modules` 构建 ZIP SHA-256 一致（`1a3b9de8f6a33fb8...`），隔离生命周期演练与本机只读 `colab 0.8.1` 对照均通过。详见 [重构验收报告 #81](./REFACTOR_ACCEPTANCE_ISSUE_81.md)。真实线上消费、完整桌面走查、人工试听与 5 人试用仍为 `NOT_RUN`，AI Studio R04/R20 保持 `BLOCKED`。
+  - `04c135b`（Codex 首轮独立验收修复）：隔离错误概览中的 Flow/Colab/全局草稿数据（01）；在版本探测超时或输出不可解析时失败关闭并接入 `hub_plan` 已观测版本（02）；补齐 Flow 视频 6 项共享执行前门禁、阻塞通用 `flow:generate_video` 旧报价与 Windows `.mjs` `spawn EFTYPE`（03/05）；收口 Flow/Colab 离线能力缺失时的安装/重试/登录按钮（04）；按 `(project, account, draftId)` 隔离多素材视频表单并显式传 `projectId`、在作用域切换时禁用聚焦输入框保护（05）；修复 R12 窄栏测试初始快照注入竞态。
+- 验证结果：首轮全量 `npm test` 576/576 通过；复核修复 `04c135b` 后 `tmp/issue81-review/` 五份探针 5/5 通过、R12 窄栏连续 3/3 通过、全量 `npm test` **580/580 通过**（248 套件，0 失败 / 0 取消 / 0 跳过，375.2 s），严格插件校验与敏感扫描 0 命中，双 `core.autocrlf` 克隆复制 `node_modules` 构建 ZIP SHA-256 一致（`3e4e4a1a5b07e333...`），隔离生命周期升级与回退演练通过。详见 [重构验收报告 #81](./REFACTOR_ACCEPTANCE_ISSUE_81.md)。真实线上消费、完整桌面走查、人工试听与 5 人试用仍为 `NOT_RUN`，AI Studio R04/R20 保持 `BLOCKED`。
 
 ## 0.3.0 · 2026-12-30
 
