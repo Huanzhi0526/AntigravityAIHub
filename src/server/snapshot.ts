@@ -1,9 +1,11 @@
+import os from "node:os";
 import path from "node:path";
 import {
   AdapterRegistry,
   AiStudioAdapter,
   AiStudioStore,
   COLAB_OFFICIAL_URL,
+  ColabManagedInstaller,
   ColabRuntimeLedger,
   // V10 (#30)
   ColabStandaloneRuntimeDriver,
@@ -189,6 +191,13 @@ import {
   type CleanupExecuteResult,
   type CleanupPreviewResult,
   type ColabCalibrationEntrySummary,
+  // R02 (#50)
+  type ColabNativeRecognitionSummary,
+  // R07 (#55)
+  type ColabManagedInstallSummary,
+  type ColabPreservedTaskDraft,
+  type ColabSetupAction,
+  type ColabSetupOperationResult,
   type DetectedWorkspaceCandidate,
   type DiagnosticsExportResult,
   // V14 (#34)
@@ -676,6 +685,8 @@ export interface HubServiceDependencies {
   colabTargetPlatform?: NodeJS.Platform;
   // V11 (#31)
   colabFileBrowser?: ColabFileBrowserService;
+  // R07 (#55)
+  colabManagedInstaller?: ColabManagedInstaller;
   // V14 (#34)
   flowImageEditor?: FlowImageEditor;
   flowImageEditDriver?: FlowImageEditDriver;
@@ -973,6 +984,8 @@ export class HubService {
   private readonly colabTargetPlatform: NodeJS.Platform;
   // V11 (#31)
   readonly colabFileBrowser: ColabFileBrowserService;
+  // R07 (#55)
+  readonly colabManagedInstaller: ColabManagedInstaller;
   // V14 (#34)
   readonly flowImageEditor: FlowImageEditor;
   private readonly ownedAiStudioStore: AiStudioStore | null;
@@ -1020,6 +1033,20 @@ export class HubService {
             clock: deps.clock,
           }),
         standaloneLedger: this.colabStandaloneLedger,
+        clock: this.clock,
+      });
+    // R07 (#55) Isolated managed Colab CLI (google-colab-cli==0.8.1) installer
+    const managedDataDir =
+      deps.db.getDataDir() ??
+      (deps.db.dbPath === ":memory:"
+        ? path.join(os.tmpdir(), "ai-hub-colab-managed-mem")
+        : path.dirname(deps.db.dbPath));
+    this.colabManagedInstaller =
+      deps.colabManagedInstaller ??
+      new ColabManagedInstaller({
+        db: deps.db,
+        dataDir: managedDataDir,
+        targetPlatform: this.colabTargetPlatform,
         clock: this.clock,
       });
     // V14 (#34)
@@ -6899,6 +6926,12 @@ export class HubService {
       }
 
       if (plat.id !== "colab" || !projectId) {
+        if (plat.id === "colab") {
+          return {
+            ...plat,
+            colabManagedInstall: this.colabManagedInstaller.getStatus(),
+          };
+        }
         return plat;
       }
 
@@ -6952,6 +6985,8 @@ export class HubService {
       let enriched: PlatformStatusSummary = {
         ...plat,
         colabCalibration,
+        // R07 (#55)
+        colabManagedInstall: this.colabManagedInstaller.getStatus(),
         // V10 (#30)
         colabStandaloneRuntimes,
         colabHardwareOptions,
@@ -7147,6 +7182,105 @@ export class HubService {
     };
   }
 
+  /**
+   * R07 (#55): Shared panel + Agent entry point for managed Colab CLI setup (`google-colab-cli==0.8.1`).
+   * Agent may inspect status, propose a setup plan, or trigger read-only post-login recheck.
+   * Actual installation confirmation (`confirm_install`) and removal (`remove_managed`) strictly
+   * require explicit user action in the panel (`callerRole === "panel"`).
+   */
+  async handleColabSetup(
+    input: {
+      action: ColabSetupAction;
+      planId?: string;
+      confirmationToken?: string;
+      userConfirmed?: boolean;
+      reason?: string;
+      draft?: Partial<ColabPreservedTaskDraft> | null;
+      sessionId?: string;
+      projectId?: string;
+    },
+    host: HostDiagnostics,
+    callerRole: "panel" | "agent",
+  ): Promise<{
+    isError: boolean;
+    result: ColabSetupOperationResult;
+    snapshot: HubSnapshot;
+  }> {
+    let result: ColabSetupOperationResult;
+    switch (input.action) {
+      case "status": {
+        const summary = this.colabManagedInstaller.getStatus();
+        result = {
+          action: "status",
+          ok: true,
+          summary,
+          restoredDraft: summary.preservedDraft,
+          executionUnlocked: false,
+          message: summary.nextAction,
+        };
+        break;
+      }
+      case "plan_install": {
+        result = await this.colabManagedInstaller.buildColabInstallPlan({
+          draft: input.draft ?? null,
+        });
+        break;
+      }
+      case "confirm_install": {
+        result = await this.colabManagedInstaller.confirmAndInstall({
+          callerRole,
+          planId: input.planId ?? "",
+          confirmationToken: input.confirmationToken ?? "",
+          userConfirmed: Boolean(input.userConfirmed),
+          draft: input.draft ?? null,
+        });
+        break;
+      }
+      case "cancel": {
+        result = await this.colabManagedInstaller.cancel({
+          reason: input.reason,
+          draft: input.draft ?? null,
+        });
+        break;
+      }
+      case "retry": {
+        result = await this.colabManagedInstaller.buildColabInstallPlan({
+          draft: input.draft ?? this.colabManagedInstaller.getStatus().preservedDraft,
+        });
+        result.action = "retry";
+        break;
+      }
+      case "recheck_after_login": {
+        result = await this.colabManagedInstaller.recheckAfterLogin({
+          draft: input.draft ?? null,
+        });
+        break;
+      }
+      case "remove_managed": {
+        result = await this.colabManagedInstaller.removeManagedColabInstall({
+          callerRole,
+          userConfirmed: Boolean(input.userConfirmed),
+        });
+        break;
+      }
+    }
+
+    const { snapshot } = await this.getStatus(
+      {
+        sessionId: input.sessionId,
+        projectId: input.projectId,
+        refresh: input.action === "recheck_after_login" || input.action === "confirm_install",
+        callerRole,
+      },
+      host,
+    );
+    return {
+      isError: !result.ok,
+      result,
+      snapshot,
+    };
+  }
+
   private toErrorPayload(error: unknown): HubErrorPayload {
     if (isHubError(error)) {
       return error.toPayload();
@@ -7307,6 +7441,23 @@ export function formatSnapshotAsText(snapshot: HubSnapshot): string {
         );
       }
       lines.push(`  诊断说明：${rec.diagnosticReason}`);
+    }
+    // R07 (#55): Managed Colab CLI staged install state & dry-run vs clean-machine NOT_RUN separation
+    if (platform.id === "colab" && platform.colabManagedInstall) {
+      const mi = platform.colabManagedInstall;
+      lines.push(
+        `  Colab 受管安装：${mi.statusLabel}（${mi.status}） · 基线 ${mi.pinnedRelease.packageName}==${mi.pinnedRelease.version} · dry-run 包数 ${mi.dryRunResolvedPackageCount} · 干净新机实测：${mi.cleanMachineInstallEvidence}`,
+      );
+      if (mi.strategyLabel) {
+        lines.push(
+          `  安装策略：${mi.strategyLabel} · 保留原 CLI：${mi.userCliPreserved ? "是" : "否"} · 保留原配置：${mi.existingConfigPreserved ? "是" : "否"} · 执行已解锁：否`,
+        );
+      }
+      if (mi.lastFailureKind) {
+        lines.push(
+          `  最近回滚：${mi.lastFailureKind}（暂存目录已清理：${mi.lastRollbackCleanedStaging ? "是" : "否"}） · ${mi.lastFailureMessage ?? ""}`,
+        );
+      }
     }
     if (platform.freshness === "stale" && platform.staleReason) {
       lines.push(`  陈旧数据告警：${platform.staleReason}`);

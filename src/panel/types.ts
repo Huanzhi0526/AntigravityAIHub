@@ -337,6 +337,11 @@ export interface PanelViewState {
   colabReusePostRunPolicy: "release_after_run" | "keep_for_user";
   colabReuseFeedback: { ok: boolean; text: string } | null;
   colabControlFeedback: { ok: boolean; text: string } | null;
+  // R07 (#55) managed Colab CLI (google-colab-cli==0.8.1) setup disclosure UI state
+  colabSetupPanelOpen: boolean;
+  colabSetupConfirmChecked: boolean;
+  colabSetupRemoveConfirmOpen: boolean;
+  colabSetupFeedback: { ok: boolean; text: string } | null;
 }
 
 export interface AiStudioToolDef {
