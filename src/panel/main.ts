@@ -5200,6 +5200,42 @@ rootEl.addEventListener("click", (event) => {
     return;
   }
 
+  // R29 (#77): Re-check Live / Build / Agents independent eligibility via shared MCP app tool
+  if (action === "aistudio-r29-refresh") {
+    void (async () => {
+      if (!state.canCallServerTools) return;
+      state.busy = true;
+      state.aiStudioExpFeedback = null;
+      state.aiStudioExpError = null;
+      render("[data-testid='r29-refresh-btn']");
+      try {
+        const res = await app.callServerTool({
+          name: "hub_app_aistudio_experiments_r29",
+          arguments: {
+            action: "status",
+            sessionId: state.snapshot?.session.sessionId ?? undefined,
+            projectId: state.snapshot?.activeProject?.projectId ?? undefined,
+          },
+        });
+        const sc = res.structuredContent as
+          | { message?: string; snapshot?: HubSnapshot }
+          | undefined;
+        if (sc?.snapshot) {
+          ingestSnapshotFromStructuredContent(sc.snapshot, {
+            liveMessage: sc.message,
+          });
+        }
+        state.aiStudioExpFeedback = sc?.message ?? "已重新核验三项独立资格。";
+      } catch (err) {
+        state.aiStudioExpError = err instanceof Error ? err.message : String(err);
+      } finally {
+        state.busy = false;
+        render("[data-testid='r29-refresh-btn']");
+      }
+    })();
+    return;
+  }
+
   // V24 (#44): AI Studio music (Lyria), video, live & experiments actions
   if (action === "aistudio-exp-select-entry") {
     const entryId = target.dataset.entryId;

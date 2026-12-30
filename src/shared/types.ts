@@ -3012,6 +3012,8 @@ export interface HubSnapshot {
   flowVideoScenes?: FlowVideoScenesSnapshotSummary;
   // V24 (#44) AI Studio music, video, live & experimental availability matrix
   aistudioExperiments?: AiStudioExperimentsSummary;
+  // R29 (#77) Live, Build & Agents independent subitem eligibility & safety gates
+  aistudioExperimentsMember?: AiStudioExperimentsMemberOverview;
   // R06 (#54) High-priority risk alerts shared between Overview panel & Agent hub_status/hub_open
   overviewPriorityAlerts?: OverviewPriorityAlertsView;
   warnings: string[];
@@ -5625,6 +5627,158 @@ export interface AiStudioExperimentsSummary {
   recordCount: number;
   safetyGates: AiStudioExperimentSafetyGates;
   billingBoundaryLabels: Record<AiStudioBillingBoundary, string>;
+  evaluatedAt: string;
+}
+
+// ============================================================
+// R29 (#77): AI Studio Live, Build & Agents Member Channel Types
+// ============================================================
+
+export type AiStudioExperimentSubitemId = "live" | "build" | "agents";
+
+export type AiStudioSubitemGateStatus = "verified_ready" | "blocked";
+
+export type AiStudioLiveSessionState =
+  | "idle"
+  | "consent_denied"
+  | "active"
+  | "stopped"
+  | "disconnected";
+
+export interface AiStudioSubitemEvidenceRecord {
+  membershipVerified: boolean;
+  permissionVerified: boolean;
+  independentUsageRecorded: boolean;
+  realReceiptRecorded: boolean;
+  membershipEvidence: string | null;
+  permissionEvidence: string | null;
+  usageEvidence: string | null;
+  receiptRef: string | null;
+  updatedAt: string | null;
+}
+
+export interface AiStudioSubitemEligibilityView {
+  subitemId: AiStudioExperimentSubitemId;
+  entryId: "aistudio_live" | "aistudio_build" | "aistudio_agents";
+  toolId: "experiments";
+  title: string;
+  subtitle: string;
+  status: AiStudioSubitemGateStatus;
+  statusLabel: string;
+  r04Verdict: "adoptable" | "blocked";
+  r20State: string;
+  productionUnlocked: boolean;
+  inferredFromChatForbidden: true;
+  chatReadyIgnored: boolean;
+  evidence: AiStudioSubitemEvidenceRecord;
+  missingEvidence: string[];
+  blockingReasons: string[];
+  liveOnlineStatus: "NOT_RUN" | "verified";
+  panelStatusText: string;
+  safetySummary: string;
+  requiresDeviceConsent: boolean;
+  autoPublishBlocked: true;
+  autoDeployBlocked: true;
+  extraServiceProvisioned: false;
+}
+
+export interface AiStudioLiveSessionSnapshot {
+  sessionId: string;
+  projectId: string;
+  state: AiStudioLiveSessionState;
+  microphoneGranted: boolean;
+  cameraGranted: boolean;
+  captureStarted: boolean;
+  captureActive: boolean;
+  captureCalls: number;
+  disconnectReason: string | null;
+  receiptRef: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AiStudioBuildPrototypeFileInfo {
+  relativePath: string;
+  sizeBytes: number;
+  sha256: string;
+  securityCheckPassed: boolean;
+  securityIssues: string[];
+}
+
+export interface AiStudioBuildPrototypeResult {
+  bundleId: string;
+  projectId: string;
+  title: string;
+  entryFile: string;
+  files: AiStudioBuildPrototypeFileInfo[];
+  manifestSha256: string;
+  outputDir: string | null;
+  runnableLocally: boolean;
+  staticSecurityPassed: boolean;
+  autoPublishBlocked: true;
+  autoDeployBlocked: true;
+  extraServiceProvisioned: false;
+  autoPublishCalls: 0;
+  autoDeployCalls: 0;
+  blockedActions: string[];
+  receiptRef: string;
+  createdAt: string;
+}
+
+export interface AiStudioAgentTraceStep {
+  stepIndex: number;
+  stepId: string;
+  action: string;
+  status: "passed" | "blocked" | "unknown" | "failed";
+  submissionPhase: SubmissionPhase;
+  summary: string;
+  timestamp: string;
+}
+
+export interface AiStudioAgentTaskRunResult {
+  runId: string;
+  projectId: string;
+  requestKey: string;
+  taskTitle: string;
+  status: "completed" | "blocked" | "outcome_unknown" | "unsubmitted";
+  submissionPhase: SubmissionPhase;
+  trace: AiStudioAgentTraceStep[];
+  finalReceipt: {
+    receiptRef: string;
+    terminalState: string;
+    summary: string;
+    recordedAt: string;
+  } | null;
+  autoPublishBlocked: true;
+  autoDeployBlocked: true;
+  privilegeEscalationBlocked: true;
+  extraServiceProvisioned: false;
+  unauthorizedExternalActions: 0;
+  blockedActions: string[];
+  canRetrySafely: boolean;
+  duplicateResubmitBlocked: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AiStudioExperimentsMemberOverview {
+  ticketId: "R29-issue-77";
+  projectId: string | null;
+  productionUnlocked: boolean;
+  r04Verdict: "adoptable" | "blocked";
+  r20State: string;
+  inferredFromChatForbidden: true;
+  autoPublishBlocked: true;
+  autoDeployBlocked: true;
+  extraServiceProvisioned: false;
+  liveCaptureDefaultDenied: true;
+  paidApiFallbackCount: 0;
+  loopbackBridgeFallbackCount: 0;
+  liveOnlineStatus: "NOT_RUN";
+  subitems: AiStudioSubitemEligibilityView[];
+  recentLiveSessions: AiStudioLiveSessionSnapshot[];
+  recentBuildBundles: AiStudioBuildPrototypeResult[];
+  recentAgentRuns: AiStudioAgentTaskRunResult[];
   evaluatedAt: string;
 }
 
