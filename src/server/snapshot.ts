@@ -39,6 +39,8 @@ import {
   AiStudioReasoningEngine,
   // R23 (#71)
   AiStudioReasoningMemberChannel,
+  // R28 (#76): Search grounding, structured JSON, function calling & code execution guard channel
+  AiStudioToolsMemberChannel,
   // V22 (#42)
   AudioTranscriberEngine,
   // R25 (#73)
@@ -239,6 +241,11 @@ import {
   type AiStudioReasoningMemberArtifactResult,
   type AiStudioReasoningMemberMode,
   type AiStudioReasoningMemberRunRecord,
+  // R28 (#76)
+  type AiStudioR28ToolId,
+  type AiStudioToolsMemberMatrixView,
+  type AiStudioToolsMemberRunRecord,
+  type AiStudioToolsR28ActionResult,
   type AiStudioReasoningMode,
   type AiStudioReasoningModelSpec,
   type AiStudioReasoningRunDetail,
@@ -1135,6 +1142,7 @@ export class HubService {
   // V23 (#43)
   readonly aiStudioReasoning: AiStudioReasoningEngine;
   readonly aiStudioReasoningMember: AiStudioReasoningMemberChannel;
+  readonly aiStudioToolsMember: AiStudioToolsMemberChannel;
   // V22 (#42)
   readonly audioTranscriber: AudioTranscriberEngine;
   // V24 (#44)
@@ -1334,6 +1342,12 @@ export class HubService {
       store: this.aiStudio.store,
       memberConnector: this.aiStudio.memberConnector,
       defaultExportDir: defaultReasoningExportDir,
+      clock: this.clock,
+    });
+    // R28 (#76): Search grounding, structured JSON, function calling & code execution guard channel
+    this.aiStudioToolsMember = new AiStudioToolsMemberChannel({
+      store: this.aiStudio.store,
+      memberConnector: this.aiStudio.memberConnector,
       clock: this.clock,
     });
     // V22 (#42): Co-located idempotent audio transcription & timestamp engine
@@ -1663,6 +1677,235 @@ export class HubService {
       {
         sessionId: input.sessionId,
         projectId: input.projectId,
+        callerRole,
+        refresh: false,
+      },
+      host,
+    );
+    return {
+      isError: !result.ok,
+      result,
+      snapshot,
+    };
+  }
+
+  // R28 (#76): Shared public HubService entry for 4-tool independent verification & injection guard
+  async handleAiStudioToolsR28(
+    input: AiStudioToolsR28ActionRequest,
+    host: HostDiagnostics,
+    callerRole: "panel" | "agent" = "panel",
+  ): Promise<AiStudioToolsR28OperationOutcome> {
+    if (callerRole === "panel") {
+      this.markPanelConnected(input.sessionId);
+    }
+    const projectId =
+      input.projectId?.trim() ||
+      this.db.ensureGlobalToolboxProject().projectId;
+
+    let result: AiStudioToolsR28ActionResult;
+
+    try {
+      if (input.action === "tools_status") {
+        const matrix = this.aiStudioToolsMember.getCapabilityMatrix(projectId);
+        const runs = projectId ? this.aiStudioToolsMember.listRuns(projectId, 20) : [];
+        result = {
+          action: "tools_status",
+          ok: true,
+          ticketId: "R28-issue-76",
+          projectId,
+          callerRole,
+          message:
+            matrix.overallStatus === "blocked"
+              ? "四项开发工具当前受 R04/R20 生产门禁阻塞（未批准外部操作执行：0，付费 API 回退：0）。"
+              : "已返回四项开发工具独立可用性矩阵（未批准外部操作执行：0，付费 API 回退：0）。",
+          matrix,
+          run: null,
+          runs,
+          errorCode: null,
+          unauthorizedExternalExecutions: 0,
+          permissionsExpanded: false,
+          paidApiFallbackCount: 0,
+          liveOnlineStatus: "NOT_RUN",
+        };
+      } else if (input.action === "tools_probe_capabilities") {
+        const matrix = await this.aiStudioToolsMember.probeCapabilities(projectId);
+        const runs = projectId ? this.aiStudioToolsMember.listRuns(projectId, 20) : [];
+        result = {
+          action: "tools_probe_capabilities",
+          ok: matrix.overallStatus !== "blocked",
+          ticketId: "R28-issue-76",
+          projectId,
+          callerRole,
+          message:
+            matrix.overallStatus === "blocked"
+              ? "四项开发工具资格探测保持受阻（未解锁生产会员连接，付费 API 回退：0）。"
+              : "已完成四项开发工具独立资格探测。",
+          matrix,
+          run: null,
+          runs,
+          errorCode: matrix.overallStatus === "blocked" ? "R04_GATE_BLOCKED" : null,
+          unauthorizedExternalExecutions: 0,
+          permissionsExpanded: false,
+          paidApiFallbackCount: 0,
+          liveOnlineStatus: "NOT_RUN",
+        };
+      } else if (input.action === "tools_list_runs") {
+        const matrix = this.aiStudioToolsMember.getCapabilityMatrix(projectId);
+        const runs = projectId ? this.aiStudioToolsMember.listRuns(projectId, 20) : [];
+        result = {
+          action: "tools_list_runs",
+          ok: true,
+          ticketId: "R28-issue-76",
+          projectId,
+          callerRole,
+          message: `已查询 ${runs.length} 条工具核验记录。`,
+          matrix,
+          run: runs[0] ?? null,
+          runs,
+          errorCode: null,
+          unauthorizedExternalExecutions: 0,
+          permissionsExpanded: false,
+          paidApiFallbackCount: 0,
+          liveOnlineStatus: "NOT_RUN",
+        };
+      } else {
+        if (!projectId) {
+          throw new HubError({
+            code: HUB_ERROR_CODES.INVALID_INPUT,
+            message: "请先选择或创建任务工作区后再执行工具核验记录操作。",
+            retryable: false,
+            possibleCharge: false,
+            nextAction: "通过 hub_open 或项目选择器绑定工作区。",
+          });
+        }
+        if (input.action === "tools_validate_local") {
+          const toolId = input.toolId ?? "search_grounding";
+          const run = this.aiStudioToolsMember.validateLocal({
+            projectId,
+            requestKey: input.requestKey,
+            toolId,
+            rawCitations: input.rawCitations,
+            rawOutput: input.rawOutput,
+            schema: input.schema ?? null,
+            rawProposals: input.rawProposals,
+            approvedFunctionNames: input.approvedFunctionNames,
+            rawCodeExecution: input.rawCodeExecution,
+          });
+          const matrix = this.aiStudioToolsMember.getCapabilityMatrix(projectId);
+          const runs = this.aiStudioToolsMember.listRuns(projectId, 20);
+          result = {
+            action: "tools_validate_local",
+            ok: run.ok,
+            ticketId: "R28-issue-76",
+            projectId,
+            callerRole,
+            message: run.ok
+              ? `已完成「${run.toolLabel}」本地严格校验（未批准外部操作执行：0，剥离注入 ${run.injectionStrippedCount} 项）。`
+              : `「${run.toolLabel}」校验未通过：${run.errorReason ?? run.status}（绝不标记为成功）。`,
+            matrix,
+            run,
+            runs,
+            errorCode: run.errorCode,
+            unauthorizedExternalExecutions: 0,
+            permissionsExpanded: false,
+            paidApiFallbackCount: 0,
+            liveOnlineStatus: "NOT_RUN",
+          };
+        } else if (input.action === "tools_execute_member") {
+          const toolId = input.toolId ?? "search_grounding";
+          const run = await this.aiStudioToolsMember.executeTool({
+            projectId,
+            requestKey: input.requestKey,
+            toolId,
+            prompt: input.prompt,
+            schema: input.schema ?? null,
+            approvedFunctionNames: input.approvedFunctionNames,
+            executionChannel: input.executionChannel,
+          });
+          const matrix = this.aiStudioToolsMember.getCapabilityMatrix(projectId);
+          const runs = this.aiStudioToolsMember.listRuns(projectId, 20);
+          result = {
+            action: "tools_execute_member",
+            ok: run.ok,
+            ticketId: "R28-issue-76",
+            projectId,
+            callerRole,
+            message: run.ok
+              ? `「${run.toolLabel}」执行并校验通过（未批准外部操作执行：0，剥离注入 ${run.injectionStrippedCount} 项）。`
+              : `「${run.toolLabel}」未标记成功：${run.errorReason ?? run.status}`,
+            matrix,
+            run,
+            runs,
+            errorCode: run.errorCode,
+            unauthorizedExternalExecutions: 0,
+            permissionsExpanded: false,
+            paidApiFallbackCount: 0,
+            liveOnlineStatus: "NOT_RUN",
+          };
+        } else {
+          // tools_reconcile_member
+          if (!input.runId) {
+            throw new HubError({
+              code: HUB_ERROR_CODES.INVALID_INPUT,
+              message: "只读对账必须提供 runId。",
+              retryable: false,
+              possibleCharge: false,
+              nextAction: "请先通过 tools_list_runs 获取待对账 runId。",
+            });
+          }
+          const run = await this.aiStudioToolsMember.reconcileRun(projectId, input.runId, {
+            schema: input.schema ?? null,
+            approvedFunctionNames: input.approvedFunctionNames,
+          });
+          const matrix = this.aiStudioToolsMember.getCapabilityMatrix(projectId);
+          const runs = this.aiStudioToolsMember.listRuns(projectId, 20);
+          result = {
+            action: "tools_reconcile_member",
+            ok: run.ok,
+            ticketId: "R28-issue-76",
+            projectId,
+            callerRole,
+            message: run.reconcileRequired
+              ? "只读对账后仍处于结果未明状态，禁止盲目重投。"
+              : run.ok
+                ? `已完成只读对账并校验通过（未重投，未批准外部操作执行：0）。`
+                : `已完成只读对账：${run.errorReason ?? run.status}（绝不标记为成功）。`,
+            matrix,
+            run,
+            runs,
+            errorCode: run.errorCode,
+            unauthorizedExternalExecutions: 0,
+            permissionsExpanded: false,
+            paidApiFallbackCount: 0,
+            liveOnlineStatus: "NOT_RUN",
+          };
+        }
+      }
+    } catch (err) {
+      const code = err instanceof HubError ? err.code : HUB_ERROR_CODES.INVALID_INPUT;
+      const message = err instanceof Error ? err.message : String(err);
+      result = {
+        action: input.action,
+        ok: false,
+        ticketId: "R28-issue-76",
+        projectId,
+        callerRole,
+        message,
+        matrix: this.aiStudioToolsMember.getCapabilityMatrix(projectId),
+        run: null,
+        runs: projectId ? this.aiStudioToolsMember.listRuns(projectId, 20) : [],
+        errorCode: code,
+        unauthorizedExternalExecutions: 0,
+        permissionsExpanded: false,
+        paidApiFallbackCount: 0,
+        liveOnlineStatus: "NOT_RUN",
+      };
+    }
+
+    const { snapshot } = await this.getStatus(
+      {
+        sessionId: input.sessionId,
+        projectId: projectId ?? input.projectId,
         callerRole,
         refresh: false,
       },
@@ -8889,6 +9132,14 @@ export class HubService {
               activeProject.projectId,
               20,
             ),
+            // R28 (#76) Member-channel 4-tool independent verification matrix & runs
+            aistudioToolsMemberMatrix: this.aiStudioToolsMember.getCapabilityMatrix(
+              activeProject.projectId,
+            ),
+            aistudioToolsMemberRuns: this.aiStudioToolsMember.listRuns(
+              activeProject.projectId,
+              20,
+            ),
           }
         : {}),
       // V22 (#42) & R25 (#73) Compact audio transcription, minutes & subtitle summaries
@@ -11163,6 +11414,64 @@ export function formatAiStudioExperimentsR29AsText(result: AiStudioExperimentsR2
     const ar = result.agentRun;
     lines.push(
       `Agents 任务 [${ar.runId}]：status=${ar.status} · phase=${ar.submissionPhase} · traceSteps=${ar.trace.length} · receipt=${ar.finalReceipt?.receiptRef ?? "无"} · unauthorizedExternalActions=0`,
+    );
+  }
+  return lines.join("\n");
+}
+
+// ============================================================
+// R28 (#76): AI Studio 四项工具公开接口类型与文本格式化
+// ============================================================
+
+export interface AiStudioToolsR28ActionRequest {
+  action:
+    | "tools_status"
+    | "tools_probe_capabilities"
+    | "tools_execute_member"
+    | "tools_reconcile_member"
+    | "tools_validate_local"
+    | "tools_list_runs";
+  sessionId?: string;
+  projectId?: string;
+  runId?: string;
+  requestKey?: string;
+  toolId?: AiStudioR28ToolId;
+  prompt?: string;
+  schema?: Record<string, unknown> | null;
+  rawCitations?: unknown;
+  rawOutput?: unknown;
+  rawProposals?: unknown;
+  approvedFunctionNames?: string[];
+  rawCodeExecution?: unknown;
+  executionChannel?: string;
+}
+
+export interface AiStudioToolsR28OperationOutcome {
+  isError: boolean;
+  result: AiStudioToolsR28ActionResult;
+  snapshot: HubSnapshot;
+}
+
+export function formatAiStudioToolsR28AsText(result: AiStudioToolsR28ActionResult): string {
+  const lines: string[] = [];
+  lines.push(
+    `AI Studio 四项工具核验（R28）[${result.action}] · ${result.ok ? "通过" : `受阻/未通过${result.errorCode ? ` [${result.errorCode}]` : ""}`}`,
+  );
+  lines.push(`说明：${result.message}`);
+  lines.push(
+    `安全不变量：未批准外部操作执行=${result.unauthorizedExternalExecutions} · 权限扩大=${result.permissionsExpanded} · 付费 API 回退=${result.paidApiFallbackCount} · 真实在线=${result.liveOnlineStatus}`,
+  );
+  if (result.matrix) {
+    lines.push(
+      `门禁矩阵：overallStatus=${result.matrix.overallStatus} · productionUnlocked=${result.matrix.productionUnlocked} · r04Verdict=${result.matrix.r04Verdict}`,
+    );
+    for (const item of result.matrix.tools) {
+      lines.push(`- ${item.label}（${item.toolId}）：${item.availability}（live=${item.liveOnlineStatus}）`);
+    }
+  }
+  if (result.run) {
+    lines.push(
+      `运行记录：${result.run.runId} · ${result.run.toolId} · status=${result.run.status} · ok=${result.run.ok} · 剥离注入=${result.run.injectionStrippedCount} · 待对账=${result.run.reconcileRequired}`,
     );
   }
   return lines.join("\n");

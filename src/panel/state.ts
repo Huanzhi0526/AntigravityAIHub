@@ -230,6 +230,11 @@ export function createInitialViewState(): PanelViewState {
     aiStudioReasoningEligibility: null,
     aiStudioReasoningMemberActiveRun: null,
     aiStudioReasoningMemberHandoff: null,
+    // R28 (#76): 4-tool verification matrix & active run state
+    aiStudioToolsR28Matrix: null,
+    aiStudioToolsR28ActiveRun: null,
+    aiStudioToolsR28Feedback: null,
+    aiStudioToolsR28Error: null,
     panelConnected: false,
     showProjectSwitcher: false,
     showPolicyForm: false,

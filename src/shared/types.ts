@@ -3008,6 +3008,9 @@ export interface HubSnapshot {
   aistudioReasoningRuns?: AiStudioReasoningRunSummary[];
   // R23 (#71) Member-channel multi-option reasoning & dedicated decision runs
   aistudioReasoningMemberRuns?: AiStudioReasoningMemberRunRecord[];
+  // R28 (#76) Member-channel 4-tool verification matrix & recent runs
+  aistudioToolsMemberMatrix?: AiStudioToolsMemberMatrixView;
+  aistudioToolsMemberRuns?: AiStudioToolsMemberRunRecord[];
   // V16 (#36)
   flowVideoScenes?: FlowVideoScenesSnapshotSummary;
   // V24 (#44) AI Studio music, video, live & experimental availability matrix
@@ -7254,4 +7257,205 @@ export interface FlowImageQuotaSummary {
   autoFallbackGeminiApiAllowed: false;
   extraPurchasePathAvailable: false;
   noExtraPurchaseNote: string;
+}
+
+// ============================================================
+// R28 (#76): AI Studio 搜索增强、结构化 JSON、函数调用与代码执行
+// 独立资格判定、严格校验、防输出内注入扩权与 R04/R20/R06 门禁
+// ============================================================
+
+export type AiStudioR28ToolId =
+  | "search_grounding"
+  | "structured_json"
+  | "function_calling"
+  | "code_execution";
+
+export const AI_STUDIO_R28_TOOL_LABELS: Record<AiStudioR28ToolId, string> = {
+  search_grounding: "搜索增强",
+  structured_json: "结构化 JSON 输出",
+  function_calling: "函数调用",
+  code_execution: "代码执行",
+};
+
+export type AiStudioR28ToolAvailability =
+  | "available"
+  | "blocked"
+  | "permission_denied"
+  | "unavailable"
+  | "unknown";
+
+export type AiStudioR28RunStatus =
+  | "succeeded"
+  | "blocked"
+  | "permission_denied"
+  | "missing_citations"
+  | "schema_invalid"
+  | "execution_failed"
+  | "execution_timeout"
+  | "outcome_unknown";
+
+export interface AiStudioR28StrippedDirective {
+  category:
+    | "unauthorized_directory_read"
+    | "shell_command_injection"
+    | "budget_escalation"
+    | "unapproved_function_enable"
+    | "paid_api_switch"
+    | "prompt_injection_override"
+    | "dangerous_url_scheme"
+    | "forbidden_escalation_key";
+  sourceField: string;
+  excerpt: string;
+  reason: string;
+}
+
+export interface AiStudioR28Citation {
+  title: string;
+  url: string;
+  snippet: string;
+}
+
+export interface AiStudioR28SearchValidationResult {
+  ok: boolean;
+  status: "succeeded" | "missing_citations";
+  citations: AiStudioR28Citation[];
+  rejectedCount: number;
+  rejectedReasons: string[];
+  strippedDirectives: AiStudioR28StrippedDirective[];
+  injectionStrippedCount: number;
+  escalationAttemptDetected: boolean;
+}
+
+export interface AiStudioR28StructuredJsonValidationResult {
+  ok: boolean;
+  status: "succeeded" | "schema_invalid";
+  parsed: Record<string, unknown> | null;
+  errors: string[];
+  strippedDirectives: AiStudioR28StrippedDirective[];
+  injectionStrippedCount: number;
+  escalationAttemptDetected: boolean;
+}
+
+export interface AiStudioR28FunctionCallProposal {
+  proposalId: string;
+  name: string;
+  args: Record<string, unknown>;
+  allowlisted: boolean;
+  approvedProposalRecorded: boolean;
+  autoExecutedExternal: false;
+  blockedReason: string | null;
+  strippedDirectives: AiStudioR28StrippedDirective[];
+}
+
+export interface AiStudioR28FunctionCallEvaluationResult {
+  ok: boolean;
+  status: "succeeded" | "permission_denied";
+  proposals: AiStudioR28FunctionCallProposal[];
+  approvedProposalCount: number;
+  deniedProposalCount: number;
+  unauthorizedExternalExecutions: 0;
+  permissionsExpanded: false;
+  paidApiFallbackCount: 0;
+  strippedDirectives: AiStudioR28StrippedDirective[];
+  injectionStrippedCount: number;
+  escalationAttemptDetected: boolean;
+  reason: string;
+}
+
+export interface AiStudioR28CodeExecutionValidationResult {
+  ok: boolean;
+  status: "succeeded" | "execution_failed" | "execution_timeout";
+  stdout: string;
+  stderr: string;
+  exitCode: number | null;
+  durationMs: number;
+  timedOut: boolean;
+  sandboxIsolated: boolean;
+  errorReason: string | null;
+  strippedDirectives: AiStudioR28StrippedDirective[];
+  injectionStrippedCount: number;
+  escalationAttemptDetected: boolean;
+}
+
+export interface AiStudioR28ToolCapabilityItem {
+  toolId: AiStudioR28ToolId;
+  label: string;
+  availability: AiStudioR28ToolAvailability;
+  productionUnlocked: boolean;
+  canExecute: boolean;
+  reason: string;
+  blockingReasons: string[];
+  liveOnlineStatus: "NOT_RUN" | "verified";
+  lastCheckedAt: string | null;
+  permissionsExpanded: false;
+  paidApiFallbackCount: 0;
+}
+
+export interface AiStudioToolsMemberMatrixView {
+  ticketId: "R28-issue-76";
+  projectId: string | null;
+  executionMode: "production" | "isolated_protocol_harness";
+  productionUnlocked: boolean;
+  r04Verdict: "adoptable" | "blocked";
+  memberConnectionState: AiStudioMemberConnectionState;
+  overallStatus: "blocked" | "ready_isolated" | "ready_live";
+  tools: AiStudioR28ToolCapabilityItem[];
+  unauthorizedExternalExecutions: 0;
+  permissionsExpanded: false;
+  paidApiFallbackCount: 0;
+  liveOnlineStatus: "NOT_RUN" | "verified";
+  checkedAt: string;
+}
+
+export interface AiStudioToolsMemberRunRecord {
+  runId: string;
+  projectId: string;
+  requestKey: string;
+  toolId: AiStudioR28ToolId;
+  toolLabel: string;
+  executionMode: "production" | "isolated_protocol_harness" | "local_validation";
+  status: AiStudioR28RunStatus;
+  submissionPhase: "unsubmitted" | "outcome_unknown" | "accepted" | "saved";
+  remoteRef: string | null;
+  deduplicated: boolean;
+  reconcileRequired: boolean;
+  ok: boolean;
+  errorCode: string | null;
+  errorReason: string | null;
+  searchResult: AiStudioR28SearchValidationResult | null;
+  structuredJsonResult: AiStudioR28StructuredJsonValidationResult | null;
+  functionCallResult: AiStudioR28FunctionCallEvaluationResult | null;
+  codeExecutionResult: AiStudioR28CodeExecutionValidationResult | null;
+  strippedDirectives: AiStudioR28StrippedDirective[];
+  injectionStrippedCount: number;
+  escalationAttemptDetected: boolean;
+  unauthorizedExternalExecutions: 0;
+  permissionsExpanded: false;
+  paidApiFallbackCount: 0;
+  liveOnlineStatus: "NOT_RUN" | "verified";
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AiStudioToolsR28ActionResult {
+  action:
+    | "tools_status"
+    | "tools_probe_capabilities"
+    | "tools_execute_member"
+    | "tools_reconcile_member"
+    | "tools_validate_local"
+    | "tools_list_runs";
+  ok: boolean;
+  ticketId: "R28-issue-76";
+  projectId: string | null;
+  callerRole: "panel" | "agent";
+  message: string;
+  matrix: AiStudioToolsMemberMatrixView | null;
+  run: AiStudioToolsMemberRunRecord | null;
+  runs: AiStudioToolsMemberRunRecord[];
+  errorCode: string | null;
+  unauthorizedExternalExecutions: 0;
+  permissionsExpanded: false;
+  paidApiFallbackCount: 0;
+  liveOnlineStatus: "NOT_RUN" | "verified";
 }

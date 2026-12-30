@@ -78,6 +78,13 @@ export type NativeMessageType =
   | "video_create_result"
   | "video_reconcile"
   | "video_reconcile_result"
+  // R28 (#76): 搜索增强、结构化 JSON、函数调用与代码执行独立核验/执行/只读对账消息
+  | "tools_probe_capabilities"
+  | "tools_probe_capabilities_result"
+  | "tools_execute"
+  | "tools_execute_result"
+  | "tools_reconcile"
+  | "tools_reconcile_result"
   | "error";
 
 export interface NativeMessageEnvelope<TPayload extends Record<string, unknown> = Record<string, unknown>> {
@@ -137,6 +144,13 @@ const VALID_MESSAGE_TYPES = new Set<string>([
   "video_create_result",
   "video_reconcile",
   "video_reconcile_result",
+  // R28 (#76)
+  "tools_probe_capabilities",
+  "tools_probe_capabilities_result",
+  "tools_execute",
+  "tools_execute_result",
+  "tools_reconcile",
+  "tools_reconcile_result",
   "error",
 ]);
 

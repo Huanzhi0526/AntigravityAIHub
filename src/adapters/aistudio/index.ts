@@ -68,6 +68,8 @@ export * from "./image-member-channel.js";
 export * from "./reasoning-tools.js";
 // R23 (#71): Member-channel multi-option reasoning & dedicated decision engine
 export * from "./reasoning-member-channel.js";
+// R28 (#76): Search grounding, structured JSON, function calling & code execution guard channel
+export * from "./tools-member-channel.js";
 export * from "./handoff-step-driver.js";
 export * from "./loopback-http-bridge.js";
 // V24 (#44): Music (Lyria), Video, Live & Experiments availability matrix

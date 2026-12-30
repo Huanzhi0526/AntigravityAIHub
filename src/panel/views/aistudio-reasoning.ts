@@ -6,6 +6,7 @@ import {
   type HubSnapshot,
 } from "../../shared/types.js";
 import { renderIcon } from "../icons.js";
+import { renderAiStudioToolsMemberSection } from "./aistudio-tools-member.js";
 import type { PanelViewState } from "../types.js";
 import { escapeHtml } from "../utils.js";
 
@@ -478,6 +479,7 @@ export function renderAiStudioReasoningView(
         <div class="sub-text" style="margin-top:4px;overflow-wrap:anywhere;" data-testid="aistudio-tool-channel-disclaimer">${escapeHtml(activeModel.note)}（注：Gemini Decision 仅作专门决策模型示例，不单独设为发布门槛。）</div>
       </div>
       ${strippedBannerHtml}
+      ${isToolsView ? renderAiStudioToolsMemberSection(state, snapshot) : ""}
       ${decisionEligibilityHtml}
       ${paramsHtml}
       <div class="composer-box" data-patch-key="aistudio-reasoning-form">
