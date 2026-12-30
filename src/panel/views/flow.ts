@@ -1,6 +1,7 @@
 import { renderIcon } from "../icons.js";
 import type { FlowModeId, PanelViewState } from "../types.js";
 import { escapeHtml, getPlatformSummary, safeRenderPlatformSection } from "../utils.js";
+import { renderFlowImageEditMatrixCard } from "./flow-image-edit-card.js";
 import { renderFlowAssetsRecoveryCard } from "./flow-assets-recovery.js";
 import { renderFlowImageQuotaCard } from "./flow-image-quota.js";
 import { renderFlowManagedSetupCard } from "./flow-setup.js";
@@ -1304,6 +1305,7 @@ export function renderFlowView(state: PanelViewState, snapshot: HubSnapshot): st
     let contentHtml = "";
     if (mode === "edit") {
       contentHtml = `
+        ${renderFlowImageEditMatrixCard(snapshot, plat)}
         ${renderFlowImageEditSection(state, snapshot, plat)}
         <section class="section-group" data-patch-key="flow-edit">
           <h3>快捷复用素材</h3>

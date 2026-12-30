@@ -35,6 +35,7 @@ import {
   formatDiagnosticsResultAsText,
   formatFlowSetupAsText,
   formatFlowVideoT2vAsText,
+  formatFlowImageEditR15AsText,
   formatFlowAssetsR19AsText,
   formatJobsResultAsText,
   formatPlanPreviewAsText,
@@ -3530,6 +3531,98 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
         structuredContent: {
           ...outcome.result,
           snapshot: outcome.snapshot,
+        } as unknown as Record<string, unknown>,
+      };
+    },
+  );
+
+  // R15 (#63): Verified gflow-cli 0.124.0 Flow image edit matrix, real argv preview & lineage check
+  const FLOW_IMAGE_EDIT_R15_INPUT_SCHEMA = z
+    .object({
+      action: z.enum(["matrix", "inspect_lineage", "build_argv", "check_outcome"]),
+      opId: z
+        .enum(["reference_edit", "local_inpaint", "upscale", "extract_layers", "export_svg", "svg_to_pptx"])
+        .optional(),
+      prompt: z.string().max(1000).optional(),
+      modelId: z.string().min(1).max(64).optional(),
+      aspect: z.string().min(1).max(16).optional(),
+      scale: z.string().min(1).max(16).optional(),
+      sourceRef: z.string().max(500).optional(),
+      mediaId: z.string().max(160).optional(),
+      outDir: z.string().max(500).optional(),
+      outFile: z.string().max(500).optional(),
+      profile: z.string().max(64).optional(),
+      embedSvg: z.boolean().optional(),
+      lineageId: z.string().max(80).optional(),
+      requestKey: z.string().max(80).optional(),
+      projectId: z.string().min(1).max(64).optional(),
+      sessionId: z.string().min(1).max(64).optional(),
+    })
+    .strict();
+
+  registerAppTool(
+    server,
+    "hub_app_flow_image_edit_r15",
+    {
+      title: "面板 Flow 图像编辑契约矩阵与谱系核对",
+      description:
+        "仅限右侧栏界面调用：读取真实 gflow-cli 0.124.0 图像编辑支持矩阵（i2i / 局部遮罩守卫 / upscale / layers / svg / pptx）、预览受 R03 守卫约束的真实命令、核对不可变原图谱系（v0->v1->v2）及 R06 防重投锁定状态。",
+      inputSchema: FLOW_IMAGE_EDIT_R15_INPUT_SCHEMA,
+      annotations: {
+        readOnlyHint: true,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: {
+          visibility: ["app"],
+        },
+      },
+    },
+    async (args, ctx): Promise<CallToolResult> => {
+      const host = extractHostDiagnostics(server, ctx);
+      service.markPanelConnected(args.sessionId);
+      const outcome = await service.handleFlowImageEditR15(args, host, "panel");
+      return {
+        isError: outcome.isError,
+        content: [{ type: "text", text: formatFlowImageEditR15AsText(outcome.result) }],
+        structuredContent: {
+          ...outcome.result,
+          snapshot: outcome.snapshot,
+        } as unknown as Record<string, unknown>,
+      };
+    },
+  );
+
+  registerAppTool(
+    server,
+    "hub_flow_image_edit_matrix",
+    {
+      title: "Flow 图像编辑真实支持矩阵与谱系核对（Agent 入口）",
+      description:
+        "与右侧栏共用同一 Hub 能力：返回真实 gflow-cli 0.124.0 图像编辑支持矩阵（显式披露本机 vs 云端上传、模型与限次来源、未核实云端操作绝不计为本机免费）、拒绝用整图重画冒充局部遮罩修改，并支持只读查询谱系与 R06 防重投状态。",
+      inputSchema: FLOW_IMAGE_EDIT_R15_INPUT_SCHEMA,
+      annotations: {
+        readOnlyHint: true,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: {
+          resourceUri: PANEL_RESOURCE_URI,
+          visibility: ["model", "app"],
+        },
+      },
+    },
+    async (args, ctx): Promise<CallToolResult> => {
+      const host = extractHostDiagnostics(server, ctx);
+      const outcome = await service.handleFlowImageEditR15(args, host, "agent");
+      return {
+        isError: outcome.isError,
+        content: [{ type: "text", text: formatFlowImageEditR15AsText(outcome.result) }],
+        structuredContent: {
+          ...outcome.result,
+          snapshot: redactSnapshotForModel(outcome.snapshot),
         } as unknown as Record<string, unknown>,
       };
     },

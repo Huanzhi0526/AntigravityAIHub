@@ -913,3 +913,6 @@ export * from "./video-contract-driver.js";
 export * from "./image-quota.js";
 // R19 (#67): Flow account-scoped asset catalog, reusable characters & zero-regen recovery
 export * from "./asset-recovery-real.js";
+
+// R15 (#63): Verified gflow-cli 0.124.0 image edit matrix, mask guard, locality & lineage
+export * from "./image-edit-contract.js";

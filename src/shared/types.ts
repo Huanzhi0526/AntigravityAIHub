@@ -444,6 +444,8 @@ export interface PlatformStatusSummary {
   flowVideoContractSummary?: FlowVideoContractSummary;
   // R14 (#62): Flow official 0-credit per-model rolling 24h quota & retained queue summary
   flowImageQuota?: FlowImageQuotaSummary;
+  // R15 (#63): Verified gflow-cli 0.124.0 Flow image edit support matrix, locality & lineage
+  flowImageEditMatrix?: FlowImageEditMatrixSummary;
   // R19 (#67): Flow account-scoped asset catalog, reusable characters & zero-regeneration recovery
   flowAssetsRecoverySummary?: FlowAssetsRecoverySummary;
   // V12 (#32)
@@ -7821,4 +7823,174 @@ export interface FlowAssetsR19ActionResult {
   regenerateCalls: 0;
   errorCode?: string | null;
   message: string;
+}
+
+
+// R15 (#63): Real gflow-cli 0.124.0 Flow image edit matrix, mask guard, locality & lineage types
+export type FlowImageEditOpId =
+  | "reference_edit"
+  | "local_inpaint"
+  | "upscale"
+  | "extract_layers"
+  | "export_svg"
+  | "svg_to_pptx";
+
+export type FlowImageEditLocality =
+  | "cloud_upload"
+  | "local_only"
+  | "unsupported_unverified";
+
+export type FlowImageEditActualScope =
+  | "original"
+  | "masked_local_verified"
+  | "full_image_redraw"
+  | "upscale"
+  | "layer_extraction"
+  | "svg_export"
+  | "local_convert";
+
+export type FlowImageEditQuotaSource =
+  | "zero_credit_image_limit"
+  | "unverified_cloud_op"
+  | "local_free"
+  | "unsupported_blocked";
+
+export type FlowImageEditSupportLevel =
+  | "supported_contract"
+  | "partial_contract_unverified_live"
+  | "blocked_no_cli_mask"
+  | "local_optional_dep";
+
+export interface FlowImageEditMatrixEntry {
+  opId: FlowImageEditOpId;
+  label: string;
+  cliCommand: string | null;
+  supportedInGflow0124: boolean;
+  supportLevel: FlowImageEditSupportLevel;
+  supportLevelLabel: string;
+  executionLocality: FlowImageEditLocality;
+  executionLocalityLabel: string;
+  uploadsToCloud: boolean;
+  quotaSource: FlowImageEditQuotaSource;
+  quotaSourceLabel: string;
+  modelDisclosure: string;
+  requiredFlags: string[];
+  requiresPaidPlanNote?: string;
+  verificationNote: string;
+  unverifiedCloudNeverMarkedLocalFree: true;
+  realOnlineStatus: "NOT_RUN";
+}
+
+export interface FlowImageEditMaskRegion {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface FlowImageEditMaskDiffStats {
+  changedPixelsInMask: number;
+  changedPixelsOutsideMask: number;
+  totalMaskPixels: number;
+  totalOutsidePixels: number;
+  outsideChangeRatio: number;
+  maskVerified: boolean;
+}
+
+export interface FlowImageEditExtraFile {
+  role: string;
+  relativePath: string;
+  sha256: string;
+  format: string;
+  width: number | null;
+  height: number | null;
+  sizeBytes: number;
+}
+
+export type FlowImageEditLineageStatus =
+  | "saved"
+  | "rejected_full_redraw"
+  | "failed_preserved"
+  | "outcome_unknown"
+  | "cancelled_preserved";
+
+export interface FlowImageEditLineageRecord {
+  versionId: string;
+  lineageId: string;
+  versionNumber: number;
+  versionLabel: string;
+  parentVersionId: string | null;
+  originalVersionId: string;
+  originalSha256: string;
+  outputSha256: string | null;
+  opId: FlowImageEditOpId | "original";
+  actualEditScope: FlowImageEditActualScope;
+  actualEditScopeLabel: string;
+  executionLocality: FlowImageEditLocality;
+  executionLocalityLabel: string;
+  uploadsToCloud: boolean;
+  modelId: string;
+  quotaSource: FlowImageEditQuotaSource;
+  quotaSourceLabel: string;
+  status: FlowImageEditLineageStatus;
+  statusLabel: string;
+  relativePath: string | null;
+  extraFiles: FlowImageEditExtraFile[];
+  format: string | null;
+  width: number | null;
+  height: number | null;
+  sizeBytes: number | null;
+  maskDiffStats: FlowImageEditMaskDiffStats | null;
+  errorCode: string | null;
+  errorReason: string | null;
+  requestKey: string;
+  jobId: string | null;
+  createdAt: string;
+}
+
+export interface FlowImageEditMatrixSummary {
+  cliVersion: string;
+  entries: FlowImageEditMatrixEntry[];
+  unverifiedCloudNeverMarkedLocalFree: true;
+  localEditRejectsFullRedraw: true;
+  originalNeverOverwritten: true;
+  r06AntiResubmitGuardActive: true;
+  lastLineageCount: number;
+  recentVersions: FlowImageEditLineageRecord[];
+  realOnlineStatus: "NOT_RUN";
+  summaryNote: string;
+}
+
+export interface FlowImageEditActionRequest {
+  action: "matrix" | "inspect_lineage" | "build_argv" | "check_outcome";
+  opId?: FlowImageEditOpId;
+  prompt?: string;
+  modelId?: string;
+  aspect?: string;
+  scale?: string;
+  sourceRef?: string;
+  mediaId?: string;
+  outDir?: string;
+  outFile?: string;
+  profile?: string;
+  embedSvg?: boolean;
+  lineageId?: string;
+  requestKey?: string;
+  projectId?: string;
+  sessionId?: string;
+}
+
+export interface FlowImageEditActionResult {
+  ok: boolean;
+  action: "matrix" | "inspect_lineage" | "build_argv" | "check_outcome";
+  matrix?: FlowImageEditMatrixSummary;
+  argv?: string[];
+  lineage?: FlowImageEditLineageRecord[];
+  outcomeRecord?: FlowImageEditLineageRecord | null;
+  resubmitBlocked?: boolean;
+  message: string;
+  errorCode?: string;
+  liveOnlineVerified: false;
+  realOnlineStatus: "NOT_RUN";
+  unverifiedCloudNeverMarkedLocalFree: true;
 }

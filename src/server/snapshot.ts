@@ -21,6 +21,10 @@ import {
   type FlowImageEditDriver,
   // R14 (#62)
   FlowImageQuotaManager,
+  // R15 (#63)
+  FlowRealImageEditRunner,
+  buildRealFlowImageEditArgv,
+  type FlowRealEditDriver,
   // R13 (#61)
   FlowManagedSetupManager,
   type FlowSetupTransport,
@@ -298,6 +302,8 @@ import {
   // R16 (#64)
   type FlowVideoT2vActionRequest,
   type FlowVideoT2vActionResult,
+  type FlowImageEditActionRequest,
+  type FlowImageEditActionResult,
   type FlowAssetsR19ActionRequest,
   type FlowAssetsR19ActionResult,
   type GlobalDraftDetail,
@@ -868,6 +874,9 @@ export interface HubServiceDependencies {
   flowVideoCliExecutablePath?: string | null;
   // R14 (#62)
   flowImageQuotaManager?: FlowImageQuotaManager;
+  // R15 (#63)
+  flowImageEditR15Runner?: FlowRealImageEditRunner;
+  flowImageEditR15Driver?: FlowRealEditDriver | null;
   // R19 (#67)
   flowAssetRecoveryService?: FlowRealAssetRecoveryService;
   flowAssetCliExecutor?: FlowRealCliExecutor;
@@ -1192,6 +1201,8 @@ export class HubService {
   readonly flowVideoT2vRunner: FlowRealTextToVideoRunner;
   // R14 (#62)
   readonly flowImageQuota: FlowImageQuotaManager;
+  // R15 (#63)
+  readonly flowImageEditR15: FlowRealImageEditRunner;
   // R19 (#67)
   readonly flowAssetRecovery: FlowRealAssetRecoveryService;
   private readonly ownedAiStudioStore: AiStudioStore | null;
@@ -1334,6 +1345,19 @@ export class HubService {
       deps.flowImageQuotaManager ??
       new FlowImageQuotaManager({
         db: deps.db,
+        now: this.clock,
+      });
+    // R15 (#63): Real-contract gflow-cli 0.124.0 Flow image edit matrix, mask guard & lineage runner
+    const flowEditR15OutDir =
+      deps.db.dbPath === ":memory:"
+        ? path.join(os.tmpdir(), "ai-hub-ephemeral-flow-image-edits-r15")
+        : path.join(path.dirname(deps.db.dbPath), "artifacts", "flow-image-edits-r15");
+    this.flowImageEditR15 =
+      deps.flowImageEditR15Runner ??
+      new FlowRealImageEditRunner({
+        db: deps.db,
+        outRootDir: flowEditR15OutDir,
+        driver: deps.flowImageEditR15Driver ?? null,
         now: this.clock,
       });
     // R19 (#67): Flow account-scoped asset catalog, reusable characters & zero-regen recovery
@@ -2266,6 +2290,138 @@ export class HubService {
         errorCode: hubErr?.code ?? HUB_ERROR_CODES.INVALID_INPUT,
         message: hubErr?.message ?? (err instanceof Error ? err.message : String(err)),
       };
+    }
+
+    const { snapshot } = await this.getStatus(
+      {
+        sessionId: input.sessionId,
+        projectId: input.projectId,
+        callerRole,
+        refresh: false,
+      },
+      host,
+    );
+
+    return {
+      isError: !result.ok,
+      result,
+      snapshot,
+    };
+  }
+
+  // R15 (#63): Shared public HubService entry for real 0.124.0 Flow image edit matrix, argv preview & lineage check
+  async handleFlowImageEditR15(
+    input: FlowImageEditActionRequest,
+    host: HostDiagnostics,
+    callerRole: "panel" | "agent" = "panel",
+  ): Promise<FlowImageEditR15OperationOutcome> {
+    if (callerRole === "panel") {
+      this.markPanelConnected(input.sessionId);
+    }
+    const projectId =
+      input.projectId?.trim() ||
+      this.db.ensureGlobalToolboxProject().projectId;
+
+    let result: FlowImageEditActionResult;
+
+    if (input.action === "matrix") {
+      const matrix = this.flowImageEditR15.buildMatrixSummary(projectId);
+      result = {
+        ok: true,
+        action: "matrix",
+        matrix,
+        message: matrix.summaryNote,
+        liveOnlineVerified: false,
+        realOnlineStatus: "NOT_RUN",
+        unverifiedCloudNeverMarkedLocalFree: true,
+      };
+    } else if (input.action === "inspect_lineage") {
+      const lineage = this.flowImageEditR15.listLineage(projectId, input.lineageId, 40);
+      result = {
+        ok: true,
+        action: "inspect_lineage",
+        lineage,
+        message:
+          lineage.length > 0
+            ? `已读取 ${lineage.length} 条图像编辑谱系记录（原图基线不可变）。`
+            : "当前暂无图像编辑谱系记录。",
+        liveOnlineVerified: false,
+        realOnlineStatus: "NOT_RUN",
+        unverifiedCloudNeverMarkedLocalFree: true,
+      };
+    } else if (input.action === "check_outcome") {
+      const key = input.requestKey?.trim();
+      if (!key) {
+        result = {
+          ok: false,
+          action: "check_outcome",
+          outcomeRecord: null,
+          resubmitBlocked: false,
+          message: "缺少 requestKey，无法只读核对原图像编辑记录。",
+          errorCode: "INVALID_INPUT",
+          liveOnlineVerified: false,
+          realOnlineStatus: "NOT_RUN",
+          unverifiedCloudNeverMarkedLocalFree: true,
+        };
+      } else {
+        const rec = this.flowImageEditR15.checkOutcomeByRequestKey(projectId, key);
+        const blocked = Boolean(rec && rec.status === "outcome_unknown");
+        result = {
+          ok: Boolean(rec) && !blocked,
+          action: "check_outcome",
+          outcomeRecord: rec,
+          resubmitBlocked: blocked,
+          message: rec
+            ? blocked
+              ? `请求 ${key} 当前处于结果不明状态，已启用 R06 防重投锁定（严禁盲目重投）。`
+              : `已读取请求 ${key} 状态：${rec.statusLabel}（只读核对，零重生成）。`
+            : `未找到 requestKey=${key} 的图像编辑记录。`,
+          errorCode: rec ? (blocked ? "SUBMISSION_UNKNOWN" : undefined) : "INVALID_INPUT",
+          liveOnlineVerified: false,
+          realOnlineStatus: "NOT_RUN",
+          unverifiedCloudNeverMarkedLocalFree: true,
+        };
+      }
+    } else {
+      try {
+        const argv = buildRealFlowImageEditArgv({
+          opId: input.opId ?? "reference_edit",
+          prompt: input.prompt,
+          modelId: input.modelId,
+          aspect: input.aspect,
+          scale: input.scale,
+          sourceRef: input.sourceRef,
+          mediaId: input.mediaId,
+          outDir: input.outDir ?? path.join(os.tmpdir(), "aihub-preview-out"),
+          outFile: input.outFile ?? path.join(os.tmpdir(), "aihub-preview-out", "deck.pptx"),
+          profile: input.profile,
+          embedSvg: input.embedSvg,
+        });
+        result = {
+          ok: true,
+          action: "build_argv",
+          argv,
+          message: `已按真实 gflow-cli 0.124.0 契约构造命令预览（已通过 R03 守卫，未提交、未上传、未消费）。`,
+          liveOnlineVerified: false,
+          realOnlineStatus: "NOT_RUN",
+          unverifiedCloudNeverMarkedLocalFree: true,
+        };
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        const code =
+          typeof err === "object" && err !== null && "code" in err
+            ? String((err as { code?: unknown }).code ?? "INVALID_INPUT")
+            : "INVALID_INPUT";
+        result = {
+          ok: false,
+          action: "build_argv",
+          message,
+          errorCode: code,
+          liveOnlineVerified: false,
+          realOnlineStatus: "NOT_RUN",
+          unverifiedCloudNeverMarkedLocalFree: true,
+        };
+      }
     }
 
     const { snapshot } = await this.getStatus(
@@ -9053,6 +9209,8 @@ export class HubService {
         );
         // R14 (#62): Attach official 0-credit per-model rolling 24h quota & retained queue summary
         const flowImageQuota = this.flowImageQuota.getSummary();
+        // R15 (#63): Attach verified 0.124.0 image edit support matrix, locality & lineage
+        const flowImageEditMatrix = this.flowImageEditR15.buildMatrixSummary(projectId);
         // R19 (#67): Attach account-scoped Flow assets, reusable characters & zero-regen recovery summary
         const flowAssetsRecoverySummary = this.flowAssetRecovery.getSummary(
           this.resolveFlowR19AccountId(null),
@@ -9064,6 +9222,7 @@ export class HubService {
           flowManagedSetup,
           flowVideoContractSummary,
           flowImageQuota,
+          flowImageEditMatrix,
           flowAssetsRecoverySummary,
           ...(recentFlowImages.length > 0 ? { flowImageItems: recentFlowImages } : {}),
           ...(recentFlowVideos.length > 0 ? { flowVideoItems: recentFlowVideos } : {}),
@@ -10251,6 +10410,20 @@ export function formatSnapshotAsText(snapshot: HubSnapshot): string {
       );
       lines.push(`    请求键诚实边界：${fa.localRequestKeyHonestyNotice}`);
       lines.push(`    图片与视频差异：${fa.imageDownloadUnsupportedNotice}`);
+    }
+    if (platform.flowImageEditMatrix) {
+      const em = platform.flowImageEditMatrix;
+      lines.push(
+        `  Flow 图像编辑真实支持矩阵（gflow-cli v${em.cliVersion} · 线上状态=${em.realOnlineStatus} · 原图永不覆盖 · 未核实云端操作绝不计为本机免费）：`,
+      );
+      for (const entry of em.entries) {
+        lines.push(
+          `    * ${entry.label}（${entry.cliCommand ?? "无CLI遮罩参数"}）· ${entry.executionLocalityLabel} · ${entry.uploadsToCloud ? "云端上传" : "不上传"} · ${entry.quotaSourceLabel}`,
+        );
+      }
+      if (em.recentVersions.length > 0) {
+        lines.push(`    最近编辑谱系记录：${em.recentVersions.length} 条`);
+      }
     }
     if (platform.flowImageItems && platform.flowImageItems.length > 0) {
       lines.push(`  Flow 逐张图片状态（共 ${platform.flowImageItems.length} 张）：`);
@@ -11943,6 +12116,52 @@ export function formatFlowAssetsR19AsText(result: FlowAssetsR19ActionResult): st
   if (result.preview) {
     lines.push(
       `范围预览：素材 ${result.preview.assets.length} 项 · 角色 ${result.preview.characters.length} 个 · 跨账号拦截 ${result.preview.crossAccountBlockedCount} 项`,
+    );
+  }
+  return lines.join("\n");
+}
+
+
+// R15 (#63): Shared formatter & outcome for Flow real-contract image edit matrix & lineage
+export interface FlowImageEditR15OperationOutcome {
+  isError: boolean;
+  result: FlowImageEditActionResult;
+  snapshot: HubSnapshot;
+}
+
+export function formatFlowImageEditR15AsText(result: FlowImageEditActionResult): string {
+  const lines: string[] = [];
+  lines.push(
+    `Flow 图像编辑 [${result.action}] · ${result.ok ? "通过/只读完成" : `已拦截${result.errorCode ? ` [${result.errorCode}]` : ""}`}`,
+  );
+  lines.push(`说明：${result.message}`);
+  lines.push(
+    `边界：线上实测状态=${result.realOnlineStatus} · 未核实云端不计本机免费=${result.unverifiedCloudNeverMarkedLocalFree ? "是" : "否"}`,
+  );
+  if (result.matrix) {
+    lines.push(`真实命令契约：gflow-cli v${result.matrix.cliVersion}（共 ${result.matrix.entries.length} 项）`);
+    for (const entry of result.matrix.entries) {
+      lines.push(
+        `  * ${entry.label}（${entry.cliCommand ?? "无遮罩参数"}）· ${entry.executionLocalityLabel} · ${entry.quotaSourceLabel}`,
+      );
+    }
+  }
+  if (result.argv && result.argv.length > 0) {
+    lines.push(`真实 argv 预览：gflow ${result.argv.join(" ")}`);
+  }
+  if (result.lineage && result.lineage.length > 0) {
+    lines.push(`谱系记录（${result.lineage.length} 条）：`);
+    for (const rec of result.lineage) {
+      lines.push(
+        `  * ${rec.versionLabel} [${rec.statusLabel}] ${rec.actualEditScopeLabel} · 原图 ${rec.originalSha256.slice(0, 12)}${
+          rec.parentVersionId ? ` · 父版本 ${rec.parentVersionId}` : ""
+        }`,
+      );
+    }
+  }
+  if (result.outcomeRecord) {
+    lines.push(
+      `防重核对：requestKey=${result.outcomeRecord.requestKey} · 状态=${result.outcomeRecord.statusLabel} · 阻断重投=${result.resubmitBlocked ? "是" : "否"}`,
     );
   }
   return lines.join("\n");
