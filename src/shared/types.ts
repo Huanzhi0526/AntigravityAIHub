@@ -4743,6 +4743,8 @@ export const AI_STUDIO_AUDIO_STATUS_LABELS: Record<AiStudioAudioTranscriptStatus
 
 export type AiStudioAudioTimestampStatus = "verified" | "unknown";
 
+export type AiStudioAudioExportFormat = "md" | "json" | "srt" | "vtt" | "minutes_md";
+
 export interface AiStudioAudioSegmentInput {
   label?: string | null;
   text: string;
@@ -4751,6 +4753,8 @@ export interface AiStudioAudioSegmentInput {
   startTime?: string | number | null;
   endTime?: string | number | null;
   timestampText?: string | null;
+  /** R25 (#73): 显式标记不可辨识片段（亦自动识别 [不可辨识] / [听不清] / [inaudible]） */
+  unintelligible?: boolean | null;
 }
 
 export interface AiStudioAudioReviewRange {
@@ -4769,6 +4773,134 @@ export interface AiStudioAudioSegmentView {
   timestampStatus: AiStudioAudioTimestampStatus;
   reviewRangeMs: AiStudioAudioReviewRange | null;
   validationNote: string | null;
+  /** R25 (#73): 是否属于不可辨识片段 */
+  unintelligible?: boolean;
+}
+
+export interface AiStudioAudioActionItemInput {
+  text: string;
+  owner?: string | null;
+  startMs?: number | string | null;
+  endMs?: number | string | null;
+  timestampText?: string | null;
+  unintelligible?: boolean | null;
+}
+
+export interface AiStudioAudioActionItemView {
+  index: number;
+  text: string;
+  owner: string | null;
+  startMs: number | null;
+  endMs: number | null;
+  timestampDisplay: string;
+  timestampStatus: AiStudioAudioTimestampStatus;
+  unintelligible: boolean;
+  validationNote: string | null;
+}
+
+export interface AiStudioAudioMinutesView {
+  summary: string;
+  keyPoints: string[];
+  actionItems: AiStudioAudioActionItemView[];
+  verifiedActionItemCount: number;
+  unknownActionItemCount: number;
+}
+
+export interface AiStudioAudioUnintelligibleItem {
+  segmentIndex: number;
+  text: string;
+  timestampDisplay: string;
+  timestampStatus: AiStudioAudioTimestampStatus;
+  startMs: number | null;
+  endMs: number | null;
+}
+
+export interface AiStudioAudioUploadDisclosure {
+  uploadAllowed: boolean;
+  uploadCalls: 0;
+  paidApiFallbackCount: 0;
+  fileName: string | null;
+  displayLocation: string | null;
+  format: AiStudioAudioFormat | null;
+  mimeType: string | null;
+  sizeBytes: number | null;
+  audioSha256: string | null;
+  durationMs: number | null;
+  durationSource: AiStudioAudioDurationSource;
+  durationDisplay: string;
+  uploadScopeSummary: string;
+  authorized: boolean;
+  destinationOrigin: string;
+  accountAlias: string;
+  billingState: AiStudioMemberBillingConfirmation | "paid_project_detected" | "billing_unknown";
+  billingStateLabel: string;
+  userConsentGranted: boolean;
+  consentState: "granted" | "refused" | "pending";
+  memberGateState: AiStudioMemberConnectionState;
+  memberGateReason: string;
+  blockers: string[];
+  errorCode: string | null;
+}
+
+export type AiStudioAudioPreservationState =
+  | "none"
+  | "preserved_cancelled"
+  | "preserved_limit_exceeded"
+  | "preserved_account_switched"
+  | "preserved_session_changed"
+  | "outcome_unknown_query_only";
+
+export interface AiStudioAudioSeekResult {
+  allowed: boolean;
+  targetMs: number | null;
+  displayTime: string;
+  durationMs: number | null;
+  matchedSegmentIndex: number | null;
+  matchedSegmentText: string | null;
+  reason: string | null;
+}
+
+export interface AiStudioAudioSubtitleExportResult {
+  format: AiStudioAudioExportFormat;
+  fileName: string;
+  relativePath: string;
+  sizeBytes: number;
+  sha256: string;
+  cueCount: number;
+  skippedUnknownCount: number;
+  unintelligibleCount: number;
+  savedAt: string;
+}
+
+export interface AiStudioAudioMemberRunResult {
+  ok: boolean;
+  status:
+    | "completed"
+    | "r04_blocked"
+    | "upload_blocked"
+    | "outcome_unknown"
+    | "cancelled"
+    | "limit_exceeded"
+    | "account_switched"
+    | "session_changed"
+    | "failed";
+  executionChannel: "member_native_messaging_ipc" | "none";
+  productionUnlocked: boolean;
+  uploadCalls: number;
+  paidApiFallbackCount: 0;
+  resubmitted: false;
+  queryOnly: boolean;
+  preservationState: AiStudioAudioPreservationState;
+  preservedPriorTranscript: boolean;
+  disclosure: AiStudioAudioUploadDisclosure;
+  transcript: AiStudioAudioTranscriptView | null;
+  minutes: AiStudioAudioMinutesView | null;
+  unintelligibleSegments: AiStudioAudioUnintelligibleItem[];
+  remoteSessionRef: string | null;
+  requestKey: string | null;
+  submissionPhase: SubmissionPhase | null;
+  message: string;
+  errorCode: string | null;
 }
 
 export interface AiStudioAudioInspectionResult {
@@ -4822,7 +4954,7 @@ export interface AiStudioAudioTranscriptView {
   requestKey: string | null;
   remoteRef: string | null;
   savedFileName: string | null;
-  savedFormat: "md" | "json" | null;
+  savedFormat: AiStudioAudioExportFormat | null;
   savedSha256: string | null;
   errorCode: string | null;
   errorMessage: string | null;
@@ -4830,16 +4962,26 @@ export interface AiStudioAudioTranscriptView {
   paidApiFallbackCount: 0;
   createdAt: string;
   updatedAt: string;
+  /** R25 (#73): 结构化会议/内容纪要 */
+  minutes?: AiStudioAudioMinutesView | null;
+  /** R25 (#73): 不可辨识片段索引 */
+  unintelligibleSegments?: AiStudioAudioUnintelligibleItem[];
+  unintelligibleCount?: number;
+  /** R25 (#73): 取消/超限/换号/会话变更时保留已有结果的状态 */
+  preservationState?: AiStudioAudioPreservationState;
 }
 
 export interface AiStudioAudioSaveResult {
   transcriptId: string;
   fileName: string;
-  format: "md" | "json";
+  format: AiStudioAudioExportFormat;
   relativePath: string;
   sizeBytes: number;
   sha256: string;
   savedAt: string;
+  cueCount?: number;
+  skippedUnknownCount?: number;
+  unintelligibleCount?: number;
 }
 
 export interface AiStudioAudioReviewClipView {

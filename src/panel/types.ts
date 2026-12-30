@@ -5,6 +5,7 @@ import type {
   // V22 (#42)
   AiStudioAudioInspectionResult,
   AiStudioAudioTranscriptView,
+  AiStudioAudioUploadDisclosure,
   AiStudioDraftDetail,
   // V21 (#41)
   AiStudioSpeechMode,
@@ -154,6 +155,9 @@ export interface PanelViewState {
   aiStudioAudioPathInput: string;
   aiStudioAudioAuthorizedDirInput: string;
   aiStudioAudioInspection: AiStudioAudioInspectionResult | null;
+  aiStudioAudioUploadDisclosure: AiStudioAudioUploadDisclosure | null;
+  aiStudioAudioUserConsent: boolean;
+  aiStudioAudioSeekMs: number | null;
   aiStudioAudioActiveTranscript: AiStudioAudioTranscriptView | null;
   aiStudioAudioSelectedSegmentIndex: number | null;
   aiStudioAudioImportTranscript: string;

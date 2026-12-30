@@ -52,6 +52,8 @@ export * from "./member-connector.js";
 export * from "./gemini-chat.js";
 // V22 (#42): Audio transcription & timestamped summary engine
 export * from "./audio-transcriber.js";
+// R25 (#73): Member-channel audio transcription, upload disclosure, minutes, SRT/VTT & seek
+export * from "./audio-member-channel.js";
 // V21 (#41): Single & multi-speaker AI Studio speech synthesis engine
 export * from "./speech-studio.js";
 // V20 (#40): AI Studio Nano Banana image generation & iterative editing

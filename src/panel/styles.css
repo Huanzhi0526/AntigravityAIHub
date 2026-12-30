@@ -1255,6 +1255,41 @@ details.flat-details[open] > summary {
   font-size: 13px;
 }
 
+/* R25 (#73): 录音原音播放器、字幕导出按钮换行与纪要待办样式 */
+.audio-player-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  margin-bottom: 6px;
+}
+
+.audio-native-player {
+  width: 100%;
+  max-width: 100%;
+  height: 36px;
+}
+
+.audio-export-row {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.audio-action-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.audio-inline-seek-btn {
+  border: 0;
+  cursor: pointer;
+  font: inherit;
+}
+
 /* Narrow container rules (320px – 365px) */
 @container (max-width: 365px) {
   .hub-header {

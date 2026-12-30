@@ -15,14 +15,17 @@ import {
   validateProjectId,
   type AiStudioAudioDurationSource,
   type AiStudioAudioExecutionOrigin,
+  type AiStudioAudioExportFormat,
   type AiStudioAudioFormat,
   type AiStudioAudioInspectionResult,
+  type AiStudioAudioMinutesView,
   type AiStudioAudioReviewClipView,
   type AiStudioAudioSaveResult,
   type AiStudioAudioSegmentInput,
   type AiStudioAudioSegmentView,
   type AiStudioAudioTranscriptStatus,
   type AiStudioAudioTranscriptView,
+  type AiStudioAudioUnintelligibleItem,
 } from "../../shared/index.js";
 import { assertNoSensitiveLeakage } from "./sanitizer.js";
 import type { AiStudioStore } from "./store.js";
@@ -86,7 +89,7 @@ interface AudioTranscriptRow {
   request_key: string | null;
   remote_ref: string | null;
   saved_file_name: string | null;
-  saved_format: "md" | "json" | null;
+  saved_format: AiStudioAudioExportFormat | null;
   saved_sha256: string | null;
   error_code: string | null;
   error_message: string | null;
@@ -226,6 +229,225 @@ export function formatAudioMs(ms: number): string {
     return `${pad(hours)}:${pad(minutes)}:${pad(seconds)}`;
   }
   return `${pad(minutes)}:${pad(seconds)}`;
+}
+
+export const UNINTELLIGIBLE_MARKER_RE =
+  /\[\s*(?:不可辨识|听不清|无法辨识|模糊不清|音质模糊|inaudible|unintelligible|unclear)\s*\]/i;
+
+export function detectUnintelligibleMarker(text: string): boolean {
+  return UNINTELLIGIBLE_MARKER_RE.test(text);
+}
+
+/**
+ * R25 (#73): Format milliseconds as strict SRT timestamp `HH:MM:SS,mmm`.
+ */
+export function formatSrtTimestamp(ms: number): string {
+  const safe = Math.max(0, Math.round(ms));
+  const hours = Math.floor(safe / 3_600_000);
+  const minutes = Math.floor((safe % 3_600_000) / 60_000);
+  const seconds = Math.floor((safe % 60_000) / 1000);
+  const millis = safe % 1000;
+  return `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")},${String(millis).padStart(3, "0")}`;
+}
+
+/**
+ * R25 (#73): Format milliseconds as strict WebVTT timestamp `HH:MM:SS.mmm`.
+ */
+export function formatVttTimestamp(ms: number): string {
+  const safe = Math.max(0, Math.round(ms));
+  const hours = Math.floor(safe / 3_600_000);
+  const minutes = Math.floor((safe % 3_600_000) / 60_000);
+  const seconds = Math.floor((safe % 60_000) / 1000);
+  const millis = safe % 1000;
+  return `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}.${String(millis).padStart(3, "0")}`;
+}
+
+export function extractUnintelligibleSegments(
+  segments: readonly AiStudioAudioSegmentView[],
+): AiStudioAudioUnintelligibleItem[] {
+  return segments
+    .filter((s) => s.unintelligible === true || detectUnintelligibleMarker(s.text))
+    .map((s) => ({
+      segmentIndex: s.segmentIndex,
+      text: s.text,
+      timestampDisplay: s.timestampDisplay,
+      timestampStatus: s.timestampStatus,
+      startMs: s.startMs,
+      endMs: s.endMs,
+    }));
+}
+
+export interface SubtitleBuildResult {
+  content: string;
+  cueCount: number;
+  skippedUnknownCount: number;
+  unintelligibleCount: number;
+}
+
+/**
+ * R25 (#73): Build strict SRT content.
+ * ONLY verified in-bounds segments receive SRT cue timestamps (`HH:MM:SS,mmm --> HH:MM:SS,mmm`).
+ * Unknown/out-of-range segments are NEVER given fabricated timestamps.
+ */
+export function buildSrtSubtitleContent(
+  transcript: Pick<AiStudioAudioTranscriptView, "segments">,
+): SubtitleBuildResult {
+  const lines: string[] = [];
+  let cueCount = 0;
+  let skippedUnknownCount = 0;
+  let unintelligibleCount = 0;
+
+  for (const seg of transcript.segments) {
+    const isUnintelligible = seg.unintelligible === true || detectUnintelligibleMarker(seg.text);
+    if (isUnintelligible) {
+      unintelligibleCount += 1;
+    }
+    if (seg.timestampStatus !== "verified" || seg.startMs === null || seg.endMs === null) {
+      skippedUnknownCount += 1;
+      continue;
+    }
+    cueCount += 1;
+    const prefix = seg.label ? `${seg.label}: ` : "";
+    const textBody =
+      isUnintelligible && !detectUnintelligibleMarker(seg.text)
+        ? `[不可辨识] ${seg.text}`
+        : seg.text;
+    lines.push(String(cueCount));
+    lines.push(`${formatSrtTimestamp(seg.startMs)} --> ${formatSrtTimestamp(seg.endMs)}`);
+    lines.push(`${prefix}${textBody}`);
+    lines.push("");
+  }
+
+  return {
+    content: lines.join("\n"),
+    cueCount,
+    skippedUnknownCount,
+    unintelligibleCount,
+  };
+}
+
+/**
+ * R25 (#73): Build strict WebVTT content (`WEBVTT` header, `HH:MM:SS.mmm --> HH:MM:SS.mmm`).
+ * Unknown-timestamp segments are preserved as compliant `NOTE` blocks without fabricating timecodes.
+ */
+export function buildVttSubtitleContent(
+  transcript: Pick<AiStudioAudioTranscriptView, "fileName" | "durationDisplay" | "segments">,
+): SubtitleBuildResult {
+  const lines: string[] = [
+    "WEBVTT",
+    "",
+    `NOTE 文件：${transcript.fileName} · 原始时长：${transcript.durationDisplay}`,
+    "",
+  ];
+  let cueCount = 0;
+  let skippedUnknownCount = 0;
+  let unintelligibleCount = 0;
+
+  for (const seg of transcript.segments) {
+    const isUnintelligible = seg.unintelligible === true || detectUnintelligibleMarker(seg.text);
+    if (isUnintelligible) {
+      unintelligibleCount += 1;
+    }
+    const prefix = seg.label ? `${seg.label}: ` : "";
+    const textBody =
+      isUnintelligible && !detectUnintelligibleMarker(seg.text)
+        ? `[不可辨识] ${seg.text}`
+        : seg.text;
+    if (seg.timestampStatus !== "verified" || seg.startMs === null || seg.endMs === null) {
+      skippedUnknownCount += 1;
+      lines.push(`NOTE 时间未知（未伪造时间点）：${prefix}${textBody.replace(/\r?\n/g, " ")}`);
+      lines.push("");
+      continue;
+    }
+    cueCount += 1;
+    lines.push(`cue-${cueCount}`);
+    lines.push(`${formatVttTimestamp(seg.startMs)} --> ${formatVttTimestamp(seg.endMs)}`);
+    lines.push(`${prefix}${textBody}`);
+    lines.push("");
+  }
+
+  return {
+    content: lines.join("\n"),
+    cueCount,
+    skippedUnknownCount,
+    unintelligibleCount,
+  };
+}
+
+/**
+ * R25 (#73): Build structured Markdown meeting/content minutes preserving unknown & unintelligible markers.
+ */
+export function buildMinutesMarkdownContent(
+  transcript: AiStudioAudioTranscriptView,
+  explicitMinutes?: AiStudioAudioMinutesView | null,
+): string {
+  const minutes = explicitMinutes ?? transcript.minutes ?? null;
+  const unintelligibleList = extractUnintelligibleSegments(transcript.segments);
+  const segLines =
+    transcript.segments.length > 0
+      ? transcript.segments.map((s) => {
+          const badge = s.timestampStatus === "verified" ? s.timestampDisplay : "未知";
+          const label = s.label ? `**${s.label}** · ` : "";
+          const unint = s.unintelligible || detectUnintelligibleMarker(s.text) ? " `[不可辨识]`" : "";
+          const note = s.validationNote ? `（${s.validationNote}）` : "";
+          return `- [${badge}] ${label}${s.text}${unint}${note}`;
+        })
+      : ["- 暂无时间点片段"];
+
+  const actionLines =
+    minutes && minutes.actionItems.length > 0
+      ? minutes.actionItems.map((item) => {
+          const badge = item.timestampStatus === "verified" ? item.timestampDisplay : "未知";
+          const owner = item.owner ? `（负责人：${item.owner}）` : "";
+          const unint = item.unintelligible ? " `[不可辨识]`" : "";
+          const note = item.validationNote ? `（${item.validationNote}）` : "";
+          return `- [ ] [${badge}] ${item.text}${owner}${unint}${note}`;
+        })
+      : ["- （无待办事项）"];
+
+  const keyPointLines =
+    minutes && minutes.keyPoints.length > 0
+      ? minutes.keyPoints.map((kp) => `- ${kp}`)
+      : [];
+
+  const unintLines =
+    unintelligibleList.length > 0
+      ? unintelligibleList.map((u) => `- [${u.timestampDisplay}] 片段 #${u.segmentIndex}：${u.text}`)
+      : ["- （未标注不可辨识片段）"];
+
+  return [
+    `# 录音纪要与字幕索引（${transcript.fileName}）`,
+    "",
+    `- 转写编号：\`${transcript.transcriptId}\``,
+    `- 音频位置：${transcript.audioDisplayLocation}`,
+    `- 音频指纹：\`${transcript.audioSha256}\``,
+    `- 原始时长：${transcript.durationDisplay}`,
+    `- 账号别名：${transcript.accountAlias}`,
+    `- 来源：${transcript.executionOriginLabel}（\`${transcript.executionOrigin}\`）`,
+    `- 时间点统计：已核验 ${transcript.verifiedTimestampCount} · 未知 ${transcript.unknownTimestampCount} · 不可辨识 ${unintelligibleList.length}`,
+    "",
+    "## 内容摘要",
+    "",
+    minutes?.summary || transcript.summaryText || "（无摘要）",
+    ...(keyPointLines.length > 0 ? ["", "## 关键要点", "", ...keyPointLines] : []),
+    "",
+    "## 待办事项（Action Items）",
+    "",
+    ...actionLines,
+    "",
+    "## 不可辨识片段",
+    "",
+    ...unintLines,
+    "",
+    "## 时间点字幕片段",
+    "",
+    ...segLines,
+    "",
+    "## 完整转写正文",
+    "",
+    transcript.transcriptText || "（无正文）",
+    "",
+  ].join("\n");
 }
 
 export function formatAudioDurationDisplay(
@@ -904,6 +1126,7 @@ export function validateTranscriptSegments(
       rejectedTimestampCount += 1;
     }
 
+    const isUnintelligible = Boolean(raw.unintelligible) || detectUnintelligibleMarker(text);
     if (validationNote === null && startMs !== null && endMs !== null) {
       verifiedCount += 1;
       const display =
@@ -924,6 +1147,7 @@ export function validateTranscriptSegments(
           durationMs: Math.max(0, endMs - startMs),
         },
         validationNote: null,
+        unintelligible: isUnintelligible,
       });
     } else {
       unknownCount += 1;
@@ -937,6 +1161,7 @@ export function validateTranscriptSegments(
         timestampStatus: "unknown",
         reviewRangeMs: null,
         validationNote: validationNote ?? "时间点未知",
+        unintelligible: isUnintelligible,
       });
     }
   });
@@ -1029,6 +1254,7 @@ function mapTranscriptRow(row: AudioTranscriptRow): AiStudioAudioTranscriptView 
   }
   const verifiedTimestampCount = segments.filter((s) => s.timestampStatus === "verified").length;
   const unknownTimestampCount = segments.filter((s) => s.timestampStatus === "unknown").length;
+  const unintelligibleSegments = extractUnintelligibleSegments(segments);
 
   return {
     transcriptId: row.transcript_id,
@@ -1054,6 +1280,8 @@ function mapTranscriptRow(row: AudioTranscriptRow): AiStudioAudioTranscriptView 
     segments,
     verifiedTimestampCount,
     unknownTimestampCount,
+    unintelligibleSegments,
+    unintelligibleCount: unintelligibleSegments.length,
     receiptHash: row.receipt_hash,
     requestKey: row.request_key,
     remoteRef: row.remote_ref,
@@ -1127,7 +1355,8 @@ export interface SaveAudioTranscriptInput {
   projectId: string;
   transcriptId: string;
   outputDir: string;
-  format?: "md" | "json";
+  format?: AiStudioAudioExportFormat;
+  minutes?: AiStudioAudioMinutesView | null;
 }
 
 export class AudioTranscriberEngine {
@@ -1646,7 +1875,13 @@ export class AudioTranscriberEngine {
     const projectId = validateProjectId(input.projectId);
     const transcriptId = validateAudioTranscriptId(input.transcriptId);
     const record = this.getTranscript(projectId, transcriptId);
-    const format: "md" | "json" = input.format === "json" ? "json" : "md";
+    const format: AiStudioAudioExportFormat =
+      input.format === "json" ||
+      input.format === "srt" ||
+      input.format === "vtt" ||
+      input.format === "minutes_md"
+        ? input.format
+        : "md";
 
     const dirShape = validatePathShape(input.outputDir);
     if (!dirShape.ok) {
@@ -1681,12 +1916,32 @@ export class AudioTranscriberEngine {
       });
     }
 
-    const fileName = `audio-transcript-${transcriptId}.${format}`;
+    const fileExt = format === "minutes_md" ? "minutes.md" : format;
+    const fileName = `audio-transcript-${transcriptId}.${fileExt}`;
     const targetPath = path.join(baseReal, fileName);
     const partPath = `${targetPath}.${crypto.randomBytes(4).toString("hex")}.part`;
 
     let body: string;
-    if (format === "json") {
+    let cueCount: number | undefined;
+    let skippedUnknownCount: number | undefined;
+    let unintelligibleCount: number | undefined;
+
+    if (format === "srt") {
+      const built = buildSrtSubtitleContent(record);
+      body = built.content;
+      cueCount = built.cueCount;
+      skippedUnknownCount = built.skippedUnknownCount;
+      unintelligibleCount = built.unintelligibleCount;
+    } else if (format === "vtt") {
+      const built = buildVttSubtitleContent(record);
+      body = built.content;
+      cueCount = built.cueCount;
+      skippedUnknownCount = built.skippedUnknownCount;
+      unintelligibleCount = built.unintelligibleCount;
+    } else if (format === "minutes_md") {
+      body = buildMinutesMarkdownContent(record, input.minutes ?? record.minutes ?? null);
+      unintelligibleCount = record.unintelligibleCount ?? extractUnintelligibleSegments(record.segments).length;
+    } else if (format === "json") {
       body = JSON.stringify(
         {
           transcriptId: record.transcriptId,
@@ -1703,7 +1958,10 @@ export class AudioTranscriberEngine {
           status: record.status,
           summaryText: record.summaryText,
           transcriptText: record.transcriptText,
+          minutes: input.minutes ?? record.minutes ?? null,
           segments: record.segments,
+          unintelligibleSegments: record.unintelligibleSegments ?? extractUnintelligibleSegments(record.segments),
+          unintelligibleCount: record.unintelligibleCount ?? 0,
           receiptHash: record.receiptHash,
           externalUploadCount: record.externalUploadCount,
           paidApiFallbackCount: 0,
@@ -1711,14 +1969,16 @@ export class AudioTranscriberEngine {
         null,
         2,
       );
+      unintelligibleCount = record.unintelligibleCount ?? 0;
     } else {
       const segLines =
         record.segments.length > 0
           ? record.segments.map((s) => {
               const badge = s.timestampStatus === "verified" ? s.timestampDisplay : "未知";
               const label = s.label ? `**${s.label}** · ` : "";
+              const unint = s.unintelligible || detectUnintelligibleMarker(s.text) ? " `[不可辨识]`" : "";
               const note = s.validationNote ? `（${s.validationNote}）` : "";
-              return `- [${badge}] ${label}${s.text}${note}`;
+              return `- [${badge}] ${label}${s.text}${unint}${note}`;
             })
           : ["- 暂无时间点片段"];
       body = [
@@ -1773,6 +2033,9 @@ export class AudioTranscriberEngine {
         sizeBytes: bytes.byteLength,
         sha256,
         savedAt,
+        ...(cueCount !== undefined ? { cueCount } : {}),
+        ...(skippedUnknownCount !== undefined ? { skippedUnknownCount } : {}),
+        ...(unintelligibleCount !== undefined ? { unintelligibleCount } : {}),
       },
       record: updated,
     };
