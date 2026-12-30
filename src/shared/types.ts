@@ -2192,6 +2192,120 @@ export interface AiStudioAutomationCapabilitySummary {
   recentPermits: AiStudioStepPermitView[];
 }
 
+// ============================================================
+// R04 (#52): AI Studio Member Web Access Feasibility & Gate
+// ============================================================
+
+export type AiStudioFeasibilityVerdict = "adoptable" | "blocked";
+
+export type AiStudioFeasibilityRouteId =
+  | "antigravity_builtin_browser"
+  | "chrome_native_messaging_ipc"
+  | "playwright_persistent_context"
+  | "developer_api_substitute"
+  | "loopback_test_bridge";
+
+export type AiStudioFeasibilityRouteStatus =
+  | "rejected_extra_agent_cost_and_no_direct_api"
+  | "technically_designed_but_blocked_by_tos_distribution_and_live_verification"
+  | "offline_test_only_google_login_rejection_risk"
+  | "explicitly_prohibited_as_substitute"
+  | "isolated_test_only";
+
+export type AiStudioMinimalCheckId =
+  | "identity"
+  | "billing_detection"
+  | "submit"
+  | "current_turn_readback"
+  | "stop"
+  | "reopen"
+  | "account_switch";
+
+export type AiStudioCheckLiveStatus = "NOT_RUN" | "blocked" | "passed";
+
+export type AiStudioOfflineContractStatus =
+  | "offline_contract_verified"
+  | "not_applicable"
+  | "NOT_RUN";
+
+export type AiStudioFeasibilityEvidenceSource =
+  | "none"
+  | "loopback_test_bridge"
+  | "manual_web_handoff"
+  | "developer_api"
+  | "live_member_session_verified";
+
+export interface AiStudioFeasibilityCheckItem {
+  id: AiStudioMinimalCheckId;
+  label: string;
+  requiredForUnlock: true;
+  liveStatus: AiStudioCheckLiveStatus;
+  offlineContractStatus: AiStudioOfflineContractStatus;
+  reason: string;
+  primaryEvidenceRef: string | null;
+}
+
+export interface AiStudioFeasibilityRouteEvaluation {
+  id: AiStudioFeasibilityRouteId;
+  title: string;
+  status: AiStudioFeasibilityRouteStatus;
+  statusLabel: string;
+  viableAsProductionMemberBackend: boolean;
+  extraAgentQuotaCost: boolean;
+  requiresUserDeployServer: boolean;
+  openTcpPort: boolean;
+  summary: string;
+  blockers: string[];
+  primarySources: string[];
+}
+
+export interface AiStudioComplianceAssessment {
+  memberQuotaScope: "web_ui_only";
+  memberQuotaWebOnlyConfirmed: true;
+  termsPermitAutomatedMemberDom: boolean;
+  officialThirdPartyMemberApiExists: boolean;
+  chromeWebStoreDistributionRequired: true;
+  storeDistributionVerified: boolean;
+  fixedExtensionIdRequired: true;
+  fixedExtensionIdVerified: boolean;
+  explicitUserInstallConfirmRequired: true;
+  userInstallConfirmed: boolean;
+  hostPermissionScope: "https://aistudio.google.com/*";
+  activeTabSufficientForAutonomousRun: false;
+  nativeMessagingStdioIsolated: true;
+  developerApiBillingSeparate: true;
+  cloudCreditGuaranteesZeroCashSpend: false;
+  summary: string;
+  blockingReasons: string[];
+  primarySources: string[];
+}
+
+export interface AiStudioFeasibilityEvidenceTiers {
+  offlineContract: "verified" | "partial" | "NOT_RUN";
+  localReadOnly: "verified" | "NOT_RUN";
+  liveOnlineExecution: "NOT_RUN" | "passed";
+  blockedGateSummary: string;
+}
+
+export interface AiStudioFeasibilityAssessment {
+  ticketId: "R04-issue-52";
+  evaluatedAt: string;
+  overallVerdict: AiStudioFeasibilityVerdict;
+  verdictLabel: string;
+  liveMemberExecutionUnlocked: boolean;
+  r20ProductionGateStatus: "blocked" | "unlocked";
+  qualifyingEvidenceSource: AiStudioFeasibilityEvidenceSource;
+  rejectedSubstituteSignals: string[];
+  blockingReasons: string[];
+  recommendedRouteId: "chrome_native_messaging_ipc";
+  routeEvaluations: AiStudioFeasibilityRouteEvaluation[];
+  complianceAssessment: AiStudioComplianceAssessment;
+  minimalChecks: AiStudioFeasibilityCheckItem[];
+  evidenceTiers: AiStudioFeasibilityEvidenceTiers;
+  nonSubstitutabilityRules: string[];
+  retestConditions: string[];
+}
+
 export interface AiStudioOverviewDetail {
   projectBound: boolean;
   hasObservation: boolean;
@@ -2221,6 +2335,8 @@ export interface AiStudioOverviewDetail {
   pendingHandoffs?: AiStudioHandoffStepView[];
   completedHandoffCount?: number;
   automationCapability?: AiStudioAutomationCapabilitySummary;
+  // R04 (#52): Authoritative AI Studio member web access feasibility & R20 production gate
+  feasibility?: AiStudioFeasibilityAssessment;
   counters: AiStudioActionCounters;
 }
 
