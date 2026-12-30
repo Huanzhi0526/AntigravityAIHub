@@ -384,6 +384,15 @@ export interface PanelViewState {
   flowVideoOnlyPool: string;
   flowVideo5DimCheck: import("../shared/types.js").FlowVideoLimitCheckResult | null;
   flowVideo5DimDirty: boolean;
+  // R17 (#65): Flow multi-asset video (i2v / first_last_frame / r2v) preview state
+  flowVideoMultiMode: import("../shared/types.js").FlowMultiAssetVideoMode;
+  flowVideoMultiDraftId: string;
+  flowVideoMultiAuthorizedDir: string;
+  flowVideoMultiStartFramePath: string;
+  flowVideoMultiEndFramePath: string;
+  flowVideoMultiRefPathsText: string;
+  flowVideoMultiPreview: import("../shared/types.js").FlowMultiAssetVideoPreviewResult | null;
+  flowVideoMultiDirty: boolean;
   // R08 (#56) one-time supervised Colab first-launch verification UI state
   colabVerifyPanelOpen: boolean;
   colabVerifyHardware: string;

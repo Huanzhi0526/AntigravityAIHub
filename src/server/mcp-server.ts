@@ -35,6 +35,7 @@ import {
   formatDiagnosticsResultAsText,
   formatFlowSetupAsText,
   formatFlowVideoT2vAsText,
+  formatFlowVideoMultiAssetAsText,
   formatFlowImageEditR15AsText,
   formatFlowAssetsR19AsText,
   formatJobsResultAsText,
@@ -3620,6 +3621,115 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
       return {
         isError: outcome.isError,
         content: [{ type: "text", text: formatFlowImageEditR15AsText(outcome.result) }],
+        structuredContent: {
+          ...outcome.result,
+          snapshot: redactSnapshotForModel(outcome.snapshot),
+        } as unknown as Record<string, unknown>,
+      };
+    },
+  );
+
+  // R17 (#65): Dual-entry Flow multi-asset video (i2v / first_last_frame / r2v) tools
+  const FLOW_VIDEO_MULTI_ASSET_INPUT_SCHEMA = z
+    .object({
+      action: z.enum(["preview", "run", "inspect_result"]),
+      mode: z.enum(["i2v", "first_last_frame", "r2v"]).optional(),
+      draftId: z.string().min(1).max(80).optional(),
+      prompt: z.string().max(4000).optional(),
+      assets: z
+        .array(
+          z
+            .object({
+              role: z.enum(["initial_frame", "end_frame", "reference"]),
+              filePath: z.string().min(1).max(500),
+              draftId: z.string().min(1).max(80).optional(),
+              label: z.string().max(80).optional(),
+            })
+            .strict(),
+        )
+        .max(8)
+        .optional(),
+      authorizedInputDirs: z.array(z.string().min(1).max(500)).max(10).optional(),
+      model: z.string().min(1).max(64).optional(),
+      durationSeconds: z.number().int().min(1).max(60).optional(),
+      resolution: z.string().min(1).max(32).optional(),
+      aspect: z.string().min(1).max(16).optional(),
+      count: z.number().int().min(1).max(10).optional(),
+      authorizedMaxCredits: z.number().int().min(0).max(100000).nullable().optional(),
+      onlyPool: z.string().min(1).max(64).nullable().optional(),
+      poolIsolationProven: z.boolean().optional(),
+      availableTotalCredits: z.number().min(0).max(1000000).nullable().optional(),
+      lastCheckedSpecFingerprint: z.string().min(1).max(64).nullable().optional(),
+      referenceEntityIds: z.array(z.string().min(1).max(80)).max(4).optional(),
+      referenceEntityNames: z.array(z.string().min(1).max(80)).max(4).optional(),
+      requestKey: z.string().min(1).max(80).optional(),
+      jobId: z.string().min(1).max(80).optional(),
+      stepId: z.string().min(1).max(64).optional(),
+      projectId: z.string().min(1).max(64).optional(),
+      sessionId: z.string().min(1).max(64).optional(),
+    })
+    .strict();
+
+  registerAppTool(
+    server,
+    "hub_app_flow_video_multi",
+    {
+      title: "面板 Flow 多素材视频（i2v / 首尾帧 / 参考素材）",
+      description:
+        "仅限右侧栏界面调用：分别校验起始帧（i2v）、首尾帧（first_last_frame）、角色/参考素材（r2v）三种模式，预览精确上传清单（路径/SHA-256/尺寸）、拦截串草稿与越界/软链接逃逸素材，切换模式强制重查 5 维规格与积分池隔离，绝不降级成文生视频。",
+      inputSchema: FLOW_VIDEO_MULTI_ASSET_INPUT_SCHEMA,
+      annotations: {
+        readOnlyHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: {
+          visibility: ["app"],
+        },
+      },
+    },
+    async (args, ctx): Promise<CallToolResult> => {
+      const host = extractHostDiagnostics(server, ctx);
+      service.markPanelConnected(args.sessionId);
+      const outcome = await service.handleFlowVideoMultiAsset(args, host, "panel");
+      return {
+        isError: outcome.isError,
+        content: [{ type: "text", text: formatFlowVideoMultiAssetAsText(outcome.result) }],
+        structuredContent: {
+          ...outcome.result,
+          snapshot: outcome.snapshot,
+        } as unknown as Record<string, unknown>,
+      };
+    },
+  );
+
+  registerAppTool(
+    server,
+    "hub_flow_video_multi",
+    {
+      title: "Flow 多素材视频（i2v / 首尾帧 / 参考素材 · Agent 入口）",
+      description:
+        "与右侧栏共用同一 Hub 能力：分别支持 i2v、first_last_frame、r2v，严格隔离草稿并校验授权目录与图片真实尺寸/SHA-256，切换模式强制重查 5 维规格与上限；无效组合/无权素材/上传失败零生成；绝不降级为 video t2v；超时锁入 outcome_unknown 绝不重投。",
+      inputSchema: FLOW_VIDEO_MULTI_ASSET_INPUT_SCHEMA,
+      annotations: {
+        readOnlyHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: {
+          resourceUri: PANEL_RESOURCE_URI,
+          visibility: ["model", "app"],
+        },
+      },
+    },
+    async (args, ctx): Promise<CallToolResult> => {
+      const host = extractHostDiagnostics(server, ctx);
+      const outcome = await service.handleFlowVideoMultiAsset(args, host, "agent");
+      return {
+        isError: outcome.isError,
+        content: [{ type: "text", text: formatFlowVideoMultiAssetAsText(outcome.result) }],
         structuredContent: {
           ...outcome.result,
           snapshot: redactSnapshotForModel(outcome.snapshot),

@@ -442,6 +442,8 @@ export interface PlatformStatusSummary {
   flowManagedSetup?: FlowManagedSetupSummary;
   // R16 (#64): Verified gflow-cli 0.124.0 5-dim text-to-video contract & pool-isolation guard
   flowVideoContractSummary?: FlowVideoContractSummary;
+  // R17 (#65): Real gflow-cli 0.124.0 multi-asset video (i2v / first_last_frame / r2v) contract & preview
+  flowMultiAssetVideoSummary?: FlowMultiAssetVideoSummary;
   // R14 (#62): Flow official 0-credit per-model rolling 24h quota & retained queue summary
   flowImageQuota?: FlowImageQuotaSummary;
   // R15 (#63): Verified gflow-cli 0.124.0 Flow image edit support matrix, locality & lineage
@@ -7328,6 +7330,204 @@ export interface FlowVideoT2vActionResult {
   inspectedLifecycle?: SubmissionLifecycleRecordView | null;
   message: string;
   errorCode?: string;
+  paidApiFallbackCount: 0;
+  duplicateGenerationCount: 0;
+  liveOnlineVerified: boolean;
+}
+
+// --- R17 (#65): Flow Multi-Asset Video (gflow-cli 0.124.0: i2v / first_last_frame / r2v) ---
+
+export type FlowMultiAssetVideoMode = "i2v" | "first_last_frame" | "r2v";
+
+export type FlowMultiAssetRole = "initial_frame" | "end_frame" | "reference";
+
+export type FlowMultiAssetVideoErrorCode =
+  | FlowVideoGuardErrorCode
+  | "DRAFT_BLEED_BLOCKED"
+  | "ASSET_UNAUTHORIZED"
+  | "UPLOAD_FAILED"
+  | "DOWNGRADE_DETECTED";
+
+export interface FlowMultiAssetInputCandidate {
+  role: FlowMultiAssetRole;
+  filePath: string;
+  /** 草稿归属标识；若与当前请求的 draftId 不一致将被严格拦截，严禁串草稿带入。 */
+  draftId?: string;
+  label?: string;
+}
+
+export interface FlowMultiAssetValidatedAsset {
+  role: FlowMultiAssetRole;
+  filePath: string;
+  fileName: string;
+  draftId: string;
+  label: string | null;
+  format: "png" | "jpeg" | "webp";
+  mimeType: string;
+  sizeBytes: number;
+  sha256: string;
+  shortSha256: string;
+  width: number;
+  height: number;
+}
+
+export interface FlowMultiAssetRejectedAsset {
+  filePath: string;
+  role: FlowMultiAssetRole;
+  draftId: string | null;
+  errorCode: FlowMultiAssetVideoErrorCode;
+  reason: string;
+}
+
+export interface FlowMultiAssetModeContract {
+  mode: FlowMultiAssetVideoMode;
+  label: string;
+  cliSubcommand: "i2v" | "r2v";
+  flags: readonly string[];
+  minAssets: number;
+  maxAssets: number;
+  description: string;
+}
+
+export interface FlowMultiAssetModelConstraints {
+  supportedModels: readonly FlowVideo0124Model[];
+  supportedResolutions: readonly FlowVideo0124Resolution[];
+  supportedAspects: readonly FlowVideo0124Aspect[];
+  supportedDurations: readonly number[];
+  maxReferenceAssets: number;
+}
+
+export interface FlowMultiAssetVideoPreviewRequest {
+  mode: FlowMultiAssetVideoMode;
+  draftId: string;
+  prompt: string;
+  assets: readonly FlowMultiAssetInputCandidate[];
+  authorizedInputDirs: readonly string[];
+  model: string;
+  durationSeconds: number;
+  resolution: string;
+  aspect?: string;
+  count?: number;
+  authorizedMaxCredits?: number | null;
+  onlyPool?: string | null;
+  poolIsolationProven?: boolean;
+  availableTotalCredits?: number | null;
+  lastCheckedSpecFingerprint?: string | null;
+  outDir?: string;
+  profile?: string | null;
+  referenceEntityIds?: readonly string[];
+  referenceEntityNames?: readonly string[];
+}
+
+export interface FlowMultiAssetVideoPreviewResult {
+  ok: boolean;
+  mode: FlowMultiAssetVideoMode;
+  cliSubcommand: "i2v" | "r2v";
+  draftId: string;
+  prompt: string;
+  assets: FlowMultiAssetValidatedAsset[];
+  rejectedAssets: FlowMultiAssetRejectedAsset[];
+  foreignDraftBlockedCount: number;
+  unauthorizedAssetCount: number;
+  modelConstraints: FlowMultiAssetModelConstraints;
+  limitCheck: FlowVideoLimitCheckResult;
+  cliArgvPreview: string[] | null;
+  downgradedToT2v: false;
+  generateCalls: 0;
+  errorCode: FlowMultiAssetVideoErrorCode | null;
+  reason: string | null;
+  nextAction: string | null;
+  summaryNote: string;
+  checkedAt: string;
+}
+
+export interface FlowMultiAssetVideoRunResult {
+  ok: boolean;
+  mode: FlowMultiAssetVideoMode;
+  cliSubcommand: "i2v" | "r2v";
+  draftId: string;
+  submissionPhase: SubmissionPhase;
+  submissionPhaseLabel: string;
+  jobId: string;
+  stepId: string;
+  requestKey: string;
+  deduplicated: boolean;
+  duplicateGenerationCount: 0;
+  generateCalls: number;
+  uploadCalls: number;
+  paidApiFallbackCount: 0;
+  downgradedToT2v: boolean;
+  remoteReportedMode: string | null;
+  cliArgv: string[] | null;
+  cliExitCode: number | null;
+  timedOut: boolean;
+  specKey: string;
+  specFingerprint: string;
+  mediaId: string | null;
+  referencedInputSha256s: string[];
+  referencedInputAssets: FlowMultiAssetValidatedAsset[];
+  settlementStatus: FlowVideoSettlementStatus;
+  chargedCredits: number | null;
+  outputPath: string | null;
+  playableVerified: boolean;
+  containerFormat: "mp4" | "webm" | "unknown" | null;
+  durationVerifiedSeconds: number | null;
+  resolutionVerified: string | null;
+  sizeBytes: number | null;
+  sha256: string | null;
+  preview: FlowMultiAssetVideoPreviewResult;
+  errorCode: FlowMultiAssetVideoErrorCode | null;
+  errorMessage: string | null;
+  nextAction: string | null;
+  liveOnlineVerified: boolean;
+}
+
+export interface FlowMultiAssetVideoSummary {
+  cliVersion: string;
+  supportedModes: readonly FlowMultiAssetVideoMode[];
+  modeContracts: readonly FlowMultiAssetModeContract[];
+  maxReferenceAssets: number;
+  neverDowngradeToT2v: true;
+  paidApiFallbackAllowed: false;
+  lastPreview: FlowMultiAssetVideoPreviewResult | null;
+}
+
+export interface FlowMultiAssetVideoActionRequest {
+  action: "preview" | "run" | "inspect_result";
+  mode?: FlowMultiAssetVideoMode;
+  draftId?: string;
+  prompt?: string;
+  assets?: FlowMultiAssetInputCandidate[];
+  authorizedInputDirs?: string[];
+  model?: string;
+  durationSeconds?: number;
+  resolution?: string;
+  aspect?: string;
+  count?: number;
+  authorizedMaxCredits?: number | null;
+  onlyPool?: string | null;
+  poolIsolationProven?: boolean;
+  availableTotalCredits?: number | null;
+  lastCheckedSpecFingerprint?: string | null;
+  referenceEntityIds?: string[];
+  referenceEntityNames?: string[];
+  requestKey?: string;
+  jobId?: string;
+  stepId?: string;
+  projectId?: string;
+  sessionId?: string;
+}
+
+export interface FlowMultiAssetVideoActionResult {
+  ok: boolean;
+  action: "preview" | "run" | "inspect_result";
+  preview?: FlowMultiAssetVideoPreviewResult;
+  runResult?: FlowMultiAssetVideoRunResult;
+  inspectedLifecycle?: SubmissionLifecycleRecordView | null;
+  message: string;
+  errorCode?: string;
+  downgradedToT2v: boolean;
+  generateCalls: number;
   paidApiFallbackCount: 0;
   duplicateGenerationCount: 0;
   liveOnlineVerified: boolean;

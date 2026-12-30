@@ -2868,6 +2868,106 @@ rootEl.addEventListener("click", (event) => {
     return;
   }
 
+  // R17 (#65) Flow multi-asset video (i2v / first_last_frame / r2v) upload manifest preview
+  if (action === "flow-video-multi-preview") {
+    if (!state.canCallServerTools) return;
+    const durationSeconds = Number.parseInt(state.flowVideoT2vDuration, 10) || 5;
+    const count = Number.parseInt(state.flowVideoT2vCount, 10) || 1;
+    const maxRaw = state.flowVideoT2vMaxCredits.trim();
+    const authorizedMaxCredits = maxRaw === "" ? null : Number.parseInt(maxRaw, 10);
+    const prevFp =
+      state.flowVideoMultiPreview?.limitCheck.specFingerprint ??
+      state.flowVideo5DimCheck?.specFingerprint ??
+      null;
+    const draftId = state.flowVideoMultiDraftId.trim() || "draft-1";
+    const assets: Array<{
+      role: "initial_frame" | "end_frame" | "reference";
+      filePath: string;
+      draftId: string;
+    }> = [];
+    if (state.flowVideoMultiMode === "i2v") {
+      if (state.flowVideoMultiStartFramePath.trim()) {
+        assets.push({
+          role: "initial_frame",
+          filePath: state.flowVideoMultiStartFramePath.trim(),
+          draftId,
+        });
+      }
+    } else if (state.flowVideoMultiMode === "first_last_frame") {
+      if (state.flowVideoMultiStartFramePath.trim()) {
+        assets.push({
+          role: "initial_frame",
+          filePath: state.flowVideoMultiStartFramePath.trim(),
+          draftId,
+        });
+      }
+      if (state.flowVideoMultiEndFramePath.trim()) {
+        assets.push({
+          role: "end_frame",
+          filePath: state.flowVideoMultiEndFramePath.trim(),
+          draftId,
+        });
+      }
+    } else {
+      for (const line of state.flowVideoMultiRefPathsText.split(/\r?\n/)) {
+        const clean = line.trim();
+        if (clean) {
+          assets.push({ role: "reference", filePath: clean, draftId });
+        }
+      }
+    }
+    const authorizedInputDirs = state.flowVideoMultiAuthorizedDir.trim()
+      ? [state.flowVideoMultiAuthorizedDir.trim()]
+      : [];
+    state.busy = true;
+    render("#btn-flow-video-multi-preview");
+    void (async () => {
+      try {
+        const result = await app.callServerTool({
+          name: "hub_app_flow_video_multi",
+          arguments: {
+            action: "preview",
+            mode: state.flowVideoMultiMode,
+            draftId,
+            prompt: state.flowPromptDraft || "多素材视频预览",
+            assets,
+            authorizedInputDirs,
+            model: state.flowVideoT2vModel,
+            durationSeconds,
+            resolution: state.flowVideoT2vResolution,
+            aspect: state.flowVideoT2vAspect,
+            count,
+            authorizedMaxCredits: Number.isFinite(authorizedMaxCredits) ? authorizedMaxCredits : null,
+            onlyPool: state.flowVideoOnlyPool || null,
+            lastCheckedSpecFingerprint: prevFp,
+            sessionId: state.snapshot?.session.sessionId,
+          },
+        });
+        const structured = result.structuredContent as
+          | {
+              preview?: import("../shared/types.js").FlowMultiAssetVideoPreviewResult;
+              snapshot?: unknown;
+              message?: string;
+            }
+          | undefined;
+        if (structured?.snapshot) {
+          ingestSnapshotFromStructuredContent(structured.snapshot);
+        }
+        if (structured?.preview) {
+          state.flowVideoMultiPreview = structured.preview;
+          state.flowVideoMultiDirty = false;
+        }
+        state.liveMessage = structured?.message ?? "已完成多素材视频上传清单预览。";
+      } catch (err) {
+        state.liveMessage = `多素材预览失败：${err instanceof Error ? err.message : String(err)}`;
+      } finally {
+        state.busy = false;
+        render("#btn-flow-video-multi-preview");
+      }
+    })();
+    return;
+  }
+
   // R01 (#49) In-place next-step handler (zero diagnostics redirects, zero fake submits/spends)
   if (action === "r01-dismiss-notice") {
     state.inPlaceNextStepNotice = null;
@@ -5961,6 +6061,22 @@ rootEl.addEventListener("input", (event) => {
     if (state.flowVideo5DimCheck) {
       state.flowVideo5DimDirty = true;
     }
+    if (state.flowVideoMultiPreview) {
+      state.flowVideoMultiDirty = true;
+    }
+    return;
+  }
+  // R17 (#65)
+  const multiInput = target.dataset.flowMultiInput;
+  if (multiInput) {
+    if (multiInput === "draftId") state.flowVideoMultiDraftId = target.value;
+    if (multiInput === "authorizedDir") state.flowVideoMultiAuthorizedDir = target.value;
+    if (multiInput === "startFramePath") state.flowVideoMultiStartFramePath = target.value;
+    if (multiInput === "endFramePath") state.flowVideoMultiEndFramePath = target.value;
+    if (multiInput === "refPathsText") state.flowVideoMultiRefPathsText = target.value;
+    if (state.flowVideoMultiPreview) {
+      state.flowVideoMultiDirty = true;
+    }
     return;
   }
   const toolDraftId = target.dataset.aistudioToolDraft;
@@ -6383,8 +6499,24 @@ rootEl.addEventListener("change", (event) => {
       if (state.flowVideo5DimCheck) {
         state.flowVideo5DimDirty = true;
       }
+      if (state.flowVideoMultiPreview) {
+        state.flowVideoMultiDirty = true;
+      }
       render(`#${target.id || "btn-flow-video-check-5dim"}`);
       return;
+    }
+
+    // R17 (#65): Switching multi-asset mode forces 5-dim & manifest re-check
+    if (target.dataset.flowMultiParam === "mode") {
+      const nextMode = target.value;
+      if (nextMode === "i2v" || nextMode === "first_last_frame" || nextMode === "r2v") {
+        state.flowVideoMultiMode = nextMode;
+        if (state.flowVideoMultiPreview) {
+          state.flowVideoMultiDirty = true;
+        }
+        render("#flow-multi-mode");
+        return;
+      }
     }
 
     // V16 (#36): Flow video & scene editor selectors
