@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -26,6 +27,10 @@ import {
   FlowRealTextToVideoRunner,
   buildFlowVideoContractSummary,
   type FlowRealCliExecutor,
+  // R18 (#66)
+  FlowVideoEditPipelineEngine,
+  buildVideoEditStepDisclosure,
+  type FlowVideoEditCloudExecutor,
   // V19 (#39)
   GeminiChatEngine,
   // R21 (#69): Member-channel continuous Gemini chat
@@ -268,6 +273,9 @@ import {
   // R16 (#64)
   type FlowVideoT2vActionRequest,
   type FlowVideoT2vActionResult,
+  // R18 (#66)
+  type FlowVideoEditR18ActionRequest,
+  type FlowVideoEditR18ActionResult,
   type GlobalDraftDetail,
   type GlobalDraftSummary,
   type HostDiagnostics,
@@ -823,6 +831,9 @@ export interface HubServiceDependencies {
   flowVideoT2vRunner?: FlowRealTextToVideoRunner;
   flowVideoCliExecutor?: FlowRealCliExecutor;
   flowVideoCliExecutablePath?: string | null;
+  // R18 (#66)
+  flowVideoEditPipeline?: FlowVideoEditPipelineEngine;
+  flowVideoEditCloudExecutor?: FlowVideoEditCloudExecutor | null;
   // R14 (#62)
   flowImageQuotaManager?: FlowImageQuotaManager;
   supervisionConfig?: Partial<SupervisionConfig>;
@@ -1138,6 +1149,8 @@ export class HubService {
   readonly flowManagedSetup: FlowManagedSetupManager;
   // R16 (#64)
   readonly flowVideoT2vRunner: FlowRealTextToVideoRunner;
+  // R18 (#66)
+  readonly flowVideoEditPipeline: FlowVideoEditPipelineEngine;
   // R14 (#62)
   readonly flowImageQuota: FlowImageQuotaManager;
   private readonly ownedAiStudioStore: AiStudioStore | null;
@@ -1263,6 +1276,19 @@ export class HubService {
       deps.flowImageQuotaManager ??
       new FlowImageQuotaManager({
         db: deps.db,
+        now: this.clock,
+      });
+    // R18 (#66): Real gflow-cli 0.124.0 Flow video edit/extend/scene checkpoint pipeline
+    const flowR18RootDir =
+      deps.db.dbPath === ":memory:"
+        ? path.join(os.tmpdir(), "ai-hub-ephemeral-flow-r18-edit")
+        : path.join(path.dirname(deps.db.dbPath), "flow-video-edit-r18");
+    this.flowVideoEditPipeline =
+      deps.flowVideoEditPipeline ??
+      new FlowVideoEditPipelineEngine({
+        db: deps.db,
+        storageRootDir: flowR18RootDir,
+        cloudExecutor: deps.flowVideoEditCloudExecutor ?? null,
         now: this.clock,
       });
     if (deps.aiStudio) {
@@ -1742,6 +1768,259 @@ export class HubService {
         paidApiFallbackCount: 0,
         duplicateGenerationCount: 0,
         liveOnlineVerified: runResult.liveOnlineVerified,
+      };
+    }
+
+    const { snapshot } = await this.getStatus(
+      {
+        sessionId: input.sessionId,
+        projectId: input.projectId,
+        callerRole,
+        refresh: false,
+      },
+      host,
+    );
+
+    return {
+      isError: !result.ok,
+      result,
+      snapshot,
+    };
+  }
+
+  // R18 (#66): Shared public HubService entry for Flow video edit / extend / local scene export & zero-regen resume
+  async handleFlowVideoEditR18(
+    input: FlowVideoEditR18ActionRequest,
+    host: HostDiagnostics,
+    callerRole: "panel" | "agent" = "panel",
+  ): Promise<FlowVideoEditR18OperationOutcome> {
+    if (callerRole === "panel") {
+      this.markPanelConnected(input.sessionId);
+    }
+    const projectId =
+      input.projectId?.trim() || this.db.ensureGlobalToolboxProject().projectId;
+
+    let result: FlowVideoEditR18ActionResult;
+    try {
+      if (input.action === "disclose_plan") {
+        const disclosures = buildVideoEditStepDisclosure(input.steps ?? [], {
+          defaultSourceVersionId: input.sourceVersionId?.trim() || "v0",
+          defaultSourceRef: input.sourceRemoteRef?.trim() || input.sourceVersionId?.trim() || "v0",
+          originalCreationQuoteId: input.originalCreationQuoteId ?? null,
+          now: this.clock(),
+        });
+        const blocked = disclosures.find((d) => !d.quoteGuardOk);
+        result = {
+          ok: !blocked,
+          action: "disclose_plan",
+          disclosures,
+          regeneratedExistingClips: 0,
+          errorCode: blocked?.quoteGuardErrorCode ?? undefined,
+          message: blocked
+            ? `步骤披露检测出拦截项（${blocked.quoteGuardErrorCode}）：${blocked.quoteGuardReason}`
+            : `已完成 ${disclosures.length} 个步骤的本机 0 积分 / 云端上传消费披露与真实 gflow-cli 0.124.0 参数核验。`,
+          liveOnlineVerified: false,
+        };
+      } else if (input.action === "list_pipelines") {
+        const pipelines = this.flowVideoEditPipeline.listPipelines(projectId);
+        result = {
+          ok: true,
+          action: "list_pipelines",
+          pipelines,
+          regeneratedExistingClips: pipelines.reduce((acc, p) => acc + p.regeneratedExistingClips, 0),
+          message: `已列出 ${pipelines.length} 条 Flow 视频编辑流水线。`,
+          liveOnlineVerified: false,
+        };
+      } else if (input.action === "get_pipeline") {
+        const pipeline = input.pipelineId
+          ? this.flowVideoEditPipeline.getPipeline(input.pipelineId)
+          : null;
+        result = {
+          ok: Boolean(pipeline),
+          action: "get_pipeline",
+          pipeline,
+          regeneratedExistingClips: pipeline?.regeneratedExistingClips ?? 0,
+          errorCode: pipeline ? undefined : "INVALID_INPUT",
+          message: pipeline
+            ? `已读取流水线 ${pipeline.pipelineId}（${pipeline.completedStepCount}/${pipeline.totalStepCount} 步已完成，重生成=${pipeline.regeneratedExistingClips}）。`
+            : "未找到指定的视频编辑流水线。",
+          liveOnlineVerified: pipeline?.liveOnlineVerified ?? false,
+        };
+      } else if (input.action === "verify_lineage") {
+        if (!input.pipelineId) {
+          result = {
+            ok: false,
+            action: "verify_lineage",
+            regeneratedExistingClips: 0,
+            errorCode: "INVALID_INPUT",
+            message: "缺少 pipelineId。",
+            liveOnlineVerified: false,
+          };
+        } else {
+          const integrity = this.flowVideoEditPipeline.verifyLineageIntegrity(input.pipelineId);
+          result = {
+            ok: integrity.ok,
+            action: "verify_lineage",
+            lineageIntegrity: integrity,
+            regeneratedExistingClips: 0,
+            message: integrity.ok
+              ? `版本谱系校验通过：共 ${integrity.checkedCount} 个版本（原件完好=${integrity.originalPreserved ? "是" : "否"}）。`
+              : `版本谱系校验发现异常：${integrity.brokenVersionIds.join(", ")}。`,
+            liveOnlineVerified: false,
+          };
+        }
+      } else if (input.action === "create_pipeline") {
+        let originalBytes: Buffer | null = null;
+        const dataDir = this.db.getDataDir();
+        if (input.sourceVersionId && dataDir) {
+          const row = this.db
+            .getConnection()
+            .prepare("SELECT relative_path FROM flow_video_versions WHERE version_id = ?")
+            .get(input.sourceVersionId) as { relative_path: string } | undefined;
+          if (row) {
+            const safeProj = projectId.replace(/[^a-zA-Z0-9_-]/g, "_").replace(/_+/g, "_").slice(0, 64) || "global";
+            const candidateRoots = [
+              path.join(dataDir, "flow-video-scenes", safeProj),
+              path.join(dataDir, "artifacts", projectId),
+              path.join(dataDir, "toolbox-outputs"),
+            ];
+            for (const root of candidateRoots) {
+              const p = path.resolve(root, row.relative_path);
+              if (p.startsWith(path.resolve(root)) && fs.existsSync(p)) {
+                originalBytes = fs.readFileSync(p);
+                break;
+              }
+            }
+          }
+        }
+        if (!originalBytes) {
+          result = {
+            ok: false,
+            action: "create_pipeline",
+            regeneratedExistingClips: 0,
+            errorCode: "INVALID_INPUT",
+            message: "未找到可用的源视频原件（请先在场景库登记已有 MP4/WebM 原件或通过受控入口传入原片字节）。",
+            liveOnlineVerified: false,
+          };
+        } else {
+          const pipeline = this.flowVideoEditPipeline.createPipeline({
+            pipelineId: input.pipelineId,
+            projectId,
+            title: input.title?.trim() || input.sourceTitle?.trim() || "Flow 视频编辑任务",
+            originalBytes,
+            originalVersionId: input.sourceVersionId?.trim(),
+            originalDurationSeconds: input.sourceDurationSeconds,
+            originalResolution:
+              input.sourceWidth && input.sourceHeight
+                ? `${input.sourceWidth}x${input.sourceHeight}`
+                : undefined,
+            originalRemoteRef: input.sourceRemoteRef ?? null,
+            originalCreationQuoteId: input.originalCreationQuoteId ?? null,
+            steps: input.steps ?? [],
+          });
+          result = {
+            ok: true,
+            action: "create_pipeline",
+            pipeline,
+            regeneratedExistingClips: 0,
+            message: `已创建视频编辑流水线 ${pipeline.pipelineId}（原件已锁定为不可变 v0，共 ${pipeline.totalStepCount} 步）。`,
+            liveOnlineVerified: false,
+          };
+        }
+      } else if (input.action === "run_pipeline" || input.action === "resume_pipeline") {
+        if (!input.pipelineId) {
+          result = {
+            ok: false,
+            action: input.action,
+            regeneratedExistingClips: 0,
+            errorCode: "INVALID_INPUT",
+            message: "缺少 pipelineId。",
+            liveOnlineVerified: false,
+          };
+        } else {
+          const run = await this.flowVideoEditPipeline.resumeVideoEditPipeline(input.pipelineId);
+          const blockedStep = run.pipeline.steps.find((s) => s.status !== "completed");
+          result = {
+            ok: run.pipeline.status === "completed",
+            action: input.action,
+            pipeline: run.pipeline,
+            skippedCompletedSteps: run.skippedCompletedSteps,
+            regeneratedExistingClips: run.regeneratedExistingClips,
+            errorCode: blockedStep?.errorCode ?? undefined,
+            message:
+              run.pipeline.status === "completed"
+                ? `流水线已完成（跳过已完成 ${run.skippedCompletedSteps} 步，重生成片段=${run.regeneratedExistingClips}，本机成片=${run.pipeline.exportedDeliverablePath ?? "无"}）。`
+                : `流水线暂停在「${blockedStep?.title ?? "未知步骤"}」（状态 ${blockedStep?.status ?? run.pipeline.status} · 跳过已完成 ${run.skippedCompletedSteps} 步 · 重生成片段=${run.regeneratedExistingClips}）：${blockedStep?.errorMessage ?? run.pipeline.resumeRecommendedAction ?? ""}`,
+            liveOnlineVerified: run.pipeline.liveOnlineVerified,
+          };
+        }
+      } else if (input.action === "cancel_pipeline") {
+        if (!input.pipelineId) {
+          result = {
+            ok: false,
+            action: "cancel_pipeline",
+            regeneratedExistingClips: 0,
+            errorCode: "INVALID_INPUT",
+            message: "缺少 pipelineId。",
+            liveOnlineVerified: false,
+          };
+        } else {
+          const pipeline = this.flowVideoEditPipeline.cancelVideoEditPipeline(
+            input.pipelineId,
+            input.cancelReason,
+          );
+          result = {
+            ok: true,
+            action: "cancel_pipeline",
+            pipeline,
+            regeneratedExistingClips: 0,
+            message: `已取消后续步骤，已完成 ${pipeline.completedStepCount} 步与原片完整保留（重生成=0）。`,
+            liveOnlineVerified: false,
+          };
+        }
+      } else if (input.action === "reconcile_step") {
+        if (!input.pipelineId || !input.stepId || input.reconcileOutcome !== "confirm_unsubmitted") {
+          result = {
+            ok: false,
+            action: "reconcile_step",
+            regeneratedExistingClips: 0,
+            errorCode: "INVALID_INPUT",
+            message: "核对恢复需要 pipelineId、stepId；补下载字节请通过受控下载恢复通道挂载。",
+            liveOnlineVerified: false,
+          };
+        } else {
+          const pipeline = this.flowVideoEditPipeline.reconcileUnknownStep(
+            input.pipelineId,
+            input.stepId,
+            { outcome: "confirm_unsubmitted", note: input.reconcileNote },
+          );
+          result = {
+            ok: true,
+            action: "reconcile_step",
+            pipeline,
+            regeneratedExistingClips: 0,
+            message: `步骤 ${input.stepId} 已核对确认未提交，可从该步骤安全断点续接。`,
+            liveOnlineVerified: false,
+          };
+        }
+      } else {
+        result = {
+          ok: false,
+          action: input.action,
+          regeneratedExistingClips: 0,
+          errorCode: "INVALID_INPUT",
+          message: `不支持的操作：${String(input.action)}`,
+          liveOnlineVerified: false,
+        };
+      }
+    } catch (err) {
+      result = {
+        ok: false,
+        action: input.action,
+        regeneratedExistingClips: 0,
+        errorCode: err instanceof HubError ? err.code : "ADAPTER_UNAVAILABLE",
+        message: err instanceof Error ? err.message : String(err),
+        liveOnlineVerified: false,
       };
     }
 
@@ -8184,6 +8463,8 @@ export class HubService {
         );
         // R14 (#62): Attach official 0-credit per-model rolling 24h quota & retained queue summary
         const flowImageQuota = this.flowImageQuota.getSummary();
+        // R18 (#66): Attach real gflow-cli 0.124.0 Flow video edit/extend/scene checkpoint pipeline summary
+        const flowVideoEditPipelineSummary = this.flowVideoEditPipeline.getSummary(projectId ?? undefined);
 
         return {
           ...plat,
@@ -8191,6 +8472,7 @@ export class HubService {
           flowManagedSetup,
           flowVideoContractSummary,
           flowImageQuota,
+          flowVideoEditPipelineSummary,
           ...(recentFlowImages.length > 0 ? { flowImageItems: recentFlowImages } : {}),
           ...(recentFlowVideos.length > 0 ? { flowVideoItems: recentFlowVideos } : {}),
           ...(flowImageVersions.length > 0 ? { flowImageVersions } : {}),
@@ -9155,6 +9437,12 @@ export function formatSnapshotAsText(snapshot: HubSnapshot): string {
           `    最近 5 维核查：${lc.ok ? "通过" : `拦截[${lc.guardCode ?? "ERROR"}]`} · ${lc.specKey}（指纹 ${lc.specFingerprint}）· 预估 ${lc.totalEstimatedCredits ?? "未知"} 积分 · 分池隔离=${lc.poolIsolationStatus}`,
         );
       }
+    }
+    if (platform.flowVideoEditPipelineSummary) {
+      const ep = platform.flowVideoEditPipelineSummary;
+      lines.push(
+        `  Flow 视频编辑流水线（R18 · gflow-cli ${ep.cliVersion}）：共 ${ep.totalPipelines} 条 · 可断点续接 ${ep.resumableCount} 条 · 失联待核对 ${ep.unknownOutcomeCount} 条 · 已完成片段重生成=${ep.totalRegeneratedExistingClips}（严禁复用原始创建报价）。`,
+      );
     }
     if (platform.flowImageQuota) {
       const fq = platform.flowImageQuota;
@@ -10678,6 +10966,49 @@ export function formatFlowVideoT2vAsText(result: FlowVideoT2vActionResult): stri
     lines.push(
       `原记录核对：${rec.jobId}/${rec.stepId} · ${rec.submissionPhase}（${rec.submissionPhaseLabel}）· remoteRef=${rec.remoteRef ?? "无"}`,
     );
+  }
+  return lines.join("\n");
+}
+
+// R18 (#66): Shared public outcome & text formatter for Flow video edit/extend/scene pipeline
+export interface FlowVideoEditR18OperationOutcome {
+  isError: boolean;
+  result: FlowVideoEditR18ActionResult;
+  snapshot: HubSnapshot;
+}
+
+export function formatFlowVideoEditR18AsText(result: FlowVideoEditR18ActionResult): string {
+  const lines: string[] = [];
+  lines.push(
+    `Flow 视频编辑 [${result.action}] · ${result.ok ? "通过/成功" : `拦截/暂停${result.errorCode ? ` [${result.errorCode}]` : ""}`}`,
+  );
+  lines.push(`说明：${result.message}`);
+  lines.push(`已完成片段重生成次数：${result.regeneratedExistingClips}`);
+  if (result.skippedCompletedSteps !== undefined) {
+    lines.push(`跳过已完成步骤数：${result.skippedCompletedSteps}`);
+  }
+  if (result.disclosures && result.disclosures.length > 0) {
+    for (const d of result.disclosures) {
+      lines.push(
+        `步骤 ${d.index + 1} [${d.kind}] · ${d.locality} · 联网=${d.requiresNetwork ? "是" : "否"} · 上传=${d.uploadsToCloud ? "是" : "否"} · 独立报价=${d.requiresIndependentQuote ? "必需" : "免"} · ${d.disclosureLabel}`,
+      );
+      if (d.real0124Argv) {
+        lines.push(`  真实命令：gflow ${d.real0124Argv.join(" ")}`);
+      }
+      if (!d.quoteGuardOk && d.quoteGuardReason) {
+        lines.push(`  报价拦截 [${d.quoteGuardErrorCode}]：${d.quoteGuardReason}`);
+      }
+    }
+  }
+  if (result.pipeline) {
+    const p = result.pipeline;
+    lines.push(
+      `流水线 ${p.pipelineId} · 状态=${p.status} · 进度=${p.completedStepCount}/${p.totalStepCount} · 原件完好=${p.originalPreserved ? "是" : "否"} · 本机步=${p.localStepCount} · 云端步=${p.cloudStepCount}`,
+    );
+    lines.push(`版本谱系：${p.lineage.map((n) => n.label).join(" -> ")}`);
+    if (p.exportedDeliverablePath) {
+      lines.push(`本机成片导出：${p.exportedDeliverablePath}（SHA-256 ${p.exportedDeliverableSha256?.slice(0, 12) ?? "无"}）`);
+    }
   }
   return lines.join("\n");
 }

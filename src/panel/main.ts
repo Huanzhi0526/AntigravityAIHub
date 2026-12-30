@@ -2762,6 +2762,96 @@ rootEl.addEventListener("click", (event) => {
     return;
   }
 
+  // R18 (#66) Flow video edit / extend / local scene disclosure, resume & cancel actions
+  if (action === "flow-video-edit-disclose") {
+    if (!state.canCallServerTools) return;
+    state.busy = true;
+    render("#btn-flow-r18-disclose");
+    void (async () => {
+      try {
+        const result = await app.callServerTool({
+          name: "hub_app_flow_video_edit_r18",
+          arguments: {
+            action: "disclose_plan",
+            sourceVersionId: "v0",
+            steps: [
+              { kind: "extract_frame", framePosition: "first" },
+              {
+                kind: "video_extend",
+                prompt: "smooth camera continuation",
+                aspect: "16:9",
+                durationSeconds: 5,
+                segments: 1,
+                authorizedMaxCredits: 25,
+              },
+              { kind: "arrange_shots", shotOrderVersionIds: ["v0", "ext1"] },
+              { kind: "export_playable_scene" },
+            ],
+            sessionId: state.snapshot?.session.sessionId,
+          },
+        });
+        const structured = result.structuredContent as
+          | {
+              disclosures?: import("../shared/types.js").FlowVideoEditStepDisclosure[];
+              snapshot?: unknown;
+              message?: string;
+            }
+          | undefined;
+        if (structured?.snapshot) {
+          ingestSnapshotFromStructuredContent(structured.snapshot);
+        }
+        if (structured?.disclosures) {
+          state.flowVideoEditR18Disclosures = structured.disclosures;
+        }
+        state.liveMessage = structured?.message ?? "已完成视频编辑步骤与收费披露核查。";
+      } catch (err) {
+        state.liveMessage = `步骤披露核查失败：${err instanceof Error ? err.message : String(err)}`;
+      } finally {
+        state.busy = false;
+        render("#btn-flow-r18-disclose");
+      }
+    })();
+    return;
+  }
+
+  if (action === "flow-video-edit-resume" || action === "flow-video-edit-cancel") {
+    if (!state.canCallServerTools) return;
+    const pipelineId = target.dataset.pipelineId?.trim();
+    if (!pipelineId) return;
+    state.busy = true;
+    render(`[data-pipeline-id="${pipelineId}"]`);
+    void (async () => {
+      try {
+        const result = await app.callServerTool({
+          name: "hub_app_flow_video_edit_r18",
+          arguments: {
+            action: action === "flow-video-edit-resume" ? "resume_pipeline" : "cancel_pipeline",
+            pipelineId,
+            sessionId: state.snapshot?.session.sessionId,
+          },
+        });
+        const structured = result.structuredContent as
+          | {
+              snapshot?: unknown;
+              message?: string;
+            }
+          | undefined;
+        if (structured?.snapshot) {
+          ingestSnapshotFromStructuredContent(structured.snapshot);
+        }
+        state.liveMessage =
+          structured?.message ??
+          (action === "flow-video-edit-resume" ? "已从断点继续执行。" : "已取消后续步骤。");
+      } catch (err) {
+        state.liveMessage = `视频编辑流水线操作失败：${err instanceof Error ? err.message : String(err)}`;
+      } finally {
+        state.busy = false;
+        render();
+      }
+    })();
+    return;
+  }
+
   // R16 (#64) Verified gflow-cli 0.124.0 5-dim text-to-video limit & pool-isolation check
   if (action === "flow-video-check-5dim") {
     if (!state.canCallServerTools) return;

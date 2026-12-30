@@ -291,6 +291,8 @@ export function createInitialViewState(): PanelViewState {
     flowVideoOnlyPool: "",
     flowVideo5DimCheck: null,
     flowVideo5DimDirty: false,
+    // R18 (#66)
+    flowVideoEditR18Disclosures: [],
     // V07 (#27)
     taskSourceFilter: "all",
     taskPlatformFilter: "all",

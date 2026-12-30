@@ -911,3 +911,5 @@ export * from "./managed-setup.js";
 export * from "./video-contract-driver.js";
 // R14 (#62): Flow official 0-credit per-model rolling 24h quota, real 0.124.0 argv & retained queue
 export * from "./image-quota.js";
+// R18 (#66): Real gflow-cli 0.124.0 Flow video edit/extend/scene checkpoint pipeline
+export * from "./video-edit-pipeline.js";

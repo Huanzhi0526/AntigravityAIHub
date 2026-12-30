@@ -376,6 +376,8 @@ export interface PanelViewState {
   flowVideoOnlyPool: string;
   flowVideo5DimCheck: import("../shared/types.js").FlowVideoLimitCheckResult | null;
   flowVideo5DimDirty: boolean;
+  // R18 (#66): Flow video edit / extend / local scene export & resume disclosures
+  flowVideoEditR18Disclosures: import("../shared/types.js").FlowVideoEditStepDisclosure[];
   // R08 (#56) one-time supervised Colab first-launch verification UI state
   colabVerifyPanelOpen: boolean;
   colabVerifyHardware: string;

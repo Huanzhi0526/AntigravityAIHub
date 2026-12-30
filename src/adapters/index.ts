@@ -128,6 +128,23 @@ export {
   type FlowImageModelQuotaRule,
   type BuildRealFlowImageArgvInput,
   type FlowImageQuotaManagerOptions,
+  // R18 (#66)
+  ORIGINAL_CREATION_QUOTE_REUSE_FORBIDDEN,
+  CREDIT_POOL_UNVERIFIABLE,
+  buildRealFlowVideoExtendArgv,
+  buildRealFlowVideoEditArgv,
+  buildRealFlowVideoAssembleArgv,
+  buildRealFlowSceneCreateArgv,
+  buildRealFlowSceneShowArgv,
+  computeFlowVideoEditSpecFingerprint,
+  assertIndependentVideoEditQuote,
+  buildVideoEditStepDisclosure,
+  ensureFlowVideoEditPipelineSchema,
+  FlowVideoEditPipelineEngine,
+  type FlowVideoEditCloudExecRequest,
+  type FlowVideoEditCloudExecResult,
+  type FlowVideoEditCloudExecutor,
+  type FlowVideoEditPipelineEngineOptions,
 } from "./flow/index.js";
 export type { FlowCommandResult } from "./flow/types.js";
 export * as flowAdapter from "./flow/index.js";

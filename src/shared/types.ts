@@ -444,6 +444,8 @@ export interface PlatformStatusSummary {
   flowVideoContractSummary?: FlowVideoContractSummary;
   // R14 (#62): Flow official 0-credit per-model rolling 24h quota & retained queue summary
   flowImageQuota?: FlowImageQuotaSummary;
+  // R18 (#66): Real gflow-cli 0.124.0 Flow video edit/extend/scene checkpoint pipeline summary
+  flowVideoEditPipelineSummary?: FlowVideoEditPipelineSummary;
   // V12 (#32)
   colabApprovedScripts?: ColabApprovedScriptSummary[];
   colabRuntimeHandoffs?: ColabRuntimeHandoffView[];
@@ -6913,4 +6915,256 @@ export interface FlowImageQuotaSummary {
   autoFallbackGeminiApiAllowed: false;
   extraPurchasePathAvailable: false;
   noExtraPurchaseNote: string;
+}
+
+// =========================================================================
+// R18 (#66): Real gflow-cli 0.124.0 Flow Video Edit / Extend / Scene Pipeline
+// =========================================================================
+
+export type FlowVideoEditStepLocality = "local_zero_credit" | "cloud_spend";
+
+export type FlowVideoEditPipelineStepKind =
+  | "extract_frame"
+  | "arrange_shots"
+  | "trim_timeline"
+  | "export_playable_scene"
+  | "video_extend"
+  | "video_edit"
+  | "scene_create"
+  | "scene_show";
+
+export type FlowVideoEditStepStatus =
+  | "pending"
+  | "completed"
+  | "failed"
+  | "cancelled"
+  | "outcome_unknown";
+
+export type FlowVideoEditPipelineStatus =
+  | "draft"
+  | "running"
+  | "cancelled"
+  | "failed"
+  | "outcome_unknown"
+  | "completed";
+
+export type FlowVideoEditQuoteKind =
+  | "independent_extend_quote"
+  | "independent_edit_quote"
+  | "original_creation_quote";
+
+export interface FlowVideoEditQuote {
+  quoteId: string;
+  quoteKind: FlowVideoEditQuoteKind;
+  operation: "video_extend" | "video_edit";
+  sourceVersionId: string;
+  specFingerprint: string;
+  quotedCredits: number;
+  authorizedMaxCredits: number;
+  expiresAt: string;
+  reusedFromOriginalCreation?: boolean;
+  originalCreationQuoteId?: string | null;
+  onlyPool?: string | null;
+  poolIsolationProven?: boolean;
+}
+
+export interface FlowVideoEditStepPlanInput {
+  stepId?: string;
+  kind: FlowVideoEditPipelineStepKind;
+  title?: string;
+  sourceVersionId?: string;
+  prompt?: string;
+  aspect?: FlowVideo0124Aspect;
+  durationSeconds?: number;
+  segments?: number;
+  model?: "omni-1.2" | "omni-1.2-flash";
+  resolution?: FlowVideo0124Resolution;
+  count?: number;
+  refs?: string[];
+  projectRef?: string;
+  sceneRef?: string;
+  resumeFromRef?: string;
+  clipRefs?: string[];
+  outFile?: string;
+  outDir?: string;
+  profile?: string;
+  framePosition?: "first" | "keyframe" | "last";
+  frameTimestampMs?: number;
+  shotOrderVersionIds?: string[];
+  trims?: Array<{ versionId: string; trimStartSeconds: number; trimEndSeconds: number }>;
+  quote?: FlowVideoEditQuote | null;
+  originalCreationQuoteId?: string | null;
+  authorizedMaxCredits?: number;
+  availableTotalCredits?: number;
+  onlyPool?: string | null;
+  poolIsolationProven?: boolean;
+}
+
+export interface FlowVideoEditStepDisclosure {
+  stepId: string;
+  index: number;
+  kind: FlowVideoEditPipelineStepKind;
+  title: string;
+  locality: FlowVideoEditStepLocality;
+  requiresNetwork: boolean;
+  uploadsToCloud: boolean;
+  spendsCredits: boolean;
+  requiresIndependentQuote: boolean;
+  estimatedCredits: number | null;
+  disclosureLabel: string;
+  real0124Argv: string[] | null;
+  quoteGuardOk: boolean;
+  quoteGuardErrorCode: string | null;
+  quoteGuardReason: string | null;
+}
+
+export interface FlowVideoEditLineageNode {
+  versionId: string;
+  pipelineId: string;
+  label: string;
+  parentVersionId: string | null;
+  rootVersionId: string;
+  operation: "original" | "video_extend" | "video_edit" | "extract_frame" | "scene_export";
+  immutable: boolean;
+  relativePath: string;
+  mimeType: string;
+  sizeBytes: number;
+  sha256: string;
+  shortSha256: string;
+  durationSeconds: number | null;
+  resolution: string | null;
+  format: string;
+  remoteRef: string | null;
+  creditsUsed: number;
+  createdAt: string;
+}
+
+export interface FlowVideoEditTimelineShot {
+  shotId: string;
+  versionId: string;
+  title: string;
+  order: number;
+  trimStartSeconds: number;
+  trimEndSeconds: number;
+  originalDurationSeconds: number;
+  effectiveDurationSeconds: number;
+}
+
+export interface FlowVideoEditPipelineStepState {
+  stepId: string;
+  index: number;
+  kind: FlowVideoEditPipelineStepKind;
+  title: string;
+  status: FlowVideoEditStepStatus;
+  locality: FlowVideoEditStepLocality;
+  requiresNetwork: boolean;
+  uploadsToCloud: boolean;
+  spendsCredits: boolean;
+  requiresIndependentQuote: boolean;
+  disclosureLabel: string;
+  estimatedCredits: number | null;
+  actualCredits: number | null;
+  real0124Argv: string[] | null;
+  outputVersionId: string | null;
+  outputRelativePath: string | null;
+  outputSha256: string | null;
+  remoteRef: string | null;
+  submissionPhase: SubmissionPhase | null;
+  attemptCount: number;
+  errorCode: string | null;
+  errorMessage: string | null;
+  completedAt: string | null;
+  updatedAt: string;
+}
+
+export interface FlowVideoEditPipelineView {
+  pipelineId: string;
+  projectId: string;
+  title: string;
+  status: FlowVideoEditPipelineStatus;
+  originalVersionId: string;
+  originalSha256: string;
+  originalPreserved: boolean;
+  lineage: FlowVideoEditLineageNode[];
+  timelineShots: FlowVideoEditTimelineShot[];
+  steps: FlowVideoEditPipelineStepState[];
+  completedStepCount: number;
+  totalStepCount: number;
+  localStepCount: number;
+  cloudStepCount: number;
+  totalEstimatedCloudCredits: number;
+  totalActualCloudCredits: number;
+  regeneratedExistingClips: number;
+  lastCompletedStepIndex: number;
+  resumeFromStepId: string | null;
+  resumeRecommendedAction: string | null;
+  exportedDeliverablePath: string | null;
+  exportedDeliverableSha256: string | null;
+  exportedManifestPath: string | null;
+  exportedManifestSha256: string | null;
+  liveOnlineVerified: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface FlowVideoEditPipelineSummary {
+  cliVersion: string;
+  totalPipelines: number;
+  resumableCount: number;
+  unknownOutcomeCount: number;
+  totalRegeneratedExistingClips: number;
+  originalCreationQuoteReuseBlocked: true;
+  localZeroCreditSupported: true;
+  liveOnlineVerified: false;
+  pipelines: FlowVideoEditPipelineView[];
+}
+
+export interface FlowVideoEditR18ActionRequest {
+  action:
+    | "disclose_plan"
+    | "create_pipeline"
+    | "run_pipeline"
+    | "resume_pipeline"
+    | "cancel_pipeline"
+    | "reconcile_step"
+    | "get_pipeline"
+    | "list_pipelines"
+    | "verify_lineage";
+  projectId?: string;
+  sessionId?: string;
+  pipelineId?: string;
+  stepId?: string;
+  title?: string;
+  sourceVersionId?: string;
+  sourceTitle?: string;
+  sourceDurationSeconds?: number;
+  sourceWidth?: number;
+  sourceHeight?: number;
+  sourceRemoteRef?: string;
+  originalCreationQuoteId?: string;
+  steps?: FlowVideoEditStepPlanInput[];
+  cancelReason?: string;
+  reconcileOutcome?: "attach_verified_download" | "confirm_unsubmitted";
+  reconcileRemoteRef?: string;
+  reconcileCreditsUsed?: number;
+  reconcileNote?: string;
+}
+
+export interface FlowVideoEditR18ActionResult {
+  ok: boolean;
+  action: FlowVideoEditR18ActionRequest["action"];
+  disclosures?: FlowVideoEditStepDisclosure[];
+  pipeline?: FlowVideoEditPipelineView | null;
+  pipelines?: FlowVideoEditPipelineView[];
+  lineageIntegrity?: {
+    ok: boolean;
+    originalPreserved: boolean;
+    checkedCount: number;
+    brokenVersionIds: string[];
+  };
+  regeneratedExistingClips: number;
+  skippedCompletedSteps?: number;
+  errorCode?: string;
+  message: string;
+  liveOnlineVerified: boolean;
 }

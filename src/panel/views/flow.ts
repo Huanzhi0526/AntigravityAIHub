@@ -4,6 +4,7 @@ import { escapeHtml, getPlatformSummary, safeRenderPlatformSection } from "../ut
 import { renderFlowImageQuotaCard } from "./flow-image-quota.js";
 import { renderFlowManagedSetupCard } from "./flow-setup.js";
 import { renderFlowVideoLimitsCard } from "./flow-video-limits.js";
+import { renderFlowVideoEditCard } from "./flow-video-edit-card.js";
 import type {
   FlowImageEditOperation,
   FlowImageItemView,
@@ -1333,6 +1334,7 @@ export function renderFlowView(state: PanelViewState, snapshot: HubSnapshot): st
             </button>
           </div>
         </section>
+        ${renderFlowVideoEditCard(state, plat)}
         ${renderFlowVideoSceneSection(state, snapshot)}
       `;
     } else if (mode === "image") {
