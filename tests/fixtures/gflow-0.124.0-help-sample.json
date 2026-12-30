@@ -1,0 +1,4928 @@
+{
+  "schema": 1,
+  "name": "gflow",
+  "version": "0.124.0",
+  "commands": [
+    {
+      "path": [
+        "auth"
+      ],
+      "summary": "Manage Google sessions for Flow.",
+      "aliases": [],
+      "spends_credits": false,
+      "deprecated": false,
+      "replaced_by": null,
+      "params": []
+    },
+    {
+      "path": [
+        "auth",
+        "login"
+      ],
+      "summary": "One-time interactive sign-in.",
+      "aliases": [],
+      "spends_credits": false,
+      "deprecated": false,
+      "replaced_by": null,
+      "params": [
+        {
+          "name": "--profile",
+          "opts": [
+            "--profile"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--browser",
+          "opts": [
+            "--browser"
+          ],
+          "type": "choice",
+          "required": false,
+          "choices": [
+            "auto",
+            "chrome",
+            "internal"
+          ]
+        },
+        {
+          "name": "--account",
+          "opts": [
+            "--account"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--music",
+          "opts": [
+            "--music"
+          ],
+          "type": "flag",
+          "required": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "auth",
+        "open"
+      ],
+      "summary": "Open an existing profile's browser for manual steps without auto-closing.",
+      "aliases": [],
+      "spends_credits": false,
+      "deprecated": false,
+      "replaced_by": null,
+      "params": [
+        {
+          "name": "--profile",
+          "opts": [
+            "--profile"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--browser",
+          "opts": [
+            "--browser"
+          ],
+          "type": "choice",
+          "required": false,
+          "choices": [
+            "auto",
+            "chrome",
+            "internal"
+          ]
+        },
+        {
+          "name": "--url",
+          "opts": [
+            "--url"
+          ],
+          "type": "text",
+          "required": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "auth",
+        "status"
+      ],
+      "summary": "Show whether a profile has a saved session and verify it against Flow.",
+      "aliases": [],
+      "spends_credits": false,
+      "deprecated": false,
+      "replaced_by": null,
+      "params": [
+        {
+          "name": "--profile",
+          "opts": [
+            "--profile"
+          ],
+          "type": "text",
+          "required": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "auth",
+        "renew"
+      ],
+      "summary": "Refresh saved sessions headlessly, without signing in again.",
+      "aliases": [],
+      "spends_credits": false,
+      "deprecated": false,
+      "replaced_by": null,
+      "params": [
+        {
+          "name": "--profile",
+          "opts": [
+            "--profile"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--all",
+          "opts": [
+            "--all"
+          ],
+          "type": "flag",
+          "required": false
+        },
+        {
+          "name": "--output",
+          "opts": [
+            "-o",
+            "--output"
+          ],
+          "type": "format",
+          "required": false,
+          "choices": [
+            "id",
+            "json",
+            "table"
+          ]
+        },
+        {
+          "name": "--json",
+          "opts": [
+            "--json"
+          ],
+          "type": "flag",
+          "required": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "auth",
+        "list"
+      ],
+      "summary": "List every profile and indicate the current default.",
+      "aliases": [],
+      "spends_credits": false,
+      "deprecated": false,
+      "replaced_by": null,
+      "params": [
+        {
+          "name": "--output",
+          "opts": [
+            "-o",
+            "--output"
+          ],
+          "type": "format",
+          "required": false,
+          "choices": [
+            "id",
+            "json",
+            "table"
+          ]
+        },
+        {
+          "name": "--json",
+          "opts": [
+            "--json"
+          ],
+          "type": "flag",
+          "required": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "auth",
+        "use"
+      ],
+      "summary": "Set NAME as the default profile.",
+      "aliases": [],
+      "spends_credits": false,
+      "deprecated": false,
+      "replaced_by": null,
+      "params": [
+        {
+          "name": "NAME",
+          "opts": [],
+          "type": "text",
+          "required": true
+        }
+      ]
+    },
+    {
+      "path": [
+        "auth",
+        "logout"
+      ],
+      "summary": "Delete a profile's saved session (irreversible).",
+      "aliases": [],
+      "spends_credits": false,
+      "deprecated": false,
+      "replaced_by": null,
+      "params": [
+        {
+          "name": "--profile",
+          "opts": [
+            "--profile"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--yes",
+          "opts": [
+            "--yes",
+            "-y"
+          ],
+          "type": "flag",
+          "required": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "auth",
+        "accept-upload-terms"
+      ],
+      "summary": "Record, as the account owner, Flow's one-time video upload terms in a profile.",
+      "aliases": [],
+      "spends_credits": false,
+      "deprecated": false,
+      "replaced_by": null,
+      "params": [
+        {
+          "name": "--profile",
+          "opts": [
+            "--profile"
+          ],
+          "type": "text",
+          "required": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "cancel"
+      ],
+      "summary": "Abort a queued job by id.",
+      "aliases": [],
+      "spends_credits": false,
+      "deprecated": false,
+      "replaced_by": null,
+      "params": [
+        {
+          "name": "TASK_ID",
+          "opts": [],
+          "type": "text",
+          "required": true
+        },
+        {
+          "name": "--output",
+          "opts": [
+            "-o",
+            "--output"
+          ],
+          "type": "format",
+          "required": false,
+          "choices": [
+            "id",
+            "json",
+            "table"
+          ]
+        },
+        {
+          "name": "--json",
+          "opts": [
+            "--json"
+          ],
+          "type": "flag",
+          "required": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "reconcile"
+      ],
+      "summary": "Settle a queued job whose outcome gflow lost, by reading its Flow project.",
+      "aliases": [],
+      "spends_credits": false,
+      "deprecated": false,
+      "replaced_by": null,
+      "params": [
+        {
+          "name": "TASK_ID",
+          "opts": [],
+          "type": "text",
+          "required": true
+        },
+        {
+          "name": "--output",
+          "opts": [
+            "-o",
+            "--output"
+          ],
+          "type": "format",
+          "required": false,
+          "choices": [
+            "id",
+            "json",
+            "table"
+          ]
+        },
+        {
+          "name": "--json",
+          "opts": [
+            "--json"
+          ],
+          "type": "flag",
+          "required": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "capabilities"
+      ],
+      "summary": "Show what gflow can drive: yes / no / partial / unknown per capability.",
+      "aliases": [],
+      "spends_credits": false,
+      "deprecated": false,
+      "replaced_by": null,
+      "params": [
+        {
+          "name": "--profile",
+          "opts": [
+            "--profile"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--output",
+          "opts": [
+            "-o",
+            "--output"
+          ],
+          "type": "format",
+          "required": false,
+          "choices": [
+            "json",
+            "table"
+          ]
+        },
+        {
+          "name": "--json",
+          "opts": [
+            "--json"
+          ],
+          "type": "flag",
+          "required": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "credits",
+        "user"
+      ],
+      "summary": "Show the credit balance for one profile.",
+      "aliases": [],
+      "spends_credits": false,
+      "deprecated": false,
+      "replaced_by": null,
+      "params": [
+        {
+          "name": "--profile",
+          "opts": [
+            "--profile"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--refresh",
+          "opts": [
+            "--refresh"
+          ],
+          "type": "flag",
+          "required": false
+        },
+        {
+          "name": "--output",
+          "opts": [
+            "-o",
+            "--output"
+          ],
+          "type": "format",
+          "required": false,
+          "choices": [
+            "id",
+            "json",
+            "table"
+          ]
+        },
+        {
+          "name": "--json",
+          "opts": [
+            "--json"
+          ],
+          "type": "flag",
+          "required": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "credits",
+        "list"
+      ],
+      "summary": "Show credit balances for all saved profiles.",
+      "aliases": [],
+      "spends_credits": false,
+      "deprecated": false,
+      "replaced_by": null,
+      "params": [
+        {
+          "name": "--refresh",
+          "opts": [
+            "--refresh"
+          ],
+          "type": "flag",
+          "required": false
+        },
+        {
+          "name": "--output",
+          "opts": [
+            "-o",
+            "--output"
+          ],
+          "type": "format",
+          "required": false,
+          "choices": [
+            "id",
+            "json",
+            "table"
+          ]
+        },
+        {
+          "name": "--json",
+          "opts": [
+            "--json"
+          ],
+          "type": "flag",
+          "required": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "data",
+        "media"
+      ],
+      "summary": "Show local metadata for a media asset by its Flow media ID.",
+      "aliases": [],
+      "spends_credits": false,
+      "deprecated": false,
+      "replaced_by": null,
+      "params": [
+        {
+          "name": "MEDIA_ID",
+          "opts": [],
+          "type": "text",
+          "required": true
+        },
+        {
+          "name": "--profile",
+          "opts": [
+            "--profile"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--check",
+          "opts": [
+            "--check"
+          ],
+          "type": "flag",
+          "required": false
+        },
+        {
+          "name": "--output",
+          "opts": [
+            "-o",
+            "--output"
+          ],
+          "type": "format",
+          "required": false,
+          "choices": [
+            "json",
+            "table"
+          ]
+        },
+        {
+          "name": "--json",
+          "opts": [
+            "--json"
+          ],
+          "type": "flag",
+          "required": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "data",
+        "download"
+      ],
+      "summary": "Fetch an already-generated video from Flow by its media ID.",
+      "aliases": [],
+      "spends_credits": false,
+      "deprecated": false,
+      "replaced_by": null,
+      "params": [
+        {
+          "name": "MEDIA_ID",
+          "opts": [],
+          "type": "text",
+          "required": true
+        },
+        {
+          "name": "--out",
+          "opts": [
+            "--out"
+          ],
+          "type": "directory",
+          "required": false
+        },
+        {
+          "name": "--profile",
+          "opts": [
+            "--profile"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--output",
+          "opts": [
+            "-o",
+            "--output"
+          ],
+          "type": "format",
+          "required": false,
+          "choices": [
+            "id",
+            "json",
+            "table"
+          ]
+        },
+        {
+          "name": "--json",
+          "opts": [
+            "--json"
+          ],
+          "type": "flag",
+          "required": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "data",
+        "list",
+        "projects"
+      ],
+      "summary": "List projects newest-first.",
+      "aliases": [],
+      "spends_credits": false,
+      "deprecated": false,
+      "replaced_by": null,
+      "params": [
+        {
+          "name": "--profile",
+          "opts": [
+            "--profile"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--limit",
+          "opts": [
+            "--limit"
+          ],
+          "type": "integer range",
+          "required": false
+        },
+        {
+          "name": "--offset",
+          "opts": [
+            "--offset"
+          ],
+          "type": "integer range",
+          "required": false
+        },
+        {
+          "name": "--output",
+          "opts": [
+            "-o",
+            "--output"
+          ],
+          "type": "format",
+          "required": false,
+          "choices": [
+            "id",
+            "json",
+            "table"
+          ]
+        },
+        {
+          "name": "--json",
+          "opts": [
+            "--json"
+          ],
+          "type": "flag",
+          "required": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "data",
+        "list",
+        "images"
+      ],
+      "summary": "List images newest-first.",
+      "aliases": [],
+      "spends_credits": false,
+      "deprecated": false,
+      "replaced_by": null,
+      "params": [
+        {
+          "name": "--profile",
+          "opts": [
+            "--profile"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--limit",
+          "opts": [
+            "--limit"
+          ],
+          "type": "integer range",
+          "required": false
+        },
+        {
+          "name": "--offset",
+          "opts": [
+            "--offset"
+          ],
+          "type": "integer range",
+          "required": false
+        },
+        {
+          "name": "--output",
+          "opts": [
+            "-o",
+            "--output"
+          ],
+          "type": "format",
+          "required": false,
+          "choices": [
+            "id",
+            "json",
+            "table"
+          ]
+        },
+        {
+          "name": "--json",
+          "opts": [
+            "--json"
+          ],
+          "type": "flag",
+          "required": false
+        },
+        {
+          "name": "--all-copies",
+          "opts": [
+            "--all-copies"
+          ],
+          "type": "flag",
+          "required": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "data",
+        "list",
+        "videos"
+      ],
+      "summary": "List videos newest-first.",
+      "aliases": [],
+      "spends_credits": false,
+      "deprecated": false,
+      "replaced_by": null,
+      "params": [
+        {
+          "name": "--profile",
+          "opts": [
+            "--profile"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--limit",
+          "opts": [
+            "--limit"
+          ],
+          "type": "integer range",
+          "required": false
+        },
+        {
+          "name": "--offset",
+          "opts": [
+            "--offset"
+          ],
+          "type": "integer range",
+          "required": false
+        },
+        {
+          "name": "--output",
+          "opts": [
+            "-o",
+            "--output"
+          ],
+          "type": "format",
+          "required": false,
+          "choices": [
+            "id",
+            "json",
+            "table"
+          ]
+        },
+        {
+          "name": "--json",
+          "opts": [
+            "--json"
+          ],
+          "type": "flag",
+          "required": false
+        },
+        {
+          "name": "--all-copies",
+          "opts": [
+            "--all-copies"
+          ],
+          "type": "flag",
+          "required": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "data",
+        "list",
+        "errors"
+      ],
+      "summary": "List failed generation operations newest-first (#341).",
+      "aliases": [],
+      "spends_credits": false,
+      "deprecated": false,
+      "replaced_by": null,
+      "params": [
+        {
+          "name": "--profile",
+          "opts": [
+            "--profile"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--limit",
+          "opts": [
+            "--limit"
+          ],
+          "type": "integer range",
+          "required": false
+        },
+        {
+          "name": "--offset",
+          "opts": [
+            "--offset"
+          ],
+          "type": "integer range",
+          "required": false
+        },
+        {
+          "name": "--output",
+          "opts": [
+            "-o",
+            "--output"
+          ],
+          "type": "format",
+          "required": false,
+          "choices": [
+            "id",
+            "json",
+            "table"
+          ]
+        },
+        {
+          "name": "--json",
+          "opts": [
+            "--json"
+          ],
+          "type": "flag",
+          "required": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "data",
+        "list",
+        "profiles"
+      ],
+      "summary": "List catalog-known profiles (not auth-known).",
+      "aliases": [],
+      "spends_credits": false,
+      "deprecated": false,
+      "replaced_by": null,
+      "params": [
+        {
+          "name": "--limit",
+          "opts": [
+            "--limit"
+          ],
+          "type": "integer range",
+          "required": false
+        },
+        {
+          "name": "--offset",
+          "opts": [
+            "--offset"
+          ],
+          "type": "integer range",
+          "required": false
+        },
+        {
+          "name": "--output",
+          "opts": [
+            "-o",
+            "--output"
+          ],
+          "type": "format",
+          "required": false,
+          "choices": [
+            "id",
+            "json",
+            "table"
+          ]
+        },
+        {
+          "name": "--json",
+          "opts": [
+            "--json"
+          ],
+          "type": "flag",
+          "required": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "data",
+        "stats"
+      ],
+      "summary": "Summarize local usage from counters and catalog (#1164).",
+      "aliases": [],
+      "spends_credits": false,
+      "deprecated": false,
+      "replaced_by": null,
+      "params": [
+        {
+          "name": "--weeks",
+          "opts": [
+            "--weeks"
+          ],
+          "type": "integer range",
+          "required": false
+        },
+        {
+          "name": "--output",
+          "opts": [
+            "-o",
+            "--output"
+          ],
+          "type": "format",
+          "required": false,
+          "choices": [
+            "json",
+            "table"
+          ]
+        },
+        {
+          "name": "--json",
+          "opts": [
+            "--json"
+          ],
+          "type": "flag",
+          "required": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "data",
+        "usage"
+      ],
+      "summary": "Count the images gflow generated per Flow daily limit, with the estimated reset.",
+      "aliases": [],
+      "spends_credits": false,
+      "deprecated": false,
+      "replaced_by": null,
+      "params": [
+        {
+          "name": "--profile",
+          "opts": [
+            "--profile"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--output",
+          "opts": [
+            "-o",
+            "--output"
+          ],
+          "type": "format",
+          "required": false,
+          "choices": [
+            "json",
+            "table"
+          ]
+        },
+        {
+          "name": "--json",
+          "opts": [
+            "--json"
+          ],
+          "type": "flag",
+          "required": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "data",
+        "prune"
+      ],
+      "summary": "Remove local_files rows whose paths no longer exist on disk.",
+      "aliases": [],
+      "spends_credits": false,
+      "deprecated": false,
+      "replaced_by": null,
+      "params": [
+        {
+          "name": "--dry-run",
+          "opts": [
+            "--dry-run"
+          ],
+          "type": "flag",
+          "required": false
+        },
+        {
+          "name": "--profile",
+          "opts": [
+            "--profile"
+          ],
+          "type": "text",
+          "required": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "data",
+        "errors",
+        "export"
+      ],
+      "summary": "Export failed operations as JSONL — archive history before pruning (#345).",
+      "aliases": [],
+      "spends_credits": false,
+      "deprecated": false,
+      "replaced_by": null,
+      "params": [
+        {
+          "name": "--profile",
+          "opts": [
+            "--profile"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--older-than",
+          "opts": [
+            "--older-than"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--out-file",
+          "opts": [
+            "--out-file"
+          ],
+          "type": "file",
+          "required": false
+        },
+        {
+          "name": "--output",
+          "opts": [
+            "-o",
+            "--output"
+          ],
+          "type": "format",
+          "required": false,
+          "choices": [
+            "json",
+            "table"
+          ]
+        },
+        {
+          "name": "--json",
+          "opts": [
+            "--json"
+          ],
+          "type": "flag",
+          "required": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "data",
+        "errors",
+        "prune"
+      ],
+      "summary": "Delete failed operations older than AGE — explicit retention (#345).",
+      "aliases": [],
+      "spends_credits": false,
+      "deprecated": false,
+      "replaced_by": null,
+      "params": [
+        {
+          "name": "--profile",
+          "opts": [
+            "--profile"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--older-than",
+          "opts": [
+            "--older-than"
+          ],
+          "type": "text",
+          "required": true
+        },
+        {
+          "name": "--dry-run",
+          "opts": [
+            "--dry-run"
+          ],
+          "type": "flag",
+          "required": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "data",
+        "sync"
+      ],
+      "summary": "Reconcile nameless catalog rows against remote Flow project listings.",
+      "aliases": [],
+      "spends_credits": false,
+      "deprecated": false,
+      "replaced_by": null,
+      "params": [
+        {
+          "name": "--names",
+          "opts": [
+            "--names"
+          ],
+          "type": "flag",
+          "required": true
+        },
+        {
+          "name": "--project",
+          "opts": [
+            "--project"
+          ],
+          "type": "text",
+          "required": false,
+          "multiple": true
+        },
+        {
+          "name": "--limit",
+          "opts": [
+            "--limit"
+          ],
+          "type": "integer range",
+          "required": false
+        },
+        {
+          "name": "--since",
+          "opts": [
+            "--since"
+          ],
+          "type": "datetime",
+          "required": false
+        },
+        {
+          "name": "--all",
+          "opts": [
+            "--all"
+          ],
+          "type": "flag",
+          "required": false
+        },
+        {
+          "name": "--max-projects",
+          "opts": [
+            "--max-projects"
+          ],
+          "type": "integer range",
+          "required": false
+        },
+        {
+          "name": "--dry-run",
+          "opts": [
+            "--dry-run"
+          ],
+          "type": "flag",
+          "required": false
+        },
+        {
+          "name": "--output",
+          "opts": [
+            "-o",
+            "--output"
+          ],
+          "type": "format",
+          "required": false,
+          "choices": [
+            "json",
+            "table"
+          ]
+        },
+        {
+          "name": "--json",
+          "opts": [
+            "--json"
+          ],
+          "type": "flag",
+          "required": false
+        },
+        {
+          "name": "--profile",
+          "opts": [
+            "--profile"
+          ],
+          "type": "text",
+          "required": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "download"
+      ],
+      "summary": "Fetch an already-generated video from Flow by its media ID.",
+      "aliases": [],
+      "spends_credits": false,
+      "deprecated": false,
+      "replaced_by": null,
+      "params": [
+        {
+          "name": "MEDIA_ID",
+          "opts": [],
+          "type": "text",
+          "required": true
+        },
+        {
+          "name": "--out",
+          "opts": [
+            "--out"
+          ],
+          "type": "directory",
+          "required": false
+        },
+        {
+          "name": "--profile",
+          "opts": [
+            "--profile"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--output",
+          "opts": [
+            "-o",
+            "--output"
+          ],
+          "type": "format",
+          "required": false,
+          "choices": [
+            "id",
+            "json",
+            "table"
+          ]
+        },
+        {
+          "name": "--json",
+          "opts": [
+            "--json"
+          ],
+          "type": "flag",
+          "required": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "video",
+        "assemble"
+      ],
+      "summary": "Join local or catalog clips with optional audio tracks (credit-free).",
+      "aliases": [],
+      "spends_credits": false,
+      "deprecated": false,
+      "replaced_by": null,
+      "params": [
+        {
+          "name": "CLIPS",
+          "opts": [],
+          "type": "text",
+          "required": true
+        },
+        {
+          "name": "--music",
+          "opts": [
+            "--music"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--voiceover",
+          "opts": [
+            "--voiceover"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--clip-volume",
+          "opts": [
+            "--clip-volume"
+          ],
+          "type": "float range",
+          "required": false
+        },
+        {
+          "name": "--music-volume",
+          "opts": [
+            "--music-volume"
+          ],
+          "type": "float range",
+          "required": false
+        },
+        {
+          "name": "--voiceover-volume",
+          "opts": [
+            "--voiceover-volume"
+          ],
+          "type": "float range",
+          "required": false
+        },
+        {
+          "name": "--duck",
+          "opts": [
+            "--duck",
+            "--no-duck"
+          ],
+          "type": "flag",
+          "required": false
+        },
+        {
+          "name": "--out-file",
+          "opts": [
+            "--out-file"
+          ],
+          "type": "file",
+          "required": true
+        },
+        {
+          "name": "--profile",
+          "opts": [
+            "--profile"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--output",
+          "opts": [
+            "-o",
+            "--output"
+          ],
+          "type": "format",
+          "required": false,
+          "choices": [
+            "json",
+            "table"
+          ]
+        },
+        {
+          "name": "--json",
+          "opts": [
+            "--json"
+          ],
+          "type": "flag",
+          "required": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "video",
+        "t2v"
+      ],
+      "summary": "Generate a video from a text prompt.",
+      "aliases": [],
+      "spends_credits": true,
+      "deprecated": false,
+      "replaced_by": null,
+      "params": [
+        {
+          "name": "--browser-visibility",
+          "opts": [
+            "--browser-visibility"
+          ],
+          "type": "choice",
+          "required": false,
+          "choices": [
+            "auto",
+            "headless",
+            "headed"
+          ]
+        },
+        {
+          "name": "PROMPT",
+          "opts": [],
+          "type": "text",
+          "required": true
+        },
+        {
+          "name": "--aspect",
+          "opts": [
+            "--aspect"
+          ],
+          "type": "choice",
+          "required": false,
+          "choices": [
+            "9:16",
+            "16:9"
+          ]
+        },
+        {
+          "name": "--model",
+          "opts": [
+            "--model"
+          ],
+          "type": "choice",
+          "required": false,
+          "choices": [
+            "omni-1.2-flash",
+            "omni-1.2",
+            "veo-lite",
+            "veo-lite-lp"
+          ]
+        },
+        {
+          "name": "--duration",
+          "opts": [
+            "--duration"
+          ],
+          "type": "choice",
+          "required": false,
+          "choices": [
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9",
+            "10",
+            "11",
+            "12",
+            "13",
+            "14",
+            "15"
+          ]
+        },
+        {
+          "name": "--resolution",
+          "opts": [
+            "--resolution"
+          ],
+          "type": "choice",
+          "required": false,
+          "choices": [
+            "360p",
+            "720p"
+          ]
+        },
+        {
+          "name": "--count",
+          "opts": [
+            "--count"
+          ],
+          "type": "integer range",
+          "required": false
+        },
+        {
+          "name": "--ui-mode",
+          "opts": [
+            "--ui-mode"
+          ],
+          "type": "choice",
+          "required": false,
+          "choices": [
+            "auto",
+            "classic",
+            "agentic"
+          ]
+        },
+        {
+          "name": "--reference-entity",
+          "opts": [
+            "--reference-entity"
+          ],
+          "type": "text",
+          "required": false,
+          "multiple": true
+        },
+        {
+          "name": "--reference-entity-name",
+          "opts": [
+            "--reference-entity-name"
+          ],
+          "type": "text",
+          "required": false,
+          "multiple": true
+        },
+        {
+          "name": "--profile",
+          "opts": [
+            "--profile"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--max-credits",
+          "opts": [
+            "--max-credits"
+          ],
+          "type": "integer range",
+          "required": false
+        },
+        {
+          "name": "--no-max-credits",
+          "opts": [
+            "--no-max-credits"
+          ],
+          "type": "flag",
+          "required": false
+        },
+        {
+          "name": "--tool",
+          "opts": [
+            "-t",
+            "--tool"
+          ],
+          "type": "text",
+          "required": false,
+          "multiple": true
+        },
+        {
+          "name": "--project",
+          "opts": [
+            "--project"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--project-name",
+          "opts": [
+            "--project-name",
+            "--project-title"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--out-dir",
+          "opts": [
+            "--out-dir"
+          ],
+          "type": "directory",
+          "required": false
+        },
+        {
+          "name": "--out-file",
+          "opts": [
+            "--out-file"
+          ],
+          "type": "file",
+          "required": false
+        },
+        {
+          "name": "--output",
+          "opts": [
+            "-o",
+            "--output"
+          ],
+          "type": "format",
+          "required": false,
+          "choices": [
+            "id",
+            "json",
+            "table"
+          ]
+        },
+        {
+          "name": "--json",
+          "opts": [
+            "--json"
+          ],
+          "type": "flag",
+          "required": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "video",
+        "i2v"
+      ],
+      "summary": "Generate a video from an initial image + motion prompt.",
+      "aliases": [],
+      "spends_credits": true,
+      "deprecated": false,
+      "replaced_by": null,
+      "params": [
+        {
+          "name": "--browser-visibility",
+          "opts": [
+            "--browser-visibility"
+          ],
+          "type": "choice",
+          "required": false,
+          "choices": [
+            "auto",
+            "headless",
+            "headed"
+          ]
+        },
+        {
+          "name": "IMAGE",
+          "opts": [],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "PROMPT",
+          "opts": [],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--initial-frame",
+          "opts": [
+            "--initial-frame",
+            "-i"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--end-frame",
+          "opts": [
+            "--end-frame",
+            "-e"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--aspect",
+          "opts": [
+            "--aspect"
+          ],
+          "type": "choice",
+          "required": false,
+          "choices": [
+            "9:16",
+            "16:9"
+          ]
+        },
+        {
+          "name": "--model",
+          "opts": [
+            "--model"
+          ],
+          "type": "choice",
+          "required": false,
+          "choices": [
+            "omni-1.2-flash",
+            "omni-1.2",
+            "veo-lite",
+            "veo-lite-lp"
+          ]
+        },
+        {
+          "name": "--duration",
+          "opts": [
+            "--duration"
+          ],
+          "type": "choice",
+          "required": false,
+          "choices": [
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9",
+            "10",
+            "11",
+            "12",
+            "13",
+            "14",
+            "15"
+          ]
+        },
+        {
+          "name": "--resolution",
+          "opts": [
+            "--resolution"
+          ],
+          "type": "choice",
+          "required": false,
+          "choices": [
+            "360p",
+            "720p"
+          ]
+        },
+        {
+          "name": "--count",
+          "opts": [
+            "--count"
+          ],
+          "type": "integer range",
+          "required": false
+        },
+        {
+          "name": "--ui-mode",
+          "opts": [
+            "--ui-mode"
+          ],
+          "type": "choice",
+          "required": false,
+          "choices": [
+            "auto",
+            "classic",
+            "agentic"
+          ]
+        },
+        {
+          "name": "--profile",
+          "opts": [
+            "--profile"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--max-credits",
+          "opts": [
+            "--max-credits"
+          ],
+          "type": "integer range",
+          "required": false
+        },
+        {
+          "name": "--no-max-credits",
+          "opts": [
+            "--no-max-credits"
+          ],
+          "type": "flag",
+          "required": false
+        },
+        {
+          "name": "--tool",
+          "opts": [
+            "-t",
+            "--tool"
+          ],
+          "type": "text",
+          "required": false,
+          "multiple": true
+        },
+        {
+          "name": "--project",
+          "opts": [
+            "--project"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--project-name",
+          "opts": [
+            "--project-name",
+            "--project-title"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--out-dir",
+          "opts": [
+            "--out-dir"
+          ],
+          "type": "directory",
+          "required": false
+        },
+        {
+          "name": "--out-file",
+          "opts": [
+            "--out-file"
+          ],
+          "type": "file",
+          "required": false
+        },
+        {
+          "name": "--output",
+          "opts": [
+            "-o",
+            "--output"
+          ],
+          "type": "format",
+          "required": false,
+          "choices": [
+            "id",
+            "json",
+            "table"
+          ]
+        },
+        {
+          "name": "--json",
+          "opts": [
+            "--json"
+          ],
+          "type": "flag",
+          "required": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "video",
+        "r2v"
+      ],
+      "summary": "Generate a video from reference images + prompt (ingredients).",
+      "aliases": [],
+      "spends_credits": true,
+      "deprecated": false,
+      "replaced_by": null,
+      "params": [
+        {
+          "name": "--browser-visibility",
+          "opts": [
+            "--browser-visibility"
+          ],
+          "type": "choice",
+          "required": false,
+          "choices": [
+            "auto",
+            "headless",
+            "headed"
+          ]
+        },
+        {
+          "name": "PROMPT",
+          "opts": [],
+          "type": "text",
+          "required": true
+        },
+        {
+          "name": "--ref",
+          "opts": [
+            "--ref"
+          ],
+          "type": "file",
+          "required": false,
+          "multiple": true
+        },
+        {
+          "name": "--aspect",
+          "opts": [
+            "--aspect"
+          ],
+          "type": "choice",
+          "required": false,
+          "choices": [
+            "9:16",
+            "16:9"
+          ]
+        },
+        {
+          "name": "--model",
+          "opts": [
+            "--model"
+          ],
+          "type": "choice",
+          "required": false,
+          "choices": [
+            "omni-1.2-flash",
+            "omni-1.2",
+            "veo-lite",
+            "veo-lite-lp"
+          ]
+        },
+        {
+          "name": "--duration",
+          "opts": [
+            "--duration"
+          ],
+          "type": "choice",
+          "required": false,
+          "choices": [
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9",
+            "10",
+            "11",
+            "12",
+            "13",
+            "14",
+            "15"
+          ]
+        },
+        {
+          "name": "--resolution",
+          "opts": [
+            "--resolution"
+          ],
+          "type": "choice",
+          "required": false,
+          "choices": [
+            "360p",
+            "720p"
+          ]
+        },
+        {
+          "name": "--count",
+          "opts": [
+            "--count"
+          ],
+          "type": "integer range",
+          "required": false
+        },
+        {
+          "name": "--profile",
+          "opts": [
+            "--profile"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--tool",
+          "opts": [
+            "-t",
+            "--tool"
+          ],
+          "type": "text",
+          "required": false,
+          "multiple": true
+        },
+        {
+          "name": "--project",
+          "opts": [
+            "--project"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--project-name",
+          "opts": [
+            "--project-name",
+            "--project-title"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--reference-entity",
+          "opts": [
+            "--reference-entity"
+          ],
+          "type": "text",
+          "required": false,
+          "multiple": true
+        },
+        {
+          "name": "--reference-entity-name",
+          "opts": [
+            "--reference-entity-name"
+          ],
+          "type": "text",
+          "required": false,
+          "multiple": true
+        },
+        {
+          "name": "--out-file",
+          "opts": [
+            "--out-file"
+          ],
+          "type": "file",
+          "required": false
+        },
+        {
+          "name": "--out-dir",
+          "opts": [
+            "--out-dir"
+          ],
+          "type": "directory",
+          "required": false
+        },
+        {
+          "name": "--max-credits",
+          "opts": [
+            "--max-credits"
+          ],
+          "type": "integer range",
+          "required": false
+        },
+        {
+          "name": "--no-max-credits",
+          "opts": [
+            "--no-max-credits"
+          ],
+          "type": "flag",
+          "required": false
+        },
+        {
+          "name": "--output",
+          "opts": [
+            "-o",
+            "--output"
+          ],
+          "type": "format",
+          "required": false,
+          "choices": [
+            "id",
+            "json",
+            "table"
+          ]
+        },
+        {
+          "name": "--json",
+          "opts": [
+            "--json"
+          ],
+          "type": "flag",
+          "required": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "video",
+        "chain"
+      ],
+      "summary": "Render a manifest of links into one continuous I2V chain.",
+      "aliases": [],
+      "spends_credits": true,
+      "deprecated": false,
+      "replaced_by": null,
+      "params": [
+        {
+          "name": "--browser-visibility",
+          "opts": [
+            "--browser-visibility"
+          ],
+          "type": "choice",
+          "required": false,
+          "choices": [
+            "auto",
+            "headless",
+            "headed"
+          ]
+        },
+        {
+          "name": "MANIFEST",
+          "opts": [],
+          "type": "text",
+          "required": true
+        },
+        {
+          "name": "--model",
+          "opts": [
+            "--model"
+          ],
+          "type": "choice",
+          "required": false,
+          "choices": [
+            "veo-lite",
+            "veo-lite-lp"
+          ]
+        },
+        {
+          "name": "--max-links",
+          "opts": [
+            "--max-links"
+          ],
+          "type": "integer range",
+          "required": false
+        },
+        {
+          "name": "--max-credits",
+          "opts": [
+            "--max-credits"
+          ],
+          "type": "integer range",
+          "required": false
+        },
+        {
+          "name": "--no-max-credits",
+          "opts": [
+            "--no-max-credits"
+          ],
+          "type": "flag",
+          "required": false
+        },
+        {
+          "name": "--yes",
+          "opts": [
+            "--yes",
+            "-y"
+          ],
+          "type": "flag",
+          "required": false
+        },
+        {
+          "name": "--dry-run",
+          "opts": [
+            "--dry-run"
+          ],
+          "type": "flag",
+          "required": false
+        },
+        {
+          "name": "--resume-from",
+          "opts": [
+            "--resume-from"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--jitter",
+          "opts": [
+            "--jitter"
+          ],
+          "type": "float range",
+          "required": false
+        },
+        {
+          "name": "--seed-offset",
+          "opts": [
+            "--seed-offset"
+          ],
+          "type": "integer range",
+          "required": false
+        },
+        {
+          "name": "--aspect",
+          "opts": [
+            "--aspect"
+          ],
+          "type": "choice",
+          "required": false,
+          "choices": [
+            "9:16",
+            "16:9"
+          ]
+        },
+        {
+          "name": "--profile",
+          "opts": [
+            "--profile"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--tool",
+          "opts": [
+            "-t",
+            "--tool"
+          ],
+          "type": "text",
+          "required": false,
+          "multiple": true
+        },
+        {
+          "name": "--out-file",
+          "opts": [
+            "--out-file"
+          ],
+          "type": "file",
+          "required": false
+        },
+        {
+          "name": "--out-dir",
+          "opts": [
+            "--out-dir"
+          ],
+          "type": "directory",
+          "required": false
+        },
+        {
+          "name": "--output",
+          "opts": [
+            "-o",
+            "--output"
+          ],
+          "type": "format",
+          "required": false,
+          "choices": [
+            "id",
+            "json",
+            "table"
+          ]
+        },
+        {
+          "name": "--json",
+          "opts": [
+            "--json"
+          ],
+          "type": "flag",
+          "required": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "video",
+        "extend"
+      ],
+      "summary": "Continue an existing clip (costs credits).",
+      "aliases": [],
+      "spends_credits": true,
+      "deprecated": false,
+      "replaced_by": null,
+      "params": [
+        {
+          "name": "--browser-visibility",
+          "opts": [
+            "--browser-visibility"
+          ],
+          "type": "choice",
+          "required": false,
+          "choices": [
+            "auto",
+            "headless",
+            "headed"
+          ]
+        },
+        {
+          "name": "SOURCE",
+          "opts": [],
+          "type": "text",
+          "required": true
+        },
+        {
+          "name": "PROMPTS",
+          "opts": [],
+          "type": "text",
+          "required": true
+        },
+        {
+          "name": "--aspect",
+          "opts": [
+            "--aspect"
+          ],
+          "type": "choice",
+          "required": false,
+          "choices": [
+            "9:16",
+            "16:9"
+          ]
+        },
+        {
+          "name": "--duration",
+          "opts": [
+            "--duration"
+          ],
+          "type": "integer range",
+          "required": false
+        },
+        {
+          "name": "--ref",
+          "opts": [
+            "--ref"
+          ],
+          "type": "file",
+          "required": false,
+          "multiple": true
+        },
+        {
+          "name": "--segments",
+          "opts": [
+            "--segments",
+            "-n"
+          ],
+          "type": "integer range",
+          "required": false
+        },
+        {
+          "name": "--jitter",
+          "opts": [
+            "--jitter"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--out-file",
+          "opts": [
+            "--out-file"
+          ],
+          "type": "file",
+          "required": false
+        },
+        {
+          "name": "--project",
+          "opts": [
+            "--project"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--project-name",
+          "opts": [
+            "--project-name",
+            "--project-title"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--scene",
+          "opts": [
+            "--scene"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--resume-from",
+          "opts": [
+            "--resume-from"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--seed",
+          "opts": [
+            "--seed"
+          ],
+          "type": "integer",
+          "required": false
+        },
+        {
+          "name": "--yes",
+          "opts": [
+            "--yes"
+          ],
+          "type": "flag",
+          "required": false
+        },
+        {
+          "name": "--dry-run",
+          "opts": [
+            "--dry-run"
+          ],
+          "type": "flag",
+          "required": false
+        },
+        {
+          "name": "--profile",
+          "opts": [
+            "--profile"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--max-credits",
+          "opts": [
+            "--max-credits"
+          ],
+          "type": "integer range",
+          "required": false
+        },
+        {
+          "name": "--no-max-credits",
+          "opts": [
+            "--no-max-credits"
+          ],
+          "type": "flag",
+          "required": false
+        },
+        {
+          "name": "--output",
+          "opts": [
+            "-o",
+            "--output"
+          ],
+          "type": "format",
+          "required": false,
+          "choices": [
+            "id",
+            "json",
+            "table"
+          ]
+        },
+        {
+          "name": "--json",
+          "opts": [
+            "--json"
+          ],
+          "type": "flag",
+          "required": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "video",
+        "upscale"
+      ],
+      "summary": "Upscale a Flow-generated video to 4K/1080p (or export as 270p GIF).",
+      "aliases": [],
+      "spends_credits": true,
+      "deprecated": false,
+      "replaced_by": null,
+      "params": [
+        {
+          "name": "--browser-visibility",
+          "opts": [
+            "--browser-visibility"
+          ],
+          "type": "choice",
+          "required": false,
+          "choices": [
+            "auto",
+            "headless",
+            "headed"
+          ]
+        },
+        {
+          "name": "--output",
+          "opts": [
+            "-o",
+            "--output"
+          ],
+          "type": "format",
+          "required": false,
+          "choices": [
+            "json",
+            "table"
+          ]
+        },
+        {
+          "name": "--json",
+          "opts": [
+            "--json"
+          ],
+          "type": "flag",
+          "required": false
+        },
+        {
+          "name": "MEDIA_ID",
+          "opts": [],
+          "type": "text",
+          "required": true
+        },
+        {
+          "name": "--scale",
+          "opts": [
+            "--scale"
+          ],
+          "type": "choice",
+          "required": false,
+          "choices": [
+            "4k",
+            "1080p",
+            "720p",
+            "270p"
+          ]
+        },
+        {
+          "name": "--out",
+          "opts": [
+            "--out"
+          ],
+          "type": "directory",
+          "required": false
+        },
+        {
+          "name": "--project",
+          "opts": [
+            "--project"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--profile",
+          "opts": [
+            "--profile"
+          ],
+          "type": "text",
+          "required": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "video",
+        "edit"
+      ],
+      "summary": "Edit a local video file or Flow clip UUID with PROMPT and optional --ref images.",
+      "aliases": [],
+      "spends_credits": true,
+      "deprecated": false,
+      "replaced_by": null,
+      "params": [
+        {
+          "name": "SOURCE",
+          "opts": [],
+          "type": "text",
+          "required": true
+        },
+        {
+          "name": "PROMPT",
+          "opts": [],
+          "type": "text",
+          "required": true
+        },
+        {
+          "name": "--ref",
+          "opts": [
+            "--ref"
+          ],
+          "type": "file",
+          "required": false,
+          "multiple": true
+        },
+        {
+          "name": "--model",
+          "opts": [
+            "--model"
+          ],
+          "type": "choice",
+          "required": false,
+          "choices": [
+            "omni-1.2",
+            "omni-1.2-flash"
+          ]
+        },
+        {
+          "name": "--aspect",
+          "opts": [
+            "--aspect"
+          ],
+          "type": "choice",
+          "required": false,
+          "choices": [
+            "9:16",
+            "16:9"
+          ]
+        },
+        {
+          "name": "--resolution",
+          "opts": [
+            "--resolution"
+          ],
+          "type": "choice",
+          "required": false,
+          "choices": [
+            "360p",
+            "720p"
+          ]
+        },
+        {
+          "name": "--count",
+          "opts": [
+            "--count",
+            "-n"
+          ],
+          "type": "integer range",
+          "required": false
+        },
+        {
+          "name": "--profile",
+          "opts": [
+            "--profile"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--max-credits",
+          "opts": [
+            "--max-credits"
+          ],
+          "type": "integer range",
+          "required": false
+        },
+        {
+          "name": "--no-max-credits",
+          "opts": [
+            "--no-max-credits"
+          ],
+          "type": "flag",
+          "required": false
+        },
+        {
+          "name": "--tool",
+          "opts": [
+            "-t",
+            "--tool"
+          ],
+          "type": "text",
+          "required": false,
+          "multiple": true
+        },
+        {
+          "name": "--project",
+          "opts": [
+            "--project"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--project-name",
+          "opts": [
+            "--project-name",
+            "--project-title"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--out-dir",
+          "opts": [
+            "--out-dir"
+          ],
+          "type": "directory",
+          "required": false
+        },
+        {
+          "name": "--out-file",
+          "opts": [
+            "--out-file"
+          ],
+          "type": "file",
+          "required": false
+        },
+        {
+          "name": "--output",
+          "opts": [
+            "-o",
+            "--output"
+          ],
+          "type": "format",
+          "required": false,
+          "choices": [
+            "id",
+            "json",
+            "table"
+          ]
+        },
+        {
+          "name": "--json",
+          "opts": [
+            "--json"
+          ],
+          "type": "flag",
+          "required": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "video",
+        "transcribe"
+      ],
+      "summary": "Transcribe a local or catalog video FILE to SubRip (.srt).",
+      "aliases": [],
+      "spends_credits": false,
+      "deprecated": false,
+      "replaced_by": null,
+      "params": [
+        {
+          "name": "FILE",
+          "opts": [],
+          "type": "text",
+          "required": true
+        },
+        {
+          "name": "--out-file",
+          "opts": [
+            "--out-file"
+          ],
+          "type": "file",
+          "required": false
+        },
+        {
+          "name": "--language",
+          "opts": [
+            "--language"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--profile",
+          "opts": [
+            "--profile"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--output",
+          "opts": [
+            "-o",
+            "--output"
+          ],
+          "type": "format",
+          "required": false,
+          "choices": [
+            "id",
+            "json",
+            "table"
+          ]
+        },
+        {
+          "name": "--json",
+          "opts": [
+            "--json"
+          ],
+          "type": "flag",
+          "required": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "video",
+        "captions"
+      ],
+      "summary": "Burn captions into a local video FILE (no Flow credits).",
+      "aliases": [],
+      "spends_credits": false,
+      "deprecated": false,
+      "replaced_by": null,
+      "params": [
+        {
+          "name": "FILE",
+          "opts": [],
+          "type": "text",
+          "required": true
+        },
+        {
+          "name": "--srt",
+          "opts": [
+            "--srt"
+          ],
+          "type": "file",
+          "required": false
+        },
+        {
+          "name": "--language",
+          "opts": [
+            "--language"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--out-file",
+          "opts": [
+            "--out-file"
+          ],
+          "type": "file",
+          "required": false
+        },
+        {
+          "name": "--profile",
+          "opts": [
+            "--profile"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--position",
+          "opts": [
+            "--position"
+          ],
+          "type": "choice",
+          "required": false,
+          "choices": [
+            "bottom",
+            "top",
+            "middle"
+          ]
+        },
+        {
+          "name": "--margin",
+          "opts": [
+            "--margin"
+          ],
+          "type": "integer range",
+          "required": false
+        },
+        {
+          "name": "--font-size",
+          "opts": [
+            "--font-size"
+          ],
+          "type": "integer range",
+          "required": false
+        },
+        {
+          "name": "--box-opacity",
+          "opts": [
+            "--box-opacity"
+          ],
+          "type": "float range",
+          "required": false
+        },
+        {
+          "name": "--output",
+          "opts": [
+            "-o",
+            "--output"
+          ],
+          "type": "format",
+          "required": false,
+          "choices": [
+            "id",
+            "json",
+            "table"
+          ]
+        },
+        {
+          "name": "--json",
+          "opts": [
+            "--json"
+          ],
+          "type": "flag",
+          "required": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "video",
+        "generate"
+      ],
+      "summary": "Generate a video; picks t2v, i2v or r2v from the inputs.",
+      "aliases": [
+        "gen"
+      ],
+      "spends_credits": true,
+      "deprecated": false,
+      "replaced_by": null,
+      "params": [
+        {
+          "name": "PROMPT",
+          "opts": [],
+          "type": "text",
+          "required": true
+        },
+        {
+          "name": "--browser-visibility",
+          "opts": [
+            "--browser-visibility"
+          ],
+          "type": "choice",
+          "required": false,
+          "choices": [
+            "auto",
+            "headless",
+            "headed"
+          ]
+        },
+        {
+          "name": "--aspect",
+          "opts": [
+            "--aspect"
+          ],
+          "type": "choice",
+          "required": false,
+          "choices": [
+            "9:16",
+            "16:9"
+          ]
+        },
+        {
+          "name": "--model",
+          "opts": [
+            "--model"
+          ],
+          "type": "choice",
+          "required": false,
+          "choices": [
+            "omni-1.2-flash",
+            "omni-1.2",
+            "veo-lite",
+            "veo-lite-lp"
+          ]
+        },
+        {
+          "name": "--duration",
+          "opts": [
+            "--duration"
+          ],
+          "type": "choice",
+          "required": false,
+          "choices": [
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9",
+            "10",
+            "11",
+            "12",
+            "13",
+            "14",
+            "15"
+          ]
+        },
+        {
+          "name": "--resolution",
+          "opts": [
+            "--resolution"
+          ],
+          "type": "choice",
+          "required": false,
+          "choices": [
+            "360p",
+            "720p"
+          ]
+        },
+        {
+          "name": "--count",
+          "opts": [
+            "--count"
+          ],
+          "type": "integer range",
+          "required": false
+        },
+        {
+          "name": "--ui-mode",
+          "opts": [
+            "--ui-mode"
+          ],
+          "type": "choice",
+          "required": false,
+          "choices": [
+            "auto",
+            "classic",
+            "agentic"
+          ]
+        },
+        {
+          "name": "--reference-entity",
+          "opts": [
+            "--reference-entity"
+          ],
+          "type": "text",
+          "required": false,
+          "multiple": true
+        },
+        {
+          "name": "--reference-entity-name",
+          "opts": [
+            "--reference-entity-name"
+          ],
+          "type": "text",
+          "required": false,
+          "multiple": true
+        },
+        {
+          "name": "--profile",
+          "opts": [
+            "--profile"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--max-credits",
+          "opts": [
+            "--max-credits"
+          ],
+          "type": "integer range",
+          "required": false
+        },
+        {
+          "name": "--no-max-credits",
+          "opts": [
+            "--no-max-credits"
+          ],
+          "type": "flag",
+          "required": false
+        },
+        {
+          "name": "--tool",
+          "opts": [
+            "-t",
+            "--tool"
+          ],
+          "type": "text",
+          "required": false,
+          "multiple": true
+        },
+        {
+          "name": "--project",
+          "opts": [
+            "--project"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--project-name",
+          "opts": [
+            "--project-name",
+            "--project-title"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--out-dir",
+          "opts": [
+            "--out-dir"
+          ],
+          "type": "directory",
+          "required": false
+        },
+        {
+          "name": "--out-file",
+          "opts": [
+            "--out-file"
+          ],
+          "type": "file",
+          "required": false
+        },
+        {
+          "name": "--output",
+          "opts": [
+            "-o",
+            "--output"
+          ],
+          "type": "format",
+          "required": false,
+          "choices": [
+            "id",
+            "json",
+            "table"
+          ]
+        },
+        {
+          "name": "--json",
+          "opts": [
+            "--json"
+          ],
+          "type": "flag",
+          "required": false
+        },
+        {
+          "name": "--initial-frame",
+          "opts": [
+            "--initial-frame",
+            "-i"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--end-frame",
+          "opts": [
+            "--end-frame",
+            "-e"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--ref",
+          "opts": [
+            "--ref"
+          ],
+          "type": "file",
+          "required": false,
+          "multiple": true
+        }
+      ]
+    },
+    {
+      "path": [
+        "image",
+        "upload"
+      ],
+      "summary": "Upload a local image into a Flow project and print its media id.",
+      "aliases": [],
+      "spends_credits": false,
+      "deprecated": false,
+      "replaced_by": null,
+      "params": [
+        {
+          "name": "PATH",
+          "opts": [],
+          "type": "file",
+          "required": true
+        },
+        {
+          "name": "--project",
+          "opts": [
+            "--project"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--profile",
+          "opts": [
+            "--profile"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--transport",
+          "opts": [
+            "--transport"
+          ],
+          "type": "choice",
+          "required": false,
+          "choices": [
+            "ui_automation",
+            "direct_http"
+          ]
+        },
+        {
+          "name": "--output",
+          "opts": [
+            "-o",
+            "--output"
+          ],
+          "type": "format",
+          "required": false,
+          "choices": [
+            "json",
+            "table"
+          ]
+        },
+        {
+          "name": "--json",
+          "opts": [
+            "--json"
+          ],
+          "type": "flag",
+          "required": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "image",
+        "layers"
+      ],
+      "summary": "Split an image into aligned background + transparent RGBA PNG layers (b7qELb).",
+      "aliases": [],
+      "spends_credits": true,
+      "deprecated": false,
+      "replaced_by": null,
+      "params": [
+        {
+          "name": "SOURCE",
+          "opts": [],
+          "type": "text",
+          "required": true
+        },
+        {
+          "name": "--prompt",
+          "opts": [
+            "--prompt"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--project",
+          "opts": [
+            "--project"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--out-dir",
+          "opts": [
+            "--out-dir"
+          ],
+          "type": "directory",
+          "required": false
+        },
+        {
+          "name": "--profile",
+          "opts": [
+            "--profile"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--browser-visibility",
+          "opts": [
+            "--browser-visibility"
+          ],
+          "type": "choice",
+          "required": false,
+          "choices": [
+            "auto",
+            "headless",
+            "headed"
+          ]
+        },
+        {
+          "name": "--output",
+          "opts": [
+            "-o",
+            "--output"
+          ],
+          "type": "format",
+          "required": false,
+          "choices": [
+            "json",
+            "table"
+          ]
+        },
+        {
+          "name": "--json",
+          "opts": [
+            "--json"
+          ],
+          "type": "flag",
+          "required": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "image",
+        "svg"
+      ],
+      "summary": "Generate a layered SVG (vector text/groups + RGBA PNG layers) via NY6MHc.",
+      "aliases": [],
+      "spends_credits": true,
+      "deprecated": false,
+      "replaced_by": null,
+      "params": [
+        {
+          "name": "PROMPT",
+          "opts": [],
+          "type": "text",
+          "required": true
+        },
+        {
+          "name": "--aspect",
+          "opts": [
+            "--aspect"
+          ],
+          "type": "choice",
+          "required": false,
+          "choices": [
+            "1:1",
+            "9:16",
+            "16:9",
+            "3:4",
+            "4:3"
+          ]
+        },
+        {
+          "name": "--image",
+          "opts": [
+            "--image"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--ref",
+          "opts": [
+            "--ref"
+          ],
+          "type": "text",
+          "required": false,
+          "multiple": true
+        },
+        {
+          "name": "--embed",
+          "opts": [
+            "--embed",
+            "--no-embed"
+          ],
+          "type": "flag",
+          "required": false
+        },
+        {
+          "name": "--project",
+          "opts": [
+            "--project"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--out-dir",
+          "opts": [
+            "--out-dir"
+          ],
+          "type": "directory",
+          "required": false
+        },
+        {
+          "name": "--profile",
+          "opts": [
+            "--profile"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--browser-visibility",
+          "opts": [
+            "--browser-visibility"
+          ],
+          "type": "choice",
+          "required": false,
+          "choices": [
+            "auto",
+            "headless",
+            "headed"
+          ]
+        },
+        {
+          "name": "--output",
+          "opts": [
+            "-o",
+            "--output"
+          ],
+          "type": "format",
+          "required": false,
+          "choices": [
+            "json",
+            "table"
+          ]
+        },
+        {
+          "name": "--json",
+          "opts": [
+            "--json"
+          ],
+          "type": "flag",
+          "required": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "image",
+        "upscale"
+      ],
+      "summary": "Upscale a platform-generated image to 2K, 4K or 8K.",
+      "aliases": [],
+      "spends_credits": true,
+      "deprecated": false,
+      "replaced_by": null,
+      "params": [
+        {
+          "name": "--output",
+          "opts": [
+            "-o",
+            "--output"
+          ],
+          "type": "format",
+          "required": false,
+          "choices": [
+            "json",
+            "table"
+          ]
+        },
+        {
+          "name": "--json",
+          "opts": [
+            "--json"
+          ],
+          "type": "flag",
+          "required": false
+        },
+        {
+          "name": "MEDIA_ID",
+          "opts": [],
+          "type": "text",
+          "required": true
+        },
+        {
+          "name": "--scale",
+          "opts": [
+            "--scale"
+          ],
+          "type": "text",
+          "required": true
+        },
+        {
+          "name": "--out",
+          "opts": [
+            "--out"
+          ],
+          "type": "directory",
+          "required": false
+        },
+        {
+          "name": "--project",
+          "opts": [
+            "--project"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--profile",
+          "opts": [
+            "--profile"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--transport",
+          "opts": [
+            "--transport"
+          ],
+          "type": "choice",
+          "required": false,
+          "choices": [
+            "ui_automation",
+            "direct_http"
+          ]
+        }
+      ]
+    },
+    {
+      "path": [
+        "image",
+        "t2i"
+      ],
+      "summary": "Generate image(s) from a text prompt.",
+      "aliases": [],
+      "spends_credits": true,
+      "deprecated": false,
+      "replaced_by": null,
+      "params": [
+        {
+          "name": "--browser-visibility",
+          "opts": [
+            "--browser-visibility"
+          ],
+          "type": "choice",
+          "required": false,
+          "choices": [
+            "auto",
+            "headless",
+            "headed"
+          ]
+        },
+        {
+          "name": "PROMPTS",
+          "opts": [],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--prompts-file",
+          "opts": [
+            "--prompts-file"
+          ],
+          "type": "path",
+          "required": false
+        },
+        {
+          "name": "--stdin",
+          "opts": [
+            "--stdin"
+          ],
+          "type": "flag",
+          "required": false
+        },
+        {
+          "name": "--continue-on-error",
+          "opts": [
+            "--continue-on-error",
+            "--fail-fast"
+          ],
+          "type": "flag",
+          "required": false
+        },
+        {
+          "name": "--jitter",
+          "opts": [
+            "--jitter"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--provider",
+          "opts": [
+            "--provider"
+          ],
+          "type": "choice",
+          "required": false,
+          "choices": [
+            "flow",
+            "gemini"
+          ]
+        },
+        {
+          "name": "--model",
+          "opts": [
+            "--model"
+          ],
+          "type": "choice",
+          "required": false,
+          "choices": [
+            "nano2",
+            "nano21",
+            "nano2.1",
+            "nano-2.1",
+            "nano2-lite",
+            "nano3",
+            "nano-3"
+          ]
+        },
+        {
+          "name": "--aspect",
+          "opts": [
+            "--aspect"
+          ],
+          "type": "choice",
+          "required": false,
+          "choices": [
+            "9:16",
+            "16:9",
+            "1:1",
+            "4:3",
+            "3:4",
+            "8:1",
+            "4:1",
+            "21:9",
+            "3:2",
+            "5:4",
+            "1:8",
+            "1:4",
+            "2:3",
+            "4:5"
+          ]
+        },
+        {
+          "name": "--count",
+          "opts": [
+            "-n",
+            "--count"
+          ],
+          "type": "integer range",
+          "required": false
+        },
+        {
+          "name": "--out",
+          "opts": [
+            "--out"
+          ],
+          "type": "directory",
+          "required": false
+        },
+        {
+          "name": "--out-file",
+          "opts": [
+            "--out-file"
+          ],
+          "type": "file",
+          "required": false
+        },
+        {
+          "name": "--profile",
+          "opts": [
+            "--profile"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--tool",
+          "opts": [
+            "-t",
+            "--tool"
+          ],
+          "type": "text",
+          "required": false,
+          "multiple": true
+        },
+        {
+          "name": "--transport",
+          "opts": [
+            "--transport"
+          ],
+          "type": "choice",
+          "required": false,
+          "choices": [
+            "ui_automation",
+            "direct_http"
+          ]
+        },
+        {
+          "name": "--project",
+          "opts": [
+            "--project"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--project-name",
+          "opts": [
+            "--project-name",
+            "--project-title"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--reference-entity",
+          "opts": [
+            "--reference-entity"
+          ],
+          "type": "text",
+          "required": false,
+          "multiple": true
+        },
+        {
+          "name": "--reference-entity-name",
+          "opts": [
+            "--reference-entity-name"
+          ],
+          "type": "text",
+          "required": false,
+          "multiple": true
+        },
+        {
+          "name": "--output",
+          "opts": [
+            "-o",
+            "--output"
+          ],
+          "type": "format",
+          "required": false,
+          "choices": [
+            "id",
+            "json",
+            "table"
+          ]
+        },
+        {
+          "name": "--json",
+          "opts": [
+            "--json"
+          ],
+          "type": "flag",
+          "required": false
+        },
+        {
+          "name": "--instruction",
+          "opts": [
+            "--instruction",
+            "-i"
+          ],
+          "type": "text",
+          "required": false,
+          "multiple": true
+        },
+        {
+          "name": "--ui-mode",
+          "opts": [
+            "--ui-mode"
+          ],
+          "type": "choice",
+          "required": false,
+          "choices": [
+            "auto",
+            "classic",
+            "agentic"
+          ]
+        },
+        {
+          "name": "--thinking-level",
+          "opts": [
+            "--thinking-level"
+          ],
+          "type": "choice",
+          "required": false,
+          "choices": [
+            "low",
+            "medium",
+            "high"
+          ]
+        },
+        {
+          "name": "--resolution",
+          "opts": [
+            "--resolution"
+          ],
+          "type": "choice",
+          "required": false,
+          "choices": [
+            "1k",
+            "2k"
+          ]
+        }
+      ]
+    },
+    {
+      "path": [
+        "image",
+        "batch"
+      ],
+      "summary": "Batch-generate images from a manifest (max 5, shared project).",
+      "aliases": [],
+      "spends_credits": true,
+      "deprecated": false,
+      "replaced_by": null,
+      "params": [
+        {
+          "name": "--browser-visibility",
+          "opts": [
+            "--browser-visibility"
+          ],
+          "type": "choice",
+          "required": false,
+          "choices": [
+            "auto",
+            "headless",
+            "headed"
+          ]
+        },
+        {
+          "name": "MANIFEST",
+          "opts": [],
+          "type": "file",
+          "required": true
+        },
+        {
+          "name": "--count",
+          "opts": [
+            "-n",
+            "--count"
+          ],
+          "type": "integer range",
+          "required": false
+        },
+        {
+          "name": "--aspect",
+          "opts": [
+            "--aspect"
+          ],
+          "type": "choice",
+          "required": false,
+          "choices": [
+            "9:16",
+            "16:9",
+            "1:1",
+            "4:3",
+            "3:4",
+            "8:1",
+            "4:1",
+            "21:9",
+            "3:2",
+            "5:4",
+            "1:8",
+            "1:4",
+            "2:3",
+            "4:5"
+          ]
+        },
+        {
+          "name": "--model",
+          "opts": [
+            "--model"
+          ],
+          "type": "choice",
+          "required": false,
+          "choices": [
+            "nano2",
+            "nano21",
+            "nano2.1",
+            "nano-2.1",
+            "nano2-lite",
+            "nano3",
+            "nano-3"
+          ]
+        },
+        {
+          "name": "--continue-on-error",
+          "opts": [
+            "--continue-on-error",
+            "--fail-fast"
+          ],
+          "type": "flag",
+          "required": false
+        },
+        {
+          "name": "--jitter",
+          "opts": [
+            "--jitter"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--out",
+          "opts": [
+            "--out"
+          ],
+          "type": "directory",
+          "required": false
+        },
+        {
+          "name": "--profile",
+          "opts": [
+            "--profile"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--tool",
+          "opts": [
+            "-t",
+            "--tool"
+          ],
+          "type": "text",
+          "required": false,
+          "multiple": true
+        },
+        {
+          "name": "--transport",
+          "opts": [
+            "--transport"
+          ],
+          "type": "choice",
+          "required": false,
+          "choices": [
+            "ui_automation",
+            "direct_http"
+          ]
+        }
+      ]
+    },
+    {
+      "path": [
+        "image",
+        "i2i"
+      ],
+      "summary": "Generate image(s) from a prompt + one or more reference images.",
+      "aliases": [],
+      "spends_credits": true,
+      "deprecated": false,
+      "replaced_by": null,
+      "params": [
+        {
+          "name": "--browser-visibility",
+          "opts": [
+            "--browser-visibility"
+          ],
+          "type": "choice",
+          "required": false,
+          "choices": [
+            "auto",
+            "headless",
+            "headed"
+          ]
+        },
+        {
+          "name": "PROMPT",
+          "opts": [],
+          "type": "text",
+          "required": true
+        },
+        {
+          "name": "--ref",
+          "opts": [
+            "--ref"
+          ],
+          "type": "text",
+          "required": true,
+          "multiple": true
+        },
+        {
+          "name": "--provider",
+          "opts": [
+            "--provider"
+          ],
+          "type": "choice",
+          "required": false,
+          "choices": [
+            "flow",
+            "gemini"
+          ]
+        },
+        {
+          "name": "--model",
+          "opts": [
+            "--model"
+          ],
+          "type": "choice",
+          "required": false,
+          "choices": [
+            "nano2",
+            "nano21",
+            "nano2.1",
+            "nano-2.1",
+            "nano2-lite",
+            "nano3",
+            "nano-3"
+          ]
+        },
+        {
+          "name": "--aspect",
+          "opts": [
+            "--aspect"
+          ],
+          "type": "choice",
+          "required": false,
+          "choices": [
+            "9:16",
+            "16:9",
+            "1:1",
+            "4:3",
+            "3:4",
+            "8:1",
+            "4:1",
+            "21:9",
+            "3:2",
+            "5:4",
+            "1:8",
+            "1:4",
+            "2:3",
+            "4:5"
+          ]
+        },
+        {
+          "name": "--count",
+          "opts": [
+            "-n",
+            "--count"
+          ],
+          "type": "integer range",
+          "required": false
+        },
+        {
+          "name": "--out",
+          "opts": [
+            "--out"
+          ],
+          "type": "directory",
+          "required": false
+        },
+        {
+          "name": "--profile",
+          "opts": [
+            "--profile"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--tool",
+          "opts": [
+            "-t",
+            "--tool"
+          ],
+          "type": "text",
+          "required": false,
+          "multiple": true
+        },
+        {
+          "name": "--transport",
+          "opts": [
+            "--transport"
+          ],
+          "type": "choice",
+          "required": false,
+          "choices": [
+            "ui_automation",
+            "direct_http"
+          ]
+        },
+        {
+          "name": "--project",
+          "opts": [
+            "--project"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--project-name",
+          "opts": [
+            "--project-name",
+            "--project-title"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--reference-entity",
+          "opts": [
+            "--reference-entity"
+          ],
+          "type": "text",
+          "required": false,
+          "multiple": true
+        },
+        {
+          "name": "--reference-entity-name",
+          "opts": [
+            "--reference-entity-name"
+          ],
+          "type": "text",
+          "required": false,
+          "multiple": true
+        },
+        {
+          "name": "--output",
+          "opts": [
+            "-o",
+            "--output"
+          ],
+          "type": "format",
+          "required": false,
+          "choices": [
+            "id",
+            "json",
+            "table"
+          ]
+        },
+        {
+          "name": "--json",
+          "opts": [
+            "--json"
+          ],
+          "type": "flag",
+          "required": false
+        },
+        {
+          "name": "--out-file",
+          "opts": [
+            "--out-file"
+          ],
+          "type": "file",
+          "required": false
+        },
+        {
+          "name": "--instruction",
+          "opts": [
+            "--instruction",
+            "-i"
+          ],
+          "type": "text",
+          "required": false,
+          "multiple": true
+        },
+        {
+          "name": "--ui-mode",
+          "opts": [
+            "--ui-mode"
+          ],
+          "type": "choice",
+          "required": false,
+          "choices": [
+            "auto",
+            "classic",
+            "agentic"
+          ]
+        },
+        {
+          "name": "--thinking-level",
+          "opts": [
+            "--thinking-level"
+          ],
+          "type": "choice",
+          "required": false,
+          "choices": [
+            "low",
+            "medium",
+            "high"
+          ]
+        },
+        {
+          "name": "--resolution",
+          "opts": [
+            "--resolution"
+          ],
+          "type": "choice",
+          "required": false,
+          "choices": [
+            "1k",
+            "2k"
+          ]
+        }
+      ]
+    },
+    {
+      "path": [
+        "image",
+        "pptx"
+      ],
+      "summary": "Convert layered SVG files into an editable PowerPoint deck (credit-free).",
+      "aliases": [],
+      "spends_credits": false,
+      "deprecated": false,
+      "replaced_by": null,
+      "params": [
+        {
+          "name": "SVGS",
+          "opts": [],
+          "type": "file",
+          "required": true
+        },
+        {
+          "name": "--out-file",
+          "opts": [
+            "--out-file"
+          ],
+          "type": "file",
+          "required": true
+        },
+        {
+          "name": "--output",
+          "opts": [
+            "-o",
+            "--output"
+          ],
+          "type": "format",
+          "required": false,
+          "choices": [
+            "json",
+            "table"
+          ]
+        },
+        {
+          "name": "--json",
+          "opts": [
+            "--json"
+          ],
+          "type": "flag",
+          "required": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "image",
+        "generate"
+      ],
+      "summary": "Generate image(s); picks t2i or i2i from the inputs.",
+      "aliases": [
+        "gen"
+      ],
+      "spends_credits": true,
+      "deprecated": false,
+      "replaced_by": null,
+      "params": [
+        {
+          "name": "PROMPTS",
+          "opts": [],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--browser-visibility",
+          "opts": [
+            "--browser-visibility"
+          ],
+          "type": "choice",
+          "required": false,
+          "choices": [
+            "auto",
+            "headless",
+            "headed"
+          ]
+        },
+        {
+          "name": "--prompts-file",
+          "opts": [
+            "--prompts-file"
+          ],
+          "type": "path",
+          "required": false
+        },
+        {
+          "name": "--stdin",
+          "opts": [
+            "--stdin"
+          ],
+          "type": "flag",
+          "required": false
+        },
+        {
+          "name": "--continue-on-error",
+          "opts": [
+            "--continue-on-error",
+            "--fail-fast"
+          ],
+          "type": "flag",
+          "required": false
+        },
+        {
+          "name": "--jitter",
+          "opts": [
+            "--jitter"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--provider",
+          "opts": [
+            "--provider"
+          ],
+          "type": "choice",
+          "required": false,
+          "choices": [
+            "flow",
+            "gemini"
+          ]
+        },
+        {
+          "name": "--model",
+          "opts": [
+            "--model"
+          ],
+          "type": "choice",
+          "required": false,
+          "choices": [
+            "nano2",
+            "nano21",
+            "nano2.1",
+            "nano-2.1",
+            "nano2-lite",
+            "nano3",
+            "nano-3"
+          ]
+        },
+        {
+          "name": "--aspect",
+          "opts": [
+            "--aspect"
+          ],
+          "type": "choice",
+          "required": false,
+          "choices": [
+            "9:16",
+            "16:9",
+            "1:1",
+            "4:3",
+            "3:4",
+            "8:1",
+            "4:1",
+            "21:9",
+            "3:2",
+            "5:4",
+            "1:8",
+            "1:4",
+            "2:3",
+            "4:5"
+          ]
+        },
+        {
+          "name": "--count",
+          "opts": [
+            "-n",
+            "--count"
+          ],
+          "type": "integer range",
+          "required": false
+        },
+        {
+          "name": "--out",
+          "opts": [
+            "--out"
+          ],
+          "type": "directory",
+          "required": false
+        },
+        {
+          "name": "--out-file",
+          "opts": [
+            "--out-file"
+          ],
+          "type": "file",
+          "required": false
+        },
+        {
+          "name": "--profile",
+          "opts": [
+            "--profile"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--tool",
+          "opts": [
+            "-t",
+            "--tool"
+          ],
+          "type": "text",
+          "required": false,
+          "multiple": true
+        },
+        {
+          "name": "--transport",
+          "opts": [
+            "--transport"
+          ],
+          "type": "choice",
+          "required": false,
+          "choices": [
+            "ui_automation",
+            "direct_http"
+          ]
+        },
+        {
+          "name": "--project",
+          "opts": [
+            "--project"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--project-name",
+          "opts": [
+            "--project-name",
+            "--project-title"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--reference-entity",
+          "opts": [
+            "--reference-entity"
+          ],
+          "type": "text",
+          "required": false,
+          "multiple": true
+        },
+        {
+          "name": "--reference-entity-name",
+          "opts": [
+            "--reference-entity-name"
+          ],
+          "type": "text",
+          "required": false,
+          "multiple": true
+        },
+        {
+          "name": "--output",
+          "opts": [
+            "-o",
+            "--output"
+          ],
+          "type": "format",
+          "required": false,
+          "choices": [
+            "id",
+            "json",
+            "table"
+          ]
+        },
+        {
+          "name": "--json",
+          "opts": [
+            "--json"
+          ],
+          "type": "flag",
+          "required": false
+        },
+        {
+          "name": "--instruction",
+          "opts": [
+            "--instruction",
+            "-i"
+          ],
+          "type": "text",
+          "required": false,
+          "multiple": true
+        },
+        {
+          "name": "--ui-mode",
+          "opts": [
+            "--ui-mode"
+          ],
+          "type": "choice",
+          "required": false,
+          "choices": [
+            "auto",
+            "classic",
+            "agentic"
+          ]
+        },
+        {
+          "name": "--thinking-level",
+          "opts": [
+            "--thinking-level"
+          ],
+          "type": "choice",
+          "required": false,
+          "choices": [
+            "low",
+            "medium",
+            "high"
+          ]
+        },
+        {
+          "name": "--resolution",
+          "opts": [
+            "--resolution"
+          ],
+          "type": "choice",
+          "required": false,
+          "choices": [
+            "1k",
+            "2k"
+          ]
+        },
+        {
+          "name": "--ref",
+          "opts": [
+            "--ref"
+          ],
+          "type": "text",
+          "required": false,
+          "multiple": true
+        }
+      ]
+    },
+    {
+      "path": [
+        "media",
+        "trash"
+      ],
+      "summary": "Move a generated media item to Flow's Trash over the wire.",
+      "aliases": [],
+      "spends_credits": false,
+      "deprecated": false,
+      "replaced_by": null,
+      "params": [
+        {
+          "name": "ID",
+          "opts": [],
+          "type": "text",
+          "required": true
+        },
+        {
+          "name": "--project",
+          "opts": [
+            "--project"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--profile",
+          "opts": [
+            "--profile"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--yes",
+          "opts": [
+            "-y",
+            "--yes"
+          ],
+          "type": "flag",
+          "required": false
+        },
+        {
+          "name": "--output",
+          "opts": [
+            "-o",
+            "--output"
+          ],
+          "type": "format",
+          "required": false,
+          "choices": [
+            "id",
+            "json",
+            "table"
+          ]
+        },
+        {
+          "name": "--json",
+          "opts": [
+            "--json"
+          ],
+          "type": "flag",
+          "required": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "media",
+        "restore"
+      ],
+      "summary": "Restore a trashed media item from Flow's Trash over the wire.",
+      "aliases": [],
+      "spends_credits": false,
+      "deprecated": false,
+      "replaced_by": null,
+      "params": [
+        {
+          "name": "ID",
+          "opts": [],
+          "type": "text",
+          "required": true
+        },
+        {
+          "name": "--project",
+          "opts": [
+            "--project"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--profile",
+          "opts": [
+            "--profile"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--output",
+          "opts": [
+            "-o",
+            "--output"
+          ],
+          "type": "format",
+          "required": false,
+          "choices": [
+            "id",
+            "json",
+            "table"
+          ]
+        },
+        {
+          "name": "--json",
+          "opts": [
+            "--json"
+          ],
+          "type": "flag",
+          "required": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "request-key"
+      ],
+      "summary": "Print one key per generation request, however it is spelled.",
+      "aliases": [],
+      "spends_credits": false,
+      "deprecated": false,
+      "replaced_by": null,
+      "params": [
+        {
+          "name": "-- COMMAND [ARGS]...",
+          "opts": [],
+          "type": "text",
+          "required": true
+        },
+        {
+          "name": "--output",
+          "opts": [
+            "-o",
+            "--output"
+          ],
+          "type": "format",
+          "required": false,
+          "choices": [
+            "id",
+            "json",
+            "table"
+          ]
+        },
+        {
+          "name": "--json",
+          "opts": [
+            "--json"
+          ],
+          "type": "flag",
+          "required": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "models"
+      ],
+      "summary": "List the image + video models, their aliases, and reference caps.",
+      "aliases": [],
+      "spends_credits": false,
+      "deprecated": false,
+      "replaced_by": null,
+      "params": [
+        {
+          "name": "--output",
+          "opts": [
+            "-o",
+            "--output"
+          ],
+          "type": "format",
+          "required": false,
+          "choices": [
+            "id",
+            "json",
+            "table"
+          ]
+        },
+        {
+          "name": "--json",
+          "opts": [
+            "--json"
+          ],
+          "type": "flag",
+          "required": false
+        },
+        {
+          "name": "--profile",
+          "opts": [
+            "--profile"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--refresh",
+          "opts": [
+            "--refresh"
+          ],
+          "type": "flag",
+          "required": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "models",
+        "list"
+      ],
+      "summary": "List the image + video models, their aliases, and reference caps.",
+      "aliases": [],
+      "spends_credits": false,
+      "deprecated": false,
+      "replaced_by": null,
+      "params": [
+        {
+          "name": "--output",
+          "opts": [
+            "-o",
+            "--output"
+          ],
+          "type": "format",
+          "required": false,
+          "choices": [
+            "id",
+            "json",
+            "table"
+          ]
+        },
+        {
+          "name": "--json",
+          "opts": [
+            "--json"
+          ],
+          "type": "flag",
+          "required": false
+        },
+        {
+          "name": "--profile",
+          "opts": [
+            "--profile"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--refresh",
+          "opts": [
+            "--refresh"
+          ],
+          "type": "flag",
+          "required": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "models",
+        "show"
+      ],
+      "summary": "Show one model by name or any spelling `--model` accepts.",
+      "aliases": [],
+      "spends_credits": false,
+      "deprecated": false,
+      "replaced_by": null,
+      "params": [
+        {
+          "name": "MODEL_ID",
+          "opts": [],
+          "type": "text",
+          "required": true
+        },
+        {
+          "name": "--output",
+          "opts": [
+            "-o",
+            "--output"
+          ],
+          "type": "format",
+          "required": false,
+          "choices": [
+            "id",
+            "json",
+            "table"
+          ]
+        },
+        {
+          "name": "--json",
+          "opts": [
+            "--json"
+          ],
+          "type": "flag",
+          "required": false
+        },
+        {
+          "name": "--profile",
+          "opts": [
+            "--profile"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--refresh",
+          "opts": [
+            "--refresh"
+          ],
+          "type": "flag",
+          "required": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "scene",
+        "create"
+      ],
+      "summary": "Compose a new scene from CLIP_REFS (each: workflowId[:start-end]).",
+      "aliases": [],
+      "spends_credits": false,
+      "deprecated": false,
+      "replaced_by": null,
+      "params": [
+        {
+          "name": "--project",
+          "opts": [
+            "--project"
+          ],
+          "type": "text",
+          "required": true
+        },
+        {
+          "name": "CLIP_REFS",
+          "opts": [],
+          "type": "text",
+          "required": true
+        },
+        {
+          "name": "--out-file",
+          "opts": [
+            "--out-file"
+          ],
+          "type": "file",
+          "required": false
+        },
+        {
+          "name": "--output",
+          "opts": [
+            "-o",
+            "--output"
+          ],
+          "type": "format",
+          "required": false,
+          "choices": [
+            "id",
+            "json",
+            "table"
+          ]
+        },
+        {
+          "name": "--json",
+          "opts": [
+            "--json"
+          ],
+          "type": "flag",
+          "required": false
+        },
+        {
+          "name": "--force",
+          "opts": [
+            "--force"
+          ],
+          "type": "flag",
+          "required": false
+        },
+        {
+          "name": "--profile",
+          "opts": [
+            "--profile"
+          ],
+          "type": "text",
+          "required": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "scene",
+        "show"
+      ],
+      "summary": "Read back a scene's clip order and trims.",
+      "aliases": [],
+      "spends_credits": false,
+      "deprecated": false,
+      "replaced_by": null,
+      "params": [
+        {
+          "name": "--scene",
+          "opts": [
+            "--scene"
+          ],
+          "type": "text",
+          "required": true
+        },
+        {
+          "name": "--project",
+          "opts": [
+            "--project"
+          ],
+          "type": "text",
+          "required": true
+        },
+        {
+          "name": "--profile",
+          "opts": [
+            "--profile"
+          ],
+          "type": "text",
+          "required": false
+        },
+        {
+          "name": "--output",
+          "opts": [
+            "-o",
+            "--output"
+          ],
+          "type": "format",
+          "required": false,
+          "choices": [
+            "id",
+            "json",
+            "table"
+          ]
+        },
+        {
+          "name": "--json",
+          "opts": [
+            "--json"
+          ],
+          "type": "flag",
+          "required": false
+        }
+      ]
+    }
+  ]
+}

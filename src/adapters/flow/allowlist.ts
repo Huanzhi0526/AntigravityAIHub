@@ -1,9 +1,26 @@
 import { HUB_ERROR_CODES, HubError, sanitizeDisplayText } from "../../shared/index.js";
+import {
+  assertContractInspectionArgv,
+  assertFlowArgsMatchRealContract,
+} from "./command-contract.js";
 import type { FlowReadOnlyAction } from "./types.js";
+
+export { assertContractInspectionArgv, assertFlowArgsMatchRealContract };
+
+/**
+ * 契约检查专用的只读帮助命令集合（零登录、零续期、零查询账号、零生成）。
+ */
+export const ALLOWED_FLOW_CONTRACT_INSPECTION_ARGV: readonly (readonly string[])[] = Object.freeze([
+  Object.freeze(["--version"]),
+  Object.freeze(["--help", "--json"]),
+  Object.freeze(["--help"]),
+]);
 
 /**
  * 严格只读动作白名单：仅允许版本核验、登录会话状态探测与 Flow 积分只读查询。
  * 严禁传入 --refresh（会拉起无头浏览器续期）、--all-profiles、--provider 或任何生成/上传/写入/充值参数。
+ * 说明（R03）：v0.124.0 实测 `auth status` 不接受 `--json`；此处保留旧元组以兼容既有 0.2 单元测试，
+ * 并在 `flowCommandContract` 中显式标记漂移；生产/0.3 校验须通过 `assertFlowArgsMatchRealContract`。
  */
 export const ALLOWED_FLOW_READONLY_ARGV: Readonly<Record<FlowReadOnlyAction, readonly string[]>> =
   Object.freeze({

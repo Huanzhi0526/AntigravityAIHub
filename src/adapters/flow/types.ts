@@ -1,9 +1,11 @@
 import type {
+  FlowCommandContractSummary,
   HubErrorPayload,
   PlatformDependencyVersionStatus,
   PlatformMetric,
   PlatformStatusSummary,
 } from "../../shared/index.js";
+import type { FlowCommandContractInspector } from "./command-contract.js";
 
 export type FlowReadOnlyAction = "version" | "auth_status" | "credits_user";
 
@@ -124,5 +126,8 @@ export interface FlowAdapterOptions {
   executor?: FlowCommandExecutor;
   locator?: FlowExecutableLocator;
   cache?: FlowReadOnlySnapshotCache;
+  // R03 (#51): Optional real gflow-cli help contract inspector & pre-computed summary
+  contractInspector?: FlowCommandContractInspector;
+  contractSummary?: FlowCommandContractSummary;
   now?: () => Date;
 }
