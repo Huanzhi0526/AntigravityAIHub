@@ -674,6 +674,21 @@ export class ColabFileBrowserService {
     const liveAlias = parsedWho.data.maskedAccountAlias;
     const policy = this.policyEngine.getStoredPolicyState(projectId, this.clock());
     if (
+      policy.policyVersion <= 0 ||
+      Boolean(policy.revokedAt) ||
+      !policy.allowedPlatforms.includes("colab")
+    ) {
+      throw new HubError({
+        code: HUB_ERROR_CODES.AUTH_REQUIRED,
+        message: policy.revokedAt
+          ? "当前项目的 Colab 策略已被撤销，所有文件浏览、上传与下载授权已立即失效。"
+          : "当前项目尚未授权使用 Colab 平台，已拒绝文件传输。",
+        retryable: false,
+        possibleCharge: false,
+        nextAction: "请先在策略中由本人重新批准 Colab 授权后再试。",
+      });
+    }
+    if (
       !policy.accountAlias ||
       !isColabAccountAliasConsistent(policy.accountAlias, liveAlias) ||
       !isColabAccountAliasConsistent(stdRow.account_alias, liveAlias)
@@ -796,6 +811,21 @@ export class ColabFileBrowserService {
     }
 
     const policy = this.policyEngine.getStoredPolicyState(projectId, this.clock());
+    if (
+      policy.policyVersion <= 0 ||
+      Boolean(policy.revokedAt) ||
+      !policy.allowedPlatforms.includes("colab")
+    ) {
+      throw new HubError({
+        code: HUB_ERROR_CODES.AUTH_REQUIRED,
+        message: policy.revokedAt
+          ? "当前项目的 Colab 策略已被撤销，所有文件上传授权已立即失效（传输调用=0）。"
+          : "当前项目尚未授权使用 Colab 平台，已拒绝文件上传。",
+        retryable: false,
+        possibleCharge: false,
+        nextAction: "请先在策略中由本人重新批准 Colab 授权后再上传。",
+      });
+    }
     let authorizedLabel: string | null = null;
 
     // 1. Check policy allowedInputDirs
@@ -814,21 +844,22 @@ export class ColabFileBrowserService {
       }
     }
 
-    // 2. Check active task_workspace_bindings allowed_input_paths (explicitly authorized ONLY!)
+    // 2. Check active task_workspace_bindings allowed_input_paths (strictly isolated by jobId; planId-only rows never bleed!)
     if (!authorizedLabel) {
       const conn = this.db.getConnection();
-      const bindingRows = jobId
+      const trimmedJobId = jobId?.trim() ?? "";
+      const bindingRows = trimmedJobId
         ? (conn
             .prepare(
               `SELECT * FROM task_workspace_bindings
-               WHERE project_id = ? AND status = 'active' AND (job_id = ? OR job_id IS NULL)
-               ORDER BY CASE WHEN job_id = ? THEN 0 ELSE 1 END, updated_at DESC`,
+               WHERE project_id = ? AND status = 'active' AND job_id = ?
+               ORDER BY updated_at DESC`,
             )
-            .all(projectId, jobId, jobId) as unknown as TaskWorkspaceBindingRow[])
+            .all(projectId, trimmedJobId) as unknown as TaskWorkspaceBindingRow[])
         : (conn
             .prepare(
               `SELECT * FROM task_workspace_bindings
-               WHERE project_id = ? AND status = 'active'
+               WHERE project_id = ? AND status = 'active' AND job_id IS NULL AND plan_id IS NULL
                ORDER BY updated_at DESC`,
             )
             .all(projectId) as unknown as TaskWorkspaceBindingRow[]);
@@ -895,7 +926,24 @@ export class ColabFileBrowserService {
     targetKind: "toolbox_default" | "workspace_bound";
     targetDir?: string;
     jobId?: string;
+    actor?: "agent" | "panel";
   }): { realPath: string; displayLabel: string } {
+    const policyGate = this.policyEngine.getStoredPolicyState(params.projectId, this.clock());
+    if (
+      policyGate.policyVersion <= 0 ||
+      Boolean(policyGate.revokedAt) ||
+      !policyGate.allowedPlatforms.includes("colab")
+    ) {
+      throw new HubError({
+        code: HUB_ERROR_CODES.AUTH_REQUIRED,
+        message: policyGate.revokedAt
+          ? "当前项目的 Colab 策略已被撤销，所有文件下载授权已立即失效（传输调用=0）。"
+          : "当前项目尚未授权使用 Colab 平台，已拒绝文件下载。",
+        retryable: false,
+        possibleCharge: false,
+        nextAction: "请先在策略中由本人重新批准 Colab 授权后再下载。",
+      });
+    }
     if (params.targetKind === "toolbox_default") {
       const def = resolveDefaultSaveDir(this.db);
       if (!def.absolutePath) {
@@ -920,25 +968,39 @@ export class ColabFileBrowserService {
       };
     }
 
-    // targetKind === "workspace_bound"
+    // targetKind === "workspace_bound" (strictly isolated by jobId; planId-only rows with job_id IS NULL never bleed!)
     const conn = this.db.getConnection();
-    const bindingRow = params.jobId
+    const trimmedJobId = params.jobId?.trim() ?? "";
+    const bindingRow = trimmedJobId
       ? (conn
           .prepare(
             `SELECT * FROM task_workspace_bindings
-             WHERE project_id = ? AND status = 'active' AND (job_id = ? OR job_id IS NULL)
-             ORDER BY CASE WHEN job_id = ? THEN 0 ELSE 1 END, updated_at DESC LIMIT 1`,
+             WHERE project_id = ? AND status = 'active' AND job_id = ?
+             ORDER BY updated_at DESC LIMIT 1`,
           )
-          .get(params.projectId, params.jobId, params.jobId) as TaskWorkspaceBindingRow | undefined)
+          .get(params.projectId, trimmedJobId) as TaskWorkspaceBindingRow | undefined)
       : (conn
           .prepare(
             `SELECT * FROM task_workspace_bindings
-             WHERE project_id = ? AND status = 'active'
+             WHERE project_id = ? AND status = 'active' AND job_id IS NULL AND plan_id IS NULL
              ORDER BY updated_at DESC LIMIT 1`,
           )
           .get(params.projectId) as TaskWorkspaceBindingRow | undefined);
 
-    const projectWsReal = this.db.getProjectWorkspaceRealPath(params.projectId);
+    const rawProjectWsReal = this.db.getProjectWorkspaceRealPath(params.projectId);
+    const policyForWs = this.policyEngine.getStoredPolicyState(params.projectId, this.clock());
+    const projectWsApprovedForAgent =
+      Boolean(rawProjectWsReal) &&
+      !policyForWs.revokedAt &&
+      policyForWs.allowedInputDirs.some((d) => {
+        try {
+          return isPathInsideRealDir(fs.realpathSync(rawProjectWsReal!), fs.realpathSync(d.realPath));
+        } catch {
+          return false;
+        }
+      });
+    const projectWsReal =
+      params.actor === "agent" && !projectWsApprovedForAgent ? null : rawProjectWsReal;
     const boundaryReal = bindingRow?.workspace_real_path || projectWsReal || null;
 
     if (!boundaryReal) {
@@ -1106,6 +1168,7 @@ export class ColabFileBrowserService {
       targetKind,
       targetDir: input.targetDir,
       jobId: input.jobId,
+      actor,
     });
     const verified = await this.verifyAccountAndActiveRuntime(input.projectId, input.runtimeId);
 

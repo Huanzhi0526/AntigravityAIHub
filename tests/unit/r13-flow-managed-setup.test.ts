@@ -384,7 +384,7 @@ describe("R13 (#61) Flow managed isolated setup, dedicated login & account-switc
       assert.equal(agentConfirm.ok, false);
       assert.equal(agentConfirm.summary.phase, "account_switch_confirm_required");
 
-      // User confirms switch -> returns to original draft with new account alias
+      // User confirms switch -> isolates previous account's draft (NEVER handed to new account!)
       const confirmed = await mgr.performAction(
         { action: "confirm_account_switch", confirmAccountSwitch: true },
         "panel",
@@ -393,10 +393,14 @@ describe("R13 (#61) Flow managed isolated setup, dedicated login & account-switc
       assert.equal(confirmed.summary.phase, "connected_verified");
       assert.equal(confirmed.summary.authVerified, true);
       assert.ok(confirmed.summary.verifiedAccountAlias?.includes("sec***"));
-      assert.equal(confirmed.restoredDraft?.prompt, "保留原稿测试");
-      assert.equal(confirmed.restoredDraft?.restoredAfterRecheck, true);
+      assert.equal(confirmed.restoredDraft, null);
+      assert.equal(confirmed.summary.draft, null);
 
-      // Managed-only remove leaves existing install untouched & preserves draft
+      // New account saves its own draft; managed-only remove leaves existing install untouched & preserves new account's draft
+      await mgr.performAction(
+        { action: "save_draft", draft: { prompt: "新账号独立原稿", mode: "image" } },
+        "panel",
+      );
       const agentRemove = await mgr.performAction({ action: "remove" }, "agent");
       assert.equal(agentRemove.ok, false);
 
@@ -405,7 +409,8 @@ describe("R13 (#61) Flow managed isolated setup, dedicated login & account-switc
       assert.equal(removed.summary.phase, "idle");
       assert.equal(removed.summary.managedInstalled, false);
       assert.equal(removed.summary.authVerified, false);
-      assert.equal(removed.restoredDraft?.prompt, "保留原稿测试");
+      assert.equal(removed.restoredDraft, null);
+      assert.equal(removed.summary.draft, null);
     } finally {
       db.close();
       fs.rmSync(tmpRoot, { recursive: true, force: true });

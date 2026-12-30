@@ -724,6 +724,11 @@ export interface FlowVideoEditCloudExecResult {
   ok: boolean;
   disconnected?: boolean;
   timedOut?: boolean;
+  /**
+   * True ONLY when the executor proves the request was rejected locally or pre-submit
+   * (zero remote submission, zero remoteRef, zero credit deduction).
+   */
+  preSubmitRejected?: boolean;
   remoteRef?: string | null;
   creditsUsed?: number | null;
   outputBytes?: Uint8Array | Buffer;
@@ -836,7 +841,7 @@ export function ensureFlowVideoEditPipelineSchema(dbOrConn: HubDatabase | Databa
       : (dbOrConn as DatabaseSync);
   conn.exec(`
     CREATE TABLE IF NOT EXISTS flow_r18_edit_versions (
-      version_id TEXT PRIMARY KEY,
+      version_id TEXT NOT NULL,
       pipeline_id TEXT NOT NULL,
       project_id TEXT NOT NULL,
       label TEXT NOT NULL,
@@ -853,7 +858,8 @@ export function ensureFlowVideoEditPipelineSchema(dbOrConn: HubDatabase | Databa
       format TEXT NOT NULL,
       remote_ref TEXT NULL,
       credits_used INTEGER NOT NULL DEFAULT 0,
-      created_at TEXT NOT NULL
+      created_at TEXT NOT NULL,
+      PRIMARY KEY (pipeline_id, version_id)
     );
 
     CREATE INDEX IF NOT EXISTS idx_flow_r18_versions_pipeline
@@ -1804,8 +1810,8 @@ export class FlowVideoEditPipelineEngine {
       .get(pipelineId) as StoredR18VersionRow | undefined;
     if (row) return mapVersionRow(row);
     const fallback = conn
-      .prepare("SELECT * FROM flow_r18_edit_versions WHERE version_id = ?")
-      .get(fallbackVersionId) as unknown as StoredR18VersionRow;
+      .prepare("SELECT * FROM flow_r18_edit_versions WHERE pipeline_id = ? AND version_id = ?")
+      .get(pipelineId, fallbackVersionId) as unknown as StoredR18VersionRow;
     return mapVersionRow(fallback);
   }
 
@@ -2602,48 +2608,30 @@ export class FlowVideoEditPipelineEngine {
       return { ok: false };
     }
 
-    // 5. Disconnect or timeout -> outcome_unknown (hold reservation, 0 blind resubmit!)
-    if (execRes.disconnected || execRes.timedOut) {
-      const msg =
-        execRes.errorMessage ??
-        "云端视频编辑请求在途中失联或超时，结果未明（outcome_unknown）；已锁定防重，严禁盲目重投！";
+    // 5. Confirmed pre-submit rejection ONLY when explicitly proven with zero remoteRef & zero creditsUsed.
+    // Any disconnect, timeout, ambiguous non-zero CLI exit, OR missing outputBytes after exit 0
+    // MUST lock `outcome_unknown` (`pending_reconcile`), preserve `remoteRef`, and block blind resubmit!
+    const confirmedPreSubmitFailure =
+      !execRes.ok &&
+      !execRes.disconnected &&
+      !execRes.timedOut &&
+      execRes.preSubmitRejected === true &&
+      !execRes.remoteRef &&
+      (execRes.creditsUsed === null || execRes.creditsUsed === undefined);
+
+    if (confirmedPreSubmitFailure) {
+      const msg = execRes.errorMessage ?? "云端视频编辑在提交前被拦截，原片与前序版本未受影响。";
       if (reservationId) {
-        this.budgetCoordinator?.markPendingReconcile(reservationId, msg);
+        this.budgetCoordinator?.releaseReservation(reservationId, msg);
       }
       this.guardLedger.transitionLifecycle({
         jobId: pipeRow.pipeline_id,
         stepId: stepRow.step_id,
-        submissionPhase: "outcome_unknown",
-        remoteRef: execRes.remoteRef ?? null,
+        submissionPhase: "unsubmitted",
+        remoteRef: null,
         evidenceSummary: msg,
         updatedAt: this.now().toISOString(),
       });
-      conn
-        .prepare(
-          `UPDATE flow_r18_edit_steps
-           SET status = 'outcome_unknown', submission_phase = 'outcome_unknown',
-               remote_ref = ?, error_code = ?, error_message = ?, updated_at = ?
-           WHERE pipeline_id = ? AND step_id = ?`,
-        )
-        .run(
-          execRes.remoteRef ?? null,
-          "OUTCOME_UNKNOWN",
-          sanitizeDisplayText(msg, 240),
-          this.now().toISOString(),
-          pipeRow.pipeline_id,
-          stepRow.step_id,
-        );
-      conn
-        .prepare("UPDATE flow_r18_edit_pipelines SET status = 'outcome_unknown', updated_at = ? WHERE pipeline_id = ?")
-        .run(this.now().toISOString(), pipeRow.pipeline_id);
-      return { ok: false };
-    }
-
-    if (!execRes.ok || !execRes.outputBytes) {
-      const msg = execRes.errorMessage ?? "云端视频编辑执行失败，原片与前序版本未受影响。";
-      if (reservationId) {
-        this.budgetCoordinator?.releaseReservation(reservationId, msg);
-      }
       conn
         .prepare(
           `UPDATE flow_r18_edit_steps
@@ -2659,6 +2647,44 @@ export class FlowVideoEditPipelineEngine {
         );
       conn
         .prepare("UPDATE flow_r18_edit_pipelines SET status = 'failed', updated_at = ? WHERE pipeline_id = ?")
+        .run(this.now().toISOString(), pipeRow.pipeline_id);
+      return { ok: false };
+    }
+
+    if (execRes.disconnected || execRes.timedOut || !execRes.ok || !execRes.outputBytes) {
+      const msg =
+        execRes.errorMessage ??
+        (execRes.ok && !execRes.outputBytes
+          ? "云端视频编辑命令已返回但未读到落盘视频字节，可能已产生远端扣费；已锁定 outcome_unknown 并保留远端引用，严禁释放预算或盲目重投！"
+          : "云端视频编辑请求在途中失联、超时或非零退出且无法证明未提交，结果未明（outcome_unknown）；已锁定防重，严禁盲目重投！");
+      if (reservationId) {
+        this.budgetCoordinator?.markPendingReconcile(reservationId, msg);
+      }
+      this.guardLedger.transitionLifecycle({
+        jobId: pipeRow.pipeline_id,
+        stepId: stepRow.step_id,
+        submissionPhase: "outcome_unknown",
+        remoteRef: execRes.remoteRef ?? null,
+        evidenceSummary: msg,
+        updatedAt: this.now().toISOString(),
+      });
+      conn
+        .prepare(
+          `UPDATE flow_r18_edit_steps
+           SET status = 'outcome_unknown', submission_phase = 'outcome_unknown',
+               remote_ref = COALESCE(?, remote_ref), error_code = ?, error_message = ?, updated_at = ?
+           WHERE pipeline_id = ? AND step_id = ?`,
+        )
+        .run(
+          execRes.remoteRef ?? null,
+          "OUTCOME_UNKNOWN",
+          sanitizeDisplayText(msg, 240),
+          this.now().toISOString(),
+          pipeRow.pipeline_id,
+          stepRow.step_id,
+        );
+      conn
+        .prepare("UPDATE flow_r18_edit_pipelines SET status = 'outcome_unknown', updated_at = ? WHERE pipeline_id = ?")
         .run(this.now().toISOString(), pipeRow.pipeline_id);
       return { ok: false };
     }

@@ -93,6 +93,47 @@ describe("V19 (#39) Gemini multi-turn chat over packaged stdio MCP server", () =
         },
       });
 
+      // Panel approves workspaceDir in project policy before Agent attaches files
+      const propWs = await client.callTool({
+        name: "hub_policy",
+        arguments: {
+          action: "propose",
+          projectId,
+          reason: "Approve V19 chat attachment directory",
+          changes: {
+            accountAlias: "acct-stdio",
+            allowedPlatforms: ["aistudio"],
+            allowedActions: ["aistudio:analyze"],
+            addAllowedInputDirs: [{ path: workspaceDir, label: "对话素材目录" }],
+          },
+        },
+      });
+      assert.equal(Boolean(propWs.isError), false);
+      const propWsData = (
+        propWs.structuredContent as {
+          result: { proposal: { proposalId: string; basePolicyVersion: number } };
+        }
+      ).result;
+      const panelRead = await client.callTool({
+        name: "hub_app_confirm_policy",
+        arguments: { projectId, decision: "approve" },
+      });
+      const panelSnap = (panelRead.structuredContent as { snapshot: HubSnapshot }).snapshot;
+      const pendingWs = panelSnap.policy.pendingProposals.find(
+        (p) => p.proposalId === propWsData.proposal.proposalId,
+      )!;
+      const confWs = await client.callTool({
+        name: "hub_app_confirm_policy",
+        arguments: {
+          projectId,
+          proposalId: propWsData.proposal.proposalId,
+          basePolicyVersion: propWsData.proposal.basePolicyVersion,
+          decision: "approve",
+          challengeToken: pendingWs.challengeToken,
+        },
+      });
+      assert.equal(Boolean(confWs.isError), false);
+
       // Verify preview discloses account, model, explicit attachments only, zero paid API fallback
       const prevRes = await client.callTool({
         name: "hub_handoff",

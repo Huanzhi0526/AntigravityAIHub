@@ -50,7 +50,9 @@ describe("V21 (#41) AI Studio speech synthesis over packaged stdio MCP server", 
     const homeDir = path.join(tmpRoot, "home");
     fs.mkdirSync(homeDir, { recursive: true });
 
-    const validWavPath = path.join(tmpRoot, "verified-sample.wav");
+    const speechOutDir = path.join(dataDir, "outputs", "speech-samples");
+    fs.mkdirSync(speechOutDir, { recursive: true });
+    const validWavPath = path.join(speechOutDir, "verified-sample.wav");
     fs.writeFileSync(validWavPath, encodeValidWav({ durationMs: 450 }));
 
     const transport = new StdioClientTransport({

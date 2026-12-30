@@ -176,6 +176,73 @@ describe("R17 (#65) Flow multi-asset video dual-entry parity over MCP stdio", ()
           "r2v",
         ]);
 
+        // Agent preview before policy approval of authDir MUST be blocked (zero directory escalation)
+        const unapprovedPrev = await client.callTool({
+          name: "hub_flow_video_multi",
+          arguments: {
+            action: "preview",
+            mode: "i2v",
+            draftId: "stdio-unapproved",
+            prompt: "camera pan",
+            assets: [{ role: "initial_frame", filePath: startImg, draftId: "stdio-unapproved" }],
+            authorizedInputDirs: [authDir],
+            model: "omni-1.2-flash",
+            durationSeconds: 5,
+            resolution: "720p",
+            aspect: "16:9",
+            count: 1,
+            authorizedMaxCredits: 50,
+          },
+        });
+        assert.equal(unapprovedPrev.isError, true);
+
+        // Panel confirms policy approving authDir for Flow video inputs
+        const propRes = await client.callTool({
+          name: "hub_policy",
+          arguments: {
+            action: "propose",
+            reason: "Approve R17 stdio authDir",
+            changes: {
+              accountAlias: "Flow测试账号",
+              allowedPlatforms: ["flow"],
+              allowedActions: ["flow:generate_video"],
+              addAllowedInputDirs: [{ path: authDir, label: "测试素材目录" }],
+            },
+          },
+        });
+        assert.equal(Boolean(propRes.isError), false);
+        const propResData = (
+          propRes.structuredContent as {
+            result: { proposal: { proposalId: string; basePolicyVersion: number } };
+          }
+        ).result;
+        const panelRead = await client.callTool({
+          name: "hub_app_confirm_policy",
+          arguments: { decision: "approve" },
+        });
+        const panelSnap = (
+          panelRead.structuredContent as {
+            snapshot: {
+              policy: {
+                pendingProposals: Array<{ proposalId: string; challengeToken: string }>;
+              };
+            };
+          }
+        ).snapshot;
+        const pendingProp = panelSnap.policy.pendingProposals.find(
+          (p) => p.proposalId === propResData.proposal.proposalId,
+        )!;
+        const confirmRes = await client.callTool({
+          name: "hub_app_confirm_policy",
+          arguments: {
+            proposalId: propResData.proposal.proposalId,
+            decision: "approve",
+            basePolicyVersion: propResData.proposal.basePolicyVersion,
+            challengeToken: pendingProp.challengeToken,
+          },
+        });
+        assert.equal(Boolean(confirmRes.isError), false);
+
         // Agent preview i2v
         const p1 = await client.callTool({
           name: "hub_flow_video_multi",

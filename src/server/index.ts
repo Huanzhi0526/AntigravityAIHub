@@ -275,14 +275,15 @@ async function main(): Promise<void> {
         })
       : null;
 
+  const flowAdapter = createFlowAdapter({
+    locator: flowCommandSelector,
+    contractMode: flowCommandSelector.contractMode,
+    platform: targetPlatform,
+    env: process.env,
+  });
   const adapters = new AdapterRegistry([
     colabAdapter,
-    createFlowAdapter({
-      locator: flowCommandSelector,
-      contractMode: flowCommandSelector.contractMode,
-      platform: targetPlatform,
-      env: process.env,
-    }),
+    flowAdapter,
     aiStudioAdapter,
   ]);
   const simulatedFallback = new SimulatedStepDriver({
@@ -446,6 +447,17 @@ async function main(): Promise<void> {
     locator: flowCommandSelector,
     quotaManager: flowImageQuotaManager,
     contractMode: flowCommandSelector.contractMode,
+    getCommandContract: () => flowAdapter.getLastCommandContract(),
+    ensureCommandContract: async () => {
+      const liveSel = flowCommandSelector.resolveExecutable();
+      if (
+        liveSel.found &&
+        (!liveSel.isTestRecorder || Boolean(process.env.AI_HUB_FLOW_CLI_SCRIPT?.trim()))
+      ) {
+        return flowAdapter.refreshCommandContractIfLive();
+      }
+      return flowAdapter.getLastCommandContract();
+    },
     now: clock,
   });
 
@@ -735,6 +747,54 @@ async function main(): Promise<void> {
           };
         }
         if (subDriver.isConfigured() && routedToPlatformDriver) {
+          if (flowCommandSelector.contractMode === "gflow_0_124_0") {
+            const lastFlowContract = flowAdapter.getLastCommandContract();
+            if (lastFlowContract) {
+              const selectorAction = isVideo
+                ? "video_t2v"
+                : step.inputs && step.inputs.length > 0
+                  ? "image_i2i"
+                  : "image_t2i";
+              const reqActionId = isVideo
+                ? "video.t2v"
+                : step.inputs && step.inputs.length > 0
+                  ? "image.i2i"
+                  : "image.t2i";
+              const actionReadiness = flowCommandSelector.evaluateActionReadiness({
+                contract: lastFlowContract,
+              })[selectorAction];
+              const subcmdUnsupported =
+                lastFlowContract.unsupportedActions.some((a) => a.actionId === reqActionId) ||
+                (lastFlowContract.actions.length > 0 &&
+                  !lastFlowContract.actions.some(
+                    (a) => a.actionId === reqActionId && a.status === "supported",
+                  ));
+              if (!actionReadiness.ready || lastFlowContract.status === "drifted" || subcmdUnsupported) {
+                const driftReason =
+                  lastFlowContract.status === "drifted"
+                    ? `Flow 命令契约与基线 0.124.0 存在漂移（${lastFlowContract.driftDetails[0] ?? actionReadiness.reason}），已阻止派发。`
+                    : subcmdUnsupported
+                      ? `Flow 命令契约缺少所需子命令 ${reqActionId}，已阻止派发。`
+                      : actionReadiness.reason;
+                return {
+                  stepId: step.stepId,
+                  platform: step.platform,
+                  action: step.action,
+                  channelKind: "real_exec",
+                  channelLabel: EXECUTION_CHANNEL_KIND_LABELS.real_exec,
+                  driverId: "flow_gflow_cli",
+                  possibleCharge: false,
+                  chargeSummary: driftReason,
+                  channelVerified: false,
+                  identityVerified: hasPolicyAccount,
+                  billingVerified: false,
+                  blockingCode: HUB_ERROR_CODES.ADAPTER_UNAVAILABLE,
+                  blockingReason: driftReason,
+                  checkedAt,
+                };
+              }
+            }
+          }
           // Issue #81 Codex review 03: Generic flow:generate_video MUST NOT claim canDispatch=true
           // when default gflow_0_124_0 cannot guarantee cost/model/pool (and legacy video quote is forbidden).
           if (isVideo && flowCommandSelector.contractMode === "gflow_0_124_0") {

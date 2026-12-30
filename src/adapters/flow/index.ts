@@ -59,7 +59,9 @@ export class FlowReadOnlyAdapter implements PlatformAdapter {
   private readonly contractMode: FlowContractMode;
   private readonly hasExplicitExecutor: boolean;
   private lastCommandContract: FlowCommandContractSummary | null;
+  private lastContractFingerprint: string | null = null;
   private readonly hasExplicitContractInspector: boolean;
+  private readonly hasExplicitStaticContract: boolean;
   private readonly now: () => Date;
 
   constructor(options: FlowAdapterOptions = {}) {
@@ -72,6 +74,7 @@ export class FlowReadOnlyAdapter implements PlatformAdapter {
     this.cache = options.cache ?? new InMemoryFlowReadOnlyCache();
     this.now = options.now ?? (() => new Date());
     this.hasExplicitContractInspector = Boolean(options.contractInspector);
+    this.hasExplicitStaticContract = Boolean(options.contractSummary && !options.contractInspector);
     this.contractInspector =
       options.contractInspector ??
       new DefaultFlowCommandContractInspector({
@@ -82,6 +85,39 @@ export class FlowReadOnlyAdapter implements PlatformAdapter {
     this.lastCommandContract = options.contractSummary ?? null;
   }
 
+  private canAutoInspectContract(probe: FlowExecutableProbeResult): boolean {
+    if (this.hasExplicitStaticContract || !probe.found || !probe.executablePath) {
+      return false;
+    }
+    return (
+      this.hasExplicitContractInspector ||
+      (this.contractMode === "gflow_0_124_0" &&
+        !this.hasExplicitExecutor &&
+        fs.existsSync(probe.executablePath))
+    );
+  }
+
+  private computeExecutableFingerprint(executablePath: string | null): string | null {
+    if (!executablePath) return null;
+    const parts: string[] = [executablePath];
+    try {
+      const st = fs.statSync(executablePath);
+      parts.push(`${st.size}:${st.mtimeMs}`);
+    } catch {
+      parts.push("missing");
+    }
+    const scriptEnv = process.env.AI_HUB_FLOW_CLI_SCRIPT?.trim();
+    if (scriptEnv) {
+      try {
+        const sst = fs.statSync(scriptEnv);
+        parts.push(`script:${scriptEnv}:${sst.size}:${sst.mtimeMs}`);
+      } catch {
+        parts.push(`script:${scriptEnv}:missing`);
+      }
+    }
+    return parts.join("|");
+  }
+
   /**
    * R03 (#51): 执行严格隔离、未登录的真实命令帮助契约检查（仅 --version / --help --json / 子命令 --help）。
    * 绝不登录、绝不上传、绝不生成，且不会把 --help 通过当作线上可用。
@@ -90,7 +126,20 @@ export class FlowReadOnlyAdapter implements PlatformAdapter {
     const probe = this.locator.locate();
     const summary = await this.contractInspector.inspect(probe);
     this.lastCommandContract = summary;
+    this.lastContractFingerprint = this.computeExecutableFingerprint(probe.executablePath);
     return summary;
+  }
+
+  /**
+   * Re-inspects live `--help --json` contract when running against a real CLI or explicit contract inspector,
+   * while preserving injected static mock contracts in offline unit tests.
+   */
+  async refreshCommandContractIfLive(): Promise<FlowCommandContractSummary | null> {
+    const probe = this.locator.locate();
+    if (this.canAutoInspectContract(probe)) {
+      return this.inspectCommandContract();
+    }
+    return this.lastCommandContract;
   }
 
   getLastCommandContract(): FlowCommandContractSummary | null {
@@ -132,7 +181,7 @@ export class FlowReadOnlyAdapter implements PlatformAdapter {
     };
   }
 
-  async getStatus(_context: AdapterReadOnlyContext): Promise<PlatformStatusSummary> {
+  async getStatus(context: AdapterReadOnlyContext): Promise<PlatformStatusSummary> {
     const probe = this.locator.locate();
 
     // 1. Individually disabled
@@ -145,12 +194,14 @@ export class FlowReadOnlyAdapter implements PlatformAdapter {
       return this.buildNotInstalledSummary(probe);
     }
 
-    // R03 (#51) & Issue #81 Stage 03: Auto-inspect command contract once when a real binary exists on disk
-    // or when an explicit inspector is injected, so default packaged server populates real contract facts.
+    // R03 (#51) & Issue #81 Stage 03: Inspect command contract on first check, explicit refresh,
+    // or executable file change on disk so runtime CLI upgrades/drift immediately invalidate stale cache.
+    const currentFp = this.computeExecutableFingerprint(probe.executablePath);
     const shouldAutoInspect =
-      this.lastCommandContract === null &&
-      (this.hasExplicitContractInspector ||
-        (!this.hasExplicitExecutor && fs.existsSync(probe.executablePath)));
+      this.canAutoInspectContract(probe) &&
+      (this.lastCommandContract === null ||
+        context.refresh === true ||
+        currentFp !== this.lastContractFingerprint);
     if (shouldAutoInspect) {
       await this.inspectCommandContract();
     }
@@ -212,6 +263,15 @@ export class FlowReadOnlyAdapter implements PlatformAdapter {
       this.expectedVersion,
     );
     const dependency = this.makeDependencyInfo(probe, versionCheck);
+
+    if (
+      this.canAutoInspectContract(probe) &&
+      versionCheck.detectedVersion &&
+      this.lastCommandContract &&
+      versionCheck.detectedVersion !== this.lastCommandContract.detectedVersion
+    ) {
+      await this.inspectCommandContract();
+    }
 
     if (versionRes.timedOut) {
       return this.buildTransientFailureSummary(

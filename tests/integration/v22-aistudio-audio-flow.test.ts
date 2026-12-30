@@ -105,6 +105,48 @@ describe("V22 (#42) AI Studio Audio Transcriber stdio MCP integration", () => {
       assert.ok(tools.includes("hub_handoff"));
       assert.ok(tools.includes("hub_app_aistudio_audio"));
 
+      // 0. Agent self-asserting unapproved authorizedAudioDirs MUST be blocked BEFORE policy approval
+      const selfAuthBlocked = await client.callTool({
+        name: "hub_handoff",
+        arguments: {
+          action: "audio_inspect",
+          audioPath: outsideWav,
+          authorizedAudioDirs: [outsideDir],
+          accountAlias: "acct-demo",
+        },
+      });
+      assert.equal(selfAuthBlocked.isError, true);
+      assert.equal(
+        (selfAuthBlocked.structuredContent as { error?: { code?: string } }).error?.code,
+        "PATH_FORBIDDEN",
+      );
+
+      // Panel approves authDir into policy allowedInputDirs
+      const prop = await client.callTool({
+        name: "hub_policy",
+        arguments: {
+          action: "propose",
+          reason: "授权 V22 测试音频目录",
+          changes: {
+            accountAlias: "acct-demo",
+            allowedPlatforms: ["aistudio"],
+            addAllowedInputDirs: [{ path: authDir, label: "V22 授权音频目录" }],
+          },
+        },
+      });
+      const propId = (prop.structuredContent as { result: { proposal: { proposalId: string; basePolicyVersion: number } } }).result.proposal.proposalId;
+      const baseVer = (prop.structuredContent as { result: { proposal: { proposalId: string; basePolicyVersion: number } } }).result.proposal.basePolicyVersion;
+      const panelRead = await client.callTool({
+        name: "hub_app_confirm_policy",
+        arguments: { decision: "approve" },
+      });
+      const token = (panelRead.structuredContent as { snapshot: { policy: { pendingProposals: Array<{ challengeToken: string }> } } }).snapshot.policy.pendingProposals[0]!.challengeToken;
+      const confirmed = await client.callTool({
+        name: "hub_app_confirm_policy",
+        arguments: { proposalId: propId, basePolicyVersion: baseVer, decision: "approve", challengeToken: token },
+      });
+      assert.equal(Boolean(confirmed.isError), false);
+
       // 1. Blocked unauthorized audio -> isError: true, externalUploadCount === 0
       const blockedRes = await client.callTool({
         name: "hub_handoff",

@@ -164,6 +164,7 @@ import { buildLifecycleSnapshotSummary } from "../lifecycle/uninstall-guard.js";
 import {
   DirectBudgetCoordinator,
   PolicyEngine,
+  isSensitiveFilePath,
   markPlanSetupCompleted,
   resolveAndValidateAttachmentFile,
   type AuthorizationGrantManager,
@@ -406,6 +407,7 @@ import { CrossPlatformVideoR31Service } from "../workflow/cross-platform-video-r
 // V05 (#25) Global storage, one-time copy & per-task workspace binding
 import {
   attachBindingToJob,
+  buildPreviewTaskWorkspaceBindingView,
   copyArtifactToTarget,
   ensureWorkspaceSchema,
   getTaskWorkspaceBinding,
@@ -1351,18 +1353,26 @@ export class HubService {
       deps.colabReuseDriver?.handoffLedger ??
       new ColabRuntimeHandoffLedger(deps.db);
     this.colabTargetPlatform = deps.colabTargetPlatform ?? process.platform;
+    // Issue #81 Stage 02 & Round 2: Shared PolicyEngine & atomic DirectBudgetCoordinator initialized first
+    // so Colab, Flow, and WorkerEngine all share one authoritative policy & budget ledger.
+    this.policyEngine =
+      deps.policyEngine ??
+      new PolicyEngine({
+        db: deps.db,
+        quoteProvider: deps.quoteProvider,
+        clock: deps.clock,
+      });
+    this.directBudgetCoordinator = new DirectBudgetCoordinator({
+      db: deps.db,
+      policyEngine: this.policyEngine,
+      clock: this.clock,
+    });
     // V11 (#31)
     this.colabFileBrowser =
       deps.colabFileBrowser ??
       new ColabFileBrowserService({
         db: deps.db,
-        policyEngine:
-          deps.policyEngine ??
-          new PolicyEngine({
-            db: deps.db,
-            quoteProvider: deps.quoteProvider,
-            clock: deps.clock,
-          }),
+        policyEngine: this.policyEngine,
         standaloneLedger: this.colabStandaloneLedger,
         clock: this.clock,
       });
@@ -1371,13 +1381,7 @@ export class HubService {
       deps.colabFileRoundtripService ??
       new ColabRealFileRoundtripService({
         db: deps.db,
-        policyEngine:
-          deps.policyEngine ??
-          new PolicyEngine({
-            db: deps.db,
-            quoteProvider: deps.quoteProvider,
-            clock: deps.clock,
-          }),
+        policyEngine: this.policyEngine,
         runner: new ProcessColabExecRunner({
           locateOptions: resolveColabLocatorOptions({
             env: process.env,
@@ -1424,12 +1428,11 @@ export class HubService {
         clock: this.clock,
       });
     // Issue #81 Stage 02: Shared Colab start eligibility evaluator
-    const resolvedPolicyEngineForColab = deps.policyEngine ?? null;
     this.colabEligibilityEvaluator =
       deps.colabEligibilityEvaluator ??
       new ColabStartEligibilityEvaluator({
         db: deps.db,
-        policyEngine: resolvedPolicyEngineForColab,
+        policyEngine: this.policyEngine,
         allowControlledTestEvidence:
           this.colabSupervisedVerifyService.getConfiguredVerificationMode() ===
           "controlled_fake_cli",
@@ -1449,7 +1452,8 @@ export class HubService {
           readOnlyStrict: false,
         }),
         supervisedVerifyService: this.colabSupervisedVerifyService,
-        policyEngine: resolvedPolicyEngineForColab,
+        policyEngine: this.policyEngine,
+        budgetCoordinator: this.directBudgetCoordinator,
         eligibilityEvaluator: this.colabEligibilityEvaluator,
         runtimeLedger: this.colabRuntimeLedger,
         clock: this.clock,
@@ -1507,20 +1511,6 @@ export class HubService {
         transport: deps.flowSetupTransport,
         clock: this.clock,
       });
-    // Issue #81 Round 2: Shared atomic budget coordinator plugged into the SAME
-    // `account_cycle_budgets` / `project_budget_usage` ledger as WorkerEngine & PolicyEngine.
-    this.policyEngine =
-      deps.policyEngine ??
-      new PolicyEngine({
-        db: deps.db,
-        quoteProvider: deps.quoteProvider,
-        clock: deps.clock,
-      });
-    this.directBudgetCoordinator = new DirectBudgetCoordinator({
-      db: deps.db,
-      policyEngine: this.policyEngine,
-      clock: this.clock,
-    });
     // R16 (#64): Co-located real-contract gflow-cli 0.124.0 5-dim text-to-video runner
     const flowT2vOutDir =
       deps.db.dbPath === ":memory:"
@@ -2012,16 +2002,37 @@ export class HubService {
     host: HostDiagnostics,
     callerRole: "panel" | "agent" = "panel",
   ): Promise<FlowSetupOperationOutcome> {
+    if (callerRole === "panel") {
+      this.markPanelConnected(input.sessionId);
+    }
+    let scope: ResolvedRequestScope;
+    try {
+      scope = this.resolveScope(input);
+    } catch (err) {
+      const payload = this.toErrorPayload(err);
+      const snapshot = await this.buildScopeErrorSnapshot(input.sessionId, host, callerRole, payload);
+      return {
+        isError: true,
+        result: {
+          ok: false,
+          action: input.action,
+          summary: this.flowManagedSetup.getRedactedEmptySummary(payload.message),
+          message: payload.message,
+          errorCode: payload.code,
+          restoredDraft: null,
+          requiresUserAction: false,
+          nextStepLabel: "确认当前项目标识",
+        },
+        snapshot,
+      };
+    }
+
     const result = await this.flowManagedSetup.performAction(input, callerRole);
-    const { snapshot } = await this.getStatus(
-      {
-        sessionId: input.sessionId,
-        projectId: input.projectId,
-        callerRole,
-        refresh: false,
-      },
-      host,
-    );
+    const snapshot = await this.buildSnapshotForScope(scope, host, {
+      callerRole,
+      refresh: false,
+      reason: result.message,
+    });
     return {
       isError: !result.ok,
       result,
@@ -2053,7 +2064,7 @@ export class HubService {
           projectId: null,
           callerRole,
           message: payload.message,
-          matrix: this.aiStudioToolsMember.getCapabilityMatrix(GLOBAL_TOOLBOX_PROJECT_ID),
+          matrix: this.aiStudioToolsMember.getCapabilityMatrix("__scope_error_empty__"),
           run: null,
           runs: [],
           errorCode: payload.code,
@@ -2322,7 +2333,7 @@ export class HubService {
 
     const statuses = await this.adapters.collectAllStatuses({
       projectId: params.projectId,
-      refresh: false,
+      refresh: true,
     });
     const flowPlat = statuses.find((p) => p.id === "flow");
     if (!flowPlat) {
@@ -2679,7 +2690,29 @@ export class HubService {
     if (callerRole === "panel") {
       this.markPanelConnected(input.sessionId);
     }
+    let scope: ResolvedRequestScope;
+    try {
+      scope = this.resolveScope(input);
+    } catch (err) {
+      const payload = this.toErrorPayload(err);
+      const snapshot = await this.buildScopeErrorSnapshot(input.sessionId, host, callerRole, payload);
+      return {
+        isError: true,
+        result: {
+          ok: false,
+          action: input.action,
+          accountId: "unscoped",
+          summary: this.flowAssetRecovery.getSummary("__scope_error_empty__"),
+          localRequestKeyIsNotRemoteDedupProof: true,
+          regenerateCalls: 0,
+          errorCode: payload.code,
+          message: payload.message,
+        },
+        snapshot,
+      };
+    }
     const accountId = this.resolveFlowR19AccountId(input.accountId);
+
     let result: FlowAssetsR19ActionResult;
 
     try {
@@ -2837,15 +2870,11 @@ export class HubService {
       };
     }
 
-    const { snapshot } = await this.getStatus(
-      {
-        sessionId: input.sessionId,
-        projectId: input.projectId,
-        callerRole,
-        refresh: false,
-      },
-      host,
-    );
+    const snapshot = await this.buildSnapshotForScope(scope, host, {
+      callerRole,
+      refresh: false,
+      reason: result.message,
+    });
 
     return {
       isError: !result.ok,
@@ -3036,6 +3065,19 @@ export class HubService {
     let result: FlowMultiAssetVideoActionResult;
 
     if (input.action === "preview") {
+      const agentDirCheck =
+        callerRole === "agent"
+          ? this.filterToTrustedLocalDirs(
+              input.authorizedInputDirs,
+              this.collectServerTrustedInputRoots(projectId, { jobId: input.jobId }),
+            )
+          : null;
+      const effectiveAuthorizedDirs =
+        callerRole === "agent"
+          ? agentDirCheck && agentDirCheck.ok
+            ? agentDirCheck.effectiveDirs
+            : []
+          : (input.authorizedInputDirs ?? []);
       const preview = this.flowVideoMultiAssetRunner.previewInputs({
         projectId,
         accountAlias: this.policyEngine.getStoredPolicyState(projectId, this.clock())?.accountAlias ?? null,
@@ -3043,7 +3085,7 @@ export class HubService {
         draftId: input.draftId ?? "default-draft",
         prompt: input.prompt ?? "",
         assets: input.assets ?? [],
-        authorizedInputDirs: input.authorizedInputDirs ?? [],
+        authorizedInputDirs: effectiveAuthorizedDirs,
         model: input.model ?? "omni-1.2-flash",
         durationSeconds: input.durationSeconds ?? 5,
         resolution: input.resolution ?? "720p",
@@ -3057,20 +3099,40 @@ export class HubService {
         referenceEntityIds: input.referenceEntityIds,
         referenceEntityNames: input.referenceEntityNames,
       });
-      result = {
-        ok: preview.ok,
-        action: "preview",
-        preview,
-        message: preview.ok
-          ? preview.summaryNote
-          : preview.reason ?? "多素材视频提交前预览校验未通过。",
-        errorCode: preview.errorCode ?? undefined,
-        downgradedToT2v: false,
-        generateCalls: 0,
-        paidApiFallbackCount: 0,
-        duplicateGenerationCount: 0,
-        liveOnlineVerified: false,
-      };
+      if (agentDirCheck && !agentDirCheck.ok && preview.ok) {
+        result = {
+          ok: false,
+          action: "preview",
+          preview: {
+            ...preview,
+            ok: false,
+            errorCode: "ASSET_UNAUTHORIZED",
+            reason: agentDirCheck.message,
+          },
+          message: agentDirCheck.message,
+          errorCode: HUB_ERROR_CODES.PATH_FORBIDDEN,
+          downgradedToT2v: false,
+          generateCalls: 0,
+          paidApiFallbackCount: 0,
+          duplicateGenerationCount: 0,
+          liveOnlineVerified: false,
+        };
+      } else {
+        result = {
+          ok: preview.ok,
+          action: "preview",
+          preview,
+          message: preview.ok
+            ? preview.summaryNote
+            : preview.reason ?? "多素材视频提交前预览校验未通过。",
+          errorCode: preview.errorCode ?? undefined,
+          downgradedToT2v: false,
+          generateCalls: 0,
+          paidApiFallbackCount: 0,
+          duplicateGenerationCount: 0,
+          liveOnlineVerified: false,
+        };
+      }
     } else if (input.action === "inspect_result") {
       const jobId = input.jobId?.trim();
       if (!jobId) {
@@ -3130,51 +3192,76 @@ export class HubService {
           liveOnlineVerified: false,
         };
       } else {
-        const runResult = await this.flowVideoMultiAssetRunner.runMultiAssetVideo({
-          projectId,
-          accountAlias: gate.accountAlias,
-          previewId: input.previewId,
-          costConfirmed: input.costConfirmed,
-          executionApproved: input.executionApproved,
-          requireBoundPreview: true,
-          platformVerifiedAvailableCredits: gate.platformVerifiedAvailableCredits,
-          platformSampledAt: gate.platformSampledAt,
-          jobId: input.jobId,
-          stepId: input.stepId,
-          requestKey: input.requestKey,
-          mode: input.mode ?? "i2v",
-          draftId: input.draftId ?? "default-draft",
-          prompt: input.prompt ?? "",
-          assets: input.assets ?? [],
-          authorizedInputDirs: input.authorizedInputDirs ?? [],
-          model: input.model ?? "omni-1.2-flash",
-          durationSeconds: input.durationSeconds ?? 5,
-          resolution: input.resolution ?? "720p",
-          aspect: input.aspect ?? "16:9",
-          count: input.count ?? 1,
-          authorizedMaxCredits: input.authorizedMaxCredits,
-          onlyPool: input.onlyPool,
-          poolIsolationProven: input.poolIsolationProven,
-          availableTotalCredits: input.availableTotalCredits,
-          lastCheckedSpecFingerprint: input.lastCheckedSpecFingerprint,
-          referenceEntityIds: input.referenceEntityIds,
-          referenceEntityNames: input.referenceEntityNames,
-        });
-        result = {
-          ok: runResult.ok,
-          action: "run",
-          preview: runResult.preview,
-          runResult,
-          message: runResult.ok
-            ? `多素材视频 [${runResult.mode} -> video ${runResult.cliSubcommand}] 已生成并校验可播放（${runResult.containerFormat?.toUpperCase() ?? "MP4"} · ${String(runResult.durationVerifiedSeconds ?? "未知")}s · ${runResult.resolutionVerified ?? "未知"} · mediaId=${runResult.mediaId ?? "未返回"} · 输入引用=${runResult.referencedInputSha256s.length} · 未降级为文生视频）。`
-            : runResult.errorMessage ?? "多素材视频提交未完成。",
-          errorCode: runResult.errorCode ?? undefined,
-          downgradedToT2v: runResult.downgradedToT2v,
-          generateCalls: runResult.generateCalls,
-          paidApiFallbackCount: 0,
-          duplicateGenerationCount: 0,
-          liveOnlineVerified: runResult.liveOnlineVerified,
-        };
+        const agentRunDirCheck =
+          callerRole === "agent"
+            ? this.filterToTrustedLocalDirs(
+                input.authorizedInputDirs,
+                this.collectServerTrustedInputRoots(projectId, { jobId: input.jobId }),
+              )
+            : null;
+        if (agentRunDirCheck && !agentRunDirCheck.ok) {
+          result = {
+            ok: false,
+            action: "run",
+            message: agentRunDirCheck.message,
+            errorCode: HUB_ERROR_CODES.PATH_FORBIDDEN,
+            downgradedToT2v: false,
+            generateCalls: 0,
+            paidApiFallbackCount: 0,
+            duplicateGenerationCount: 0,
+            liveOnlineVerified: false,
+          };
+        } else {
+          const effectiveRunDirs =
+            callerRole === "agent"
+              ? (agentRunDirCheck?.effectiveDirs ?? [])
+              : (input.authorizedInputDirs ?? []);
+          const runResult = await this.flowVideoMultiAssetRunner.runMultiAssetVideo({
+            projectId,
+            accountAlias: gate.accountAlias,
+            previewId: input.previewId,
+            costConfirmed: input.costConfirmed,
+            executionApproved: input.executionApproved,
+            requireBoundPreview: true,
+            platformVerifiedAvailableCredits: gate.platformVerifiedAvailableCredits,
+            platformSampledAt: gate.platformSampledAt,
+            jobId: input.jobId,
+            stepId: input.stepId,
+            requestKey: input.requestKey,
+            mode: input.mode ?? "i2v",
+            draftId: input.draftId ?? "default-draft",
+            prompt: input.prompt ?? "",
+            assets: input.assets ?? [],
+            authorizedInputDirs: effectiveRunDirs,
+            model: input.model ?? "omni-1.2-flash",
+            durationSeconds: input.durationSeconds ?? 5,
+            resolution: input.resolution ?? "720p",
+            aspect: input.aspect ?? "16:9",
+            count: input.count ?? 1,
+            authorizedMaxCredits: input.authorizedMaxCredits,
+            onlyPool: input.onlyPool,
+            poolIsolationProven: input.poolIsolationProven,
+            availableTotalCredits: input.availableTotalCredits,
+            lastCheckedSpecFingerprint: input.lastCheckedSpecFingerprint,
+            referenceEntityIds: input.referenceEntityIds,
+            referenceEntityNames: input.referenceEntityNames,
+          });
+          result = {
+            ok: runResult.ok,
+            action: "run",
+            preview: runResult.preview,
+            runResult,
+            message: runResult.ok
+              ? `多素材视频 [${runResult.mode} -> video ${runResult.cliSubcommand}] 已生成并校验可播放（${runResult.containerFormat?.toUpperCase() ?? "MP4"} · ${String(runResult.durationVerifiedSeconds ?? "未知")}s · ${runResult.resolutionVerified ?? "未知"} · mediaId=${runResult.mediaId ?? "未返回"} · 输入引用=${runResult.referencedInputSha256s.length} · 未降级为文生视频）。`
+              : runResult.errorMessage ?? "多素材视频提交未完成。",
+            errorCode: runResult.errorCode ?? undefined,
+            downgradedToT2v: runResult.downgradedToT2v,
+            generateCalls: runResult.generateCalls,
+            paidApiFallbackCount: 0,
+            duplicateGenerationCount: 0,
+            liveOnlineVerified: runResult.liveOnlineVerified,
+          };
+        }
       }
     }
 
@@ -3714,13 +3801,14 @@ export class HubService {
     host: HostDiagnostics,
   ): Promise<PolicyOperationOutcome> {
     const sessionId = normalizeSessionId(input.sessionId);
-    // V06 (#26): Default to Global Toolbox when no projectId/session project exists (no project wizard!)
-    const resolvedProjectId =
-      this.resolveTargetProjectId(input.projectId, sessionId) ??
-      this.db.ensureGlobalToolboxProject().projectId;
-    const activeProject = this.db.getProjectById(resolvedProjectId);
+    let activeProject: ActiveProjectSummary | null = null;
 
     try {
+      // V06 (#26): Default to Global Toolbox when no projectId/session project exists (no project wizard!)
+      const resolvedProjectId =
+        this.resolveTargetProjectId(input.projectId, sessionId) ??
+        this.db.ensureGlobalToolboxProject().projectId;
+      activeProject = this.db.getProjectById(resolvedProjectId);
       const result = this.policyEngine.handlePolicyRequest(
         {
           ...input,
@@ -3766,10 +3854,13 @@ export class HubService {
   ): Promise<ConfirmPolicyOperationOutcome> {
     const sessionId = normalizeSessionId(input.sessionId);
     this.markPanelConnected(sessionId);
-    const resolvedProjectId = this.resolveTargetProjectId(input.projectId, sessionId);
-    const activeProject = resolvedProjectId ? this.db.getProjectById(resolvedProjectId) : null;
+    let activeProject: ActiveProjectSummary | null = null;
 
     try {
+      const resolvedProjectId =
+        this.resolveTargetProjectId(input.projectId, sessionId) ??
+        this.db.ensureGlobalToolboxProject().projectId;
+      activeProject = resolvedProjectId ? this.db.getProjectById(resolvedProjectId) : null;
       if (!resolvedProjectId) {
         throw new HubError({
           code: HUB_ERROR_CODES.PROJECT_REQUIRED,
@@ -3827,11 +3918,12 @@ export class HubService {
     snapshot: HubSnapshot;
   }> {
     const sessionId = normalizeSessionId(input.sessionId);
-    const resolvedProjectId =
-      this.resolveTargetProjectId(input.projectId, sessionId) ??
-      this.db.ensureGlobalToolboxProject().projectId;
-    const activeProject = this.db.getProjectById(resolvedProjectId);
+    let activeProject: ActiveProjectSummary | null = null;
     try {
+      const resolvedProjectId =
+        this.resolveTargetProjectId(input.projectId, sessionId) ??
+        this.db.ensureGlobalToolboxProject().projectId;
+      activeProject = this.db.getProjectById(resolvedProjectId);
       const grant = this.policyEngine.grantManager.proposeGrant(
         { ...input, projectId: resolvedProjectId },
         actor,
@@ -3874,11 +3966,12 @@ export class HubService {
     if (trustedCallerRole === "panel") {
       this.markPanelConnected(sessionId);
     }
-    const resolvedProjectId =
-      this.resolveTargetProjectId(input.projectId, sessionId) ??
-      this.db.ensureGlobalToolboxProject().projectId;
-    const activeProject = this.db.getProjectById(resolvedProjectId);
+    let activeProject: ActiveProjectSummary | null = null;
     try {
+      const resolvedProjectId =
+        this.resolveTargetProjectId(input.projectId, sessionId) ??
+        this.db.ensureGlobalToolboxProject().projectId;
+      activeProject = this.db.getProjectById(resolvedProjectId);
       const grant = this.policyEngine.grantManager.confirmGrant(
         {
           projectId: resolvedProjectId,
@@ -3926,11 +4019,12 @@ export class HubService {
     snapshot: HubSnapshot;
   }> {
     const sessionId = normalizeSessionId(input.sessionId);
-    const resolvedProjectId =
-      this.resolveTargetProjectId(input.projectId, sessionId) ??
-      this.db.ensureGlobalToolboxProject().projectId;
-    const activeProject = this.db.getProjectById(resolvedProjectId);
+    let activeProject: ActiveProjectSummary | null = null;
     try {
+      const resolvedProjectId =
+        this.resolveTargetProjectId(input.projectId, sessionId) ??
+        this.db.ensureGlobalToolboxProject().projectId;
+      activeProject = this.db.getProjectById(resolvedProjectId);
       const grant = this.policyEngine.grantManager.revokeGrant(
         resolvedProjectId,
         input.grantId,
@@ -3986,15 +4080,17 @@ export class HubService {
       taskWorkspaceBinding?: TaskWorkspaceBindingInput;
     },
     host: HostDiagnostics,
+    callerRole: "panel" | "agent" = "panel",
   ): Promise<PlanOperationOutcome> {
     const sessionId = normalizeSessionId(input.sessionId);
-    // V06 (#26): Default to Global Toolbox when no projectId/session project exists (zero-spend preview without project!)
-    const resolvedProjectId =
-      this.resolveTargetProjectId(input.projectId, sessionId) ??
-      this.db.ensureGlobalToolboxProject().projectId;
-    const activeProject = this.db.getProjectById(resolvedProjectId);
+    let activeProject: ActiveProjectSummary | null = null;
 
     try {
+      // V06 (#26): Default to Global Toolbox when no projectId/session project exists (zero-spend preview without project!)
+      const resolvedProjectId =
+        this.resolveTargetProjectId(input.projectId, sessionId) ??
+        this.db.ensureGlobalToolboxProject().projectId;
+      activeProject = this.db.getProjectById(resolvedProjectId);
       if (!resolvedProjectId) {
         throw new HubError({
           code: HUB_ERROR_CODES.PROJECT_REQUIRED,
@@ -4036,6 +4132,9 @@ export class HubService {
         }
       }
 
+      if (input.steps.some((s) => s.platform === "flow")) {
+        await this.refreshLiveFlowContractIfNeeded();
+      }
       const plan = await this.policyEngine.previewPlan({
         projectId: resolvedProjectId,
         goal: input.goal,
@@ -4051,15 +4150,53 @@ export class HubService {
           : {}),
       });
 
-      // V05 (#25): Persist binding strictly for this single planId (never mutates global default mode or other tasks).
+      // V05 (#25) & Issue #81 Security: Agent previewing a plan MUST NEVER persist unapproved host directories
+      // into `task_workspace_bindings` (which would self-grant read/upload authorization outside policy.allowedInputDirs).
       let bindingView: TaskWorkspaceBindingView | null = null;
       if (bindingDraft) {
-        bindingView = persistTaskWorkspaceBinding({
-          db: this.db,
-          projectId: resolvedProjectId,
-          planId: plan.planId,
-          draft: bindingDraft,
-        });
+        let agentPathsAlreadyApproved = callerRole === "panel";
+        if (!agentPathsAlreadyApproved) {
+          try {
+            const pState = this.policyEngine.getStoredPolicyState(resolvedProjectId, this.clock());
+            if (pState.policyVersion > 0 && !pState.revokedAt && pState.allowedInputDirs.length > 0) {
+              const approvedReals = pState.allowedInputDirs
+                .map((d) => {
+                  try {
+                    return fs.realpathSync(d.realPath);
+                  } catch {
+                    return null;
+                  }
+                })
+                .filter((d): d is string => d !== null);
+              const requiredPaths = [
+                bindingDraft.workspaceRealPath,
+                ...bindingDraft.allowedInputs.map((i) => i.realPath),
+              ];
+              agentPathsAlreadyApproved = requiredPaths.every((reqPath) =>
+                approvedReals.some((root) => {
+                  const rel = path.relative(root, reqPath);
+                  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+                }),
+              );
+            }
+          } catch {
+            agentPathsAlreadyApproved = false;
+          }
+        }
+        if (agentPathsAlreadyApproved) {
+          bindingView = persistTaskWorkspaceBinding({
+            db: this.db,
+            projectId: resolvedProjectId,
+            planId: plan.planId,
+            draft: bindingDraft,
+          });
+        } else {
+          bindingView = buildPreviewTaskWorkspaceBindingView({
+            projectId: resolvedProjectId,
+            planId: plan.planId,
+            draft: bindingDraft,
+          });
+        }
         plan.taskWorkspaceBinding = bindingView;
       }
 
@@ -4112,15 +4249,16 @@ export class HubService {
     trustedCallerRole: "agent" | "panel" = "agent",
   ): Promise<SubmitJobOperationOutcome> {
     const sessionId = normalizeSessionId(input.sessionId);
-    // V06 (#26): Default to Global Toolbox when no projectId/session project exists
-    const resolvedProjectId =
-      this.resolveTargetProjectId(input.projectId, sessionId) ??
-      this.db.ensureGlobalToolboxProject().projectId;
-    const activeProject = this.db.getProjectById(resolvedProjectId);
+    let activeProject: ActiveProjectSummary | null = null;
     const effectiveTriggerSource: JobTriggerSource =
       input.triggerSource ?? (trustedCallerRole === "panel" || input.source === "panel" ? "manual" : "agent");
 
     try {
+      // V06 (#26): Default to Global Toolbox when no projectId/session project exists
+      const resolvedProjectId =
+        this.resolveTargetProjectId(input.projectId, sessionId) ??
+        this.db.ensureGlobalToolboxProject().projectId;
+      activeProject = this.db.getProjectById(resolvedProjectId);
       if (input.manualSingleRun === true && trustedCallerRole !== "panel") {
         throw new HubError({
           code: HUB_ERROR_CODES.CONFIRMATION_REQUIRED,
@@ -4154,6 +4292,7 @@ export class HubService {
         });
       }
 
+      await this.refreshLiveFlowContractIfNeeded();
       const result = await this.workerEngine.submitPlan(
         {
           projectId: resolvedProjectId,
@@ -4258,10 +4397,11 @@ export class HubService {
     host: HostDiagnostics,
   ): Promise<ControlJobOperationOutcome> {
     const sessionId = normalizeSessionId(input.sessionId);
-    const resolvedProjectId = this.resolveTargetProjectId(input.projectId, sessionId);
-    const activeProject = resolvedProjectId ? this.db.getProjectById(resolvedProjectId) : null;
+    let activeProject: ActiveProjectSummary | null = null;
 
     try {
+      const resolvedProjectId = this.resolveTargetProjectId(input.projectId, sessionId);
+      activeProject = resolvedProjectId ? this.db.getProjectById(resolvedProjectId) : null;
       if (!resolvedProjectId) {
         throw new HubError({
           code: HUB_ERROR_CODES.PROJECT_REQUIRED,
@@ -4527,9 +4667,9 @@ export class HubService {
     scopeMode?: HubScopeMode;
   }): Promise<ListJobsOperationOutcome> {
     const sessionId = normalizeSessionId(input.sessionId);
-    const resolvedProjectId = this.resolveTargetProjectId(input.projectId, sessionId);
 
     try {
+      const resolvedProjectId = this.resolveTargetProjectId(input.projectId, sessionId);
       if (!resolvedProjectId) {
         throw new HubError({
           code: HUB_ERROR_CODES.PROJECT_REQUIRED,
@@ -4564,9 +4704,9 @@ export class HubService {
     limit?: number;
   }): Promise<ListArtifactsOperationOutcome> {
     const sessionId = normalizeSessionId(input.sessionId);
-    const resolvedProjectId = this.resolveTargetProjectId(input.projectId, sessionId);
 
     try {
+      const resolvedProjectId = this.resolveTargetProjectId(input.projectId, sessionId);
       if (!resolvedProjectId) {
         throw new HubError({
           code: HUB_ERROR_CODES.PROJECT_REQUIRED,
@@ -4592,12 +4732,18 @@ export class HubService {
   async handleArtifacts(
     input: HubArtifactsActionInput,
     host: HostDiagnostics,
+    callerRole: "panel" | "agent" = "panel",
   ): Promise<HubArtifactsActionOutcome> {
     const action: HubArtifactsAction = input.action ?? "list";
     const sessionId = normalizeSessionId(input.sessionId);
-    const resolvedProjectId = this.resolveTargetProjectId(input.projectId, sessionId);
+    const effectiveActor: "panel" | "agent" =
+      callerRole === "panel" ? (input.actor ?? "panel") : "agent";
+    let resolvedProjectId: string | null = null;
 
     const buildMaybeSnapshot = async (reason: string, error?: HubErrorPayload): Promise<HubSnapshot> => {
+      if (error && !resolvedProjectId) {
+        return this.buildScopeErrorSnapshot(sessionId, host, callerRole, error);
+      }
       const activeProject = resolvedProjectId
         ? this.db.getProjectById(resolvedProjectId)
         : this.db.ensureGlobalToolboxProject();
@@ -4608,6 +4754,7 @@ export class HubService {
         refresh: false,
         host,
         reason,
+        callerRole,
         ...(error ? { error } : {}),
       });
     };
@@ -4629,6 +4776,7 @@ export class HubService {
     }
 
     try {
+      resolvedProjectId = this.resolveTargetProjectId(input.projectId, sessionId);
       if (action === "get_storage_config") {
         const storageConfig = getToolboxStorageConfig(this.db);
         const bindings = resolvedProjectId
@@ -4652,6 +4800,15 @@ export class HubService {
       }
 
       if (action === "set_default_dir") {
+        if (callerRole !== "panel") {
+          throw new HubError({
+            code: HUB_ERROR_CODES.CONFIRMATION_REQUIRED,
+            message: "更改全局工具箱默认保存位置必须由本人在右侧栏确认发起，Agent 不得自行修改全局保存目录。",
+            retryable: false,
+            possibleCharge: false,
+            nextAction: "请由本人在右侧栏配置默认保存位置，或使用受管输出目录。",
+          });
+        }
         if (!input.defaultDir || !input.defaultDir.trim()) {
           throw new HubError({
             code: HUB_ERROR_CODES.INVALID_INPUT,
@@ -4715,16 +4872,16 @@ export class HubService {
         let targetDir = input.targetDir?.trim() ?? "";
         let workspaceBoundaryRealPath: string | null = null;
         if (action === "copy_to_workspace") {
-          const explicitWs = input.workspacePath?.trim();
           const boundWs = getTaskWorkspaceBindingRealPath(this.db, resolvedProjectId, {
             jobId: artifact.jobId,
           });
-          const wsRoot =
-            explicitWs ||
-            boundWs?.realPath ||
-            this.db.getProjectWorkspaceRealPath(resolvedProjectId) ||
-            this.trustedWorkspaceEnv?.trim() ||
-            null;
+          const explicitWs = callerRole === "panel" ? input.workspacePath?.trim() : undefined;
+          const projWs =
+            callerRole === "panel"
+              ? this.db.getProjectWorkspaceRealPath(resolvedProjectId)
+              : null;
+          const envWs = callerRole === "panel" ? this.trustedWorkspaceEnv?.trim() : undefined;
+          const wsRoot = explicitWs || boundWs?.realPath || projWs || envWs || null;
           if (wsRoot) {
             workspaceBoundaryRealPath = wsRoot;
           }
@@ -4732,10 +4889,10 @@ export class HubService {
             if (!wsRoot) {
               throw new HubError({
                 code: HUB_ERROR_CODES.PATH_FORBIDDEN,
-                message: "尚未识别或指定目标工作区目录，无法执行单次复制到工作区（原件已保留）。",
+                message: "尚未识别或获批目标工作区目录，无法执行单次复制到工作区（原件已保留）。",
                 retryable: false,
                 possibleCharge: false,
-                nextAction: "请显式传入 targetDir，或使用「另存副本」指定任意可写目录。",
+                nextAction: "请由本人在右侧栏关联工作区或使用面板另存副本。",
               });
             }
             targetDir = path.join(wsRoot, "AIHub", "copies");
@@ -4748,6 +4905,22 @@ export class HubService {
             possibleCharge: false,
             nextAction: "请输入合法、可写的目标绝对目录路径。",
           });
+        }
+
+        if (callerRole !== "panel") {
+          const trustedOutRoots = this.collectServerTrustedOutputRoots(resolvedProjectId, {
+            jobId: artifact.jobId,
+          });
+          const targetOutCheck = this.filterToTrustedLocalDirs([targetDir], trustedOutRoots);
+          if (!targetOutCheck.ok) {
+            throw new HubError({
+              code: HUB_ERROR_CODES.CONFIRMATION_REQUIRED,
+              message: "向未获授权的外部目录另存或复制产物必须由本人在右侧栏确认发起，Agent 不得自行写入未授权目录。",
+              retryable: false,
+              possibleCharge: false,
+              nextAction: "请由本人在右侧栏执行另存/复制，或先批准目标目录策略。",
+            });
+          }
         }
 
         const copyResult = copyArtifactToTarget({
@@ -4772,6 +4945,15 @@ export class HubService {
       }
 
       if (action === "bind_task_workspace") {
+        if (callerRole !== "panel") {
+          throw new HubError({
+            code: HUB_ERROR_CODES.CONFIRMATION_REQUIRED,
+            message: "绑定单任务工作区与授权输入路径必须由本人在右侧栏确认发起，Agent 不得自行关联目录扩权。",
+            retryable: false,
+            possibleCharge: false,
+            nextAction: "请由本人在右侧栏绑定任务工作区，或通过 hub_policy 提交输入目录审批提案。",
+          });
+        }
         if (!input.workspacePath?.trim()) {
           throw new HubError({
             code: HUB_ERROR_CODES.INVALID_INPUT,
@@ -4839,6 +5021,15 @@ export class HubService {
       }
 
       if (action === "revoke_task_binding") {
+        if (callerRole !== "panel") {
+          throw new HubError({
+            code: HUB_ERROR_CODES.CONFIRMATION_REQUIRED,
+            message: "撤销单任务工作区关联需由本人在右侧栏执行。",
+            retryable: false,
+            possibleCharge: false,
+            nextAction: "请在右侧栏管理任务工作区关联。",
+          });
+        }
         const bindingId = input.bindingId?.trim();
         if (!bindingId) {
           throw new HubError({
@@ -4886,7 +5077,7 @@ export class HubService {
           projectId: resolvedProjectId,
           runtimeId: input.runtimeId,
           remoteDir: input.remoteDir,
-          actor: input.actor ?? "agent",
+          actor: effectiveActor,
         });
         const summary = `已浏览实例 ${colabListing.sessionName} 的远端目录 ${colabListing.remoteDir}（共 ${colabListing.entries.length} 项；Google Drive 归档未授权）。`;
         const snapshot = await buildMaybeSnapshot(summary);
@@ -4920,7 +5111,7 @@ export class HubService {
           localFilePath: input.localFilePath,
           remotePath: input.remotePath,
           jobId: input.jobId,
-          actor: input.actor ?? "agent",
+          actor: effectiveActor,
         });
         const summary = `已核验上传 ${uploaded.transfer.fileName} -> ${uploaded.transfer.remotePath}（SHA-256 ${uploaded.transfer.shortSha256}；Google Drive 归档未授权）。`;
         const snapshot = await buildMaybeSnapshot(summary);
@@ -4959,7 +5150,7 @@ export class HubService {
           conflictStrategy: input.conflictStrategy ?? "rename",
           expectedSha256: input.expectedSha256,
           expectedSizeBytes: input.expectedSizeBytes,
-          actor: input.actor ?? "agent",
+          actor: effectiveActor,
         });
         const t = downloaded.transfer;
         const conflictNote = t.renamedOnConflict ? "（检测到同名文件，已自动重命名未覆盖）" : "";
@@ -5332,10 +5523,11 @@ export class HubService {
     host: HostDiagnostics,
   ): Promise<DiagnosticsOperationOutcome> {
     const sessionId = normalizeSessionId(input.sessionId);
-    const resolvedProjectId = this.resolveTargetProjectId(input.projectId, sessionId);
-    const activeProject = resolvedProjectId ? this.db.getProjectById(resolvedProjectId) : null;
+    let activeProject: ActiveProjectSummary | null = null;
 
     try {
+      const resolvedProjectId = this.resolveTargetProjectId(input.projectId, sessionId);
+      activeProject = resolvedProjectId ? this.db.getProjectById(resolvedProjectId) : null;
       if (input.action === "lifecycle_preflight") {
         const nowIso = new Date().toISOString();
         const lifecycle = buildLifecycleSnapshotSummary({
@@ -5630,6 +5822,333 @@ export class HubService {
     });
   }
 
+  private async refreshLiveFlowContractIfNeeded(): Promise<void> {
+    const flowCandidate = this.adapters.getAdapter("flow");
+    if (
+      flowCandidate &&
+      "refreshCommandContractIfLive" in flowCandidate &&
+      typeof (flowCandidate as { refreshCommandContractIfLive?: unknown })
+        .refreshCommandContractIfLive === "function"
+    ) {
+      await (
+        flowCandidate as { refreshCommandContractIfLive: () => Promise<unknown> }
+      ).refreshCommandContractIfLive();
+    }
+  }
+
+  /**
+   * Collects server-verified local INPUT (read/inspect/upload) directory roots for a project scope.
+   * Security invariants (Issue #81):
+   * 1. For `callerRole === "agent"`, NEVER automatically includes `getProjectWorkspaceRealPath` ("关联和交接不扩权").
+   * 2. NEVER includes `resolveDefaultSaveDir` (`default_save_dir`), which is an output destination, never an input read grant.
+   * 3. Only includes `task_workspace_bindings` `dir` entries when an explicit `jobId` matches `job_id = ?` (zero cross-task bleed).
+   */
+  private collectServerTrustedInputRoots(
+    projectId: string,
+    options?: { jobId?: string; includeProjectWorkspaceForPanel?: boolean },
+  ): string[] {
+    const trustedRoots: string[] = [];
+    try {
+      const policyState = this.policyEngine.getStoredPolicyState(projectId, this.clock());
+      if (
+        policyState.policyVersion > 0 &&
+        !policyState.revokedAt &&
+        policyState.allowedInputDirs.length > 0
+      ) {
+        trustedRoots.push(...policyState.allowedInputDirs.map((d) => d.realPath));
+      }
+    } catch {
+      // Ignore missing policy row
+    }
+    if (options?.includeProjectWorkspaceForPanel) {
+      const projWsReal = this.db.getProjectWorkspaceRealPath(projectId);
+      if (projWsReal) {
+        trustedRoots.push(projWsReal);
+      }
+    }
+    const trimmedJobId = options?.jobId?.trim();
+    if (trimmedJobId) {
+      try {
+        const rows = this.db
+          .getConnection()
+          .prepare(
+            `SELECT allowed_input_paths_json FROM task_workspace_bindings
+             WHERE project_id = ? AND job_id = ? AND status = 'active'`,
+          )
+          .all(projectId, trimmedJobId) as Array<{ allowed_input_paths_json?: string }>;
+        for (const row of rows) {
+          if (!row.allowed_input_paths_json) continue;
+          const parsed = JSON.parse(row.allowed_input_paths_json) as Array<{
+            kind?: string;
+            realPath?: string;
+          }>;
+          for (const item of parsed) {
+            if (item.kind === "dir" && typeof item.realPath === "string" && item.realPath) {
+              trustedRoots.push(item.realPath);
+            }
+          }
+        }
+      } catch {
+        // Ignore missing table/rows
+      }
+    }
+    const dataDir = this.db.getDataDir();
+    if (dataDir) {
+      trustedRoots.push(path.join(dataDir, "outputs"));
+      trustedRoots.push(path.join(dataDir, "toolbox-outputs"));
+      trustedRoots.push(path.join(dataDir, "r31-artifacts"));
+    }
+    return trustedRoots;
+  }
+
+  /**
+   * Collects server-verified local OUTPUT (save/download/export) directory roots for a project scope.
+   */
+  private collectServerTrustedOutputRoots(
+    projectId: string,
+    options?: { jobId?: string; includeProjectWorkspaceForPanel?: boolean },
+  ): string[] {
+    const trustedRoots = this.collectServerTrustedInputRoots(projectId, options);
+    const defaultOut = resolveDefaultSaveDir(this.db).absolutePath;
+    if (defaultOut) {
+      trustedRoots.push(defaultOut);
+    }
+    const trimmedJobId = options?.jobId?.trim();
+    if (trimmedJobId) {
+      try {
+        const rows = this.db
+          .getConnection()
+          .prepare(
+            `SELECT workspace_real_path, output_subdir FROM task_workspace_bindings
+             WHERE project_id = ? AND job_id = ? AND status = 'active'`,
+          )
+          .all(projectId, trimmedJobId) as Array<{
+          workspace_real_path?: string;
+          output_subdir?: string;
+        }>;
+        for (const row of rows) {
+          if (row.workspace_real_path) {
+            const sub = (row.output_subdir ?? "AIHub/outputs").split("/").filter(Boolean);
+            trustedRoots.push(path.join(row.workspace_real_path, ...sub));
+          }
+        }
+      } catch {
+        // Ignore missing table/rows
+      }
+    }
+    return trustedRoots;
+  }
+
+  private filterToTrustedLocalDirs(
+    requestedDirs: readonly string[] | undefined,
+    trustedRoots: readonly string[],
+  ): { ok: true; effectiveDirs: string[] } | { ok: false; message: string } {
+    const trustedRealRoots: string[] = [];
+    for (const r of trustedRoots) {
+      if (!r || !r.trim()) continue;
+      try {
+        const resolved = path.resolve(r);
+        let probe = resolved;
+        while (!fs.existsSync(probe)) {
+          const parent = path.dirname(probe);
+          if (parent === probe) break;
+          probe = parent;
+        }
+        const ancReal = fs.existsSync(probe) ? fs.realpathSync(probe) : resolved;
+        trustedRealRoots.push(path.join(ancReal, path.relative(probe, resolved)));
+      } catch {
+        // Ignore unreadable root
+      }
+    }
+
+    if (!requestedDirs || requestedDirs.length === 0) {
+      return { ok: true, effectiveDirs: trustedRealRoots };
+    }
+
+    const filtered: string[] = [];
+    for (const cand of requestedDirs) {
+      if (!cand || !cand.trim()) continue;
+      if (isSensitiveFilePath(cand).sensitive || cand.split(/[\\/]+/).includes("..")) {
+        return {
+          ok: false,
+          message: "请求的目录包含敏感路径或路径穿越，已拒绝访问。",
+        };
+      }
+      let candReal: string;
+      try {
+        const resolved = path.resolve(cand);
+        let probe = resolved;
+        while (!fs.existsSync(probe)) {
+          const parent = path.dirname(probe);
+          if (parent === probe) break;
+          probe = parent;
+        }
+        const ancReal = fs.existsSync(probe) ? fs.realpathSync(probe) : resolved;
+        candReal = path.join(ancReal, path.relative(probe, resolved));
+      } catch {
+        return {
+          ok: false,
+          message: "请求的目录不存在或无法解析，已拒绝访问。",
+        };
+      }
+      const inside = trustedRealRoots.some((root) => {
+        const rel = path.relative(root, candReal);
+        return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+      });
+      if (!inside) {
+        return {
+          ok: false,
+          message: "请求的目录超出当前项目已批准策略目录范围（关联项目不自动扩权），已硬性拒绝。",
+        };
+      }
+      filtered.push(candReal);
+    }
+    return { ok: true, effectiveDirs: filtered };
+  }
+
+  private assertAgentLocalInputFileAuthorized(
+    projectId: string,
+    rawFilePath: string,
+    options?: { jobId?: string },
+  ): string {
+    const trimmed = rawFilePath.trim();
+    if (!trimmed || isSensitiveFilePath(trimmed).sensitive || trimmed.split(/[\\/]+/).includes("..")) {
+      throw new HubError({
+        code: HUB_ERROR_CODES.PATH_FORBIDDEN,
+        message: "待读取的本地文件路径命中敏感保护或包含目录穿越，已拒绝读取。",
+        retryable: false,
+        possibleCharge: false,
+        nextAction: "请仅传入当前项目已授权输入目录内的普通文件路径。",
+      });
+    }
+    let lst: fs.Stats;
+    try {
+      lst = fs.lstatSync(trimmed);
+    } catch {
+      throw new HubError({
+        code: HUB_ERROR_CODES.PATH_FORBIDDEN,
+        message: "指定的本地文件不存在或无权读取。",
+        retryable: false,
+        possibleCharge: false,
+        nextAction: "请确认文件位于当前项目已批准的输入目录内。",
+      });
+    }
+    if (lst.isSymbolicLink() || !lst.isFile()) {
+      throw new HubError({
+        code: HUB_ERROR_CODES.PATH_FORBIDDEN,
+        message: "拒绝读取符号链接、目录联接或非普通文件（防止软链接逃逸越界读取）。",
+        retryable: false,
+        possibleCharge: false,
+        nextAction: "请仅指定已授权输入目录内的真实普通文件。",
+      });
+    }
+    const realFile = fs.realpathSync(trimmed);
+    if (isSensitiveFilePath(realFile).sensitive) {
+      throw new HubError({
+        code: HUB_ERROR_CODES.SENSITIVE_ATTACHMENT_BLOCKED,
+        message: "文件真实路径命中敏感保护规则，已拒绝读取。",
+        retryable: false,
+        possibleCharge: false,
+        nextAction: "请更换为非敏感的已授权素材文件。",
+      });
+    }
+    const trustedInputRoots = this.collectServerTrustedInputRoots(projectId, {
+      jobId: options?.jobId,
+    });
+    const dirCheck = this.filterToTrustedLocalDirs([path.dirname(realFile)], trustedInputRoots);
+    if (!dirCheck.ok) {
+      throw new HubError({
+        code: HUB_ERROR_CODES.PATH_FORBIDDEN,
+        message: "指定的本地文件不在当前项目已批准输入目录或本任务显式绑定输入范围内，已拒绝读取。",
+        retryable: false,
+        possibleCharge: false,
+        nextAction: "请先通过策略提案由本人批准该输入目录，或改用 base64 内容传入。",
+      });
+    }
+    return realFile;
+  }
+
+  private assertAgentLocalAttachmentsAuthorized(
+    projectId: string,
+    rawPaths: readonly string[] | undefined,
+    options?: { jobId?: string },
+  ): string[] | undefined {
+    if (!rawPaths) {
+      return undefined;
+    }
+    if (rawPaths.length === 0) {
+      return [];
+    }
+    const validated: string[] = [];
+    for (const rawItem of rawPaths) {
+      const trimmed = typeof rawItem === "string" ? rawItem.trim() : "";
+      if (!trimmed || trimmed.length > 512 || /[\u0000-\u001F\u007F]/.test(trimmed)) {
+        throw new HubError({
+          code: HUB_ERROR_CODES.INVALID_INPUT,
+          message: "附件路径为空、过长或包含非法控制字符，已拒绝。",
+          retryable: false,
+          possibleCharge: false,
+          nextAction: "请提供合法的本地绝对文件路径。",
+        });
+      }
+      const isWinAbs = /^[A-Za-z]:[\\/]/.test(trimmed);
+      if (!isWinAbs && /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) {
+        throw new HubError({
+          code: HUB_ERROR_CODES.INVALID_INPUT,
+          message: "拟外发附件仅接受本地文件路径，拒绝 URL 或远程链接。",
+          retryable: false,
+          possibleCharge: false,
+          nextAction: "请仅传入当前项目已授权输入目录内的本地文件路径。",
+        });
+      }
+      if (trimmed.split(/[\\/]+/).includes("..")) {
+        throw new HubError({
+          code: HUB_ERROR_CODES.INVALID_INPUT,
+          message: "拒绝包含上级目录穿越（..）的附件路径。",
+          retryable: false,
+          possibleCharge: false,
+          nextAction: "请使用规范化的绝对本地文件路径。",
+        });
+      }
+      if (isSensitiveFilePath(trimmed).sensitive) {
+        throw new HubError({
+          code: HUB_ERROR_CODES.SENSITIVE_ATTACHMENT_BLOCKED,
+          message: "已拦截敏感文件：严禁将凭据、密钥、Cookie 或环境配置文件加入附件清单。",
+          retryable: false,
+          possibleCharge: false,
+          nextAction: "请移除该敏感文件，仅选择已授权目录内的普通素材文件。",
+        });
+      }
+      validated.push(this.assertAgentLocalInputFileAuthorized(projectId, trimmed, options));
+    }
+    return validated;
+  }
+
+  private resolveAgentLocalExportDirAuthorized(
+    projectId: string,
+    rawExportDir: string | undefined,
+    options?: { jobId?: string },
+  ): string | undefined {
+    const trimmed = rawExportDir?.trim();
+    if (!trimmed) {
+      return undefined;
+    }
+    const trustedOutputRoots = this.collectServerTrustedOutputRoots(projectId, {
+      jobId: options?.jobId,
+    });
+    const outCheck = this.filterToTrustedLocalDirs([trimmed], trustedOutputRoots);
+    if (!outCheck.ok) {
+      throw new HubError({
+        code: HUB_ERROR_CODES.PATH_FORBIDDEN,
+        message: "请求的本地导出目录超出当前项目已授权目录与 Hub 受管输出目录范围，已拒绝写入。",
+        retryable: false,
+        possibleCharge: false,
+        nextAction: "请省略自定义导出目录以写入受管默认输出目录，或由本人在右侧栏确认导出。",
+      });
+    }
+    return outCheck.effectiveDirs[0] ?? trimmed;
+  }
+
   private async buildScopeErrorSnapshot(
     sessionId: string | undefined,
     host: HostDiagnostics,
@@ -5861,6 +6380,12 @@ export class HubService {
     let resolvedProject: ActiveProjectSummary | null = null;
 
     try {
+      // Issue #81 Stage 01: Validate explicit projectId or session-bound project upfront across ALL handoff actions
+      // (including save_global_draft & get_playground_entry) so invalid/stale project IDs fail immediately with zero writes!
+      if (input.projectId !== undefined || existingSession?.activeProjectId) {
+        resolvedProject = this.resolveScope(input).project;
+      }
+
       // V22 (#42) & R25 (#73) & Issue #81 Stage 06: Delegated unified audio transcription service
       if (isAiStudioAudioAction(input.action)) {
         if (callerRole === "panel") {
@@ -5876,22 +6401,51 @@ export class HubService {
           callerRole,
           input: { ...input, action: input.action },
           resolveAuthorizedAudioDirs: () => {
-            const dirs: string[] = [];
-            if (input.authorizedAudioDirs && input.authorizedAudioDirs.length > 0) {
-              dirs.push(...input.authorizedAudioDirs);
-            }
-            if (input.workspacePath && input.workspacePath.trim()) {
-              dirs.push(input.workspacePath.trim());
-            }
-            if (input.jobId && input.jobId.trim()) {
-              const binding = getTaskWorkspaceBindingRealPath(this.db, activeProj.projectId, {
-                jobId: input.jobId.trim(),
-              });
-              if (binding && binding.status === "active") {
-                dirs.push(binding.realPath);
+            const trustedRoots = this.collectServerTrustedInputRoots(activeProj.projectId, {
+              jobId: input.jobId,
+              includeProjectWorkspaceForPanel: callerRole === "panel",
+            });
+
+            // Panel represents explicit human file/folder selection in the right sidebar;
+            // Agent (`hub_handoff`) MUST NEVER expand access outside server-verified trustedRoots!
+            if (callerRole === "panel") {
+              const panelDirs = [...trustedRoots];
+              if (input.authorizedAudioDirs && input.authorizedAudioDirs.length > 0) {
+                panelDirs.push(...input.authorizedAudioDirs);
               }
+              if (input.workspacePath && input.workspacePath.trim()) {
+                panelDirs.push(input.workspacePath.trim());
+              }
+              return panelDirs;
             }
-            return dirs;
+
+            const normalizedTrustedReal = trustedRoots
+              .map((root) => {
+                try {
+                  return fs.existsSync(root) ? fs.realpathSync(root) : null;
+                } catch {
+                  return null;
+                }
+              })
+              .filter((r): r is string => r !== null);
+
+            const isInsideTrusted = (candidate: string): boolean => {
+              try {
+                if (!fs.existsSync(candidate)) return false;
+                const candReal = fs.realpathSync(candidate);
+                return normalizedTrustedReal.some((rootReal) => {
+                  const rel = path.relative(rootReal, candReal);
+                  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+                });
+              } catch {
+                return false;
+              }
+            };
+
+            if (input.authorizedAudioDirs && input.authorizedAudioDirs.length > 0) {
+              return input.authorizedAudioDirs.filter((d) => isInsideTrusted(d));
+            }
+            return normalizedTrustedReal;
           },
           resolveBaseOutputRoot: () => {
             const defaultDir = resolveDefaultSaveDir(this.db).absolutePath;
@@ -6123,12 +6677,18 @@ export class HubService {
         }
 
         if (input.action === "speech_import_audio") {
+          const effectiveSpeechPath =
+            callerRole === "agent" && input.speechAudioPath?.trim()
+              ? this.assertAgentLocalInputFileAuthorized(activeProj.projectId, input.speechAudioPath, {
+                  jobId: input.jobId,
+                })
+              : input.speechAudioPath;
           const importedRun = this.speechStudio.importSpeechAudio(
             {
               projectId: activeProj.projectId,
               runId: input.speechRunId ?? "",
               jobId: input.jobId ?? "",
-              audioFilePath: input.speechAudioPath,
+              audioFilePath: effectiveSpeechPath,
               audioBase64: input.speechAudioBase64,
               expectedFormat: input.speechFormat,
             },
@@ -6278,10 +6838,18 @@ export class HubService {
               nextAction: "请传入要导出的 reasoningRunId。",
             });
           }
+          const effectiveExportDir =
+            callerRole === "agent"
+              ? this.resolveAgentLocalExportDirAuthorized(
+                  activeProj.projectId,
+                  input.reasoningExportDir,
+                  { jobId: input.jobId },
+                )
+              : input.reasoningExportDir;
           const reasoningExport = this.aiStudioReasoning.exportRun(
             activeProj.projectId,
             input.reasoningRunId,
-            input.reasoningExportDir,
+            effectiveExportDir,
           );
           const reasoningRun = this.aiStudioReasoning.getRun(
             activeProj.projectId,
@@ -6546,10 +7114,18 @@ export class HubService {
               nextAction: "请传入要保存的 runId。",
             });
           }
+          const effectiveMemberExportDir =
+            callerRole === "agent"
+              ? this.resolveAgentLocalExportDirAuthorized(
+                  activeProj.projectId,
+                  input.reasoningExportDir,
+                  { jobId: input.jobId },
+                )
+              : input.reasoningExportDir;
           const reasoningMemberArtifact = this.aiStudioReasoningMember.saveArtifact(
             activeProj.projectId,
             runId,
-            input.reasoningExportDir,
+            effectiveMemberExportDir,
           );
           const reasoningMemberRun = this.aiStudioReasoningMember.getRun(
             activeProj.projectId,
@@ -6746,6 +7322,14 @@ export class HubService {
         }
 
         if (input.action === "image_inspect") {
+          const effectiveRefPaths =
+            callerRole === "agent"
+              ? this.assertAgentLocalAttachmentsAuthorized(
+                  activeProj.projectId,
+                  input.attachmentPaths,
+                  { jobId: input.jobId },
+                )
+              : input.attachmentPaths;
           const imageMemberChannel = this.imageMemberChannel.getMemberChannelStatus(
             activeProj.projectId,
             {
@@ -6760,7 +7344,7 @@ export class HubService {
                 modelId: input.imageModelId ?? input.targetModel,
                 aspectRatio: input.imageAspectRatio,
                 count: input.imageCount,
-                referencePaths: input.attachmentPaths,
+                referencePaths: effectiveRefPaths,
                 provider: input.imageProvider,
               },
               overview,
@@ -6806,6 +7390,14 @@ export class HubService {
         }
 
         if (input.action === "image_generate") {
+          const effectiveRefPaths =
+            callerRole === "agent"
+              ? this.assertAgentLocalAttachmentsAuthorized(
+                  activeProj.projectId,
+                  input.attachmentPaths,
+                  { jobId: input.jobId },
+                )
+              : input.attachmentPaths;
           const outcome = await this.nanoBananaStudio.generateInitial(
             {
               projectId: activeProj.projectId,
@@ -6813,7 +7405,7 @@ export class HubService {
               prompt: input.promptText ?? "",
               aspectRatio: input.imageAspectRatio,
               count: input.imageCount,
-              referencePaths: input.attachmentPaths,
+              referencePaths: effectiveRefPaths,
               accountAlias: input.accountAlias ?? input.expectedAccountAlias,
               mode: input.imageMode,
               provider: input.imageProvider,
@@ -6856,6 +7448,14 @@ export class HubService {
 
         if (input.action === "image_edit") {
           const parentId = input.parentVersionId ?? input.imageVersionId ?? "";
+          const effectiveRefPaths =
+            callerRole === "agent"
+              ? this.assertAgentLocalAttachmentsAuthorized(
+                  activeProj.projectId,
+                  input.attachmentPaths,
+                  { jobId: input.jobId },
+                )
+              : input.attachmentPaths;
           const outcome = await this.nanoBananaStudio.editFromVersion(
             {
               projectId: activeProj.projectId,
@@ -6864,7 +7464,7 @@ export class HubService {
               prompt: input.promptText ?? "",
               aspectRatio: input.imageAspectRatio,
               count: input.imageCount,
-              referencePaths: input.attachmentPaths,
+              referencePaths: effectiveRefPaths,
               accountAlias: input.accountAlias ?? input.expectedAccountAlias,
               mode: input.imageMode,
               provider: input.imageProvider,
@@ -6906,6 +7506,20 @@ export class HubService {
         }
 
         if (input.action === "image_import") {
+          const effectiveLocalImagePath =
+            callerRole === "agent" && input.localImagePath?.trim()
+              ? this.assertAgentLocalInputFileAuthorized(activeProj.projectId, input.localImagePath, {
+                  jobId: input.jobId,
+                })
+              : input.localImagePath;
+          const effectiveRefPaths =
+            callerRole === "agent"
+              ? this.assertAgentLocalAttachmentsAuthorized(
+                  activeProj.projectId,
+                  input.attachmentPaths,
+                  { jobId: input.jobId },
+                )
+              : input.attachmentPaths;
           const outcome = this.nanoBananaStudio.importWebHandoffImage(
             {
               projectId: activeProj.projectId,
@@ -6914,10 +7528,10 @@ export class HubService {
               modelId: input.imageModelId ?? input.targetModel,
               prompt: input.promptText,
               aspectRatio: input.imageAspectRatio,
-              referencePaths: input.attachmentPaths,
+              referencePaths: effectiveRefPaths,
               accountAlias: input.accountAlias ?? input.expectedAccountAlias,
               imageBytesBase64: input.imageBytesBase64,
-              localImagePath: input.localImagePath,
+              localImagePath: effectiveLocalImagePath,
               provider: input.imageProvider,
               verifyAspectRatio: input.verifyAspectRatio,
             },
@@ -7179,6 +7793,14 @@ export class HubService {
         }
 
         if (input.action === "chat_preview_turn") {
+          const effectiveAttachmentPaths =
+            callerRole === "agent"
+              ? this.assertAgentLocalAttachmentsAuthorized(
+                  activeProj.projectId,
+                  input.attachmentPaths,
+                  { jobId: input.jobId },
+                )
+              : input.attachmentPaths;
           const chatDisclosure = this.geminiChat.previewTurn(
             {
               projectId: activeProj.projectId,
@@ -7187,7 +7809,7 @@ export class HubService {
               accountAlias: input.accountAlias ?? input.expectedAccountAlias,
               systemInstruction: input.systemInstruction,
               promptText: input.promptText ?? "",
-              attachmentPaths: input.attachmentPaths,
+              attachmentPaths: effectiveAttachmentPaths,
               channelMode: input.chatMode,
             },
             overview,
@@ -7219,6 +7841,14 @@ export class HubService {
         }
 
         if (input.action === "chat_send_turn") {
+          const effectiveAttachmentPaths =
+            callerRole === "agent"
+              ? this.assertAgentLocalAttachmentsAuthorized(
+                  activeProj.projectId,
+                  input.attachmentPaths,
+                  { jobId: input.jobId },
+                )
+              : input.attachmentPaths;
           const sent = await this.geminiChat.sendTurn(
             {
               projectId: activeProj.projectId,
@@ -7228,7 +7858,7 @@ export class HubService {
               accountAlias: input.accountAlias ?? input.expectedAccountAlias,
               systemInstruction: input.systemInstruction,
               promptText: input.promptText ?? "",
-              attachmentPaths: input.attachmentPaths,
+              attachmentPaths: effectiveAttachmentPaths,
               channelMode: input.chatMode,
               requestKey: input.requestKey,
               forkSession: input.forkSession,
@@ -7519,6 +8149,14 @@ export class HubService {
         }
 
         if (input.action === "chat_member_send_turn") {
+          const effectiveAttachmentPaths =
+            callerRole === "agent"
+              ? this.assertAgentLocalAttachmentsAuthorized(
+                  activeProj.projectId,
+                  input.attachmentPaths,
+                  { jobId: input.jobId },
+                )
+              : input.attachmentPaths;
           const execRes = await this.geminiChatMember.executeMemberChatTurn({
             projectId: activeProj.projectId,
             chatSessionId: input.chatSessionId,
@@ -7527,7 +8165,7 @@ export class HubService {
             accountAlias: input.accountAlias ?? input.expectedAccountAlias,
             systemInstruction: input.systemInstruction,
             promptText: input.promptText ?? "",
-            attachmentPaths: input.attachmentPaths,
+            attachmentPaths: effectiveAttachmentPaths,
             requestKey: input.requestKey,
             forkSession: input.forkSession,
             executionChannel: input.executionChannel,
@@ -8062,6 +8700,14 @@ export class HubService {
             nextAction: "请指定目标入口 experimentEntryId。",
           });
         }
+        const effectiveExperimentMediaPath =
+          callerRole === "agent" && input.experimentMediaPath?.trim()
+            ? this.assertAgentLocalInputFileAuthorized(
+                activeProj.projectId,
+                input.experimentMediaPath,
+                { jobId: input.jobId },
+              )
+            : input.experimentMediaPath;
         const outcome = this.aiStudioExperiments.importResult(activeProj.projectId, overview, {
           entryId: input.experimentEntryId,
           jobId: input.jobId,
@@ -8070,7 +8716,7 @@ export class HubService {
           promptText: input.promptText,
           targetUrl: input.entryUrl,
           mediaKind: input.experimentMediaKind ?? "none",
-          mediaPath: input.experimentMediaPath,
+          mediaPath: effectiveExperimentMediaPath,
           mediaBase64: input.experimentMediaBase64,
           expectedSha256: input.experimentExpectedSha256,
           executionOrigin: input.experimentExecutionOrigin,
@@ -8782,17 +9428,7 @@ export class HubService {
       }
 
       if (input.projectId) {
-        const found = this.db.getProjectById(input.projectId);
-        if (!found) {
-          throw new HubError({
-            code: HUB_ERROR_CODES.PROJECT_NOT_FOUND,
-            message: "未找到指定的项目标识，未执行跨项目草稿或观测操作。",
-            retryable: false,
-            possibleCharge: false,
-            nextAction: "请确认当前已选定的项目标识后再试。",
-          });
-        }
-        resolvedProject = found;
+        resolvedProject = this.resolveScope(input).project;
       } else if (input.workspacePath && input.projectAlias) {
         resolvedProject = this.db.upsertWorkspaceProject({
           workspacePath: input.workspacePath,
@@ -8803,7 +9439,7 @@ export class HubService {
           projectAlias: input.projectAlias,
         });
       } else if (existingSession?.activeProjectId) {
-        resolvedProject = this.db.getProjectById(existingSession.activeProjectId);
+        resolvedProject = this.resolveScope(input).project;
       } else if (
         input.action === "save_draft" ||
         input.action === "list_drafts" ||
@@ -8811,10 +9447,6 @@ export class HubService {
         input.action === "close_draft"
       ) {
         resolvedProject = this.db.ensureGlobalToolboxProject();
-      } else if (this.trustedWorkspaceEnv?.trim()) {
-        resolvedProject = this.db.upsertWorkspaceProject({
-          workspacePath: this.trustedWorkspaceEnv.trim(),
-        });
       }
 
       const requireProject = (): ActiveProjectSummary => {
@@ -8921,6 +9553,12 @@ export class HubService {
           });
         }
 
+        const effectiveDraftAttachments =
+          callerRole === "agent"
+            ? this.assertAgentLocalAttachmentsAuthorized(project.projectId, input.attachmentPaths, {
+                jobId: input.jobId,
+              })
+            : input.attachmentPaths;
         const { draft, overview } = this.aiStudio.saveDraft(project.projectId, {
           draftId: input.draftId,
           // V18 (#38): Persist purpose entry toolId binding on project/global toolbox drafts
@@ -8930,7 +9568,7 @@ export class HubService {
           title: input.title,
           targetModel: input.targetModel,
           promptText: input.promptText,
-          attachmentPaths: input.attachmentPaths,
+          attachmentPaths: effectiveDraftAttachments,
         });
 
         this.db.appendProjectEvent(
@@ -9129,7 +9767,17 @@ export class HubService {
           });
         }
 
-        const attachments = this.aiStudio.inspectAttachments(input.attachmentPaths);
+        const targetInspectProjectId =
+          resolvedProject?.projectId ?? this.db.ensureGlobalToolboxProject().projectId;
+        const effectiveInspectPaths =
+          callerRole === "agent"
+            ? (this.assertAgentLocalAttachmentsAuthorized(
+                targetInspectProjectId,
+                input.attachmentPaths,
+                { jobId: input.jobId },
+              ) ?? [])
+            : input.attachmentPaths;
+        const attachments = this.aiStudio.inspectAttachments(effectiveInspectPaths);
         if (resolvedProject) {
           this.db.appendProjectEvent(
             resolvedProject.projectId,
@@ -9681,7 +10329,26 @@ export class HubService {
     host: HostDiagnostics,
     callerRole: "panel" | "agent" = "agent",
   ): Promise<{ result: AiStudioExperimentsR29Result; snapshot: HubSnapshot; isError: boolean }> {
-    const scope = this.resolveScope(input);
+    let scope: ResolvedRequestScope;
+    try {
+      scope = this.resolveScope(input);
+    } catch (err) {
+      const payload = this.toErrorPayload(err);
+      const snapshot = await this.buildScopeErrorSnapshot(input.sessionId, host, callerRole, payload);
+      const overview = this.aiStudioExperimentsMember.getOverview("__scope_error_empty__");
+      return {
+        isError: true,
+        result: {
+          ok: false,
+          action: input.action,
+          projectId: "",
+          code: payload.code,
+          message: payload.message,
+          overview,
+        },
+        snapshot,
+      };
+    }
     const sessionId = scope.sessionId;
     if (callerRole === "panel") {
       this.markPanelConnected(sessionId);
@@ -10044,8 +10711,10 @@ export class HubService {
             plat.sampledAt,
           );
 
-        // R13 (#61): Attach managed isolated setup/login state summary
-        const flowManagedSetup = this.flowManagedSetup.getSummary();
+        // R13 (#61): Attach managed isolated setup/login state summary (redacted on scope error)
+        const flowManagedSetup = projectId
+          ? this.flowManagedSetup.getSummary()
+          : this.flowManagedSetup.getRedactedEmptySummary("项目尚未确认，未展示账号与草稿信息。");
         // R16 (#64): Attach 5-dim real-contract text-to-video guard summary (strictly scoped by project & account)
         const scopedAccountAlias = projectId
           ? (this.policyEngine.getStoredPolicyState(projectId, this.clock())?.accountAlias ?? null)
@@ -10067,8 +10736,11 @@ export class HubService {
               })
             : null,
         );
-        // R14 (#62): Attach official 0-credit per-model rolling 24h quota & retained queue summary
-        const flowImageQuota = this.flowImageQuota.getSummary();
+        // R14 (#62): Attach official 0-credit per-model rolling 24h quota & retained queue summary (scrub queue on scope error)
+        const rawFlowImageQuota = this.flowImageQuota.getSummary();
+        const flowImageQuota = projectId
+          ? rawFlowImageQuota
+          : { ...rawFlowImageQuota, retainedQueueCount: 0, retainedQueue: [] };
         // R18 (#66) & Issue #81 review 01: MUST pass null (never undefined) so scope-error snapshots return []
         const flowVideoEditPipelineSummary = this.flowVideoEditPipeline.getSummary(projectId);
         // R15 (#63): Attach verified 0.124.0 image edit support matrix, locality & lineage
@@ -10120,11 +10792,14 @@ export class HubService {
 
       if (plat.id !== "colab" || !projectId) {
         if (plat.id === "colab") {
-          // Issue #81 Codex review 01: On scope-error snapshots (projectId === null),
-          // NEVER fall back to GLOBAL_TOOLBOX_PROJECT_ID data!
+          // Issue #81 Codex review 01 & Neon Round-2: On scope-error snapshots (projectId === null),
+          // NEVER fall back to GLOBAL_TOOLBOX_PROJECT_ID data or leak preserved drafts!
           return {
             ...plat,
-            colabManagedInstall: this.colabManagedInstaller.getStatus(),
+            colabManagedInstall: {
+              ...this.colabManagedInstaller.getStatus(),
+              preservedDraft: null,
+            },
           };
         }
         return plat;
@@ -10592,9 +11267,100 @@ export class HubService {
     if (actor === "panel") {
       this.markPanelConnected(input.sessionId);
     }
-    const scope = this.resolveScope(input);
+    let scope: ResolvedRequestScope;
+    try {
+      scope = this.resolveScope(input);
+    } catch (err) {
+      const payload = this.toErrorPayload(err);
+      const snapshot = await this.buildScopeErrorSnapshot(input.sessionId, host, actor, payload);
+      return {
+        isError: true,
+        result: {
+          action: input.action,
+          ok: false,
+          pipeline: null,
+          summary: this.crossPlatformVideoR31Service.getSummary("__scope_error_empty__", 0),
+          manifest: null,
+          manifestJson: null,
+          copiedFileName: null,
+          copiedSha256: null,
+          resumedFromStage: null,
+          errorCode: payload.code,
+          message: payload.message,
+          liveOnlineExecution: "NOT_RUN",
+        },
+        snapshot,
+      };
+    }
+
+    let sanitizedInput: CrossPlatformVideoR31ActionRequest = {
+      ...input,
+      projectId: scope.projectId,
+    };
+    if (actor === "agent") {
+      const trustedInputRoots = this.collectServerTrustedInputRoots(scope.projectId);
+      const trustedOutputRoots = this.collectServerTrustedOutputRoots(scope.projectId);
+      const inCheck = this.filterToTrustedLocalDirs(input.authorizedInputRoots, trustedInputRoots);
+      if (!inCheck.ok) {
+        const snapshot = await this.buildSnapshotForScope(scope, host, {
+          callerRole: actor,
+          refresh: false,
+          reason: inCheck.message,
+        });
+        return {
+          isError: true,
+          result: {
+            action: input.action,
+            ok: false,
+            pipeline: null,
+            summary: this.crossPlatformVideoR31Service.getSummary(scope.projectId, 10),
+            manifest: null,
+            manifestJson: null,
+            copiedFileName: null,
+            copiedSha256: null,
+            resumedFromStage: null,
+            errorCode: HUB_ERROR_CODES.PATH_FORBIDDEN,
+            message: inCheck.message,
+            liveOnlineExecution: "NOT_RUN",
+          },
+          snapshot,
+        };
+      }
+      const exCheck = this.filterToTrustedLocalDirs(input.authorizedExportRoots, trustedOutputRoots);
+      if (!exCheck.ok) {
+        const snapshot = await this.buildSnapshotForScope(scope, host, {
+          callerRole: actor,
+          refresh: false,
+          reason: exCheck.message,
+        });
+        return {
+          isError: true,
+          result: {
+            action: input.action,
+            ok: false,
+            pipeline: null,
+            summary: this.crossPlatformVideoR31Service.getSummary(scope.projectId, 10),
+            manifest: null,
+            manifestJson: null,
+            copiedFileName: null,
+            copiedSha256: null,
+            resumedFromStage: null,
+            errorCode: HUB_ERROR_CODES.PATH_FORBIDDEN,
+            message: exCheck.message,
+            liveOnlineExecution: "NOT_RUN",
+          },
+          snapshot,
+        };
+      }
+      sanitizedInput = {
+        ...sanitizedInput,
+        authorizedInputRoots: inCheck.effectiveDirs,
+        authorizedExportRoots: exCheck.effectiveDirs,
+      };
+    }
+
     const result = await this.crossPlatformVideoR31Service.handleAction(
-      { ...input, projectId: scope.projectId },
+      sanitizedInput,
       actor,
     );
     const snapshot = await this.buildSnapshotForScope(scope, host, {
@@ -10633,6 +11399,34 @@ export class HubService {
     result: ColabSetupOperationResult;
     snapshot: HubSnapshot;
   }> {
+    if (callerRole === "panel") {
+      this.markPanelConnected(input.sessionId);
+    }
+    let scope: ResolvedRequestScope;
+    try {
+      scope = this.resolveScope(input);
+    } catch (err) {
+      const payload = this.toErrorPayload(err);
+      const snapshot = await this.buildScopeErrorSnapshot(input.sessionId, host, callerRole, payload);
+      const summary = {
+        ...this.colabManagedInstaller.getStatus(),
+        preservedDraft: null,
+      };
+      return {
+        isError: true,
+        result: {
+          action: input.action,
+          ok: false,
+          summary,
+          restoredDraft: null,
+          executionUnlocked: false,
+          errorCode: payload.code,
+          message: payload.message,
+        },
+        snapshot,
+      };
+    }
+
     let result: ColabSetupOperationResult;
     switch (input.action) {
       case "status": {
@@ -10692,15 +11486,11 @@ export class HubService {
       }
     }
 
-    const { snapshot } = await this.getStatus(
-      {
-        sessionId: input.sessionId,
-        projectId: input.projectId,
-        refresh: input.action === "recheck_after_login" || input.action === "confirm_install",
-        callerRole,
-      },
-      host,
-    );
+    const snapshot = await this.buildSnapshotForScope(scope, host, {
+      refresh: input.action === "recheck_after_login" || input.action === "confirm_install",
+      callerRole,
+      reason: result.message,
+    });
     return {
       isError: !result.ok,
       result,
@@ -10733,7 +11523,28 @@ export class HubService {
     result: ColabVerifyOperationResult;
     snapshot: HubSnapshot;
   }> {
-    const scope = this.resolveScope(input);
+    let scope: ResolvedRequestScope;
+    try {
+      scope = this.resolveScope(input);
+    } catch (err) {
+      const payload = this.toErrorPayload(err);
+      const snapshot = await this.buildScopeErrorSnapshot(input.sessionId, host, callerRole, payload);
+      const summary = this.colabSupervisedVerifyService.getSummary("__scope_error_empty__");
+      return {
+        isError: true,
+        result: {
+          action: input.action,
+          ok: false,
+          summary,
+          verification: null,
+          evidence: null,
+          executionUnlocked: false,
+          errorCode: payload.code,
+          message: payload.message,
+        },
+        snapshot,
+      };
+    }
     const projectId = scope.projectId;
 
     let legacyWindowsBooleanFlag = false;
@@ -10844,7 +11655,25 @@ export class HubService {
     result: ColabDailyRuntimeOperationResult;
     snapshot: HubSnapshot;
   }> {
-    const scope = this.resolveScope(input);
+    let scope: ResolvedRequestScope;
+    try {
+      scope = this.resolveScope(input);
+    } catch (err) {
+      const payload = this.toErrorPayload(err);
+      const snapshot = await this.buildScopeErrorSnapshot(input.sessionId, host, callerRole, payload);
+      const summary = this.colabDailyRuntimeManager.getSummary("__scope_error_empty__");
+      return {
+        isError: true,
+        result: {
+          action: input.action,
+          ok: false,
+          summary,
+          errorCode: payload.code,
+          message: payload.message,
+        },
+        snapshot,
+      };
+    }
     const projectId = scope.projectId;
 
     let legacyWindowsBooleanFlag = false;
@@ -10992,7 +11821,26 @@ export class HubService {
     result: ColabRealFileRoundtripOperationResult;
     snapshot: HubSnapshot;
   }> {
-    const scope = this.resolveScope(input);
+    let scope: ResolvedRequestScope;
+    try {
+      scope = this.resolveScope(input);
+    } catch (err) {
+      const payload = this.toErrorPayload(err);
+      const snapshot = await this.buildScopeErrorSnapshot(input.sessionId, host, callerRole, payload);
+      const summary = this.colabFileRoundtripService.getSummary("__scope_error_empty__");
+      return {
+        isError: true,
+        result: {
+          action: input.action,
+          ok: false,
+          message: payload.message,
+          errorCode: payload.code,
+          summary,
+          localTransferStillAvailable: true,
+        },
+        snapshot,
+      };
+    }
     const projectId = scope.projectId;
 
     let result: ColabRealFileRoundtripOperationResult;
@@ -11202,7 +12050,25 @@ export class HubService {
     result: ColabScriptR11OperationResult;
     snapshot: HubSnapshot;
   }> {
-    const scope = this.resolveScope(input);
+    let scope: ResolvedRequestScope;
+    try {
+      scope = this.resolveScope(input);
+    } catch (err) {
+      const payload = this.toErrorPayload(err);
+      const snapshot = await this.buildScopeErrorSnapshot(input.sessionId, host, callerRole, payload);
+      const summary = this.colabScriptNotebookRunner.getSummary("__scope_error_empty__");
+      return {
+        isError: true,
+        result: {
+          action: input.action,
+          ok: false,
+          summary,
+          errorCode: payload.code,
+          message: payload.message,
+        },
+        snapshot,
+      };
+    }
     const projectId = scope.projectId;
 
     let result: ColabScriptR11OperationResult;
@@ -11218,13 +12084,80 @@ export class HubService {
         break;
       }
       case "approve": {
+        if (callerRole !== "panel") {
+          result = {
+            action: "approve",
+            ok: false,
+            summary: this.colabScriptNotebookRunner.getSummary(projectId),
+            approvedScript: null,
+            errorCode: HUB_ERROR_CODES.CONFIRMATION_REQUIRED,
+            message: "批准本地 Python 脚本或 Notebook 执行权限必须由本人在右侧栏确认，Agent 不得自行批准。",
+          };
+          break;
+        }
+        const effectiveAllowedDirs: string[] = [];
+        try {
+          const policyState = this.policyEngine.getStoredPolicyState(projectId, this.clock());
+          if (
+            policyState.policyVersion > 0 &&
+            !policyState.revokedAt &&
+            policyState.allowedInputDirs.length > 0
+          ) {
+            effectiveAllowedDirs.push(...policyState.allowedInputDirs.map((d) => d.realPath));
+          }
+        } catch {
+          // Ignore missing policy row
+        }
+        const projWsReal = this.db.getProjectWorkspaceRealPath(projectId);
+        if (projWsReal) {
+          effectiveAllowedDirs.push(projWsReal);
+        }
+        if (input.allowedScriptDirs && input.allowedScriptDirs.length > 0) {
+          if (effectiveAllowedDirs.length > 0) {
+            const allowedRealRoots = effectiveAllowedDirs
+              .map((d) => {
+                try {
+                  return fs.existsSync(d) ? fs.realpathSync(d) : null;
+                } catch {
+                  return null;
+                }
+              })
+              .filter((d): d is string => d !== null);
+            const filtered = input.allowedScriptDirs.filter((cand) => {
+              try {
+                if (!fs.existsSync(cand)) return false;
+                const candReal = fs.realpathSync(cand);
+                return allowedRealRoots.some((root) => {
+                  const rel = path.relative(root, candReal);
+                  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+                });
+              } catch {
+                return false;
+              }
+            });
+            effectiveAllowedDirs.splice(0, effectiveAllowedDirs.length, ...filtered);
+            if (effectiveAllowedDirs.length === 0) {
+              result = {
+                action: "approve",
+                ok: false,
+                summary: this.colabScriptNotebookRunner.getSummary(projectId),
+                approvedScript: null,
+                errorCode: HUB_ERROR_CODES.PATH_FORBIDDEN,
+                message: "待批准的脚本目录超出当前项目工作区或策略允许的输入目录边界，已拒绝批准。",
+              };
+              break;
+            }
+          } else {
+            effectiveAllowedDirs.push(...input.allowedScriptDirs);
+          }
+        }
         const res = this.colabScriptNotebookRunner.approveScript({
           projectId,
           scriptId: input.scriptId,
           label: input.label ?? "",
           filePath: input.filePath ?? "",
-          approvedBy: callerRole === "panel" ? "panel_user" : "agent_request",
-          allowedScriptDirs: input.allowedScriptDirs,
+          approvedBy: "panel_user",
+          ...(effectiveAllowedDirs.length > 0 ? { allowedScriptDirs: effectiveAllowedDirs } : {}),
         });
         result = {
           action: "approve",
@@ -11237,6 +12170,16 @@ export class HubService {
         break;
       }
       case "revoke": {
+        if (callerRole !== "panel") {
+          result = {
+            action: "revoke",
+            ok: false,
+            summary: this.colabScriptNotebookRunner.getSummary(projectId),
+            errorCode: HUB_ERROR_CODES.CONFIRMATION_REQUIRED,
+            message: "撤销已批准脚本记录需由本人在右侧栏执行。",
+          };
+          break;
+        }
         const revoked = this.colabScriptNotebookRunner.revokeScript(
           projectId,
           input.scriptId ?? "",
@@ -11250,15 +12193,82 @@ export class HubService {
         break;
       }
       case "run": {
+        const policyState = this.policyEngine.getStoredPolicyState(projectId, this.clock());
+        if (
+          policyState.policyVersion <= 0 ||
+          Boolean(policyState.revokedAt) ||
+          !policyState.allowedPlatforms.includes("colab") ||
+          !policyState.allowedActions.includes("colab:run_script")
+        ) {
+          const authMsg = policyState.revokedAt
+            ? "当前项目的 Colab 执行策略已被撤销，已阻止脚本或 Notebook 执行（上传=0、执行=0）。"
+            : "当前项目尚未授权 Colab 脚本/Notebook 执行（colab:run_script），请先在策略中由本人确认授权后再运行。";
+          result = {
+            action: "run",
+            ok: false,
+            summary: this.colabScriptNotebookRunner.getSummary(projectId),
+            run: null,
+            errorCode: HUB_ERROR_CODES.AUTH_REQUIRED,
+            message: authMsg,
+          };
+          break;
+        }
+
+        let effectiveInputDirs = input.authorizedInputDirs;
+        let effectiveOutputDir = input.outputDir ?? "";
+        if (callerRole === "agent") {
+          const trustedInputRoots = this.collectServerTrustedInputRoots(projectId);
+          const trustedOutputRoots = this.collectServerTrustedOutputRoots(projectId);
+          const dirCheck = this.filterToTrustedLocalDirs(
+            input.authorizedInputDirs,
+            trustedInputRoots,
+          );
+          if (!dirCheck.ok) {
+            result = {
+              action: "run",
+              ok: false,
+              summary: this.colabScriptNotebookRunner.getSummary(projectId),
+              run: null,
+              errorCode: HUB_ERROR_CODES.PATH_FORBIDDEN,
+              message: dirCheck.message,
+            };
+            break;
+          }
+          effectiveInputDirs = dirCheck.effectiveDirs;
+
+          const defaultAgentOut = path.join(
+            this.db.getDataDir() ?? os.tmpdir(),
+            "outputs",
+            "colab-r11",
+          );
+          const requestedOut = input.outputDir?.trim() ? input.outputDir.trim() : defaultAgentOut;
+          const outCheck = this.filterToTrustedLocalDirs([requestedOut], trustedOutputRoots);
+          if (!outCheck.ok) {
+            result = {
+              action: "run",
+              ok: false,
+              summary: this.colabScriptNotebookRunner.getSummary(projectId),
+              run: null,
+              errorCode: HUB_ERROR_CODES.PATH_FORBIDDEN,
+              message: "请求的输出保存目录超出当前项目已授权目录与 Hub 受管输出目录范围，已阻止执行。",
+            };
+            break;
+          }
+          effectiveOutputDir = outCheck.effectiveDirs[0] ?? defaultAgentOut;
+        }
+
         result = await this.colabScriptNotebookRunner.runScriptOrNotebook({
           projectId,
           runId: input.runId,
           scriptId: input.scriptId ?? "",
           runtimeId: input.runtimeId,
-          runtimeRef: input.runtimeRef,
-          authorizedInputDirs: input.authorizedInputDirs,
+          runtimeRef: callerRole === "agent" ? undefined : input.runtimeRef,
+          ...(callerRole === "agent" && !input.runtimeId && input.runtimeRef?.runtimeId
+            ? { runtimeId: input.runtimeRef.runtimeId }
+            : {}),
+          authorizedInputDirs: effectiveInputDirs,
           inputPaths: input.inputPaths,
-          outputDir: input.outputDir ?? "",
+          outputDir: effectiveOutputDir,
           expectedOutputs: input.expectedOutputs,
           estimatedRunSeconds: input.estimatedRunSeconds,
           expectedHardware: input.expectedHardware,
@@ -11349,7 +12359,26 @@ export class HubService {
     result: ColabLongJobOperationResultR12;
     snapshot: HubSnapshot;
   }> {
-    const scope = this.resolveScope(input);
+    let scope: ResolvedRequestScope;
+    try {
+      scope = this.resolveScope(input);
+    } catch (err) {
+      const payload = this.toErrorPayload(err);
+      const snapshot = await this.buildScopeErrorSnapshot(input.sessionId, host, callerRole, payload);
+      const summary = this.colabReuseLongJobService.getSummary("__scope_error_empty__");
+      return {
+        isError: true,
+        result: {
+          action: input.action,
+          ok: false,
+          summary,
+          errorCode: payload.code,
+          message: payload.message,
+          liveVerificationStatus: "NOT_RUN",
+        },
+        snapshot,
+      };
+    }
     const projectId = scope.projectId;
 
     let result: ColabLongJobOperationResultR12;

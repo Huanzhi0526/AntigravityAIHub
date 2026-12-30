@@ -2379,6 +2379,13 @@ export class CrossPlatformVideoR31Service {
     }
 
     if (input.action === "grant_budget") {
+      if (actor !== "panel") {
+        return this.buildResult("grant_budget", input.projectId ?? null, input.pipelineId ?? null, {
+          ok: false,
+          errorCode: HUB_ERROR_CODES.CONFIRMATION_REQUIRED,
+          message: "补充跨平台成片预算必须由本人在右侧栏确认发起，Agent 不得自行追加预算。",
+        });
+      }
       if (!input.pipelineId) {
         return this.buildResult("grant_budget", input.projectId ?? null, null, {
           ok: false,
@@ -2486,25 +2493,41 @@ export class CrossPlatformVideoR31Service {
           message: "无权在当前项目复制其他项目的跨平台成片。",
         });
       }
-      const exportRoots = [
-        ...this.authorizedExportRoots,
-        ...safeJsonParse<string[]>(row.authorized_export_roots_json, []),
-        ...(input.authorizedExportRoots ?? []),
-      ];
+      const exportRoots =
+        actor === "agent"
+          ? [...this.authorizedExportRoots, ...(input.authorizedExportRoots ?? [])]
+          : [
+              ...this.authorizedExportRoots,
+              ...safeJsonParse<string[]>(row.authorized_export_roots_json, []),
+              ...(input.authorizedExportRoots ?? []),
+            ];
       const targetDir = input.targetWorkspaceDir.trim();
-      if (!targetDir || isSensitiveFilePath(targetDir).sensitive) {
+      if (!targetDir || isSensitiveFilePath(targetDir).sensitive || targetDir.split(/[\\/]+/).includes("..")) {
         return this.buildResult("copy_to_workspace", row.project_id, row.pipeline_id, {
           ok: false,
           errorCode: HUB_ERROR_CODES.PATH_FORBIDDEN,
           message: "拒绝复制到敏感或无效目录。",
         });
       }
-      fs.mkdirSync(targetDir, { recursive: true });
-      const targetRealDir = fs.realpathSync(targetDir);
-      if (exportRoots.length > 0) {
+      if (actor === "agent" || exportRoots.length > 0) {
+        // Validate against exportRoots BEFORE creating any directory on disk!
+        const resolvedCandidate = path.resolve(targetDir);
+        let probeAncestor = resolvedCandidate;
+        while (!fs.existsSync(probeAncestor)) {
+          const parent = path.dirname(probeAncestor);
+          if (parent === probeAncestor) break;
+          probeAncestor = parent;
+        }
+        const ancestorReal = fs.existsSync(probeAncestor)
+          ? fs.realpathSync(probeAncestor)
+          : resolvedCandidate;
+        const candidateEffective = path.join(
+          ancestorReal,
+          path.relative(probeAncestor, resolvedCandidate),
+        );
         const inside = exportRoots.some((r) => {
           try {
-            return r && fs.existsSync(r) && isPathInsideRealDir(targetRealDir, fs.realpathSync(r));
+            return r && fs.existsSync(r) && isPathInsideRealDir(candidateEffective, fs.realpathSync(r));
           } catch {
             return false;
           }
@@ -2517,6 +2540,8 @@ export class CrossPlatformVideoR31Service {
           });
         }
       }
+      fs.mkdirSync(targetDir, { recursive: true });
+      const targetRealDir = fs.realpathSync(targetDir);
       const safeName = path.basename(input.targetFileName || row.final_video_file_name || `r31_${row.pipeline_id}.mp4`);
       const destPath = path.join(targetRealDir, safeName);
       if (fs.existsSync(destPath)) {

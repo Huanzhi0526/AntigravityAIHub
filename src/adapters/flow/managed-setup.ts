@@ -605,6 +605,7 @@ interface StoredFlowSetupState {
   pendingAccountFingerprint: string | null;
   balance: FlowHonestBalanceSummary;
   draft: FlowManagedDraftRef | null;
+  draftsByAccount?: Record<string, FlowManagedDraftRef>;
   lastErrorCode: string | null;
   lastErrorMessage: string | null;
   retryCount: number;
@@ -614,6 +615,7 @@ interface StoredFlowSetupState {
 }
 
 const DEFAULT_ROW_KEY = "flow_default";
+const PRE_AUTH_DRAFT_KEY = "__pre_auth__";
 
 function sanitizeSelectedAssets(assets: readonly string[] | undefined): string[] {
   if (!Array.isArray(assets)) return [];
@@ -708,6 +710,7 @@ export class FlowManagedSetupManager {
       pendingAccountFingerprint: null,
       balance: buildUnavailableBalance(),
       draft: null,
+      draftsByAccount: {},
       lastErrorCode: null,
       lastErrorMessage: null,
       retryCount: 0,
@@ -729,6 +732,13 @@ export class FlowManagedSetupManager {
       const parsed = JSON.parse(row.state_json) as StoredFlowSetupState;
       if (!parsed || typeof parsed !== "object" || typeof parsed.phase !== "string") {
         return this.createInitialState(this.clock().toISOString());
+      }
+      if (!parsed.draftsByAccount || typeof parsed.draftsByAccount !== "object") {
+        parsed.draftsByAccount = {};
+        if (parsed.draft) {
+          const legacyKey = parsed.accountFingerprint ?? PRE_AUTH_DRAFT_KEY;
+          parsed.draftsByAccount[legacyKey] = parsed.draft;
+        }
       }
       return parsed;
     } catch {
@@ -806,7 +816,12 @@ export class FlowManagedSetupManager {
       accountFingerprint: state.accountFingerprint,
       pendingAccountFingerprint: state.pendingAccountFingerprint,
       balance: state.balance,
-      draft: state.draft ? { ...state.draft, selectedAssets: [...state.draft.selectedAssets] } : null,
+      draft:
+        state.phase === "account_switch_confirm_required"
+          ? null
+          : state.draft
+            ? { ...state.draft, selectedAssets: [...state.draft.selectedAssets] }
+            : null,
       lastErrorCode: state.lastErrorCode,
       lastErrorMessage: safeErrorMsg,
       transportCapabilities,
@@ -821,6 +836,16 @@ export class FlowManagedSetupManager {
     return this.toSummary(this.loadState());
   }
 
+  /**
+   * Returns a zero-DB-read redacted summary for invalid project scope (`PROJECT_NOT_FOUND`)
+   * responses so Global Toolbox or active account drafts/aliases never leak across scope errors.
+   */
+  getRedactedEmptySummary(note = "项目范围无效，未读取任何账号或草稿信息。"): FlowManagedSetupSummary {
+    const emptyState = this.createInitialState(this.clock().toISOString());
+    emptyState.note = sanitizeDisplayText(note, 260);
+    return this.toSummary(emptyState);
+  }
+
   getManagedRootDir(): string {
     return this.managedRootDir;
   }
@@ -832,12 +857,31 @@ export class FlowManagedSetupManager {
     const nowIso = this.clock().toISOString();
     const state = this.loadState();
 
-    // Always preserve draft across EVERY action when provided.
-    if (request.draft) {
-      state.draft = normalizeDraftInput(request.draft, state.draft, nowIso);
+    const action: FlowManagedSetupAction = request.action;
+    if (!state.draftsByAccount) {
+      state.draftsByAccount = {};
     }
 
-    const action: FlowManagedSetupAction = request.action;
+    // Preserve draft scoped strictly to the currently authenticated account (or pre-auth slot before first login).
+    // Never accept or carry over drafts during account-switch confirmation/rejection, managed removal, or recheck transitions!
+    const allowDraftCapture =
+      Boolean(request.draft) &&
+      action !== "confirm_account_switch" &&
+      action !== "reject_account_switch" &&
+      action !== "remove" &&
+      state.phase !== "account_switch_confirm_required";
+    if (allowDraftCapture && request.draft) {
+      const targetKey = state.accountFingerprint ?? PRE_AUTH_DRAFT_KEY;
+      const existingForKey =
+        state.draftsByAccount[targetKey] ??
+        (targetKey === PRE_AUTH_DRAFT_KEY && !state.accountFingerprint ? state.draft : null) ??
+        null;
+      const normalized = normalizeDraftInput(request.draft, existingForKey, nowIso);
+      if (normalized) {
+        state.draftsByAccount[targetKey] = normalized;
+        state.draft = normalized;
+      }
+    }
 
     if (action === "save_draft") {
       state.note = state.draft
@@ -1139,12 +1183,20 @@ export class FlowManagedSetupManager {
       state.phase = "connected_verified";
       state.lastErrorCode = null;
       state.lastErrorMessage = null;
+      // Issue #81 User Story 14: NEVER hand the previous account's draft to the newly switched account!
+      // Only restore a draft if this specific new account already owned one.
+      const nextAccountDraft = state.draftsByAccount?.[state.accountFingerprint] ?? null;
+      state.draft = nextAccountDraft
+        ? { ...nextAccountDraft, restoredAfterRecheck: true }
+        : null;
       if (state.draft) {
-        state.draft.restoredAfterRecheck = true;
+        state.draftsByAccount![state.accountFingerprint] = state.draft;
       }
-      state.note = "已确认切换至新账号（旧会话与旧授权已作废，不予沿用），并已回到原编辑草稿。";
+      state.note = state.draft
+        ? "已确认切换至新账号（旧会话与旧授权已作废，旧账号草稿已隔离，已恢复新账号自有草稿）。"
+        : "已确认切换至新账号（旧会话与旧授权已作废，旧账号草稿已严格隔离，未移交给新账号）。";
       this.saveState(state);
-      return this.ok(action, state, state.note, false, "继续编辑原草稿");
+      return this.ok(action, state, state.note, false, "开始新账号创作");
     }
 
     if (action === "reject_account_switch") {
@@ -1165,8 +1217,9 @@ export class FlowManagedSetupManager {
       state.pendingAccountFingerprint = null;
       state.authVerified = false;
       state.phase = "installed_unauthenticated";
+      state.draft = null;
       state.balance = buildUnavailableBalance("已拒绝账号切换，旧会话未沿用，余额重置为未知。");
-      state.note = "已拒绝切换账号；旧会话与旧授权未沿用，原草稿已完整保留。";
+      state.note = "已拒绝切换账号；旧会话与旧授权未沿用，原账号草稿已按原账号隔离保存。";
       this.saveState(state);
       return this.ok(action, state, state.note, true, "重新在专用窗口登录");
     }
@@ -1187,10 +1240,29 @@ export class FlowManagedSetupManager {
 
       const ctx = this.buildEnvContext(false);
       const removed = await this.transport.removeManaged(ctx);
+      if (state.accountFingerprint && state.draft) {
+        if (!state.draftsByAccount) {
+          state.draftsByAccount = {};
+        }
+        state.draftsByAccount[state.accountFingerprint] = state.draft;
+      }
+      if (
+        state.accountFingerprint ||
+        state.pendingAccountFingerprint ||
+        state.verifiedAccountAlias ||
+        state.previousAccountAlias
+      ) {
+        // Archive previous account's draft strictly under its own fingerprint; never expose it in idle view or PRE_AUTH_DRAFT_KEY!
+        state.draft = null;
+        if (state.draftsByAccount) {
+          delete state.draftsByAccount[PRE_AUTH_DRAFT_KEY];
+        }
+      }
       state.managedInstalled = false;
       state.managedExecutablePath = null;
       state.authVerified = false;
       state.verifiedAccountAlias = null;
+      state.previousAccountAlias = null;
       state.pendingAccountAlias = null;
       state.accountFingerprint = null;
       state.pendingAccountFingerprint = null;
@@ -1280,14 +1352,28 @@ export class FlowManagedSetupManager {
       state.pendingAccountFingerprint = nextFingerprint;
       state.authVerified = false;
       state.phase = "account_switch_confirm_required";
+      // Isolate previous account's draft under its fingerprint and clear active draft view during switch prompt!
+      if (state.draft) {
+        if (!state.draftsByAccount) state.draftsByAccount = {};
+        state.draftsByAccount[state.accountFingerprint] = state.draft;
+      }
+      state.draft = null;
       state.lastErrorCode = "ACCOUNT_SWITCH_CONFIRM_REQUIRED";
       state.lastErrorMessage = "检测到专用窗口登录账号已切换；旧会话与旧授权已冻结，必须重新确认后才能继续。";
-      state.note = `检测到账号切换（${state.previousAccountAlias ?? "原账号"} -> ${nextAlias}），请由本人明确确认；旧会话与旧授权不沿用。`;
+      state.note = `检测到账号切换（${state.previousAccountAlias ?? "原账号"} -> ${nextAlias}），请由本人明确确认；旧会话、旧授权与旧账号草稿均不跨号沿用。`;
       this.saveState(state);
       return this.ok(action, state, state.note, true, "确认或拒绝切换账号");
     }
 
-    // 5. Verified and return directly to original draft!
+    // 5. Verified and bind/restore draft strictly for this authenticated account!
+    if (!state.draftsByAccount) {
+      state.draftsByAccount = {};
+    }
+    if (!state.accountFingerprint && nextFingerprint && state.draftsByAccount[PRE_AUTH_DRAFT_KEY]) {
+      // First-time pre-login setup draft binds to the initial authenticated account upon first login.
+      state.draftsByAccount[nextFingerprint] = state.draftsByAccount[PRE_AUTH_DRAFT_KEY]!;
+      delete state.draftsByAccount[PRE_AUTH_DRAFT_KEY];
+    }
     state.verifiedAccountAlias = nextAlias;
     state.accountFingerprint = nextFingerprint;
     state.pendingAccountAlias = null;
@@ -1297,8 +1383,10 @@ export class FlowManagedSetupManager {
     state.phase = "connected_verified";
     state.lastErrorCode = null;
     state.lastErrorMessage = null;
-    if (state.draft) {
-      state.draft.restoredAfterRecheck = true;
+    const boundDraft = nextFingerprint ? (state.draftsByAccount[nextFingerprint] ?? null) : state.draft;
+    state.draft = boundDraft ? { ...boundDraft, restoredAfterRecheck: true } : null;
+    if (nextFingerprint && state.draft) {
+      state.draftsByAccount[nextFingerprint] = state.draft;
     }
     state.note = state.draft
       ? `已完成契约、登录状态与总积分复查（${nextAlias}），并已回到原编辑草稿。`

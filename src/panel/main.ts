@@ -603,10 +603,14 @@ async function callFlowSetupAction(
   render();
 
   try {
+    const isAccountBoundaryReset =
+      setupAction === "confirm_account_switch" ||
+      setupAction === "reject_account_switch" ||
+      setupAction === "remove";
     const args: Record<string, unknown> = {
       action: setupAction,
       sessionId: state.snapshot?.session.sessionId,
-      draft: captureCurrentFlowDraft(),
+      ...(isAccountBoundaryReset ? {} : { draft: captureCurrentFlowDraft() }),
     };
     if (options.disclosureAcknowledged !== undefined) {
       args.disclosureAcknowledged = options.disclosureAcknowledged;
@@ -629,8 +633,14 @@ async function callFlowSetupAction(
     if (structured?.snapshot) {
       ingestSnapshotFromStructuredContent(structured.snapshot);
     }
-    if (structured?.restoredDraft && typeof structured.restoredDraft.prompt === "string") {
-      // Restore original draft verbatim after recheck / cancel recovery
+    if (isAccountBoundaryReset && Boolean(structured?.ok ?? !result.isError)) {
+      // Issue #81 User Story 14: Never retain previous account's draft in input box after switching accounts or removing managed session.
+      state.flowPromptDraft =
+        typeof structured?.restoredDraft?.prompt === "string"
+          ? structured.restoredDraft.prompt
+          : "";
+    } else if (structured?.restoredDraft && typeof structured.restoredDraft.prompt === "string") {
+      // Restore original draft verbatim after same-account recheck / cancel recovery
       if (!state.flowPromptDraft && structured.restoredDraft.prompt) {
         state.flowPromptDraft = structured.restoredDraft.prompt;
       }
@@ -825,7 +835,7 @@ async function callFlowVideoSceneTool(
   state.flowSceneFeedback = null;
   render(focusAfter);
   try {
-    const result = await app.callServerTool({ name: "hub_artifacts", arguments: args });
+    const result = await app.callServerTool({ name: "hub_app_artifacts", arguments: args });
     const structured = result.structuredContent as
       | {
           action?: string;
@@ -924,7 +934,7 @@ async function callArtifactsStorageTool(
   }
   render(options.focusAfter);
   try {
-    const result = await app.callServerTool({ name: "hub_artifacts", arguments: args });
+    const result = await app.callServerTool({ name: "hub_app_artifacts", arguments: args });
     const structured = result.structuredContent as
       | {
           action?: string;
@@ -2015,7 +2025,7 @@ async function runFlowImageEditInspect(): Promise<void> {
   render("#btn-flow-edit-inspect");
   try {
     const result = await app.callServerTool({
-      name: "hub_artifacts",
+      name: "hub_app_artifacts",
       arguments: {
         action: "flow_inspect_image_edit",
         editOperation: state.flowEditOperation,
@@ -2076,7 +2086,7 @@ async function runFlowImageEditExecute(): Promise<void> {
   render("#btn-flow-edit-execute");
   try {
     const result = await app.callServerTool({
-      name: "hub_artifacts",
+      name: "hub_app_artifacts",
       arguments: {
         action: "flow_edit_image",
         sourceArtifactId: sourceId,
@@ -2151,7 +2161,7 @@ async function runFlowImageEditImport(): Promise<void> {
   render("#btn-flow-edit-import");
   try {
     const result = await app.callServerTool({
-      name: "hub_artifacts",
+      name: "hub_app_artifacts",
       arguments: {
         action: "flow_import_edited_image",
         ...(handoffRef ? { handoffRef } : {}),
@@ -4500,7 +4510,7 @@ rootEl.addEventListener("click", (event) => {
       render(null);
       try {
         const res = await app.callServerTool({
-          name: "hub_artifacts",
+          name: "hub_app_artifacts",
           arguments: { action: "colab_list_files", runtimeId: rtId, remoteDir: dir, actor: "panel" },
         });
         const sc = res.structuredContent as
@@ -4554,7 +4564,7 @@ rootEl.addEventListener("click", (event) => {
       render(null);
       try {
         const res = await app.callServerTool({
-          name: "hub_artifacts",
+          name: "hub_app_artifacts",
           arguments: { action: "colab_list_files", runtimeId: rtId, remoteDir, actor: "panel" },
         });
         const sc = res.structuredContent as
@@ -4604,7 +4614,7 @@ rootEl.addEventListener("click", (event) => {
       render(null);
       try {
         const res = await app.callServerTool({
-          name: "hub_artifacts",
+          name: "hub_app_artifacts",
           arguments: {
             action: "colab_download_file",
             runtimeId: rtId,
@@ -4670,7 +4680,7 @@ rootEl.addEventListener("click", (event) => {
       render(null);
       try {
         const res = await app.callServerTool({
-          name: "hub_artifacts",
+          name: "hub_app_artifacts",
           arguments: {
             action: "colab_upload_file",
             runtimeId: rtId,

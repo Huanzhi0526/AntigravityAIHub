@@ -2255,7 +2255,7 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
     },
     async (args, ctx): Promise<CallToolResult> => {
       const host = extractHostDiagnostics(server, ctx);
-      const outcome = await service.previewPlan(args, host);
+      const outcome = await service.previewPlan(args, host, "agent");
       const modelSafeSnapshot = redactSnapshotForModel(outcome.snapshot);
       return {
         isError: outcome.isError,
@@ -2439,7 +2439,7 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
     },
     async (args, ctx): Promise<CallToolResult> => {
       const host = extractHostDiagnostics(server, ctx);
-      const outcome = await service.handleArtifacts(args, host);
+      const outcome = await service.handleArtifacts(args, host, "agent");
       if (outcome.action === "list") {
         return {
           isError: outcome.isError,
@@ -2496,6 +2496,84 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
           ...(outcome.summary ? { summary: outcome.summary } : {}),
           ...(outcome.error ? { error: outcome.error } : {}),
           ...(modelSafeSnapshot ? { snapshot: modelSafeSnapshot } : {}),
+        },
+      };
+    },
+  );
+
+  registerAppTool(
+    server,
+    "hub_app_artifacts",
+    {
+      title: "面板专属产物保存配置、单次另存与单任务工作区关联",
+      description:
+        "仅限右侧栏本人界面调用（模型不可见）：支持由本人确认修改全局默认保存目录（set_default_dir）、单次另存副本（save_as / copy_to_workspace）以及显式绑定/撤销单任务可信工作区（bind_task_workspace / revoke_task_binding），绝不向模型暴露扩权入口。",
+      inputSchema: HUB_ARTIFACTS_INPUT_SCHEMA,
+      annotations: {
+        readOnlyHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: {
+          visibility: ["app"],
+        },
+      },
+    },
+    async (args, ctx): Promise<CallToolResult> => {
+      const host = extractHostDiagnostics(server, ctx);
+      service.markPanelConnected(args.sessionId);
+      const outcome = await service.handleArtifacts(args, host, "panel");
+      if (outcome.action === "list") {
+        return {
+          isError: outcome.isError,
+          content: [{ type: "text", text: formatArtifactsOperationAsText(outcome) }],
+          structuredContent: {
+            ...(outcome.result ? outcome.result : {}),
+            ...(outcome.error ? { error: outcome.error } : {}),
+          },
+        };
+      }
+      return {
+        isError: outcome.isError,
+        content: [{ type: "text", text: formatArtifactsOperationAsText(outcome) }],
+        structuredContent: {
+          action: outcome.action,
+          ...(outcome.storageConfig ? { storageConfig: outcome.storageConfig } : {}),
+          ...(outcome.copyResult ? { copyResult: outcome.copyResult } : {}),
+          ...(outcome.copyRecords ? { copyRecords: outcome.copyRecords } : {}),
+          ...(outcome.binding !== undefined ? { binding: outcome.binding } : {}),
+          ...(outcome.bindings ? { bindings: outcome.bindings } : {}),
+          ...(outcome.colabListing ? { colabListing: outcome.colabListing } : {}),
+          ...(outcome.colabTransfer ? { colabTransfer: outcome.colabTransfer } : {}),
+          ...(outcome.colabTransfers ? { colabTransfers: outcome.colabTransfers } : {}),
+          ...(outcome.driveArchiveAuthorized !== undefined
+            ? { driveArchiveAuthorized: outcome.driveArchiveAuthorized }
+            : {}),
+          ...(outcome.editCapability ? { editCapability: outcome.editCapability } : {}),
+          ...(outcome.editResult ? { editResult: outcome.editResult } : {}),
+          ...(outcome.importResult ? { importResult: outcome.importResult } : {}),
+          ...(outcome.imageVersions ? { imageVersions: outcome.imageVersions } : {}),
+          ...(outcome.flowVideoCapabilities
+            ? { flowVideoCapabilities: outcome.flowVideoCapabilities }
+            : {}),
+          ...(outcome.flowVideoVersions
+            ? { flowVideoVersions: outcome.flowVideoVersions }
+            : {}),
+          ...(outcome.flowVideoScenes ? { flowVideoScenes: outcome.flowVideoScenes } : {}),
+          ...(outcome.flowVideoScenesSummary
+            ? { flowVideoScenesSummary: outcome.flowVideoScenesSummary }
+            : {}),
+          ...(outcome.flowVideoEditResult
+            ? { flowVideoEditResult: outcome.flowVideoEditResult }
+            : {}),
+          ...(outcome.flowScene ? { flowScene: outcome.flowScene } : {}),
+          ...(outcome.flowSceneExportResult
+            ? { flowSceneExportResult: outcome.flowSceneExportResult }
+            : {}),
+          ...(outcome.summary ? { summary: outcome.summary } : {}),
+          ...(outcome.error ? { error: outcome.error } : {}),
+          ...(outcome.snapshot ? { snapshot: outcome.snapshot } : {}),
         },
       };
     },
@@ -3256,7 +3334,7 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
         content: [{ type: "text", text: outcome.result.message }],
         structuredContent: {
           result: outcome.result,
-          snapshot: outcome.snapshot,
+          snapshot: redactSnapshotForModel(outcome.snapshot),
         },
       };
     },

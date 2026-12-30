@@ -95,9 +95,9 @@ export function renderFlowManagedSetupCard(
         <div class="notice notice-danger" role="alert" data-testid="flow-setup-account-switch-alert">
           <strong>检测到账号切换，必须重新确认！</strong>
           <div class="sub-text">原账号：${escapeHtml(setup.previousAccountAlias ?? "无")} → 新账号：${escapeHtml(setup.pendingAccountAlias ?? "未知")}</div>
-          <div class="sub-text">旧会话与旧授权已冻结，绝不自动沿用；请由本人明确确认后再回到原草稿。</div>
+          <div class="sub-text">旧会话与旧授权已冻结，绝不自动沿用，且旧账号草稿不会移交给新账号；请由本人明确确认。</div>
           <div class="action-row" style="flex-wrap:wrap;">
-            <button type="button" class="btn-solid" data-action="flow-setup-action" data-setup-action="confirm_account_switch" data-testid="flow-setup-confirm-switch-btn" ${disabledAttr}>确认切换并回到原稿</button>
+            <button type="button" class="btn-solid" data-action="flow-setup-action" data-setup-action="confirm_account_switch" data-testid="flow-setup-confirm-switch-btn" ${disabledAttr}>确认切换至新账号</button>
             <button type="button" class="btn-outline" data-action="flow-setup-action" data-setup-action="reject_account_switch" data-testid="flow-setup-reject-switch-btn" ${disabledAttr}>拒绝切换</button>
           </div>
         </div>

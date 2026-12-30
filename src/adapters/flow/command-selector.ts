@@ -7,7 +7,13 @@ import {
   type FlowCommandContractSummary,
 } from "../../shared/index.js";
 import { assertFlowArgsMatchRealContract } from "./command-contract.js";
-import { FLOW_ENV_KEYS, GFLOW_BASELINE_VERSION, GFLOW_DEFAULT_TIMEOUT_MS } from "./constants.js";
+import {
+  FLOW_ENV_KEYS,
+  GFLOW_BASELINE_VERSION,
+  GFLOW_DEFAULT_TIMEOUT_MS,
+  GFLOW_EXIT_CODE_CREDIT_CAP,
+} from "./constants.js";
+import { classifyFlowCommandIssue } from "./parser.js";
 import type {
   FlowRealEditDriver,
   FlowRealEditDriverInvocation,
@@ -587,89 +593,207 @@ export function createNodeFlowVideoEditCloudExecutor(options: {
   managedRootDir: string;
   timeoutMs?: number;
 }): FlowVideoEditCloudExecutor {
-  return async (req: FlowVideoEditCloudExecRequest): Promise<FlowVideoEditCloudExecResult> => {
-    assertFlowArgsMatchRealContract(req.argv);
-    const iso = buildIsolatedFlowEnv({ managedRootDir: options.managedRootDir, ensureDirs: true });
-    let res: FlowCommandResult;
+  const parseJsonLoose = (raw: string): Record<string, unknown> | null => {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
     try {
-      res = await options.executor.run({
-        executablePath: options.executablePath,
-        argv: req.argv,
-        cwd: iso.cleanCwd,
-        env: iso.env,
-        timeoutMs: options.timeoutMs ?? GFLOW_DEFAULT_TIMEOUT_MS,
-      });
-    } catch (err) {
-      return {
-        ok: false,
-        disconnected: true,
-        errorMessage: sanitizeDisplayText(err instanceof Error ? err.message : String(err), 200),
-      };
-    }
-
-    if (res.timedOut) {
-      return {
-        ok: false,
-        timedOut: true,
-        disconnected: true,
-        errorMessage: "调用 gflow 视频编辑/延长超时，已锁定结果不明（严禁盲目重投）。",
-      };
-    }
-    if (res.exitCode !== 0) {
-      return {
-        ok: false,
-        errorMessage: sanitizeDisplayText(res.stderr || res.stdout || `退出码 ${res.exitCode}`, 200),
-      };
-    }
-
-    let parsed: Record<string, unknown> | null = null;
-    try {
-      const obj = JSON.parse(res.stdout.trim()) as unknown;
+      const obj = JSON.parse(trimmed) as unknown;
       if (obj && typeof obj === "object" && !Array.isArray(obj)) {
-        parsed = obj as Record<string, unknown>;
+        return obj as Record<string, unknown>;
       }
     } catch {
-      parsed = null;
-    }
-
-    let outputBytes: Uint8Array | undefined;
-    if (typeof parsed?.output_base64 === "string" && parsed.output_base64.trim()) {
-      outputBytes = Buffer.from(parsed.output_base64.trim(), "base64");
-    } else {
-      const outIdx = req.argv.indexOf("--out");
-      const outTarget = outIdx >= 0 ? req.argv[outIdx + 1] : null;
-      if (outTarget && fs.existsSync(outTarget)) {
-        const st = fs.statSync(outTarget);
-        if (st.isFile()) {
-          outputBytes = fs.readFileSync(outTarget);
-        } else if (st.isDirectory()) {
-          const mediaFile = fs
-            .readdirSync(outTarget)
-            .find((f) => /\.(?:mp4|webm)$/i.test(f));
-          if (mediaFile) {
-            outputBytes = fs.readFileSync(path.join(outTarget, mediaFile));
+      const first = trimmed.indexOf("{");
+      const last = trimmed.lastIndexOf("}");
+      if (first >= 0 && last > first) {
+        try {
+          const obj = JSON.parse(trimmed.slice(first, last + 1)) as unknown;
+          if (obj && typeof obj === "object" && !Array.isArray(obj)) {
+            return obj as Record<string, unknown>;
           }
+        } catch {
+          return null;
         }
       }
     }
+    return null;
+  };
 
-    return {
-      ok: true,
-      remoteRef:
-        typeof parsed?.media_id === "string"
-          ? parsed.media_id
-          : typeof parsed?.remote_id === "string"
-            ? parsed.remote_id
-            : null,
-      creditsUsed:
+  const readVideoBytesFromTarget = (targetPath: string | null | undefined): Uint8Array | undefined => {
+    if (!targetPath || !fs.existsSync(targetPath)) {
+      return undefined;
+    }
+    const st = fs.statSync(targetPath);
+    if (st.isFile()) {
+      return fs.readFileSync(targetPath);
+    }
+    if (st.isDirectory()) {
+      const entries = fs.readdirSync(targetPath);
+      const mediaFile =
+        entries.find((f) => /\.(?:mp4|webm|mov)$/i.test(f)) ??
+        entries.find((f) => {
+          try {
+            return fs.statSync(path.join(targetPath, f)).isFile();
+          } catch {
+            return false;
+          }
+        });
+      if (mediaFile) {
+        return fs.readFileSync(path.join(targetPath, mediaFile));
+      }
+    }
+    return undefined;
+  };
+
+  return async (req: FlowVideoEditCloudExecRequest): Promise<FlowVideoEditCloudExecResult> => {
+    assertFlowArgsMatchRealContract(req.argv);
+    const iso = buildIsolatedFlowEnv({ managedRootDir: options.managedRootDir, ensureDirs: true });
+
+    const hasOutFile = req.argv.includes("--out-file");
+    const hasOutDir = req.argv.includes("--out-dir");
+    const hasLegacyOut = req.argv.includes("--out");
+    let autoTempOutDir: string | null = null;
+    let effectiveArgv: readonly string[] = req.argv;
+
+    if (!hasOutFile && !hasOutDir && !hasLegacyOut) {
+      autoTempOutDir = fs.mkdtempSync(path.join(iso.cleanCwd, "r18-out-"));
+      const jsonIdx = req.argv.indexOf("--json");
+      const injectedFlags =
+        req.kind === "video_extend"
+          ? ["--out-file", path.join(autoTempOutDir, "extended.mp4")]
+          : ["--out-dir", autoTempOutDir];
+      effectiveArgv =
+        jsonIdx >= 0
+          ? [...req.argv.slice(0, jsonIdx), ...injectedFlags, ...req.argv.slice(jsonIdx)]
+          : [...req.argv, ...injectedFlags];
+      assertFlowArgsMatchRealContract(effectiveArgv);
+    }
+
+    try {
+      let res: FlowCommandResult;
+      try {
+        res = await options.executor.run({
+          executablePath: options.executablePath,
+          argv: effectiveArgv,
+          cwd: iso.cleanCwd,
+          env: iso.env,
+          timeoutMs: options.timeoutMs ?? GFLOW_DEFAULT_TIMEOUT_MS,
+        });
+      } catch (err) {
+        return {
+          ok: false,
+          disconnected: true,
+          errorMessage: sanitizeDisplayText(err instanceof Error ? err.message : String(err), 200),
+        };
+      }
+
+      const parsed = parseJsonLoose(res.stdout) ?? parseJsonLoose(res.stderr);
+      const remoteRef =
+        typeof parsed?.media_id === "string" && parsed.media_id.trim()
+          ? parsed.media_id.trim()
+          : typeof parsed?.remote_id === "string" && parsed.remote_id.trim()
+            ? parsed.remote_id.trim()
+            : typeof parsed?.job_id === "string" && parsed.job_id.trim()
+              ? parsed.job_id.trim()
+              : null;
+      const creditsUsed =
         typeof parsed?.credits_used === "number" && Number.isFinite(parsed.credits_used)
           ? parsed.credits_used
-          : null,
-      ...(outputBytes ? { outputBytes } : {}),
-      durationSeconds:
-        typeof parsed?.duration_seconds === "number" ? parsed.duration_seconds : undefined,
-      resolution: typeof parsed?.resolution === "string" ? parsed.resolution : undefined,
-      liveOnlineVerified: false,
-    };
+          : null;
+
+      if (res.timedOut) {
+        return {
+          ok: false,
+          timedOut: true,
+          disconnected: true,
+          remoteRef,
+          creditsUsed,
+          errorMessage: "调用 gflow 视频编辑/延长超时，已锁定结果不明（严禁盲目重投）。",
+        };
+      }
+
+      if (res.exitCode !== 0) {
+        const issue = classifyFlowCommandIssue(res);
+        const preSubmitRejected =
+          !remoteRef &&
+          creditsUsed === null &&
+          (res.exitCode === GFLOW_EXIT_CODE_CREDIT_CAP ||
+            res.exitCode === 2 ||
+            issue.kind === "auth_required" ||
+            issue.kind === "unsupported_provider" ||
+            issue.kind === "verification_required" ||
+            parsed?.pre_submit_rejected === true ||
+            parsed?.submitted === false);
+        return {
+          ok: false,
+          ...(preSubmitRejected ? { preSubmitRejected: true } : { disconnected: true }),
+          remoteRef,
+          creditsUsed,
+          errorCode:
+            res.exitCode === GFLOW_EXIT_CODE_CREDIT_CAP
+              ? HUB_ERROR_CODES.BUDGET_BLOCKED
+              : issue.kind === "auth_required"
+                ? HUB_ERROR_CODES.AUTH_REQUIRED
+                : undefined,
+          errorMessage: sanitizeDisplayText(res.stderr || res.stdout || `退出码 ${res.exitCode}`, 200),
+        };
+      }
+
+      let outputBytes: Uint8Array | undefined;
+      if (typeof parsed?.output_base64 === "string" && parsed.output_base64.trim()) {
+        outputBytes = Buffer.from(parsed.output_base64.trim(), "base64");
+      }
+
+      const flagValue = (flag: string): string | null => {
+        const idx = effectiveArgv.indexOf(flag);
+        return idx >= 0 && typeof effectiveArgv[idx + 1] === "string" ? effectiveArgv[idx + 1]! : null;
+      };
+
+      if (!outputBytes) {
+        outputBytes =
+          readVideoBytesFromTarget(flagValue("--out-file")) ??
+          readVideoBytesFromTarget(flagValue("--out-dir")) ??
+          readVideoBytesFromTarget(flagValue("--out"));
+      }
+      if (!outputBytes && parsed) {
+        const reportedPath =
+          typeof parsed.output_path === "string"
+            ? parsed.output_path
+            : typeof parsed.file_path === "string"
+              ? parsed.file_path
+              : typeof parsed.path === "string"
+                ? parsed.path
+                : Array.isArray(parsed.files) && typeof parsed.files[0] === "string"
+                  ? parsed.files[0]
+                  : null;
+        if (reportedPath) {
+          const resolvedReported = path.isAbsolute(reportedPath)
+            ? reportedPath
+            : path.resolve(iso.cleanCwd, reportedPath);
+          outputBytes = readVideoBytesFromTarget(resolvedReported);
+        }
+      }
+      if (!outputBytes && autoTempOutDir) {
+        outputBytes = readVideoBytesFromTarget(autoTempOutDir);
+      }
+
+      return {
+        ok: true,
+        remoteRef,
+        creditsUsed,
+        ...(outputBytes ? { outputBytes } : {}),
+        durationSeconds:
+          typeof parsed?.duration_seconds === "number" ? parsed.duration_seconds : undefined,
+        resolution: typeof parsed?.resolution === "string" ? parsed.resolution : undefined,
+        liveOnlineVerified: false,
+      };
+    } finally {
+      if (autoTempOutDir) {
+        try {
+          fs.rmSync(autoTempOutDir, { recursive: true, force: true });
+        } catch {
+          // Ignore ephemeral cleanup failure
+        }
+      }
+    }
   };
 }

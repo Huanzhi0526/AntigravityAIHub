@@ -662,6 +662,7 @@ export interface TargetRuntimeDescriptorR11 {
   endpoint: string | null;
   hardware: string;
   ownership: "hub_owned" | "external_owned";
+  releasePolicy?: "keep_for_user" | "release_after_run";
   status: string;
   remainingSeconds: number;
   reclaimMarginSeconds?: number;
@@ -961,21 +962,36 @@ export class ColabScriptNotebookRunner {
     projectId: string,
     runtimeId?: string,
     runtimeRef?: TargetRuntimeDescriptorR11,
+    callerRole?: "panel" | "agent",
   ): TargetRuntimeDescriptorR11 | null {
-    if (runtimeRef) {
+    // Issue #81 Round-2 Security: Agent (`hub_colab_script_r11`) MUST NEVER supply an unverified
+    // runtimeRef (spoofed sessionName / ownership). Look up strictly from Hub's server-side ledgers!
+    if (runtimeRef && callerRole !== "agent") {
       return runtimeRef;
     }
+    const effectiveRuntimeId = runtimeId?.trim() || runtimeRef?.runtimeId?.trim() || undefined;
     const nowMs = this.clock().getTime();
+
+    const verifyRefMatch = (resolved: TargetRuntimeDescriptorR11): TargetRuntimeDescriptorR11 | null => {
+      if (
+        runtimeRef?.sessionName &&
+        runtimeRef.sessionName.trim().length > 0 &&
+        runtimeRef.sessionName.trim() !== resolved.sessionName
+      ) {
+        return null;
+      }
+      return resolved;
+    };
 
     // 1. Check R09 colab_daily_runtimes
     if (tableExists(this.db, "colab_daily_runtimes")) {
-      const row = (runtimeId
+      const row = (effectiveRuntimeId
         ? this.db
             .getConnection()
             .prepare(
               "SELECT * FROM colab_daily_runtimes WHERE project_id = ? AND runtime_id = ?",
             )
-            .get(projectId, runtimeId)
+            .get(projectId, effectiveRuntimeId)
         : this.db
             .getConnection()
             .prepare(
@@ -1004,7 +1020,7 @@ export class ColabScriptNotebookRunner {
           row.pre_launch_baseline_json,
           [],
         );
-        return {
+        return verifyRefMatch({
           runtimeId: row.runtime_id,
           sessionName: row.session_name,
           endpoint: row.server_endpoint,
@@ -1020,19 +1036,19 @@ export class ColabScriptNotebookRunner {
             .map((e) => e.sessionName)
             .filter((s): s is string => typeof s === "string" && s.length > 0),
           sourceTable: "colab_daily_runtimes",
-        };
+        });
       }
     }
 
     // 2. Fallback: V10 colab_standalone_runtimes
     if (tableExists(this.db, "colab_standalone_runtimes")) {
-      const row = (runtimeId
+      const row = (effectiveRuntimeId
         ? this.db
             .getConnection()
             .prepare(
               "SELECT * FROM colab_standalone_runtimes WHERE project_id = ? AND runtime_id = ?",
             )
-            .get(projectId, runtimeId)
+            .get(projectId, effectiveRuntimeId)
         : this.db
             .getConnection()
             .prepare(
@@ -1054,7 +1070,7 @@ export class ColabScriptNotebookRunner {
         const remainingSeconds = Number.isFinite(stopMs)
           ? Math.max(0, Math.floor((stopMs - nowMs) / 1000))
           : 0;
-        return {
+        return verifyRefMatch({
           runtimeId: row.runtime_id,
           sessionName: row.session_name,
           endpoint: row.endpoint,
@@ -1067,7 +1083,54 @@ export class ColabScriptNotebookRunner {
             Math.round((row.reclaim_margin_minutes ?? 2) * 60),
           ),
           sourceTable: "colab_standalone_runtimes",
-        };
+        });
+      }
+    }
+
+    // 3. Fallback: R12 panel-approved selective runtime reuse handoffs (`colab_reuse_handoffs_r12`)
+    if (tableExists(this.db, "colab_reuse_handoffs_r12")) {
+      const row = (effectiveRuntimeId
+        ? this.db
+            .getConnection()
+            .prepare(
+              `SELECT * FROM colab_reuse_handoffs_r12
+               WHERE project_id = ? AND status = 'active' AND (runtime_id = ? OR handoff_id = ?)
+               ORDER BY updated_at DESC LIMIT 1`,
+            )
+            .get(projectId, effectiveRuntimeId, effectiveRuntimeId)
+        : this.db
+            .getConnection()
+            .prepare(
+              `SELECT * FROM colab_reuse_handoffs_r12
+               WHERE project_id = ? AND status = 'active'
+               ORDER BY updated_at DESC LIMIT 1`,
+            )
+            .get(projectId)) as
+        | {
+            handoff_id: string;
+            runtime_id: string;
+            session_name: string;
+            endpoint: string | null;
+            hardware: string;
+            ownership: "hub_owned" | "external_user_owned";
+            release_policy: "keep_for_user" | "release_after_run";
+            health_state: string;
+          }
+        | undefined;
+      if (row) {
+        const effectiveOwnership: "hub_owned" | "external_owned" =
+          row.ownership === "hub_owned" ? "hub_owned" : "external_owned";
+        return verifyRefMatch({
+          runtimeId: row.runtime_id,
+          sessionName: row.session_name,
+          endpoint: row.endpoint,
+          hardware: (row.hardware || "t4").toLowerCase(),
+          ownership: effectiveOwnership,
+          releasePolicy: row.release_policy,
+          status: row.health_state === "healthy" || row.health_state === "idle" ? "active" : row.health_state,
+          remainingSeconds: 3600,
+          reclaimMarginSeconds: this.reclaimMarginSeconds,
+        });
       }
     }
 
@@ -1822,7 +1885,12 @@ export class ColabScriptNotebookRunner {
     }
 
     // 3. Verify target runtime ownership, status, hardware & remaining duration
-    const runtime = this.resolveTargetRuntime(input.projectId, input.runtimeId, input.runtimeRef);
+    const runtime = this.resolveTargetRuntime(
+      input.projectId,
+      input.runtimeId,
+      input.runtimeRef,
+      input.callerRole,
+    );
     if (!runtime) {
       return finishBlocked({
         code: COLAB_SCRIPT_R11_ERROR_CODES.RUNTIME_NOT_VERIFIED,
@@ -1834,6 +1902,15 @@ export class ColabScriptNotebookRunner {
       return finishBlocked({
         code: COLAB_SCRIPT_R11_ERROR_CODES.RUNTIME_OWNERSHIP_FORBIDDEN,
         message: `目标实例 [${runtime.sessionName}] 归属为外部实例，已拒绝运行并保护不予触碰。`,
+        runtime,
+        scriptRow,
+        dispositionOverride: "blocked_external",
+      });
+    }
+    if (runtime.releasePolicy === "keep_for_user" && disposition === "release_after_run") {
+      return finishBlocked({
+        code: COLAB_SCRIPT_R11_ERROR_CODES.RUNTIME_OWNERSHIP_FORBIDDEN,
+        message: `目标移交实例 [${runtime.sessionName}] 仅授权保留使用（keep_for_user），禁止执行完成后自动释放。`,
         runtime,
         scriptRow,
         dispositionOverride: "blocked_external",

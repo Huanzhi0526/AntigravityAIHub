@@ -152,9 +152,19 @@ describe("V05 (#25) Packaged stdio MCP global storage, copy & task binding", () 
       assert.equal(listed.totalCount, 1);
       assert.equal(listed.artifacts?.[0]?.artifactId, seeded.artifactId);
 
-      // 3. Configure global default save directory without binding workspace
-      const setDefRes = await client.callTool({
+      // 3. Agent attempting set_default_dir via hub_artifacts MUST be blocked; Panel hub_app_artifacts succeeds
+      const agentSetDef = await client.callTool({
         name: "hub_artifacts",
+        arguments: { action: "set_default_dir", defaultDir: customDefaultDir },
+      });
+      assert.equal(agentSetDef.isError, true);
+      assert.equal(
+        (agentSetDef.structuredContent as { error?: { code?: string } }).error?.code,
+        HUB_ERROR_CODES.CONFIRMATION_REQUIRED,
+      );
+
+      const setDefRes = await client.callTool({
+        name: "hub_app_artifacts",
         arguments: { action: "set_default_dir", defaultDir: customDefaultDir },
       });
       assert.equal(setDefRes.isError, false);
@@ -165,10 +175,10 @@ describe("V05 (#25) Packaged stdio MCP global storage, copy & task binding", () 
       const defFp = setDefBody.storageConfig?.defaultDirFingerprint;
       assert.equal(detectSensitivePatterns(JSON.stringify(setDefRes.structuredContent)).length, 0);
 
-      // 4. One-time save_as with collision auto-rename preserves original & leaves default dir unchanged
+      // 4. One-time panel save_as with collision auto-rename preserves original & leaves default dir unchanged
       fs.writeFileSync(path.join(saveAsDir, "render.png"), "KEEP-EXISTING", "utf8");
       const saveAsRes = await client.callTool({
-        name: "hub_artifacts",
+        name: "hub_app_artifacts",
         arguments: {
           action: "save_as",
           jobId: seeded.jobId,

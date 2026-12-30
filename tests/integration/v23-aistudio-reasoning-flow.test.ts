@@ -40,7 +40,7 @@ describe("V23 (#43) stdio MCP reasoning, scoring & developer tools flow", () => 
   it("supports models, reconcile, run, security rejections, unknown billing handoff, export & strict schema", async () => {
     const isolatedHome = fs.mkdtempSync(path.join(os.tmpdir(), "aihub-v23-stdio-"));
     const dataDir = path.join(isolatedHome, "hub-data");
-    const exportDir = path.join(isolatedHome, "reasoning-out");
+    const exportDir = path.join(dataDir, "outputs", "reasoning-out");
     const transport = new StdioClientTransport({
       command: process.execPath,
       args: [serverEntryPath, "--data-dir", dataDir],

@@ -115,6 +115,7 @@ describe("R11 (#59) Colab script/notebook runner via bundled MCP stdio server", 
     const outDir = path.join(tmpRoot, "outputs");
     fs.mkdirSync(dataDir, { recursive: true });
     fs.mkdirSync(scriptsDir, { recursive: true });
+    fs.mkdirSync(outDir, { recursive: true });
 
     const payloadBytes = Buffer.from(JSON.stringify({ ok: true, source: "r11-stdio" }), "utf-8");
     const payloadSha = sha256(payloadBytes);
@@ -176,9 +177,26 @@ describe("R11 (#59) Colab script/notebook runner via bundled MCP stdio server", 
       assert.equal(approvePyRes.ok, true);
       const pyScriptId = approvePyRes.approvedScript!.scriptId;
 
-      // 2. Agent approves .ipynb notebook
-      const approveNb = await client.callTool({
+      // 2. Agent attempting `approve` via hub_colab_script_r11 MUST be blocked & snapshot MUST NOT leak tokens
+      const agentApprove = await client.callTool({
         name: "hub_colab_script_r11",
+        arguments: {
+          action: "approve",
+          label: "Agent 越权审批测试",
+          filePath: nbPath,
+        },
+      });
+      assert.equal(agentApprove.isError, true);
+      const agentApproveSc = agentApprove.structuredContent as {
+        result: ColabScriptR11OperationResult;
+        snapshot?: { policy?: { pendingProposals?: Array<{ challengeToken?: string }> } };
+      };
+      assert.equal(agentApproveSc.result.ok, false);
+      assert.equal(agentApproveSc.result.errorCode, "CONFIRMATION_REQUIRED");
+
+      // Panel approves .ipynb notebook
+      const approveNb = await client.callTool({
+        name: "hub_app_colab_script_r11",
         arguments: {
           action: "approve",
           label: "Stdio 笔记本",
@@ -189,21 +207,120 @@ describe("R11 (#59) Colab script/notebook runner via bundled MCP stdio server", 
       assert.equal(approveNbRes.ok, true);
       const nbScriptId = approveNbRes.approvedScript!.scriptId;
 
-      // 3. Agent runs .py script with keep_for_user -> verifies artifact & sanitized logs
-      const runPy = await client.callTool({
+      // 3. Agent run without colab:run_script policy authorization MUST be rejected first
+      const unauthRun = await client.callTool({
+        name: "hub_colab_script_r11",
+        arguments: {
+          action: "run",
+          scriptId: pyScriptId,
+          outputDir: outDir,
+          disposition: "keep_for_user",
+        },
+      });
+      assert.equal(unauthRun.isError, true);
+      assert.equal(
+        (unauthRun.structuredContent as { result: ColabScriptR11OperationResult }).result.errorCode,
+        "AUTH_REQUIRED",
+      );
+
+      // Panel approves colab:run_script policy (including scriptsDir & outDir) and registers runtime handoff
+      const propColab = await client.callTool({
+        name: "hub_policy",
+        arguments: {
+          action: "propose",
+          reason: "Approve Colab R11 script execution & dirs",
+          changes: {
+            accountAlias: "de***@e***",
+            allowedPlatforms: ["colab"],
+            allowedActions: ["colab:run_script"],
+            addAllowedInputDirs: [
+              { path: scriptsDir, label: "脚本目录" },
+              { path: outDir, label: "输出目录" },
+            ],
+          },
+        },
+      });
+      assert.equal(Boolean(propColab.isError), false);
+      const propColabData = (
+        propColab.structuredContent as {
+          result: { proposal: { proposalId: string; basePolicyVersion: number } };
+        }
+      ).result;
+      const panelRead = await client.callTool({
+        name: "hub_app_confirm_policy",
+        arguments: { decision: "approve" },
+      });
+      const panelSnap = (
+        panelRead.structuredContent as {
+          snapshot: {
+            policy: {
+              pendingProposals: Array<{ proposalId: string; challengeToken: string }>;
+            };
+          };
+        }
+      ).snapshot;
+      const pendingColab = panelSnap.policy.pendingProposals.find(
+        (p) => p.proposalId === propColabData.proposal.proposalId,
+      )!;
+      const confColab = await client.callTool({
+        name: "hub_app_confirm_policy",
+        arguments: {
+          proposalId: propColabData.proposal.proposalId,
+          decision: "approve",
+          basePolicyVersion: propColabData.proposal.basePolicyVersion,
+          challengeToken: pendingColab.challengeToken,
+        },
+      });
+      assert.equal(Boolean(confColab.isError), false);
+
+      // Agent spoofing an unregistered runtimeRef MUST be rejected with 0 execs
+      const spoofedRun = await client.callTool({
         name: "hub_colab_script_r11",
         arguments: {
           action: "run",
           scriptId: pyScriptId,
           runtimeRef: {
-            runtimeId: "rt_stdio_1",
-            sessionName: "aihub-daily-r11stdio",
-            endpoint: "m-s-r11stdio",
+            runtimeId: "rt_spoofed_999",
+            sessionName: "aihub-daily-spoofed",
+            endpoint: "m-s-spoof",
             hardware: "t4",
             ownership: "hub_owned",
             status: "active",
             remainingSeconds: 1800,
           },
+          outputDir: outDir,
+          disposition: "keep_for_user",
+        },
+      });
+      assert.equal(spoofedRun.isError, true);
+      assert.equal(
+        (spoofedRun.structuredContent as { result: ColabScriptR11OperationResult }).result.errorCode,
+        COLAB_SCRIPT_R11_ERROR_CODES.RUNTIME_NOT_VERIFIED,
+      );
+
+      // Panel hands off verified hub_owned runtime rt_stdio_1
+      const handoffRt = await client.callTool({
+        name: "hub_app_colab_long_r12",
+        arguments: {
+          action: "handoff",
+          runtimeId: "rt_stdio_1",
+          sessionName: "aihub-daily-r11stdio",
+          endpoint: "m-s-r11stdio",
+          hardware: "t4",
+          ownership: "hub_owned",
+          releasePolicy: "release_after_run",
+          explicitReleaseAuthorized: true,
+        },
+      });
+      assert.equal(Boolean(handoffRt.isError), false);
+
+      // 3b. Agent runs .py script against verified runtime rt_stdio_1 with keep_for_user -> verifies artifact & sanitized logs
+      const runPy = await client.callTool({
+        name: "hub_colab_script_r11",
+        arguments: {
+          action: "run",
+          scriptId: pyScriptId,
+          runtimeId: "rt_stdio_1",
           outputDir: outDir,
           disposition: "keep_for_user",
         },

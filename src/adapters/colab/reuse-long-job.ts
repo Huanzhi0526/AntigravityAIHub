@@ -899,6 +899,16 @@ export class ColabReuseLongJobService {
    * 1. Selective runtime & content handoff (strictly NO escalation, NO new runtime creation).
    */
   async handoffRuntime(input: HandoffRuntimeInputR12): Promise<ColabLongJobOperationResultR12> {
+    if (input.callerRole === "agent") {
+      return this.buildResult({
+        action: "handoff",
+        ok: false,
+        projectId: input.projectId,
+        errorCode: COLAB_REUSE_R12_ERROR_CODES.PERMISSION_ESCALATION_DENIED,
+        message:
+          "权限边界拦截：选择性移交现有或外部 Colab 实例必须由本人在右栏显式发起，Agent 不得自行登记移交授权。",
+      });
+    }
     const runtimeId = strictSanitizeTextR12(input.runtimeId?.trim() ?? "", 64);
     const sessionNameRaw = input.sessionName?.trim() ?? "";
     if (!runtimeId || !sessionNameRaw) {
@@ -997,7 +1007,7 @@ export class ColabReuseLongJobService {
             "权限边界拦截：外部用户自建实例禁止授权完成后自动释放，已拒绝扩权（仅支持只读复用或保留实例）。",
         });
       }
-      if (input.callerRole === "agent" || !input.explicitReleaseAuthorized) {
+      if (!input.explicitReleaseAuthorized) {
         return this.buildResult({
           action: "handoff",
           ok: false,

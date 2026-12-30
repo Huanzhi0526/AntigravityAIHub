@@ -46,7 +46,7 @@ import {
   doesActualHardwareMatch,
 } from "./supervised-verify.js";
 import { ColabStartEligibilityEvaluator } from "./start-eligibility.js";
-import type { PolicyEngine } from "../../policy/index.js";
+import { DirectBudgetCoordinator, type PolicyEngine } from "../../policy/index.js";
 import type { ColabCliExecResult, ColabCliRunner } from "./types.js";
 
 const DEFAULT_CONTROL_TIMEOUT_MS = 15_000;
@@ -332,6 +332,7 @@ interface StoredDailyRuntimeRow {
   started_at: string;
   scheduled_stop_at: string;
   released_at: string | null;
+  budget_reservation_id: string | null;
   last_error: string | null;
   next_action: string;
   updated_at: string;
@@ -377,6 +378,7 @@ export function ensureColabDailyRuntimeSchema(db: HubDatabase): void {
       started_at TEXT NOT NULL,
       scheduled_stop_at TEXT NOT NULL,
       released_at TEXT NULL,
+      budget_reservation_id TEXT NULL,
       last_error TEXT NULL,
       next_action TEXT NOT NULL DEFAULT '',
       updated_at TEXT NOT NULL
@@ -452,6 +454,7 @@ export interface ColabDailyRuntimeManagerOptions {
   runner: ColabCliRunner;
   supervisedVerifyService: ColabSupervisedVerifyService;
   policyEngine?: PolicyEngine | null;
+  budgetCoordinator?: DirectBudgetCoordinator | null;
   eligibilityEvaluator?: ColabStartEligibilityEvaluator | null;
   runtimeLedger?: ColabRuntimeLedger;
   submissionGuard?: SubmissionGuardLedger;
@@ -525,6 +528,8 @@ export class ColabDailyRuntimeManager {
   private readonly db: HubDatabase;
   private readonly runner: ColabCliRunner;
   private readonly supervisedVerifyService: ColabSupervisedVerifyService;
+  private readonly policyEngine: PolicyEngine | null;
+  private readonly budgetCoordinator: DirectBudgetCoordinator | null;
   private readonly eligibilityEvaluator: ColabStartEligibilityEvaluator;
   private readonly runtimeLedger: ColabRuntimeLedger;
   private readonly submissionGuard: SubmissionGuardLedger;
@@ -539,6 +544,7 @@ export class ColabDailyRuntimeManager {
     this.db = options.db;
     this.runner = options.runner;
     this.supervisedVerifyService = options.supervisedVerifyService;
+    this.policyEngine = options.policyEngine ?? null;
     this.runtimeLedger = options.runtimeLedger ?? new ColabRuntimeLedger(options.db);
     this.submissionGuard = options.submissionGuard ?? new SubmissionGuardLedger(options.db);
     this.controlTimeoutMs = options.controlTimeoutMs ?? DEFAULT_CONTROL_TIMEOUT_MS;
@@ -549,6 +555,16 @@ export class ColabDailyRuntimeManager {
     this.defaultMaxAllowedDurationMinutes =
       options.maxAllowedDurationMinutes ?? DEFAULT_MAX_ALLOWED_DURATION_MINUTES;
     this.clock = options.clock ?? (() => new Date());
+    this.budgetCoordinator =
+      options.budgetCoordinator !== undefined
+        ? options.budgetCoordinator
+        : this.policyEngine
+          ? new DirectBudgetCoordinator({
+              db: options.db,
+              policyEngine: this.policyEngine,
+              clock: this.clock,
+            })
+          : null;
     this.eligibilityEvaluator =
       options.eligibilityEvaluator ??
       new ColabStartEligibilityEvaluator({
@@ -561,6 +577,112 @@ export class ColabDailyRuntimeManager {
         clock: this.clock,
       });
     ensureColabDailyRuntimeSchema(this.db);
+    const cols = this.db
+      .getConnection()
+      .prepare("PRAGMA table_info(colab_daily_runtimes)")
+      .all() as Array<{ name: string }>;
+    if (!cols.some((c) => c.name === "budget_reservation_id")) {
+      this.db
+        .getConnection()
+        .exec("ALTER TABLE colab_daily_runtimes ADD COLUMN budget_reservation_id TEXT NULL");
+    }
+  }
+
+  private countActiveProjectRuntimes(projectId: string): number {
+    const conn = this.db.getConnection();
+    const hasTable = (name: string): boolean => {
+      const row = conn
+        .prepare("SELECT 1 AS found FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1")
+        .get(name) as { found: number } | undefined;
+      return Boolean(row);
+    };
+    const activeIds = new Set<string>();
+    if (hasTable("colab_daily_runtimes")) {
+      const dailyActive = conn
+        .prepare(
+          `SELECT runtime_id FROM colab_daily_runtimes
+           WHERE project_id = ?
+             AND status IN ('creating', 'active', 'reconciling', 'due_for_release', 'stopping', 'release_pending')`,
+        )
+        .all(projectId) as Array<{ runtime_id: string }>;
+      for (const r of dailyActive) {
+        activeIds.add(r.runtime_id);
+      }
+    }
+    if (hasTable("colab_owned_runtimes")) {
+      const ownedRows = conn
+        .prepare(
+          `SELECT runtime_id FROM colab_owned_runtimes
+           WHERE project_id = ?
+             AND status IN ('creating', 'active', 'stopping', 'release_pending')`,
+        )
+        .all(projectId) as Array<{ runtime_id: string }>;
+      for (const r of ownedRows) {
+        activeIds.add(r.runtime_id);
+      }
+    }
+    if (hasTable("colab_standalone_runtimes")) {
+      const stdRows = conn
+        .prepare(
+          `SELECT runtime_id FROM colab_standalone_runtimes
+           WHERE project_id = ?
+             AND status IN ('starting', 'running', 'stopping', 'release_pending')`,
+        )
+        .all(projectId) as Array<{ runtime_id: string }>;
+      for (const r of stdRows) {
+        activeIds.add(r.runtime_id);
+      }
+    }
+    if (hasTable("job_runtimes")) {
+      const jobRows = conn
+        .prepare(
+          `SELECT runtime_id FROM job_runtimes
+           WHERE project_id = ?
+             AND status IN ('starting', 'running', 'stopping', 'release_pending')`,
+        )
+        .all(projectId) as Array<{ runtime_id: string }>;
+      for (const r of jobRows) {
+        activeIds.add(r.runtime_id);
+      }
+    }
+    return activeIds.size;
+  }
+
+  private computeSettledUnitsForDailyRow(
+    row: StoredDailyRuntimeRow,
+    usageAfterCu: number | null,
+    doneIso: string,
+  ): { cu: number; duration_minutes: number } {
+    const startMs = Date.parse(row.started_at);
+    const endMs = Date.parse(doneIso);
+    const rawElapsedMin =
+      Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs
+        ? Math.ceil((endMs - startMs) / 60_000)
+        : 1;
+    const settledDurationMin = Math.max(
+      1,
+      Math.min(Math.max(1, Math.round(Number(row.duration_minutes))), Math.max(1, rawElapsedMin)),
+    );
+    let settledCuMinor: number;
+    if (
+      row.usage_before_cu !== null &&
+      usageAfterCu !== null &&
+      Number.isFinite(row.usage_before_cu) &&
+      Number.isFinite(usageAfterCu) &&
+      row.usage_before_cu > usageAfterCu
+    ) {
+      settledCuMinor = Math.max(1, Math.round((row.usage_before_cu - usageAfterCu) * 100));
+    } else {
+      const effectiveRate =
+        row.actual_burn_rate_cu_per_hour !== null && Number.isFinite(row.actual_burn_rate_cu_per_hour)
+          ? Number(row.actual_burn_rate_cu_per_hour)
+          : Number(row.cu_rate_upper_bound);
+      settledCuMinor = Math.max(
+        1,
+        Math.ceil(((Math.max(0, effectiveRate) * settledDurationMin) / 60) * 100),
+      );
+    }
+    return { cu: settledCuMinor, duration_minutes: settledDurationMin };
   }
 
   private async execSafe(
@@ -1085,6 +1207,40 @@ export class ColabDailyRuntimeManager {
       };
     }
 
+    // 3b. Enforce policy maxConcurrentRuntimes & reclaim margin BEFORE external `colab new`
+    if (this.policyEngine) {
+      const storedPolicy = this.policyEngine.getStoredPolicyState(input.projectId, this.clock());
+      if (
+        storedPolicy.colab.minReclaimMarginMinutes !== undefined &&
+        storedPolicy.colab.minReclaimMarginMinutes > reclaimMarginMinutes
+      ) {
+        return {
+          action: "launch",
+          ok: false,
+          summary: this.getSummary(input.projectId, summaryOpts),
+          precheck,
+          message: `回收安全余量（${reclaimMarginMinutes} 分钟）低于当前项目策略要求的最小余量（${storedPolicy.colab.minReclaimMarginMinutes} 分钟），已阻止开机。`,
+          errorCode: HUB_ERROR_CODES.POLICY_CONFLICT,
+        };
+      }
+      if (
+        storedPolicy.colab.maxConcurrentRuntimes !== null &&
+        storedPolicy.colab.maxConcurrentRuntimes !== undefined
+      ) {
+        const activeCount = this.countActiveProjectRuntimes(input.projectId);
+        if (activeCount >= storedPolicy.colab.maxConcurrentRuntimes) {
+          return {
+            action: "launch",
+            ok: false,
+            summary: this.getSummary(input.projectId, summaryOpts),
+            precheck,
+            message: `当前活动 Colab 自建实例数（${activeCount}）已达项目策略并发上限（${storedPolicy.colab.maxConcurrentRuntimes}），已阻止开机。`,
+            errorCode: HUB_ERROR_CODES.BUDGET_BLOCKED,
+          };
+        }
+      }
+    }
+
     // 4. R06 durable pre-submit deduplication (NEVER send a second `new` for same requestKey!)
     const requestKey =
       input.requestKey?.trim() ||
@@ -1156,6 +1312,7 @@ export class ColabDailyRuntimeManager {
 
     let usageBeforeCu: number | null = null;
     let burnRateBefore = 0;
+    const usageSampledAt = this.clock().toISOString();
     const usageBeforeRes = await this.execSafe(executablePath, ["usage"], this.controlTimeoutMs);
     if (!usageBeforeRes.timedOut && usageBeforeRes.exitCode === 0) {
       const parsedUsage = parseColabUsageOutput(usageBeforeRes.stdout);
@@ -1164,6 +1321,10 @@ export class ColabDailyRuntimeManager {
         burnRateBefore = parsedUsage.data.burnRateCuPerHour;
       }
     }
+    const platformVerifiedAvailableCuMinor =
+      usageBeforeCu !== null && Number.isFinite(usageBeforeCu)
+        ? Math.max(0, Math.floor(usageBeforeCu * 100))
+        : null;
 
     // 6. Durable pre-submit commitment via R06 SubmissionGuardLedger BEFORE calling `new`
     const now = this.clock();
@@ -1180,6 +1341,8 @@ export class ColabDailyRuntimeManager {
         ? input.cuCapOverride
         : precheck.estimatedCuUpperBound;
 
+    let budgetReservationId: string | null = null;
+    let deduplicatedHit = false;
     try {
       this.db.runInTransaction((conn) => {
         const lock = acquireOrDeduplicateSubmissionInTx(conn, {
@@ -1190,6 +1353,7 @@ export class ColabDailyRuntimeManager {
           createdAt: nowIso,
         });
         if (lock.deduplicated) {
+          deduplicatedHit = true;
           throw new HubError({
             code: HUB_ERROR_CODES.IDEMPOTENCY_CONFLICT,
             message: "相同的开机请求正在处理或已记录，禁止重复创建实例。",
@@ -1197,6 +1361,45 @@ export class ColabDailyRuntimeManager {
             possibleCharge: true,
             nextAction: "请先查服务端会话列表对账找回原实例。",
           });
+        }
+
+        if (this.budgetCoordinator) {
+          const reservedCuMinor = Math.max(1, Math.ceil(precheck.estimatedCuUpperBound! * 100));
+          const reservedDurationMinor = Math.max(1, Math.ceil(durationMinutes));
+          const resv = this.budgetCoordinator.reserveInTx(conn, {
+            projectId: input.projectId,
+            actionSource: "colab_daily_runtime",
+            requestKey,
+            now,
+            units: [
+              {
+                platform: "colab",
+                unitKey: "cu",
+                unitLabel: "CU",
+                scale: 100,
+                requiredMinor: reservedCuMinor,
+                platformVerifiedAvailableMinor: platformVerifiedAvailableCuMinor,
+                platformSampledAt: usageSampledAt,
+              },
+              {
+                platform: "colab",
+                unitKey: "duration_minutes",
+                unitLabel: "分钟",
+                scale: 1,
+                requiredMinor: reservedDurationMinor,
+              },
+            ],
+          });
+          if (!resv.ok) {
+            throw new HubError({
+              code: resv.code,
+              message: resv.message,
+              retryable: false,
+              possibleCharge: false,
+              nextAction: resv.nextAction,
+            });
+          }
+          budgetReservationId = resv.reservationId;
         }
 
         conn
@@ -1210,8 +1413,8 @@ export class ColabDailyRuntimeManager {
               usage_before_cu, usage_after_cu, burn_rate_before,
               pre_launch_baseline_json, release_confirmed,
               reconciled_count, new_command_count, stop_command_count,
-              started_at, scheduled_stop_at, next_action, updated_at
-            ) VALUES (?, ?, ?, ?, NULL, ?, ?, NULL, ?, ?, 'hub_owned', 'creating', ?, ?, ?, NULL, ?, ?, NULL, ?, ?, 0, 0, 1, 0, ?, ?, ?, ?)`,
+              started_at, scheduled_stop_at, budget_reservation_id, next_action, updated_at
+            ) VALUES (?, ?, ?, ?, NULL, ?, ?, NULL, ?, ?, 'hub_owned', 'creating', ?, ?, ?, NULL, ?, ?, NULL, ?, ?, 0, 0, 1, 0, ?, ?, ?, ?, ?)`,
           )
           .run(
             runtimeId,
@@ -1231,6 +1434,7 @@ export class ColabDailyRuntimeManager {
             JSON.stringify(baseline),
             nowIso,
             scheduledStopAt,
+            budgetReservationId,
             "正在向服务端申请创建自建实例并核对规格。",
             nowIso,
           );
@@ -1257,7 +1461,7 @@ export class ColabDailyRuntimeManager {
         ok: false,
         summary: this.getSummary(input.projectId, summaryOpts),
         precheck,
-        duplicateNewPrevented: true,
+        duplicateNewPrevented: deduplicatedHit,
         message: hubErr.message,
         errorCode: hubErr.code ?? HUB_ERROR_CODES.IDEMPOTENCY_CONFLICT,
       };
@@ -1345,6 +1549,9 @@ export class ColabDailyRuntimeManager {
         ? `创建请求${newRes.timedOut ? "超时" : "异常退出"}，已查服务端会话列表确认 [${sessionName}] 未创建（未重复开机，无遗留资源）。`
         : `服务端会话列表中未发现新建实例 [${sessionName}]，未进入运行状态。`;
       this.db.runInTransaction((conn) => {
+        if (budgetReservationId) {
+          this.budgetCoordinator?.releaseReservationInTx(conn, budgetReservationId, msg);
+        }
         conn
           .prepare(
             `UPDATE colab_daily_runtimes
@@ -1450,7 +1657,16 @@ export class ColabDailyRuntimeManager {
       const doneIso = this.clock().toISOString();
       if (stopConfirmed) {
         const msg = `${reasons.join("；")}。已立即停止本次自建实例 [${sessionName}] 并复查确认释放（保留外部实例 ${preservedCount}/${baseline.length} 个）。`;
+        const currentRow = this.getRowById(input.projectId, runtimeId);
         this.db.runInTransaction((conn) => {
+          if (budgetReservationId && currentRow) {
+            const settled = this.computeSettledUnitsForDailyRow(
+              { ...currentRow, actual_burn_rate_cu_per_hour: actualBurnRate },
+              usageAfterCu,
+              doneIso,
+            );
+            this.budgetCoordinator?.settleReservationInTx(conn, budgetReservationId, settled, msg);
+          }
           conn
             .prepare(
               `UPDATE colab_daily_runtimes
@@ -1629,8 +1845,10 @@ export class ColabDailyRuntimeManager {
         .run(params.usageAfterCu ?? null, safeMsg, params.nowIso, params.runtimeId);
 
       const row = conn
-        .prepare("SELECT server_endpoint, session_name FROM colab_daily_runtimes WHERE runtime_id = ?")
-        .get(params.runtimeId) as { server_endpoint: string | null; session_name: string } | undefined;
+        .prepare("SELECT server_endpoint, session_name, budget_reservation_id FROM colab_daily_runtimes WHERE runtime_id = ?")
+        .get(params.runtimeId) as
+        | { server_endpoint: string | null; session_name: string; budget_reservation_id: string | null }
+        | undefined;
 
       transitionSubmissionLifecycleInTx(conn, {
         jobId: `daily_${params.runtimeId}`,
@@ -1643,6 +1861,10 @@ export class ColabDailyRuntimeManager {
       });
       this.db.bumpStateVersionInTx();
     });
+    const pendingRow = this.getRowById(params.projectId, params.runtimeId);
+    if (pendingRow?.budget_reservation_id) {
+      this.budgetCoordinator?.markPendingReconcile(pendingRow.budget_reservation_id, safeMsg);
+    }
 
     const updatedRow = this.getRowById(params.projectId, params.runtimeId);
     if (updatedRow) {
@@ -1833,6 +2055,14 @@ export class ColabDailyRuntimeManager {
           : `复查服务端会话列表确认原自建实例 [${row.session_name}] 已彻底释放。`;
 
         this.db.runInTransaction((conn) => {
+          if (row.budget_reservation_id) {
+            if (finalStatus === "not_created") {
+              this.budgetCoordinator?.releaseReservationInTx(conn, row.budget_reservation_id, note);
+            } else {
+              const settled = this.computeSettledUnitsForDailyRow(row, row.usage_after_cu, nowIso);
+              this.budgetCoordinator?.settleReservationInTx(conn, row.budget_reservation_id, settled, note);
+            }
+          }
           conn
             .prepare(
               `UPDATE colab_daily_runtimes
@@ -2092,6 +2322,10 @@ export class ColabDailyRuntimeManager {
         : `已提前释放自建实例 [${safeSession}]，并经服务端会话列表复查确认释放（保留外部实例 ${preservedCount}/${baseline.length} 个）。`;
 
     this.db.runInTransaction((conn) => {
+      if (row.budget_reservation_id) {
+        const settled = this.computeSettledUnitsForDailyRow(row, usageAfterCu, doneIso);
+        this.budgetCoordinator?.settleReservationInTx(conn, row.budget_reservation_id, settled, okMsg);
+      }
       conn
         .prepare(
           `UPDATE colab_daily_runtimes

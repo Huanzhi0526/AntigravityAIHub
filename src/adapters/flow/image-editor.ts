@@ -567,6 +567,13 @@ export class FlowImageEditor {
   }
 
   private getAllowedInputDirs(projectId: string): StoredAllowedDir[] {
+    const policyRow = this.db
+      .getConnection()
+      .prepare("SELECT policy_version, revoked_at FROM project_policies WHERE project_id = ?")
+      .get(projectId) as { policy_version: number; revoked_at: string | null } | undefined;
+    if (!policyRow || policyRow.policy_version <= 0 || Boolean(policyRow.revoked_at)) {
+      return [];
+    }
     const rows = this.db
       .getConnection()
       .prepare(

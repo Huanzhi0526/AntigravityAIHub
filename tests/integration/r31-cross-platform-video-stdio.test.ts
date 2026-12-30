@@ -58,7 +58,9 @@ describe("R31 (#79) MCP stdio dual-entry integration", () => {
 
     const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "aihub-r31-stdio-"));
     const dbPath = path.join(tmpRoot, "hub.sqlite");
-    const imgPath = path.join(tmpRoot, "frame_01.png");
+    const managedOutputsDir = path.join(tmpRoot, "outputs");
+    fs.mkdirSync(managedOutputsDir, { recursive: true });
+    const imgPath = path.join(managedOutputsDir, "frame_01.png");
     fs.writeFileSync(imgPath, makeValidPng());
 
     const transport = new StdioClientTransport({

@@ -22,6 +22,10 @@ export class AdapterRegistry {
     ];
   }
 
+  getAdapter(id: PlatformAdapter["id"]): PlatformAdapter | undefined {
+    return this.adapters.find((a) => a.id === id);
+  }
+
   async collectAllStatuses(context: AdapterReadOnlyContext): Promise<PlatformStatusSummary[]> {
     return Promise.all(
       this.adapters.map(async (adapter): Promise<PlatformStatusSummary> => {

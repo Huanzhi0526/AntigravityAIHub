@@ -1,8 +1,8 @@
 # Issue #81 架构重构验收报告（01–06 阶段）
 
-2026-12-30（UTC+8） · Windows · Node.js `v24.16.0` · SQLite Schema `v5`（保持不变） · 基线 `4f55bd2` · 实现提交 `fd420b6` · 独立验收修复提交 `04c135b` · 分支 `main`（本地提交，未推送）
+2026-12-31（UTC+8） · Windows · Node.js `v24.16.0` · SQLite Schema `v5`（保持不变） · 基线 `4f55bd2` · 实现提交 `fd420b6` · 前序复核修复 `04c135b` / `013a188` / `24c709e` · Neon (XHigh) 六轮独立第三方终验 **PASS** · 分支 `main`（本地提交，未推送）
 
-本报告记录 [GitHub Issue #81](https://github.com/Huanzhi0526/AntigravityAIHub/issues/81)（`[Spec] AI Hub 0.3.x 架构重构 · 统一任务归属、执行资格与双入口行为`）全部六个阶段（01–06）的独立收口结果，供 Codex 独立验收。**严格区分离线自动化、本机只读、`NOT_RUN` 与 `BLOCKED` 四档证据**，不将任何模拟、离线夹具或本机只读检查冒充为真实线上云端执行、真实桌面交互或人工试听体验验收。
+本报告记录 [GitHub Issue #81](https://github.com/Huanzhi0526/AntigravityAIHub/issues/81)（`[Spec] AI Hub 0.3.x 架构重构 · 统一任务归属、执行资格与双入口行为`）全部六个阶段（01–06）的实现收口、前序三轮反例修复及 `Gemini Neon (XHigh)` 六轮独立第三方对抗审计与终验结果。**严格区分离线自动化、本机只读、`NOT_RUN` 与 `BLOCKED` 四档证据**，不将任何模拟、离线夹具或本机只读检查冒充为真实线上云端执行、真实桌面交互或人工试听体验验收。
 
 > [!IMPORTANT]
 > 本次重构全程未修改用户日常主配置目录（`%USERPROFILE%\.gemini\config*` / `config.json`），未执行真实云端登录、上传、开机、生成或扣费，未执行 `git push`，也未改动任何 GitHub Issue。
@@ -174,4 +174,35 @@
 - **本机只读核对**：`node --import tsx scripts/verify-colab-readonly.ts` PASS（`cliVersion: 0.8.1`，`mutatingCommandsExecuted: 0`，`sensitiveLeaksCount: 0`）。
 - **隔离临时目录生命周期演练**：`$env:TEMP` 下从 `backups/packages/0.3.0/` 旧包安装 → `prepare-upgrade` → 安装新包 → `rollback`（双文件 SHA-256 精确还原）→ `preflight-uninstall` → `uninstall` 全部 PASS，未触碰 `%USERPROFILE%\.gemini\config*`。
 - **双换行设置确定性重建校验**：在 `$env:TEMP` 两个独立克隆（`core.autocrlf=true` 与 `core.autocrlf=false`，复制 `node_modules`）重建 `node scripts/build.mjs`，核对三份 ZIP SHA-256 完全一致（`acee3575c6b8959dc02f4d654fbaabac321150aba6c4b4244e3a50ccfc523f58`）。
+- **诚实边界保留**：真实线上云端登录、上传、开机、生成、扣量、释放，真实桌面完整交互走查，主观试听与 5 人试用仍为 `NOT_RUN`；AI Studio R04/R20 生产门禁保持 `BLOCKED`。
+
+---
+
+## 八、`Gemini Neon (XHigh)` 六轮独立第三方对抗审计与终验收口（终审裁决：PASS）
+
+按用户调整后的独立验收流程，取消原 Codex 第四轮复核，改由无预置实现思路的独立第三方子代理（`Gemini Neon (XHigh)`）直接对照 Issue #81 原始规格、`AGENTS.md` 安全边界、`AI-Hub-0.3-首次使用与连接方案.md` 以及打包产物（`build/plugin/bin/ai-hub-server.mjs`、`build/plugin/bin/panel.html`、`dist/ai-hub-0.3.0.zip`）开展六轮对抗式代码审计与隔离实测。前五轮累计发现的 **19 项问题**（第 1 轮 8 项、第 2 轮 5 项、第 3 轮跨入口提权链 1 项、第 4 轮历史边界 4 项、第 5 轮附件同源入口 1 项）已全部按单一真相源架构闭环，第六轮终验裁决为 **PASS**（SQLite Schema 严格保持 `v5`，`src/storage/migrations.ts` 零修改）：
+
+| 类别 / 阶段 | 独立对抗审计发现的裂口与跨入口组合风险 | 架构级收口（单一真相源） | 正式回归与第六轮隔离实测结果 |
+| :--- | :--- | :--- | :--- |
+| **03 / R18** 正式入口参数与未决预留 | 打包默认 R18 云端执行器漏注 `--out-file`/`--out-dir`/临时输出目录；云端步骤 `outcome_unknown` 时误释放预算预留 | `src/adapters/flow/command-selector.ts` 与 `src/adapters/flow/video-edit-pipeline.ts` 统一补齐输出参数与临时目录注入，并在 `outcome_unknown` 下将预留转为 `pending_reconcile` 锁定不释放、禁止盲目重投 | `tests/integration/issue81-neon-audit-regressions.test.ts` 回归通过；Neon 对 `ai-hub-server.mjs` 实测显式/自动输出路径及失联零重投通过 |
+| **02 / R09–R12** Colab 全路径策略、账本防伪与角色边界 | 日常开停缺少 `policyVersion > 0`、`colab:provision_runtime` 与 CU/时长/并发上限预留及脱敏别名兼容；R11 `run` 缺少 `colab:run_script` 与服务端 `runtimeRef` 账本归属核验；`hub_colab_script_r11` 暴露 `challengeToken` 且允许 Agent 调 `approve`/`revoke`；R12 `handoffRuntime` 与 R31 `grant_budget` 未限制为面板专属 | `src/adapters/colab/{start-eligibility.ts,daily-runtime.ts,script-notebook-runner.ts,reuse-long-job.ts}`、`src/policy/security.ts`、`src/workflow/cross-platform-video-r31.ts`、`src/server/{mcp-server.ts,snapshot.ts}` 统一强制校验有效未撤销策略、动作授权、预算预留与服务端实例归属，脱敏 `challengeToken` 并将 `approve`/`revoke`/`handoffRuntime`/`grant_budget` 收口至 `callerRole === "panel"`；`next-step-router.ts` 分离 `colab:script` 的 `evidenceReady` 与 `eligibilityReady` | 纳入 `issue81-neon-audit-regressions.test.ts` 及 `r11`/`r31` 集成测试；Neon 独立验证伪造 `runtimeRef` 拦截、并发预算预留释放与双角色权限隔离全部通过 |
+| **03 / 04** 会话中 Flow CLI 契约漂移实时失效 | Flow CLI 在会话运行中被替换为缺子命令版本时，内存缓存未失效，`hub_plan` / `hub_submit` / 生图 / 生视频仍沿用旧 `verified` 结果 | `src/adapters/flow/{index.ts,image-driver.ts}`、`src/adapters/registry.ts`、`src/server/{index.ts,snapshot.ts}`、`src/capabilities/next-step-router.ts` 在 `refresh: true`、`--version` 变化或二进制/脚本 `mtime` 变化时立即失效缓存，并在 `hub_plan`、`hub_submit`、生图与 `evaluateFlowVideoExecutionGates` 前实时执行 `refreshCommandContractIfLive()` | 纳入 `issue81-neon-audit-regressions.test.ts`；会话中热替换漂移脚本后全部计划、提交与目录路由即时拦截 |
+| **01 / 04 / 05** 全入口 `resolveScope`、`PROJECT_NOT_FOUND` 零泄露与换号/卸载草稿隔离 | 多处写入口在 `resolveScope` 前可触发 `AI_HUB_TRUSTED_WORKSPACE` 自动建项目；无效 `projectId` 错误快照仍带出全局工具箱草稿或 Flow 账号摘要；Flow 切换账号或执行 `remove` 时残留草稿 | `src/server/snapshot.ts` 全入口前置 `resolveScope`，错误分支统一走 `buildScopeErrorSnapshot`（`activeProject: null`、`globalDrafts: []`、`flowManagedSetup.getRedactedEmptySummary()`），`handleArtifacts` 同步收口；`src/adapters/flow/managed-setup.ts`、`src/panel/{main.ts,views/flow-setup.ts}` 按 `draftsByAccount` 归档并在 `remove` 时清空 `PRE_AUTH_DRAFT_KEY` 与面板草稿 | 纳入 `issue81-neon-audit-regressions.test.ts`、`r13` 与 `v17` 套件；Neon 第六轮复测 `hub_artifacts` / `hub_app_artifacts` 传 `proj_deadbeefcafe` 零泄露 |
+| **全局安全边界** 双入口输入/导出信任根分离、撤销即时失效与「关联不扩权」 | Agent 可借共享 `hub_artifacts` 修改 `default_save_dir` 或创建 `task_workspace_bindings` 间接扩权读取任意本地目录；仅关联未批准的项目工作区、`planId`-only 任务绑定或已撤销策略（`revoked_at`）残留目录仍可被部分 Colab/Flow/R31/AI Studio 本地读写与 `hub_handoff` 9 个 `attachmentPaths` 入口消费 | 新增面板专属 `hub_app_artifacts`（`visibility: ["app"]`，注册 MCP 工具共 52 个，面板 `src/panel/main.ts` 9 处调用全部切至 `hub_app_artifacts`），将 `set_default_dir`、`bind_task_workspace`、`revoke_task_binding` 与越界 `save_as`/`copy_to_workspace` 严格限制为 `panel`；`src/workspace/task-binding.ts` 新增零写库预览 `buildPreviewTaskWorkspaceBindingView`；`src/server/snapshot.ts` 彻底分离 `collectServerTrustedInputRoots`（排除 `default_save_dir` 与未批准项目工作区，单任务绑定仅匹配显式 `job_id = ?`）与 `collectServerTrustedOutputRoots`，新增 `assertAgentLocalInputFileAuthorized`、`assertAgentLocalAttachmentsAuthorized`、`resolveAgentLocalExportDirAuthorized` 覆盖 `audio_*`、`speech_import_audio`、`reasoning_export`、`reasoning_member_save_artifact`、`experiment_import_result`、Flow 多素材、R31 及 `hub_handoff` 全部 9 个 `attachmentPaths` 动作（拦截外部目录、NTFS 目录联接/软链与敏感文件）；`file-roundtrip.ts`、`file-browser.ts`、`image-editor.ts` 统一核验 `policyVersion > 0 && !revokedAt` 与严格 `job_id` 匹配 | 新增/更新 `issue81-neon-audit-regressions.test.ts`（含 7A–7H 全链路对抗用例）及 `aistudio-handoff-mcp`、`v05`、`v11`、`v19`、`v21`、`v22`、`v23`、`r17`、`r25`、`r31` 集成套件；Neon 第六轮针对 `ai-hub-server.mjs` 对抗实测 9 个 `attachmentPaths` 入口、无 `projectId` 全局工具箱、NTFS 目录联接、`hub_policy(revoke)` 即时失效、单任务 `jobId` 隔离与面板本人正常选文件均全部 **PASS** |
+
+### 终验交付验证汇总（全部核验通过）
+
+- **独立第三方终审**：`Gemini Neon (XHigh)` 第六轮独立审计与打包产物隔离实测裁决 **PASS**。
+- **类型检查与构建**：`npm run typecheck`（0 错误）、`npm run build` 通过；`build/plugin/bin/panel.html` 静态与 `375×812` Playwright 无头 Chromium 核验 `node:*` 导入 **0 命中**、外部网络请求 **0**、控制台/页面异常 **0**、横向溢出 **`0 px`**。
+- **插件严格校验与安装包核验**：
+  - `npm run validate:plugin` PASS（目录与 ZIP 均 `errors=0, warnings=0, notes=0`，清单 7 文件逐项 SHA-256 一致）。
+  - `node scripts/lifecycle-cli.mjs verify-package --zip dist/ai-hub-0.3.0.zip` PASS（`valid: true`，`sensitiveHits: 0`，`fileCount: 7`，`zipSizeBytes: 1571289`）：
+    - `zipSha256`: `c27390e020795f7ff0f22a4e1e6a0a7ba6e16b36af3657ef59ddb97bde93cdb9`
+    - `bin/ai-hub-server.mjs`: `b453ef72a84ee7594a4f02a5fef7da35612dd01ae9eb9dd1f796e3d02bf52184`（`6605129` B）
+    - `bin/panel.html`: `485522fdf8426bdaf4c7190cbf6beec2a6b8a008fea6c36f42cfb8b80690a920`（`1103883` B）
+- **全量自动化测试**：`npm test` PASS（`tests: 597` · `suites: 251` · `pass: 597` · `fail: 0` · `cancelled: 0` · `skipped: 0` · `todo: 0`）。
+- **前序三轮独立复现探针**：`tmp/issue81-review/`（5/5）、`tmp/issue81-round2/`（7/7）、`tmp/issue81-round3/`（12/12）共 **24/24 EXIT=0 PASS**。
+- **本机只读核对**：`node --import tsx scripts/verify-colab-readonly.ts` PASS（`status: connected_readonly_parity_pass`，`cliVersion: 0.8.1`，`mutatingCommandsExecuted: 0`，`sensitiveLeaksCount: 0`）。
+- **隔离临时目录生命周期演练**：`$env:TEMP` 下执行 `install` → `prepare-upgrade` → `install`（新包双文件 SHA-256 切换确认）→ `rollback` → `preflight-uninstall` → `uninstall` 全部 PASS 并清理临时目录，零触碰 `%USERPROFILE%\.gemini\config*`。
+- **双换行设置确定性重建校验**：提交后于 `$env:TEMP` 两个独立克隆（`core.autocrlf=true` 与 `core.autocrlf=false`，复制 `node_modules`）重建 `node scripts/build.mjs`，核对三份 ZIP SHA-256 完全一致（`c27390e020795f7ff0f22a4e1e6a0a7ba6e16b36af3657ef59ddb97bde93cdb9`）。
 - **诚实边界保留**：真实线上云端登录、上传、开机、生成、扣量、释放，真实桌面完整交互走查，主观试听与 5 人试用仍为 `NOT_RUN`；AI Studio R04/R20 生产门禁保持 `BLOCKED`。

@@ -226,12 +226,27 @@ function classifyColabReadiness(
     );
   }
 
-  const eligibilityReady = plat.colabStartEligibility
-    ? plat.colabStartEligibility.canLaunchNormal
+  const evidenceReady = plat.colabStartEligibility
+    ? plat.colabStartEligibility.evidenceValid
     : plat.colabSupervisedVerify
       ? plat.colabSupervisedVerify.evidenceSatisfiedForExecution
       : Boolean(policy?.colabWindowsExecutionVerified);
+  const eligibilityReady = plat.colabStartEligibility
+    ? plat.colabStartEligibility.canLaunchNormal
+    : evidenceReady;
   const allowRunScript = Boolean(policy?.allowedActions.includes("colab:run_script"));
+
+  if (plat.colabStartEligibility?.releasePendingBlocked) {
+    return makeResult(
+      entry,
+      "blocked",
+      "repair",
+      "核对未释放实例",
+      plat.colabStartEligibility.blockingReason ??
+        "存在尚未经服务端确认释放的 Colab 自建实例（RELEASE_PENDING），已暂停新建开机。",
+      true,
+    );
+  }
 
   if (entry.id === "colab:script" && eligibilityReady && allowRunScript && entry.canRunDirect) {
     return makeResult(
@@ -244,13 +259,13 @@ function classifyColabReadiness(
     );
   }
 
-  if (entry.id === "colab:script" && eligibilityReady && !allowRunScript) {
+  if (entry.id === "colab:script" && evidenceReady && (!allowRunScript || !eligibilityReady)) {
     return makeResult(
       entry,
       "readonly_only",
-      "verify_first_launch",
-      "首次受监督开停验证",
-      "已完成执行核验，但当前尚未授予脚本运行权限与预算上限，仅保持只读。",
+      "open_tool",
+      "配置脚本授权",
+      "已完成首次受监督开停验证，但当前策略尚未授予脚本运行权限（colab:run_script）与预算上限，仅保持只读。",
       true,
     );
   }
@@ -261,14 +276,14 @@ function classifyColabReadiness(
       "readonly_only",
       "recheck",
       "重新检查",
-      eligibilityReady
+      evidenceReady
         ? "Windows 文件列表与传输契约待核验，当前仅保持只读。"
         : "Colab 当前为只读状态，Windows 文件浏览与收发尚未完成核验。",
       true,
     );
   }
 
-  if (!eligibilityReady) {
+  if (!evidenceReady) {
     return makeResult(
       entry,
       "readonly_only",
@@ -279,7 +294,19 @@ function classifyColabReadiness(
     );
   }
 
-  // colab:runtime with winVerified=true (standalone form still pending R08/R09)
+  if (!eligibilityReady) {
+    return makeResult(
+      entry,
+      "readonly_only",
+      "open_tool",
+      "配置开机授权",
+      plat.colabStartEligibility?.blockingReason ??
+        "已完成首次受监督开停验证，但当前策略尚未授予 Colab 开机权限或预算上限。",
+      true,
+    );
+  }
+
+  // colab:runtime with evidenceReady=true & eligibilityReady=true
   return makeResult(
     entry,
     "readonly_only",
@@ -338,6 +365,28 @@ function classifyFlowReadiness(
     return makeResult(
       entry,
       "not_installed",
+      assessment.recommendedActionKind,
+      assessment.recommendedActionLabel,
+      assessment.reason,
+      true,
+    );
+  }
+
+  if (plat.flowCommandContract?.status === "drifted") {
+    if (entry.id === "flow:assets" && hasLocalAssets) {
+      return makeResult(
+        entry,
+        "readonly_only",
+        "open_tool",
+        "查看本地素材",
+        "Flow 命令契约与基线 0.124.0 存在漂移，当前仅可只读查看已有本地产物；生成与补下载已阻止。",
+        true,
+      );
+    }
+    const assessment = evaluatePlatformReadiness({ platform: "flow", status: plat });
+    return makeResult(
+      entry,
+      "blocked",
       assessment.recommendedActionKind,
       assessment.recommendedActionLabel,
       assessment.reason,

@@ -309,7 +309,61 @@ describe("AI Studio T04 MCP stdio integration (billing risk, pure entry, local d
         assert.equal(detectSensitivePatterns(JSON.stringify(entryPayload)).length, 0);
         assert.equal(detectSensitivePatterns(getText(entryRes)).length, 0);
 
-        // 6a. Pre-check safe attachments via inspect_attachments (zero upload)
+        // 6a. Unapproved attachmentPaths MUST be rejected first; then panel approves assetDir for Project A
+        const unauthInspect = await client.callTool({
+          name: "hub_handoff",
+          arguments: {
+            action: "inspect_attachments",
+            projectId: projectAId,
+            sessionId: "sess-alpha",
+            attachmentPaths: [refImagePath],
+          },
+        });
+        assert.equal(unauthInspect.isError, true);
+
+        const propAssetDir = await client.callTool({
+          name: "hub_policy",
+          arguments: {
+            action: "propose",
+            projectId: projectAId,
+            sessionId: "sess-alpha",
+            reason: "Approve Project A assetDir for AI Studio handoff attachments",
+            changes: {
+              accountAlias: "会员主号",
+              allowedPlatforms: ["aistudio"],
+              allowedActions: ["aistudio:analyze"],
+              addAllowedInputDirs: [{ path: assetDir, label: "测试附件目录" }],
+            },
+          },
+        });
+        assert.equal(Boolean(propAssetDir.isError), false);
+        const propAssetData = (
+          propAssetDir.structuredContent as {
+            result: { proposal: { proposalId: string; basePolicyVersion: number } };
+          }
+        ).result;
+        const panelReadA = await client.callTool({
+          name: "hub_app_confirm_policy",
+          arguments: { projectId: projectAId, sessionId: "sess-alpha", decision: "approve" },
+        });
+        const panelSnapA = (panelReadA.structuredContent as { snapshot: HubSnapshot }).snapshot;
+        const pendingAssetProp = panelSnapA.policy.pendingProposals.find(
+          (p) => p.proposalId === propAssetData.proposal.proposalId,
+        )!;
+        const confAssetDir = await client.callTool({
+          name: "hub_app_confirm_policy",
+          arguments: {
+            projectId: projectAId,
+            sessionId: "sess-alpha",
+            proposalId: propAssetData.proposal.proposalId,
+            basePolicyVersion: propAssetData.proposal.basePolicyVersion,
+            decision: "approve",
+            challengeToken: pendingAssetProp.challengeToken,
+          },
+        });
+        assert.equal(Boolean(confAssetDir.isError), false);
+
+        // Pre-check safe attachments via inspect_attachments (zero upload)
         const inspectRes = await client.callTool({
           name: "hub_handoff",
           arguments: {

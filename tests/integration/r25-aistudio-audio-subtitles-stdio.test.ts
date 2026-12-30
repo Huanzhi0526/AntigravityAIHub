@@ -99,6 +99,31 @@ describe("R25 (#73) AI Studio 录音转写与字幕 stdio MCP 集成测试", () 
     await client.connect(transport);
 
     try {
+      const prop = await client.callTool({
+        name: "hub_policy",
+        arguments: {
+          action: "propose",
+          reason: "授权 R25 测试音频输入目录",
+          changes: {
+            accountAlias: "acct-r25-demo",
+            allowedPlatforms: ["aistudio"],
+            addAllowedInputDirs: [{ path: authDir, label: "R25 授权音频目录" }],
+          },
+        },
+      });
+      const propId = (prop.structuredContent as { result: { proposal: { proposalId: string; basePolicyVersion: number } } }).result.proposal.proposalId;
+      const baseVer = (prop.structuredContent as { result: { proposal: { proposalId: string; basePolicyVersion: number } } }).result.proposal.basePolicyVersion;
+      const panelRead = await client.callTool({
+        name: "hub_app_confirm_policy",
+        arguments: { decision: "approve" },
+      });
+      const token = (panelRead.structuredContent as { snapshot: { policy: { pendingProposals: Array<{ challengeToken: string }> } } }).snapshot.policy.pendingProposals[0]!.challengeToken;
+      const confirmed = await client.callTool({
+        name: "hub_app_confirm_policy",
+        arguments: { proposalId: propId, basePolicyVersion: baseVer, decision: "approve", challengeToken: token },
+      });
+      assert.equal(Boolean(confirmed.isError), false);
+
       // 1. Agent 入口：上传前披露（拒绝授权 -> uploadAllowed=false, uploadCalls=0）
       const refusedRes = await client.callTool({
         name: "hub_handoff",

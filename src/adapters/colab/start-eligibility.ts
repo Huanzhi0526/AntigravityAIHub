@@ -548,7 +548,7 @@ export class ColabStartEligibilityEvaluator {
       blockingCode =
         authorization.grantStatus === "revoked" || authorization.grantStatus === "expired"
           ? HUB_ERROR_CODES.AUTH_REQUIRED
-          : authorization.policyRevoked
+          : authorization.policyRevoked || (policyState !== null && policyState.policyVersion <= 0)
             ? HUB_ERROR_CODES.AUTH_REQUIRED
             : HUB_ERROR_CODES.POLICY_CONFLICT;
       blockingReason = authorization.reason;
@@ -908,24 +908,36 @@ export class ColabStartEligibilityEvaluator {
           reason: "当前项目策略授权已被撤销，已阻止新建 Colab 实例。",
         };
       }
-      if (params.policyState.policyVersion > 0) {
-        platformAllowed = params.policyState.allowedPlatforms.includes("colab");
-        if (!platformAllowed) {
-          return {
-            authorized: false,
-            policyRevoked: false,
-            platformAllowed: false,
-            actionAllowed: false,
-            hardwareAllowed: false,
-            grantStatus: "not_required",
-            reason: "当前项目策略未启用 Colab 平台权限。",
-          };
-        }
-        if (
-          params.requiredAction &&
-          params.requiredAction !== "colab:daily_runtime" &&
-          !params.policyState.allowedActions.includes(params.requiredAction)
-        ) {
+      if (params.policyState.policyVersion <= 0) {
+        return {
+          authorized: false,
+          policyRevoked: false,
+          platformAllowed: false,
+          actionAllowed: false,
+          hardwareAllowed: false,
+          grantStatus: "not_required",
+          reason: "当前上下文尚未经本人审批生效任何 Colab 策略与预算授权（policyVersion=0），已阻止新建 Colab 实例。",
+        };
+      }
+      platformAllowed = params.policyState.allowedPlatforms.includes("colab");
+      if (!platformAllowed) {
+        return {
+          authorized: false,
+          policyRevoked: false,
+          platformAllowed: false,
+          actionAllowed: false,
+          hardwareAllowed: false,
+          grantStatus: "not_required",
+          reason: "当前项目策略未启用 Colab 平台权限。",
+        };
+      }
+      if (params.requiredAction) {
+        const isAllowedAction =
+          params.requiredAction === "colab:daily_runtime"
+            ? params.policyState.allowedActions.includes("colab:provision_runtime") ||
+              params.policyState.allowedActions.includes("colab:run_script")
+            : params.policyState.allowedActions.includes(params.requiredAction);
+        if (!isAllowedAction) {
           actionAllowed = false;
           return {
             authorized: false,
@@ -934,7 +946,10 @@ export class ColabStartEligibilityEvaluator {
             actionAllowed: false,
             hardwareAllowed: true,
             grantStatus: "not_required",
-            reason: `当前项目策略未允许动作「${params.requiredAction}」。`,
+            reason:
+              params.requiredAction === "colab:daily_runtime"
+                ? "当前项目策略未允许 Colab 开机或运行动作（需授予 colab:provision_runtime 或 colab:run_script）。"
+                : `当前项目策略未允许动作「${params.requiredAction}」。`,
           };
         }
       }

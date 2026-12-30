@@ -244,18 +244,17 @@ describe("R13 (#61) Flow managed setup dual-entry parity over MCP stdio & shared
       });
       assert.equal(agentConfirm.isError, true);
 
-      // Panel confirms switch & returns to preserved draft
+      // Panel confirms switch & isolates previous account's draft (User Story 14: never hand old account draft to new account)
       const panelConfirm = await client.callTool({
         name: "hub_app_flow_setup",
         arguments: { action: "confirm_account_switch", confirmAccountSwitch: true },
       });
       assert.equal(Boolean(panelConfirm.isError), false);
       const confirmData = panelConfirm.structuredContent as {
-        summary: { phase: string; draft: { prompt: string; restoredAfterRecheck: boolean } };
+        summary: { phase: string; draft: { prompt: string; restoredAfterRecheck: boolean } | null };
       };
       assert.equal(confirmData.summary.phase, "connected_verified");
-      assert.equal(confirmData.summary.draft.prompt, "双端一致性测试草稿");
-      assert.equal(confirmData.summary.draft.restoredAfterRecheck, true);
+      assert.equal(confirmData.summary.draft, null);
     } finally {
       await client.close();
       await server.close();

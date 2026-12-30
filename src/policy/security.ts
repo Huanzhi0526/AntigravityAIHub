@@ -4,6 +4,7 @@ import path from "node:path";
 import {
   HUB_ERROR_CODES,
   HubError,
+  detectSensitivePatterns,
   sanitizeDisplayText,
   type ApprovedScriptStatus,
   type BudgetCycleType,
@@ -893,7 +894,16 @@ export function computeBudgetCycleKey(
 export function sanitizeAccountAlias(rawAlias: string): string {
   assertNoPromptInjection(rawAlias, "账号别名");
   const safe = sanitizeDisplayText(rawAlias, 64);
-  if (!safe || safe.includes("@") || safe.includes("<redacted-")) {
+  const isRedactedMaskedAlias =
+    /^[A-Za-z0-9]{1,4}\*\*\*@[A-Za-z0-9]{1,4}\*\*\*/.test(safe) &&
+    detectSensitivePatterns(safe).length === 0 &&
+    detectSensitivePatterns(rawAlias).length === 0;
+  if (
+    !safe ||
+    safe.includes("<redacted-") ||
+    detectSensitivePatterns(rawAlias).length > 0 ||
+    (safe.includes("@") && !isRedactedMaskedAlias)
+  ) {
     throw new HubError({
       code: HUB_ERROR_CODES.INVALID_INPUT,
       message: "账号别名必须为 1 至 64 个字符的脱敏名称，禁止填入完整邮箱、密钥或个人路径。",

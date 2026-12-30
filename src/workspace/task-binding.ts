@@ -359,6 +359,34 @@ export function validateStepInputAgainstDraft(
   };
 }
 
+export function buildPreviewTaskWorkspaceBindingView(params: {
+  projectId: string;
+  planId?: string | null;
+  jobId?: string | null;
+  draft: ValidatedTaskWorkspaceBindingDraft;
+  nowIso?: string;
+}): TaskWorkspaceBindingView {
+  const projectId = validateProjectId(params.projectId);
+  const nowIso = params.nowIso ?? new Date().toISOString();
+  return mapTaskWorkspaceBindingRow({
+    binding_id: `twb_prev_${crypto.randomBytes(6).toString("hex")}`,
+    project_id: projectId,
+    plan_id: params.planId ?? null,
+    job_id: params.jobId ?? null,
+    workspace_alias: params.draft.workspaceAlias,
+    workspace_fingerprint: params.draft.workspaceFingerprint,
+    workspace_real_path: params.draft.workspaceRealPath,
+    allowed_input_paths_json: JSON.stringify(params.draft.allowedInputs),
+    output_subdir: params.draft.outputSubdir,
+    target_account_alias: params.draft.targetAccountAlias,
+    target_platform: params.draft.targetPlatform,
+    status: "active",
+    revoked_at: null,
+    created_at: nowIso,
+    updated_at: nowIso,
+  });
+}
+
 export function persistTaskWorkspaceBinding(params: {
   db: HubDatabase;
   projectId: string;

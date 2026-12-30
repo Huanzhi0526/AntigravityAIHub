@@ -411,10 +411,18 @@ describe("V17 (#37) Headless Chromium Task Center UI: Flow #3 disconnect, 可能
       // Flip remote to succeeded & click reconcile -> completes #3 & #4
       fs.writeFileSync(fakeState, JSON.stringify({ ...JSON.parse(fs.readFileSync(fakeState, "utf-8")), mediaStatusState: "succeeded" }, null, 2), "utf-8");
       await reconcileBtn.click();
-      await page.waitForTimeout(800);
 
-      const afterRecRes = await client.callTool({ name: "hub_jobs", arguments: { projectId, sessionId, jobId: job.jobId } });
-      const jobsAfter = (afterRecRes.structuredContent as { jobs: JobDetailView[] }).jobs;
+      let jobsAfter: JobDetailView[] = [];
+      const pollDeadline = Date.now() + 8_000;
+      while (Date.now() < pollDeadline) {
+        await page.waitForTimeout(250);
+        const afterRecRes = await client.callTool({ name: "hub_jobs", arguments: { projectId, sessionId, jobId: job.jobId } });
+        jobsAfter = (afterRecRes.structuredContent as { jobs: JobDetailView[] }).jobs;
+        if (jobsAfter[0]?.status === "completed") {
+          break;
+        }
+      }
+      assert.equal(jobsAfter[0]?.status, "completed");
       const img3Done = jobsAfter[0]!.flowImageItems!.find((i) => i.stepId === img3.stepId)!;
       assert.equal(img3Done.status, "completed");
       const img3Path = path.join(workspace, img3Done.relativePath!);

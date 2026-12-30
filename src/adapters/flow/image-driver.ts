@@ -10,6 +10,7 @@ import {
   HUB_ERROR_CODES,
   HubError,
   sanitizeDisplayText,
+  type FlowCommandContractSummary,
   type FlowCreditPool,
   type FlowImageChargeBasis,
   type FlowImageQuotaSummary,
@@ -128,6 +129,8 @@ export interface FlowImageStepDriverOptions {
   contractMode?: "legacy_0_2" | "gflow_0_124_0";
   quotaManager?: FlowImageQuotaManager;
   profile?: string;
+  getCommandContract?: () => FlowCommandContractSummary | null;
+  ensureCommandContract?: () => Promise<FlowCommandContractSummary | null>;
 }
 
 const ALLOWED_MODEL_SET = new Set<string>(ALLOWED_FLOW_IMAGE_MODELS);
@@ -850,6 +853,8 @@ export class FlowImageStepDriver implements StepExecutionDriver {
   private readonly timeoutMs: number;
   private readonly now: () => Date;
   private readonly profile?: string;
+  private readonly getCommandContract?: () => FlowCommandContractSummary | null;
+  private readonly ensureCommandContract?: () => Promise<FlowCommandContractSummary | null>;
   private challengeLockoutReason: string | null = null;
 
   constructor(options: FlowImageStepDriverOptions) {
@@ -864,6 +869,8 @@ export class FlowImageStepDriver implements StepExecutionDriver {
     this.explicitDisabled = options.disabled;
     this.explicitCliScriptPath = options.cliScriptPath;
     this.profile = options.profile;
+    this.getCommandContract = options.getCommandContract;
+    this.ensureCommandContract = options.ensureCommandContract;
     this.locator =
       options.locator ??
       new DefaultFlowExecutableLocator({
@@ -1115,6 +1122,41 @@ export class FlowImageStepDriver implements StepExecutionDriver {
     });
   }
 
+  private async evaluateReal0124ContractGate(
+    mode: "t2i" | "i2i",
+  ): Promise<
+    | { ok: true }
+    | { ok: false; code: HubErrorCode; reason: string; nextAction: string }
+  > {
+    const contract =
+      (await this.ensureCommandContract?.()) ?? this.getCommandContract?.() ?? null;
+    if (!contract) {
+      return { ok: true };
+    }
+    if (contract.status === "drifted") {
+      return {
+        ok: false,
+        code: HUB_ERROR_CODES.ADAPTER_UNAVAILABLE,
+        reason: `Flow 命令契约与基线 0.124.0 存在漂移（${contract.driftDetails[0] ?? "命令缺失或参数不一致"}），已阻止图片派发（生成=0）。`,
+        nextAction: "请核对隔离版 gflow-cli==0.124.0 版本并重新检查命令契约。",
+      };
+    }
+    const requiredActionId = mode === "i2i" ? "image.i2i" : "image.t2i";
+    if (
+      contract.unsupportedActions.some((a) => a.actionId === requiredActionId) ||
+      (contract.actions.length > 0 &&
+        !contract.actions.some((a) => a.actionId === requiredActionId && a.status === "supported"))
+    ) {
+      return {
+        ok: false,
+        code: HUB_ERROR_CODES.ADAPTER_UNAVAILABLE,
+        reason: `Flow 命令契约不支持所需子命令 ${requiredActionId}，已阻止图片派发（生成=0）。`,
+        nextAction: "请核对隔离版 gflow-cli==0.124.0 安装完整性并重新检查契约。",
+      };
+    }
+    return { ok: true };
+  }
+
   private async quoteStepReal0124(ctx: StepQuoteContext): Promise<StepLiveQuote> {
     const nowDate = this.now();
     const nowIso = nowDate.toISOString();
@@ -1165,6 +1207,18 @@ export class FlowImageStepDriver implements StepExecutionDriver {
         blockReason: target.reason,
         blockNextAction: target.nextAction,
         note: target.reason,
+      };
+    }
+
+    const contractGate = await this.evaluateReal0124ContractGate(mode);
+    if (!contractGate.ok) {
+      recordBlocked(contractGate.code, contractGate.reason);
+      return {
+        known: false,
+        blockCode: contractGate.code,
+        blockReason: contractGate.reason,
+        blockNextAction: contractGate.nextAction,
+        note: contractGate.reason,
       };
     }
 
@@ -1696,6 +1750,16 @@ export class FlowImageStepDriver implements StepExecutionDriver {
         code: HUB_ERROR_CODES.VERIFICATION_REQUIRED,
         reason: `Flow 人机/风控挑战锁定生效中，已阻止第 ${seq.itemIndex}/${seq.totalItems} 张图提交。`,
         nextAction: `请前往 Flow 官方网页（${FLOW_OFFICIAL_URL}）完成核验后再试。`,
+      };
+    }
+
+    const contractGate = await this.evaluateReal0124ContractGate(mode);
+    if (!contractGate.ok) {
+      return {
+        outcome: "failed_before_submit",
+        code: contractGate.code,
+        reason: contractGate.reason,
+        nextAction: contractGate.nextAction,
       };
     }
 

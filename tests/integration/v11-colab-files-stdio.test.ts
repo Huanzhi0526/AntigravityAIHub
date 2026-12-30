@@ -186,9 +186,9 @@ describe("V11 (#31) Colab runtime file browser & verified transfer stdio MCP", (
       });
       assert.equal(confirmRes.isError, false);
 
-      // Configure toolbox default save dir
+      // Configure toolbox default save dir via panel-only hub_app_artifacts
       const setDirRes = await client.callTool({
-        name: "hub_artifacts",
+        name: "hub_app_artifacts",
         arguments: { action: "set_default_dir", projectId, defaultDir: toolboxDir },
       });
       assert.equal(setDirRes.isError, false);
@@ -232,9 +232,9 @@ describe("V11 (#31) Colab runtime file browser & verified transfer stdio MCP", (
       const activeRt = colabPlat?.colabStandaloneRuntimes?.find((r) => r.status === "active");
       assert.ok(activeRt, "active hub_owned standalone runtime must exist");
 
-      // Bind workspace explicitly authorizing ONLY input.csv
+      // Bind workspace explicitly authorizing ONLY input.csv via panel-only hub_app_artifacts
       const bindRes = await client.callTool({
-        name: "hub_artifacts",
+        name: "hub_app_artifacts",
         arguments: {
           action: "bind_task_workspace",
           projectId,
@@ -287,7 +287,7 @@ describe("V11 (#31) Colab runtime file browser & verified transfer stdio MCP", (
 
       // List remote dir via Panel actor
       const lsRes = await client.callTool({
-        name: "hub_artifacts",
+        name: "hub_app_artifacts",
         arguments: {
           action: "colab_list_files",
           projectId,
