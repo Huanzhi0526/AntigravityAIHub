@@ -1,11 +1,33 @@
 # Issue #81 架构重构验收报告（01–06 阶段）
 
-2026-12-31（UTC+8） · Windows · Node.js `v24.16.0` · SQLite Schema `v5`（保持不变） · 基线 `4f55bd2` · 实现提交 `fd420b6` · 前序复核修复 `04c135b` / `013a188` / `24c709e` · Neon (XHigh) 六轮独立第三方终验 **PASS** · 分支 `main`（本地提交，未推送）
+2026-12-31（UTC+8） · Windows · Node.js 24.16.0 · SQLite v5 · 验收代码范围 `4f55bd2..4f94d0f`
+
+## 最新结论 · Codex 离线抽验通过（`4f94d0f`）
+
+本次复查第三轮留下的三组问题，使用新构建的插件和离线测试环境。下文一至八节保留开发、修复与审阅记录。第八节的六轮子代理审阅、全仓 597 项测试、隔离升级回退和 Colab 只读检查来自 Gemini 的记录，本次未全量复跑。
+
+| 实测项目 | 本次结果 |
+| --- | --- |
+| 构建与校验 | `npm run typecheck`、`npm run build`、`npm run validate:plugin`、`node scripts/lifecycle-cli.mjs verify-package --zip dist/ai-hub-0.3.0.zip` 通过。共 7 个文件，敏感扫描命中 0。 |
+| Flow 余额（5 个场景） | 右栏与 Agent 并发各申请 24，余额 30 或 47 时只放行一笔，48 时放行两笔，最终预留均为 0。视频延长在余额 1 时两端拦截，120 时两端通过。 |
+| 视频编辑对账（2 个场景） | 结果未知时保留 24。确认未提交后预留归零，恢复后仅结算一次。补挂已核实下载时未重复生成，两条路径最终均结算 24、预留 0。 |
+| Colab 验证归属（1 组场景） | 模拟开机后原环境可释放并解锁。CLI 版本或路径变化后仍可释放自建实例，但不解锁新环境。 |
+| 两套集成回归 | 10/10 通过，无失败、跳过或取消。 |
+
+可从仓库根目录复跑以下两套集成测试。另有 8 次独立场景运行，脚本在本机 `tmp/issue81-round3/`，日志为 `tmp/review-4f94d0f-*.log`，临时文件不随仓库分发。
+
+```powershell
+node --import tsx --test --test-concurrency=2 tests/integration/issue81-round3-budget-reconcile-verify.test.ts tests/integration/issue81-neon-audit-regressions.test.ts
+```
+
+本次构建 ZIP 的 SHA-256 为 `c27390e020795f7ff0f22a4e1e6a0a7ba6e16b36af3657ef59ddb97bde93cdb9`。只读核对日常安装目录，7/7 文件匹配旧回退包，5/7 匹配新包。未升级日常插件，未执行线上任务。第三节列出的 `NOT_RUN` 和 `BLOCKED` 仍有效。
+
+## 开发与历次审阅记录
 
 本报告记录 [GitHub Issue #81](https://github.com/Huanzhi0526/AntigravityAIHub/issues/81)（`[Spec] AI Hub 0.3.x 架构重构 · 统一任务归属、执行资格与双入口行为`）全部六个阶段（01–06）的实现收口、前序三轮反例修复及 `Gemini Neon (XHigh)` 六轮独立第三方对抗审计与终验结果。**严格区分离线自动化、本机只读、`NOT_RUN` 与 `BLOCKED` 四档证据**，不将任何模拟、离线夹具或本机只读检查冒充为真实线上云端执行、真实桌面交互或人工试听体验验收。
 
 > [!IMPORTANT]
-> 本次重构全程未修改用户日常主配置目录（`%USERPROFILE%\.gemini\config*` / `config.json`），未执行真实云端登录、上传、开机、生成或扣费，未执行 `git push`，也未改动任何 GitHub Issue。
+> 开发与离线验收期间未修改用户日常主配置目录（`%USERPROFILE%\.gemini\config*` / `config.json`），未执行真实云端登录、上传、开机、生成或扣费。后续仓库同步和工单状态见 [项目交接](../HANDOFF.md)。
 
 ---
 
@@ -113,7 +135,7 @@
 
 ---
 
-## 五、交接给 Codex 再次独立验收
+## 五、首轮修复后的交接记录（历史）
 
 - 基线：`4f55bd2` → 首轮提交：`0656b39`、`3870067`、`5504b4b`、`b3d0c21`、`ecf9258`、`2d81644`、`5100a03`、`fd420b6`、`b6c692b` → **复核修复提交：`04c135b`**（以及本轮文档同步提交）。
 - 建议复核重点：复跑 `tmp/issue81-review/01-scope.ps1`..`05-draft.ps1`、核对 `evaluateFlowVideoExecutionGates` 与 `lastObservedVersion` / `versionProbeAttempted` 的失败关闭边界、确认 `panel.html` 作用域切换不再保护旧输入，以及核对 `0.3.0` ZIP 哈希 `3e4e4a1a5b07e333...`。
@@ -132,7 +154,7 @@
 | **C（高）** | 历史证据 `cli_version` 为 `NULL` 时，当前 `version` 探测失败仍绕过拦截；首次验证与对账路径存在写入 `NULL` 版本的隐患 | `src/adapters/colab/start-eligibility.ts`（`evaluateEvidence`）移除 `completeRow.cli_version &&` 前置限制，并对历史 `cli_version` 为 `NULL`/空一律失败关闭为 `READ_ONLY_BLOCKED`（`env_drifted`），始终保持 `canReconcileOrReleaseOwned: true`；`src/adapters/colab/daily-runtime.ts` 统一按 `!eligibility.canLaunchNormal` 门控；`src/server/index.ts` 将 `colabAdapter` 观测版本传入 `hub_plan` 资格检查 | `src/adapters/colab/supervised-verify.ts`：`getLatestVerifiedEvidence` 过滤空版本；`approveAndRunFirstVerification` 在 `colab new` 前强制执行 `version` 探测；`reconcileAndStopVerification` 始终先完成核对与释放，释放后才探测实时版本，失败时解除 `RELEASE_PENDING` 但绝不写入空版本解锁证据。已扩展 `tests/integration/issue81-stage02-colab-eligibility.test.ts`（覆盖独立、日常、短任务、长任务全部 4 条创建路径 + `NULL`/超时组合）与 `tests/unit/r08-colab-supervised-verify.test.ts` |
 | **D（中）** | 切草稿与切项目时 `flowVideoT2vMaxCredits`（如 `73`）和 `flowPromptDraft` 残留跨作用域串用 | `src/panel/{types.ts,state.ts,main.ts,views/flow-video-multi-asset.ts,views/flow-video-limits.ts}` 将所有可编辑视频草稿字段（`mode`、`prompt`、`maxCredits`、`model`、`duration`、`resolution`、`aspect`、`count`、`onlyPool`、`authorizedDir`、`startFramePath`、`endFramePath`、`refPathsText`）按 `(projectId, accountAlias, draftId)` 隔离缓存，刻意排除确认态与通过清单；`flow-video-check-5dim` 显式携带 `projectId` 并丢弃跨作用域迟到响应 | 支持切草稿重置（默认 `"30"`/`""`）、`A → B → A` 恢复可编辑草稿而不复活旧清单、切账号重置、重开面板仅恢复同作用域可编辑字段（不同作用域保持默认）。已扩展 `tests/ui/r17-flow-multi-asset-video-panel.test.ts`（375 px Playwright 全链路验证） |
 
-### 第三轮离线验证结果（提交待复核）
+### 第三轮离线验证结果（`013a188`）
 
 - **类型检查与构建**：`npm run typecheck`、`npm run build` 均通过；`build/plugin/bin/panel.html` 零 `node:` 依赖（`hits = 0`）。
 - **包校验与敏感扫描**：`npm run validate:plugin` PASS（目录与 ZIP 均 `errors=0, warnings=0, notes=0`）；`node scripts/lifecycle-cli.mjs verify-package --zip dist/ai-hub-0.3.0.zip` PASS（`valid: true`，`sensitiveHits: 0`，`fileCount: 7`，`zipSizeBytes: 1551415`）：
@@ -158,7 +180,7 @@
 | **2（高）** | 视频编辑步骤进入 `OUTCOME_UNKNOWN` 后，执行 `confirm_unsubmitted` 或 `attach_verified_download` 仅更新步骤状态，未释放或结算 `pending_reconcile` 预算预留 | `src/policy/direct-budget.ts` 新增事务级 `settleReservationInTx`、`releaseReservationInTx`（均支持 `reserved` 与 `pending_reconcile` 并在终态 `settled`/`released` 上严格幂等）与 `findUnsettledReservationIdInTx`；`src/adapters/flow/video-edit-pipeline.ts` 在 `flow_r18_edit_steps` 幂等持久化 `budget_reservation_id` 与尝试级关联键，`reconcileUnknownStep` 在同一 SQLite 事务内完成状态核对与预算释放/结算（损坏视频字节或缺失可信远端证据时提前拒绝并保持预留锁定）；`src/server/snapshot.ts` 公开 `reconcile_step` 同步支持经 R19 校验原编号补回后的安全挂载与无证据拦截 | `tmp/issue81-round3/edit-recovery.ps1`（`unsubmitted` 与 `download` 双分支）全部 **PASS**；正式回归覆盖 `confirm_unsubmitted` 后释放为 `0/0` 并按原授权续跑一次成功、`attach_verified_download` 后结算为 `24/0`（0 重生成）、损坏字节/缺远端引用保持预留、跨进程重开恢复及重复核对零重复扣减 |
 | **3（高）** | Colab 首次受监督验证在 `release_pending` 期间发生 CLI 版本或路径变更后，回收阶段按新环境补发解锁证据（如将 `0.8.1` 的开机记到未开过机的 `0.8.2`） | `src/adapters/colab/supervised-verify.ts` 在 `colab new` 前强制核实并持久化 `launch_cli_version`、`launch_cli_path_fingerprint`、`launch_account_alias`、`launch_verification_mode`；`reconcileAndStopVerification` 始终优先无阻碍完成自建实例核对与停机释放（解除 `RELEASE_PENDING`），随后比对当前实时探测的版本、路径指纹、登录账号与验证模式——仅在原始记录完整且四项全部一致时才写入解锁证据并解锁，否则不写证据、保持 `executionUnlocked=false` 并提示重新验证；`src/adapters/colab/start-eligibility.ts` 与 `src/server/snapshot.ts` 同步收紧缺路径指纹/占位账号失败关闭与快照路径指纹透传 | `tmp/issue81-round3/verify-recovery.ps1`（`none` / `version` / `path`）**PASS**；正式回归覆盖进程重开后 `none` / `version` / `path` / `account` / `mode` / `missing_launch_record` 全部 6 组回收对照，并验证 `controlled_fake_cli` 测试证据与生产真实执行的严格隔离 |
 
-### 第四轮复核前验证结果（提交待 Codex 独立复核）
+### 第四轮复核前验证结果（`24c709e`）
 
 - **三轮全部独立复现探针**：
   - 第一轮 `tmp/issue81-review/01-scope.ps1`..`05-draft.ps1`：**5/5 PASS**
