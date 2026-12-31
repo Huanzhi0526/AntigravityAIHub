@@ -44,6 +44,7 @@ import {
   formatJobsResultAsText,
   formatPlanPreviewAsText,
   formatPolicyResultAsText,
+  formatScopedTaskOutcomeAsText,
   formatSnapshotAsText,
   formatSubmitResultAsText,
 } from "./snapshot.js";
@@ -669,11 +670,39 @@ function redactSnapshotForModel(snapshot: HubSnapshot): HubSnapshot {
   const needsColabVerifyTokenRedact = Boolean(
     colab?.colabSupervisedVerify?.activeVerification?.challengeToken,
   );
-  if (!hasProposals && !hasGrants && !needsColabTokenRedact && !needsColabVerifyTokenRedact) {
+  const needsScopedTasksRedact = Boolean(
+    snapshot.scopedTasks?.some(
+      (t) =>
+        (t.status === "draft" && !t.sharedWithAgent) ||
+        t.selectedFiles.some((f) => Boolean(f.authorizedPath)) ||
+        Boolean(t.resultArtifactPath && !t.resultArtifactPath.startsWith("<artifact>/")),
+    ),
+  );
+  if (
+    !hasProposals &&
+    !hasGrants &&
+    !needsColabTokenRedact &&
+    !needsColabVerifyTokenRedact &&
+    !needsScopedTasksRedact
+  ) {
     return snapshot;
   }
   return {
     ...snapshot,
+    ...(needsScopedTasksRedact && snapshot.scopedTasks
+      ? {
+          scopedTasks: snapshot.scopedTasks
+            .filter((t) => t.status !== "draft" || t.sharedWithAgent)
+            .map((t) => ({
+              ...t,
+              selectedFiles: t.selectedFiles.map(({ authorizedPath: _ap, ...rest }) => rest),
+              resultArtifactPath:
+                t.resultArtifactPath && !t.resultArtifactPath.startsWith("<artifact>/")
+                  ? `<artifact>/${t.resultArtifactPath.split(/[\\/]/).pop() || "artifact"}`
+                  : t.resultArtifactPath,
+            })),
+        }
+      : {}),
     ...(hasProposals || hasGrants
       ? {
           policy: {
@@ -1477,6 +1506,7 @@ const HUB_APP_GLOBAL_DRAFT_INPUT_SCHEMA = z
       "get_global_draft",
       "close_global_draft",
     ]),
+    projectId: z.string().min(1).max(64).optional(),
     sessionId: z.string().min(1).max(64).optional(),
     draftId: z.string().min(1).max(64).optional(),
     globalPlatform: GLOBAL_DRAFT_PLATFORM_ENUM.optional(),
@@ -3404,6 +3434,7 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
         content: [{ type: "text", text: formatFlowSetupAsText(outcome.result) }],
         structuredContent: {
           ...outcome.result,
+          result: outcome.result,
           snapshot: outcome.snapshot,
         } as unknown as Record<string, unknown>,
       };
@@ -3439,6 +3470,7 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
         content: [{ type: "text", text: formatFlowSetupAsText(outcome.result) }],
         structuredContent: {
           ...outcome.result,
+          result: outcome.result,
           snapshot: redactSnapshotForModel(outcome.snapshot),
         } as unknown as Record<string, unknown>,
       };
@@ -3499,6 +3531,7 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
         content: [{ type: "text", text: formatFlowVideoT2vAsText(outcome.result) }],
         structuredContent: {
           ...outcome.result,
+          result: outcome.result,
           snapshot: outcome.snapshot,
         } as unknown as Record<string, unknown>,
       };
@@ -3533,6 +3566,7 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
         content: [{ type: "text", text: formatFlowVideoT2vAsText(outcome.result) }],
         structuredContent: {
           ...outcome.result,
+          result: outcome.result,
           snapshot: redactSnapshotForModel(outcome.snapshot),
         } as unknown as Record<string, unknown>,
       };
@@ -3617,6 +3651,7 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
         content: [{ type: "text", text: formatAiStudioExperimentsR29AsText(outcome.result) }],
         structuredContent: {
           ...outcome.result,
+          result: outcome.result,
           snapshot: outcome.snapshot,
         } as unknown as Record<string, unknown>,
       };
@@ -3651,6 +3686,7 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
         content: [{ type: "text", text: formatAiStudioExperimentsR29AsText(outcome.result) }],
         structuredContent: {
           ...outcome.result,
+          result: outcome.result,
           snapshot: redactSnapshotForModel(outcome.snapshot),
         } as unknown as Record<string, unknown>,
       };
@@ -3685,6 +3721,7 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
         content: [{ type: "text", text: formatAiStudioToolsR28AsText(outcome.result) }],
         structuredContent: {
           ...outcome.result,
+          result: outcome.result,
           snapshot: redactSnapshotForModel(outcome.snapshot),
         } as unknown as Record<string, unknown>,
       };
@@ -3719,6 +3756,7 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
         content: [{ type: "text", text: formatAiStudioToolsR28AsText(outcome.result) }],
         structuredContent: {
           ...outcome.result,
+          result: outcome.result,
           snapshot: outcome.snapshot,
         } as unknown as Record<string, unknown>,
       };
@@ -3777,6 +3815,7 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
         content: [{ type: "text", text: formatFlowImageEditR15AsText(outcome.result) }],
         structuredContent: {
           ...outcome.result,
+          result: outcome.result,
           snapshot: outcome.snapshot,
         } as unknown as Record<string, unknown>,
       };
@@ -3811,6 +3850,7 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
         content: [{ type: "text", text: formatFlowImageEditR15AsText(outcome.result) }],
         structuredContent: {
           ...outcome.result,
+          result: outcome.result,
           snapshot: redactSnapshotForModel(outcome.snapshot),
         } as unknown as Record<string, unknown>,
       };
@@ -3889,6 +3929,7 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
         content: [{ type: "text", text: formatFlowVideoMultiAssetAsText(outcome.result) }],
         structuredContent: {
           ...outcome.result,
+          result: outcome.result,
           snapshot: outcome.snapshot,
         } as unknown as Record<string, unknown>,
       };
@@ -3923,6 +3964,7 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
         content: [{ type: "text", text: formatFlowVideoMultiAssetAsText(outcome.result) }],
         structuredContent: {
           ...outcome.result,
+          result: outcome.result,
           snapshot: redactSnapshotForModel(outcome.snapshot),
         } as unknown as Record<string, unknown>,
       };
@@ -4065,6 +4107,7 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
         content: [{ type: "text", text: formatFlowVideoEditR18AsText(outcome.result) }],
         structuredContent: {
           ...outcome.result,
+          result: outcome.result,
           snapshot: outcome.snapshot,
         } as unknown as Record<string, unknown>,
       };
@@ -4099,6 +4142,7 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
         content: [{ type: "text", text: formatFlowVideoEditR18AsText(outcome.result) }],
         structuredContent: {
           ...outcome.result,
+          result: outcome.result,
           snapshot: redactSnapshotForModel(outcome.snapshot),
         } as unknown as Record<string, unknown>,
       };
@@ -4214,6 +4258,7 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
         content: [{ type: "text", text: formatFlowAssetsR19AsText(outcome.result) }],
         structuredContent: {
           ...outcome.result,
+          result: outcome.result,
           snapshot: outcome.snapshot,
         } as unknown as Record<string, unknown>,
       };
@@ -4248,6 +4293,7 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
         content: [{ type: "text", text: formatFlowAssetsR19AsText(outcome.result) }],
         structuredContent: {
           ...outcome.result,
+          result: outcome.result,
           snapshot: redactSnapshotForModel(outcome.snapshot),
         } as unknown as Record<string, unknown>,
       };
@@ -4593,6 +4639,7 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
         content: [{ type: "text", text: formatCrossPlatformVideoR31AsText(outcome.result) }],
         structuredContent: {
           ...outcome.result,
+          result: outcome.result,
           snapshot: outcome.snapshot,
         } as unknown as Record<string, unknown>,
       };
@@ -4627,6 +4674,143 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
         content: [{ type: "text", text: formatCrossPlatformVideoR31AsText(outcome.result) }],
         structuredContent: {
           ...outcome.result,
+          result: outcome.result,
+          snapshot: redactSnapshotForModel(outcome.snapshot),
+        } as unknown as Record<string, unknown>,
+      };
+    },
+  );
+
+  const SCOPED_TASK_INPUT_SCHEMA = z
+    .object({
+      action: z.enum([
+        "save_draft",
+        "preview",
+        "dispatch",
+        "promote_queued",
+        "commit_receipt",
+        "stop",
+        "mark_interrupted",
+        "reconcile",
+        "get",
+        "list",
+        "list_authorized_inputs",
+        "stage_dropped_input",
+      ]),
+      projectId: z.string().min(1).max(64).optional(),
+      sessionId: z.string().min(1).max(64).optional(),
+      accountAlias: z.string().min(1).max(80).optional(),
+      taskId: z.string().min(1).max(80).optional(),
+      platform: PLATFORM_ENUM.optional(),
+      toolId: z.string().min(1).max(48).optional(),
+      planAction: PLAN_ACTION_ENUM.optional(),
+      channel: z.string().min(1).max(48).optional(),
+      modelId: z.string().min(1).max(80).optional(),
+      promptText: z.string().max(8000).optional(),
+      params: z.record(z.string(), z.unknown()).optional(),
+      selectedFilePaths: z.array(z.string().min(1).max(512)).max(24).optional(),
+      selectedFileIds: z.array(z.string().min(1).max(80)).max(24).optional(),
+      sharedWithAgent: z.boolean().optional(),
+      requestKey: z.string().min(1).max(96).optional(),
+      quoteOnly: z.boolean().optional(),
+      initialDispatchStatus: z.enum(["queued", "running"]).optional(),
+      grantId: z.string().min(1).max(80).optional(),
+      budgetUnitKey: z.string().min(1).max(64).optional(),
+      budgetUnitLabel: z.string().min(1).max(32).optional(),
+      budgetScale: z.number().int().min(1).max(10000).optional(),
+      requiredMinor: z.number().min(0).max(1_000_000_000).optional(),
+      platformVerifiedAvailableMinor: z.number().min(0).nullable().optional(),
+      platformSampledAt: z.string().min(1).max(64).nullable().optional(),
+      ttlMs: z.number().int().min(50).max(3_600_000).optional(),
+      receiptNonce: z.string().min(1).max(128).optional(),
+      expectedDraftVersion: z.number().int().min(1).optional(),
+      expectedAttemptSeq: z.number().int().min(1).optional(),
+      externalRequestRef: z.string().min(1).max(128).optional(),
+      resultText: z.string().max(24000).optional(),
+      resultArtifactPath: z.string().min(1).max(512).optional(),
+      resultSha256: z.string().min(16).max(128).optional(),
+      settledMinor: z.number().min(0).max(1_000_000_000).optional(),
+      hostModelCallsDelta: z.number().int().min(0).max(100).optional(),
+      confirmedUnsubmitted: z.boolean().optional(),
+      reason: z.string().max(240).optional(),
+      resolution: z.enum(["confirmed_unsubmitted", "verified_completed"]).optional(),
+      statusFilter: z
+        .enum(["draft", "queued", "running", "reconciling", "succeeded", "failed"])
+        .optional(),
+      mediaFilter: z
+        .enum(["image", "video", "audio", "document", "script", "other", "all"])
+        .optional(),
+      limit: z.number().int().min(1).max(100).optional(),
+      fileName: z.string().min(1).max(160).optional(),
+      contentBase64: z.string().min(1).max(12_000_000).optional(),
+      jobId: z.string().min(1).max(64).optional(),
+    })
+    .strict();
+
+  registerAppTool(
+    server,
+    "hub_app_scoped_task",
+    {
+      title: "面板统一任务绑定与来源选择器",
+      description:
+        "仅限右侧栏界面调用：持久化跨页/重开恢复的任务与草稿版本、浏览获准目录素材、暂存本人拖放/粘贴文件，以及核验绑定回执与中断对账。",
+      inputSchema: SCOPED_TASK_INPUT_SCHEMA,
+      annotations: {
+        readOnlyHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: {
+          visibility: ["app"],
+        },
+      },
+    },
+    async (args, ctx): Promise<CallToolResult> => {
+      const host = extractHostDiagnostics(server, ctx);
+      service.markPanelConnected(args.sessionId);
+      const outcome = await service.handleScopedTask(args, host, "panel");
+      return {
+        isError: outcome.isError,
+        content: [{ type: "text", text: formatScopedTaskOutcomeAsText(outcome.result) }],
+        structuredContent: {
+          ...outcome.result,
+          result: outcome.result,
+          snapshot: outcome.snapshot,
+        } as unknown as Record<string, unknown>,
+      };
+    },
+  );
+
+  registerAppTool(
+    server,
+    "hub_scoped_task",
+    {
+      title: "统一任务归属、预算预留与回执绑定（Agent 与右栏共享）",
+      description:
+        "与右侧栏共享同一持久化任务账本：支持零消费预估（quoteOnly）、按项目与账号隔离的任务派发与共享预算预留、单次有效回执绑定核验（拒绝错号、过期、重复与迟到覆盖）、停止与断线对账恢复。",
+      inputSchema: SCOPED_TASK_INPUT_SCHEMA,
+      annotations: {
+        readOnlyHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: {
+          resourceUri: PANEL_RESOURCE_URI,
+          visibility: ["model", "app"],
+        },
+      },
+    },
+    async (args, ctx): Promise<CallToolResult> => {
+      const host = extractHostDiagnostics(server, ctx);
+      const outcome = await service.handleScopedTask(args, host, "agent");
+      return {
+        isError: outcome.isError,
+        content: [{ type: "text", text: formatScopedTaskOutcomeAsText(outcome.result) }],
+        structuredContent: {
+          ...outcome.result,
+          result: outcome.result,
           snapshot: redactSnapshotForModel(outcome.snapshot),
         } as unknown as Record<string, unknown>,
       };

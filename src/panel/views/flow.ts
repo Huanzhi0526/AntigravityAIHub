@@ -8,6 +8,7 @@ import { renderFlowManagedSetupCard } from "./flow-setup.js";
 import { renderFlowVideoLimitsCard } from "./flow-video-limits.js";
 import { renderFlowVideoEditCard } from "./flow-video-edit-card.js";
 import { renderFlowVideoMultiAssetCard } from "./flow-video-multi-asset.js";
+import { renderSourcePickerField } from "./source-picker.js";
 import type {
   FlowImageEditOperation,
   FlowImageItemView,
@@ -300,15 +301,25 @@ function renderFlowImageComposer(
           placeholder="描述想生成的画面细节"
         >${escapeHtml(state.flowPromptDraft)}</textarea>
         <div class="field-stack">
-          <label class="field-label" for="flow-image-refs-input">授权参考图路径（可选，每行一个）</label>
-          <textarea
-            id="flow-image-refs-input"
-            class="field-textarea flow-refs-textarea"
-            data-testid="flow-image-refs"
-            data-flow-refs="true"
-            rows="2"
-            placeholder="填写项目已授权输入目录内的本地参考图路径（留空则为文生图）"
-          >${escapeHtml(state.flowImageRefsDraft)}</textarea>
+          ${renderSourcePickerField(state, {
+            target: "flow_image_refs",
+            label: "参考图素材（可选）",
+            buttonLabel: "添加参考图",
+            multiple: true,
+            defaultMediaFilter: "image",
+          })}
+          <details class="source-manual-details" open>
+            <summary>高级：手动查看或编辑已授权路径</summary>
+            <label class="field-label" for="flow-image-refs-input">授权参考图路径（可选，每行一个）</label>
+            <textarea
+              id="flow-image-refs-input"
+              class="field-textarea flow-refs-textarea"
+              data-testid="flow-image-refs"
+              data-flow-refs="true"
+              rows="2"
+              placeholder="填写项目已授权输入目录内的本地参考图路径（留空则为文生图）"
+            >${escapeHtml(state.flowImageRefsDraft)}</textarea>
+          </details>
         </div>
         <div class="composer-params">
           <select id="flow-image-model" aria-label="图片模型" data-flow-param="imageModel">

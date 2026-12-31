@@ -173,31 +173,7 @@ function renderOverviewPriority(state: PanelViewState, snapshot: HubSnapshot): s
 function renderOverviewQuotaAside(snapshot: HubSnapshot): string {
   const configuredBudgets = snapshot.policy.budgets.filter((b) => b.configured);
   if (configuredBudgets.length === 0) {
-    const colab = getPlatformSummary(snapshot, "colab");
-    const sampledText = colab?.sampledAt ? ` · ${formatShortTime(colab.sampledAt)}` : "";
-    const statusRows = snapshot.platforms
-      .map((p) => {
-        const dotClass =
-          p.connectionStatus === "connected"
-            ? "status-dot status-dot-ok"
-            : p.connectionStatus === "degraded"
-              ? "status-dot status-dot-warn"
-              : "status-dot";
-        return `
-          <div class="key-val-row">
-            <span class="key inline-group"><span class="${dotClass}" aria-hidden="true"></span>${escapeHtml(p.displayName.replace("Google ", ""))}</span>
-            <span class="val sub-text">${escapeHtml(p.connectionStatusLabel)}</span>
-          </div>
-        `;
-      })
-      .join("");
-    return `
-      <aside class="overview-aside" aria-label="平台与用量摘要" data-patch-key="overview-aside">
-        <h3>平台概览</h3>
-        <div>${statusRows}</div>
-        <p class="sub-text">暂未设定消费上限${escapeHtml(sampledText)}，可随时在设置中配置。</p>
-      </aside>
-    `;
+    return "";
   }
 
   const rows = configuredBudgets
@@ -416,26 +392,78 @@ export function renderOverviewView(state: PanelViewState, snapshot: HubSnapshot)
 
   const capabilitySearchHtml = renderGlobalCapabilitySearch(state, snapshot);
 
-  const recentToolsHtml = `
-    <section class="section-group section-split" data-patch-key="overview-quick-tools">
-      <h3>快速入口</h3>
+  const readyAiStudioEntry = catalog.entries.find(
+    (entry) => entry.platform === "aistudio" && entry.readinessState === "ready",
+  );
+  const quickOpenersHtml = `
+    <section class="section-group section-split" data-patch-key="overview-quick-openers" data-testid="overview-quick-openers">
+      <div class="row-nowrap">
+        <h3>直接进入表单</h3>
+        <span class="sub-text">仅打开输入页 · 不自动消费</span>
+      </div>
       <div class="slot-list">
-        <button type="button" class="slot-btn" data-action="open-aistudio-tool" data-tool-id="image">
+        <button
+          type="button"
+          class="slot-btn"
+          data-action="quick-open-form"
+          data-target-tab="colab"
+          data-testid="overview-quick-open-colab"
+        >
+          ${renderIcon("gpu")}
+          <span class="slot-copy">
+            <strong class="slot-title">Colab 算力开机</strong>
+            <span class="slot-desc">选择硬件与计划时长（打开表单不自动开机）</span>
+          </span>
+          ${renderIcon("next", "slot-chevron")}
+        </button>
+        <button
+          type="button"
+          class="slot-btn"
+          data-action="quick-open-form"
+          data-target-tab="flow"
+          data-flow-mode="image"
+          data-testid="overview-quick-open-flow-image"
+        >
           ${renderIcon("image")}
           <span class="slot-copy">
-            <strong class="slot-title">生成与编辑图片</strong>
-            <span class="slot-desc">AI Studio · Nano Banana</span>
+            <strong class="slot-title">Flow 生成图片</strong>
+            <span class="slot-desc">填写描述与画幅（未连接也可先写草稿）</span>
           </span>
           ${renderIcon("next", "slot-chevron")}
         </button>
-        <button type="button" class="slot-btn" data-action="open-aistudio-tool" data-tool-id="speech">
-          ${renderIcon("mic")}
+        <button
+          type="button"
+          class="slot-btn"
+          data-action="quick-open-form"
+          data-target-tab="flow"
+          data-flow-mode="video"
+          data-testid="overview-quick-open-flow-video"
+        >
+          ${renderIcon("video")}
           <span class="slot-copy">
-            <strong class="slot-title">语音合成</strong>
-            <span class="slot-desc">AI Studio · 单人旁白与多人对白</span>
+            <strong class="slot-title">Flow 生成视频</strong>
+            <span class="slot-desc">文生、图生、首尾帧与多素材视频表单</span>
           </span>
           ${renderIcon("next", "slot-chevron")}
         </button>
+        ${
+          readyAiStudioEntry
+            ? `<button
+                type="button"
+                class="slot-btn"
+                data-action="open-aistudio-tool"
+                data-tool-id="${escapeHtml(readyAiStudioEntry.panelRoute.toolId ?? "chat")}"
+                data-testid="overview-quick-open-aistudio"
+              >
+                ${renderIcon("chat")}
+                <span class="slot-copy">
+                  <strong class="slot-title">${escapeHtml(readyAiStudioEntry.title)}</strong>
+                  <span class="slot-desc">AI Studio · 已就绪</span>
+                </span>
+                ${renderIcon("next", "slot-chevron")}
+              </button>`
+            : ""
+        }
       </div>
     </section>
   `;
@@ -535,8 +563,8 @@ export function renderOverviewView(state: PanelViewState, snapshot: HubSnapshot)
           ${detectedWorkspaceHtml}
         </section>
         ${capabilitySearchHtml}
+        ${quickOpenersHtml}
         ${renderOverviewCrossPlatformVideoSection(snapshot, state)}
-        ${recentToolsHtml}
         ${globalDraftsHtml}
         ${agentTipHtml}
       </div>

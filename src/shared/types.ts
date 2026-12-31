@@ -3807,8 +3807,67 @@ export interface HubSnapshot {
   overviewPriorityAlerts?: OverviewPriorityAlertsView;
   // R31 (#79) Cross-platform controlled video assembly pipeline summary
   crossPlatformVideoR31?: CrossPlatformVideoR31Summary;
+  // 0.4 Stage 02 (#82): Unified durable scoped tasks (6-state: draft/queued/running/reconciling/succeeded/failed)
+  scopedTasks?: ScopedTaskSnapshotView[];
   warnings: string[];
   error?: HubErrorPayload;
+}
+
+export type ScopedTaskSnapshotStatus =
+  | "draft"
+  | "queued"
+  | "running"
+  | "reconciling"
+  | "succeeded"
+  | "failed";
+
+export interface ScopedTaskSelectedFileSnapshotView {
+  fileId: string;
+  fileName: string;
+  sizeBytes: number;
+  mediaKind: "image" | "video" | "audio" | "document" | "script" | "other";
+  sha256: string;
+  sourceLabel: string;
+  authorizedPath?: string;
+}
+
+export interface ScopedTaskSnapshotView {
+  taskId: string;
+  projectId: string;
+  workspaceFingerprint: string | null;
+  accountAlias: string;
+  sessionId: string;
+  platform: PlatformId;
+  toolId: string;
+  action: PlanAction;
+  channel: string;
+  modelId: string;
+  draftVersion: number;
+  attemptSeq: number;
+  requestKey: string | null;
+  status: ScopedTaskSnapshotStatus;
+  statusLabel: string;
+  sharedWithAgent: boolean;
+  promptText: string;
+  params: Record<string, unknown>;
+  selectedFiles: ScopedTaskSelectedFileSnapshotView[];
+  grantId: string | null;
+  policyVersion: number | null;
+  budgetReservationId: string | null;
+  budgetUnitKey: string | null;
+  reservedMinor: number;
+  settledMinor: number;
+  hostModelCallsUsed: number;
+  externalRequestRef: string | null;
+  resultText: string | null;
+  resultArtifactPath: string | null;
+  resultSha256: string | null;
+  errorCode: string | null;
+  errorMessage: string | null;
+  expiresAt: string | null;
+  callerRole: "panel" | "agent";
+  createdAt: string;
+  updatedAt: string;
 }
 
 export type HubDiagnosticsAction =

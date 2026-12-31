@@ -38,4 +38,5 @@ export * from "./simulated-driver.js";
 export * from "./composite-driver.js";
 export * from "./control.js";
 export * from "./submission-guard.js";
+export * from "./scoped-task-ledger.js";
 export * from "./engine.js";

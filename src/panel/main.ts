@@ -79,6 +79,9 @@ import {
   type PanelViewState,
   type PolicyFormDraft,
   type SettingsSectionId,
+  type SourcePickerEntryView,
+  type SourcePickerMediaFilterId,
+  type SourcePickerTargetId,
   type TaskFilterId,
   type TaskPlatformFilterId,
   type TaskScopeFilterId,
@@ -107,6 +110,128 @@ let activeScopeEpoch = 0;
 let lastRenderedScopeEpoch = 0;
 let isImeComposing = false;
 let pendingRenderAfterComposition = false;
+let flowDraftAutosaveTimer: number | null = null;
+let hydratedFlowComposerScopeKey = "";
+
+class StaleScopeDiscardedError extends Error {
+  readonly isStaleScopeDiscarded = true;
+  constructor(toolName: string, callEpoch: number, currentEpoch: number) {
+    super(
+      `Discarded stale tool response for ${toolName} (epoch ${callEpoch} !== ${currentEpoch})`,
+    );
+    this.name = "StaleScopeDiscardedError";
+  }
+}
+
+function isStaleScopeDiscardedError(err: unknown): boolean {
+  return (
+    err instanceof StaleScopeDiscardedError ||
+    Boolean(
+      err &&
+        typeof err === "object" &&
+        (err as { isStaleScopeDiscarded?: unknown }).isStaleScopeDiscarded === true,
+    )
+  );
+}
+
+function isScopeMutatingToolCall(
+  toolName: string,
+  rawArgs: Record<string, unknown> | undefined,
+): { mutating: boolean; bumpEpochOnDispatch: boolean } {
+  if (toolName === "hub_app_select_project") {
+    return { mutating: true, bumpEpochOnDispatch: true };
+  }
+  if (toolName === "hub_open") {
+    const hasExplicitScope = Boolean(rawArgs?.projectId || rawArgs?.workspacePath);
+    return { mutating: hasExplicitScope, bumpEpochOnDispatch: false };
+  }
+  if (toolName === "hub_policy" || toolName === "hub_app_confirm_policy") {
+    return { mutating: true, bumpEpochOnDispatch: false };
+  }
+  if (toolName === "hub_app_flow_setup") {
+    const action = typeof rawArgs?.action === "string" ? rawArgs.action : "";
+    if (action === "confirm_account_switch" || action === "remove") {
+      return { mutating: true, bumpEpochOnDispatch: true };
+    }
+    if (action === "login") {
+      return { mutating: true, bumpEpochOnDispatch: false };
+    }
+  }
+  if (toolName === "hub_app_component_maintenance") {
+    const action = typeof rawArgs?.action === "string" ? rawArgs.action : "";
+    if (action === "account_switch_recheck" || action === "remove_managed_component") {
+      return { mutating: true, bumpEpochOnDispatch: false };
+    }
+  }
+  return { mutating: false, bumpEpochOnDispatch: false };
+}
+
+function extractEmbeddedSnapshot(structuredContent: unknown): HubSnapshot | null {
+  if (isHubSnapshot(structuredContent)) {
+    return structuredContent;
+  }
+  if (
+    structuredContent &&
+    typeof structuredContent === "object" &&
+    "snapshot" in structuredContent &&
+    isHubSnapshot((structuredContent as { snapshot?: unknown }).snapshot)
+  ) {
+    return (structuredContent as { snapshot: HubSnapshot }).snapshot;
+  }
+  return null;
+}
+
+const rawAppCallServerTool = app.callServerTool.bind(app);
+app.callServerTool = (async (params, options) => {
+  const rawArgs = (params.arguments ?? undefined) as Record<string, unknown> | undefined;
+  const scopePolicy = isScopeMutatingToolCall(params.name, rawArgs);
+  if (scopePolicy.bumpEpochOnDispatch) {
+    activeScopeEpoch += 1;
+    if (flowDraftAutosaveTimer !== null) {
+      window.clearTimeout(flowDraftAutosaveTimer);
+      flowDraftAutosaveTimer = null;
+    }
+  }
+
+  const callEpoch = activeScopeEpoch;
+  const hadInitial = hasReceivedInitialSnapshot;
+  const callProjectId = state.loadedProjectId;
+  const callAccount = state.loadedAccountAlias ?? "";
+  const isBackgroundPoll = params.name === "hub_app_poll" || params.name === "hub_app_set_tab";
+
+  try {
+    const res = await rawAppCallServerTool(params, options);
+    // H4: Unconditionally discard ANY tool response (including superseded select_project!) if a newer scope epoch occurred while in flight
+    if (callEpoch !== activeScopeEpoch) {
+      throw new StaleScopeDiscardedError(params.name, callEpoch, activeScopeEpoch);
+    }
+    if (!scopePolicy.mutating) {
+      if (
+        hadInitial &&
+        !isBackgroundPoll &&
+        (state.loadedProjectId !== callProjectId ||
+          (state.loadedAccountAlias ?? "") !== callAccount)
+      ) {
+        throw new StaleScopeDiscardedError(params.name, callEpoch, activeScopeEpoch);
+      }
+      const embeddedSnap = extractEmbeddedSnapshot(res.structuredContent);
+      if (
+        hadInitial &&
+        !isBackgroundPoll &&
+        embeddedSnap &&
+        (embeddedSnap.activeProject?.projectId ?? null) !== callProjectId
+      ) {
+        throw new StaleScopeDiscardedError(params.name, callEpoch, activeScopeEpoch);
+      }
+    }
+    return res;
+  } catch (err) {
+    if (callEpoch !== activeScopeEpoch && !isStaleScopeDiscardedError(err)) {
+      throw new StaleScopeDiscardedError(params.name, callEpoch, activeScopeEpoch);
+    }
+    throw err;
+  }
+}) as typeof app.callServerTool;
 
 function applyHostContext(ctx: McpUiHostContext | undefined): void {
   if (!ctx) {
@@ -396,11 +521,11 @@ function ingestSnapshotFromStructuredContent(
     return false;
   }
 
-  // Issue #81 Stage 01: Drop stale/out-of-order responses from a superseded project scope epoch
+  // Issue #81 Stage 01 + 0.4 Stage 02 (H4): Always enforce epoch match even on superseded project switches
+  if (options.requestScopeEpoch !== undefined && options.requestScopeEpoch !== activeScopeEpoch) {
+    return false;
+  }
   if (!options.isProjectSwitch) {
-    if (options.requestScopeEpoch !== undefined && options.requestScopeEpoch !== activeScopeEpoch) {
-      return false;
-    }
     if (
       options.requestProjectId !== undefined &&
       options.requestProjectId !== null &&
@@ -410,7 +535,8 @@ function ingestSnapshotFromStructuredContent(
     }
   }
 
-  // Drop stale / out-of-order poll responses strictly by sequence counter & stateVersion
+  // Drop stale / out-of-order poll & non-switch responses strictly by sequence counter & stateVersion.
+  // Project switches are already strictly ordered by activeScopeEpoch above; authoritative switch resets highestAppliedStateVersion.
   if (options.fromPollSeq !== undefined) {
     if (options.fromPollSeq < highestAppliedPollSeq) {
       return false;
@@ -427,7 +553,9 @@ function ingestSnapshotFromStructuredContent(
     return false;
   }
 
-  highestAppliedStateVersion = Math.max(highestAppliedStateVersion, candidate.stateVersion);
+  highestAppliedStateVersion = options.isProjectSwitch
+    ? candidate.stateVersion
+    : Math.max(highestAppliedStateVersion, candidate.stateVersion);
 
   const nextProjectId = candidate.activeProject?.projectId ?? null;
   const nextAccountScope = resolveSnapshotAccountScope(candidate);
@@ -436,12 +564,19 @@ function ingestSnapshotFromStructuredContent(
     hasReceivedInitialSnapshot && nextAccountScope !== (state.loadedAccountAlias ?? "");
 
   if (!hasReceivedInitialSnapshot) {
+    hydratedFlowComposerScopeKey = "";
     state.loadedProjectId = nextProjectId;
     state.loadedAccountAlias = nextAccountScope;
     if (nextProjectId) {
       hydrateFlowVideoDraftFromSnapshot(candidate, nextProjectId, nextAccountScope);
+      hydrateScopedComposerDraftFromSnapshot(candidate, nextProjectId, nextAccountScope);
     }
   } else if (projectChanged || accountChanged) {
+    if (flowDraftAutosaveTimer !== null) {
+      window.clearTimeout(flowDraftAutosaveTimer);
+      flowDraftAutosaveTimer = null;
+    }
+    hydratedFlowComposerScopeKey = "";
     if (state.loadedProjectId) {
       const prevScopeKey = `${state.loadedProjectId}\0${state.loadedAccountAlias ?? ""}`;
       const outgoingDraftId = state.flowVideoMultiDraftId.trim() || "draft-1";
@@ -469,9 +604,18 @@ function ingestSnapshotFromStructuredContent(
       } else {
         hydrateFlowVideoDraftFromSnapshot(candidate, nextProjectId, nextAccountScope);
       }
+      hydrateScopedComposerDraftFromSnapshot(candidate, nextProjectId, nextAccountScope);
     }
   } else {
     state.loadedAccountAlias = nextAccountScope;
+    const currentScopeKey = `${nextProjectId ?? ""}\0${nextAccountScope}`;
+    if (
+      nextProjectId &&
+      hydratedFlowComposerScopeKey !== currentScopeKey &&
+      flowDraftAutosaveTimer === null
+    ) {
+      hydrateScopedComposerDraftFromSnapshot(candidate, nextProjectId, nextAccountScope);
+    }
   }
 
   hasReceivedInitialSnapshot = true;
@@ -511,10 +655,15 @@ function ingestSnapshotFromStructuredContent(
 
 // Issue #81 Round 2 (Finding D): Resolve stable account scope key & hydrate ONLY editable draft fields
 function resolveSnapshotAccountScope(candidate: HubSnapshot): string {
-  const placeholders = new Set(["未绑定", "未知", "未登录"]);
+  const isPlaceholder = (raw: string): boolean =>
+    !raw ||
+    raw.startsWith("未") ||
+    raw === "未知" ||
+    raw.toLowerCase() === "unbound" ||
+    raw.toLowerCase() === "unknown";
   const policyAlias =
     typeof candidate.policy?.accountAlias === "string" ? candidate.policy.accountAlias.trim() : "";
-  if (policyAlias && !placeholders.has(policyAlias)) {
+  if (!isPlaceholder(policyAlias)) {
     return policyAlias;
   }
   const flowPlat = candidate.platforms.find((p) => p.id === "flow");
@@ -522,10 +671,142 @@ function resolveSnapshotAccountScope(candidate: HubSnapshot): string {
     typeof flowPlat?.flowManagedSetup?.verifiedAccountAlias === "string"
       ? flowPlat.flowManagedSetup.verifiedAccountAlias.trim()
       : "";
-  if (flowVerifiedAlias && !placeholders.has(flowVerifiedAlias)) {
+  if (!isPlaceholder(flowVerifiedAlias)) {
     return flowVerifiedAlias;
   }
   return "";
+}
+
+function hashUnicodeScopeKey(raw: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    h1 ^= code;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= code + i;
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  return `${(h1 >>> 0).toString(16).padStart(8, "0")}${(h2 >>> 0).toString(16).padStart(8, "0")}`;
+}
+
+function buildFlowComposerDraftTaskId(projectId: string, accountScope: string): string {
+  const acctDigest = hashUnicodeScopeKey(accountScope || "unbound");
+  return `draft_flow_composer_${projectId}_${acctDigest}`;
+}
+
+function hydrateScopedComposerDraftFromSnapshot(
+  candidate: HubSnapshot,
+  targetProjectId: string,
+  targetAccountScope: string,
+): void {
+  const scopeKey = `${targetProjectId}\0${targetAccountScope}`;
+  if (hydratedFlowComposerScopeKey === scopeKey) {
+    return;
+  }
+  const expectedId = buildFlowComposerDraftTaskId(targetProjectId, targetAccountScope);
+  const found = candidate.scopedTasks?.find(
+    (t) => t.taskId === expectedId && t.projectId === targetProjectId && t.status === "draft",
+  );
+  if (!found) return;
+  hydratedFlowComposerScopeKey = scopeKey;
+  if (!state.flowPromptDraft && found.promptText.length > 0) {
+    state.flowPromptDraft = found.promptText;
+  }
+  if (found.modelId) {
+    state.flowImageModel = found.modelId;
+  }
+  if (
+    found.params.flowMode === "image" ||
+    found.params.flowMode === "video" ||
+    found.params.flowMode === "edit"
+  ) {
+    state.flowMode = found.params.flowMode;
+  }
+  if (typeof found.params.aspectRatio === "string" && found.params.aspectRatio) {
+    state.flowAspectRatio = found.params.aspectRatio;
+  }
+  if (typeof found.params.count === "string" && found.params.count) {
+    state.flowImageCount = found.params.count;
+  }
+  const filesWithPaths = found.selectedFiles.filter(
+    (f): f is typeof f & { authorizedPath: string } =>
+      typeof f.authorizedPath === "string" && f.authorizedPath.length > 0,
+  );
+  if (filesWithPaths.length > 0) {
+    state.sourcePickerSelectedByTarget.flow_image_refs = filesWithPaths.map((f) => ({
+      fileId: f.fileId,
+      fileName: f.fileName,
+      sizeBytes: f.sizeBytes,
+      mediaKind: f.mediaKind,
+      sha256Short: f.sha256.slice(0, 16),
+      sourceLabel: f.sourceLabel,
+      authorizedPath: f.authorizedPath,
+      previewDataUri: null,
+    }));
+    state.flowImageRefsDraft = filesWithPaths.map((f) => f.authorizedPath).join("\n");
+  }
+}
+
+async function persistFlowComposerScopedDraftNow(): Promise<void> {
+  if (!state.canCallServerTools || !state.loadedProjectId) return;
+  const originEpoch = activeScopeEpoch;
+  const originProjectId = state.loadedProjectId;
+  const originAccount = state.loadedAccountAlias ?? "";
+  const selectedPaths = (state.sourcePickerSelectedByTarget.flow_image_refs ?? []).map(
+    (x) => x.authorizedPath,
+  );
+  try {
+    const res = await app.callServerTool({
+      name: "hub_app_scoped_task",
+      arguments: {
+        action: "save_draft",
+        projectId: originProjectId,
+        ...(originAccount ? { accountAlias: originAccount } : {}),
+        ...(state.snapshot?.session?.sessionId
+          ? { sessionId: state.snapshot.session.sessionId }
+          : {}),
+        taskId: buildFlowComposerDraftTaskId(originProjectId, originAccount),
+        platform: "flow",
+        toolId: "image",
+        channel: "flow_cli",
+        modelId: state.flowImageModel || "Nano Banana",
+        promptText: state.flowPromptDraft,
+        params: {
+          flowMode: state.flowMode,
+          aspectRatio: state.flowAspectRatio,
+          count: state.flowImageCount,
+        },
+        selectedFilePaths: selectedPaths,
+      },
+    });
+    if (originEpoch !== activeScopeEpoch) return;
+    const sc = res.structuredContent as { snapshot?: unknown } | undefined;
+    if (sc?.snapshot) {
+      ingestSnapshotFromStructuredContent(sc.snapshot, {
+        requestScopeEpoch: originEpoch,
+        requestProjectId: originProjectId,
+      });
+    }
+  } catch {
+    // Silent background draft persistence
+  }
+}
+
+function scheduleFlowComposerScopedDraftSave(): void {
+  if (state.loadedProjectId) {
+    hydratedFlowComposerScopeKey = `${state.loadedProjectId}\0${state.loadedAccountAlias ?? ""}`;
+  }
+  if (flowDraftAutosaveTimer !== null) {
+    window.clearTimeout(flowDraftAutosaveTimer);
+  }
+  const scheduledEpoch = activeScopeEpoch;
+  flowDraftAutosaveTimer = window.setTimeout(() => {
+    flowDraftAutosaveTimer = null;
+    if (scheduledEpoch === activeScopeEpoch) {
+      void persistFlowComposerScopedDraftNow();
+    }
+  }, 200);
 }
 
 function hydrateFlowVideoDraftFromSnapshot(
@@ -597,6 +878,7 @@ async function callFlowSetupAction(
   options: { disclosureAcknowledged?: boolean; confirmAccountSwitch?: boolean } = {},
 ): Promise<void> {
   if (!state.canCallServerTools) return;
+  const reqProjectId = state.loadedProjectId;
   state.busy = true;
   state.flowSetupPanelOpen = true;
   state.flowSetupFeedback = null;
@@ -607,6 +889,10 @@ async function callFlowSetupAction(
       setupAction === "confirm_account_switch" ||
       setupAction === "reject_account_switch" ||
       setupAction === "remove";
+    const reqEpoch =
+      setupAction === "confirm_account_switch" || setupAction === "remove"
+        ? activeScopeEpoch + 1
+        : activeScopeEpoch;
     const args: Record<string, unknown> = {
       action: setupAction,
       sessionId: state.snapshot?.session.sessionId,
@@ -622,6 +908,9 @@ async function callFlowSetupAction(
       name: "hub_app_flow_setup",
       arguments: args,
     });
+    if (reqEpoch !== activeScopeEpoch) {
+      return;
+    }
     const structured = result.structuredContent as
       | {
           ok?: boolean;
@@ -630,8 +919,19 @@ async function callFlowSetupAction(
           snapshot?: unknown;
         }
       | undefined;
+    const wasUnboundBeforeLogin = setupAction === "login" && !(state.loadedAccountAlias ?? "");
+    const preLoginSourceChips = wasUnboundBeforeLogin
+      ? [...(state.sourcePickerSelectedByTarget.flow_image_refs ?? [])]
+      : [];
+    const preLoginRefsDraft = wasUnboundBeforeLogin ? state.flowImageRefsDraft : "";
     if (structured?.snapshot) {
-      ingestSnapshotFromStructuredContent(structured.snapshot);
+      ingestSnapshotFromStructuredContent(structured.snapshot, {
+        requestScopeEpoch: reqEpoch,
+        requestProjectId: isAccountBoundaryReset ? null : reqProjectId,
+      });
+    }
+    if (state.loadedProjectId !== reqProjectId && !isAccountBoundaryReset) {
+      return;
     }
     if (isAccountBoundaryReset && Boolean(structured?.ok ?? !result.isError)) {
       // Issue #81 User Story 14: Never retain previous account's draft in input box after switching accounts or removing managed session.
@@ -640,9 +940,23 @@ async function callFlowSetupAction(
           ? structured.restoredDraft.prompt
           : "";
     } else if (structured?.restoredDraft && typeof structured.restoredDraft.prompt === "string") {
-      // Restore original draft verbatim after same-account recheck / cancel recovery
+      // Restore original draft verbatim after first-time login / same-account recheck / cancel recovery
       if (!state.flowPromptDraft && structured.restoredDraft.prompt) {
         state.flowPromptDraft = structured.restoredDraft.prompt;
+      }
+      if (
+        wasUnboundBeforeLogin &&
+        preLoginSourceChips.length > 0 &&
+        (state.sourcePickerSelectedByTarget.flow_image_refs ?? []).length === 0
+      ) {
+        state.sourcePickerSelectedByTarget.flow_image_refs = preLoginSourceChips;
+        state.flowImageRefsDraft = preLoginRefsDraft;
+      }
+      if (
+        wasUnboundBeforeLogin &&
+        (state.flowPromptDraft || preLoginSourceChips.length > 0)
+      ) {
+        scheduleFlowComposerScopedDraftSave();
       }
     }
     const ok = Boolean(structured?.ok ?? !result.isError);
@@ -650,6 +964,7 @@ async function callFlowSetupAction(
     state.flowSetupFeedback = { ok, text: msg };
     state.liveMessage = msg;
   } catch (err) {
+    if (isStaleScopeDiscardedError(err)) return;
     const msg = err instanceof Error ? err.message : String(err);
     state.flowSetupFeedback = { ok: false, text: `Flow 准备调用失败：${msg}` };
     state.liveMessage = state.flowSetupFeedback.text;
@@ -715,6 +1030,7 @@ async function callDiagnosticsTool(
       nextFocus = "#btn-lifecycle-preflight";
     }
   } catch (error) {
+    if (isStaleScopeDiscardedError(error)) return;
     const msg = error instanceof Error ? error.message : String(error);
     state.diagnosticsError = `调用诊断工具失败：${msg}`;
     state.liveMessage = state.diagnosticsError;
@@ -783,6 +1099,7 @@ async function callComponentMaintenanceTool(
       state.liveMessage = state.componentMaintenanceError;
     }
   } catch (error) {
+    if (isStaleScopeDiscardedError(error)) return;
     const msg = error instanceof Error ? error.message : String(error);
     state.componentMaintenanceError = `调用组件维护工具失败：${msg}`;
     state.liveMessage = state.componentMaintenanceError;
@@ -896,6 +1213,7 @@ async function callFlowVideoSceneTool(
     state.flowSceneFeedback = { ok: !result.isError && !structured?.error, text: msg };
     state.liveMessage = msg;
   } catch (err) {
+    if (isStaleScopeDiscardedError(err)) return;
     const msg = err instanceof Error ? err.message : "调用场景编辑接口失败。";
     state.flowSceneFeedback = { ok: false, text: msg };
     state.liveMessage = msg;
@@ -978,6 +1296,7 @@ async function callArtifactsStorageTool(
       state.liveMessage = msg;
     }
   } catch (error) {
+    if (isStaleScopeDiscardedError(error)) return;
     const msg = `存储操作失败：${error instanceof Error ? error.message : String(error)}`;
     if (args.action === "set_default_dir") {
       state.toolboxStorageError = msg;
@@ -998,14 +1317,26 @@ async function callGlobalDraftTool(
   if (!state.canCallServerTools) {
     return;
   }
+  const reqEpoch = activeScopeEpoch;
+  const reqProjectId = state.loadedProjectId;
+  const reqAccount = state.loadedAccountAlias ?? "";
+  const scopedArgs: Record<string, unknown> = {
+    ...(reqProjectId && !("projectId" in args) ? { projectId: reqProjectId } : {}),
+    ...(reqAccount && !("accountAlias" in args) ? { accountAlias: reqAccount } : {}),
+    ...(state.snapshot?.session?.sessionId && !("sessionId" in args)
+      ? { sessionId: state.snapshot.session.sessionId }
+      : {}),
+    ...args,
+  };
   state.busy = true;
   state.globalDraftError = null;
   render(options.focusAfter);
   try {
     const result = await app.callServerTool({
       name: "hub_app_global_draft",
-      arguments: args,
+      arguments: scopedArgs,
     });
+    if (reqEpoch !== activeScopeEpoch) return;
     const structured = result.structuredContent as
       | {
           ok?: boolean;
@@ -1021,8 +1352,11 @@ async function callGlobalDraftTool(
       ingestSnapshotFromStructuredContent(structured.snapshot, {
         liveMessage: options.liveMessage ?? structured.summary,
         syncTabFromServer: false,
+        requestScopeEpoch: reqEpoch,
+        requestProjectId: reqProjectId,
       });
     }
+    if (reqEpoch !== activeScopeEpoch) return;
 
     if (structured?.ok === false) {
       const errText = structured.error?.message ?? structured.summary ?? "全局草稿操作失败。";
@@ -1045,6 +1379,7 @@ async function callGlobalDraftTool(
       state.liveMessage = options.liveMessage ?? "已关闭全局草稿。";
     }
   } catch (error) {
+    if (isStaleScopeDiscardedError(error)) return;
     const msg = error instanceof Error ? error.message : String(error);
     state.globalDraftError = `全局草稿操作失败：${msg}`;
     state.liveMessage = state.globalDraftError;
@@ -1124,6 +1459,7 @@ async function callAiStudioAudioTool(
       state.liveMessage = structured.summary;
     }
   } catch (err) {
+    if (isStaleScopeDiscardedError(err)) return;
     state.aiStudioAudioError = err instanceof Error ? err.message : "录音转写调用异常。";
     state.liveMessage = state.aiStudioAudioError;
   } finally {
@@ -1216,6 +1552,7 @@ async function callAiStudioToolsR28(
       state.aiStudioToolsR28Feedback = structured.message ?? "已完成四项工具资格核查。";
     }
   } catch (err) {
+    if (isStaleScopeDiscardedError(err)) return;
     state.aiStudioToolsR28Error = err instanceof Error ? err.message : String(err);
   } finally {
     state.busy = false;
@@ -1285,6 +1622,7 @@ async function callAiStudioReasoningTool(
       state.aiStudioReasoningFeedback = structured.summary;
     }
   } catch (err) {
+    if (isStaleScopeDiscardedError(err)) return;
     state.aiStudioReasoningError =
       err instanceof Error ? err.message : "调用推理与工具接口失败。";
   } finally {
@@ -1360,6 +1698,7 @@ async function callAiStudioChatTool(
     state.aiStudioChatFeedback = structured.summary ?? "操作已完成。";
     state.liveMessage = state.aiStudioChatFeedback;
   } catch (error) {
+    if (isStaleScopeDiscardedError(error)) return;
     state.aiStudioChatError =
       error instanceof Error ? `操作失败：${error.message}` : "操作失败，请重试。";
   } finally {
@@ -1417,6 +1756,7 @@ async function callAiStudioSpeechTool(
     state.aiStudioSpeechFeedback = structured.summary ?? "语音操作已完成。";
     state.liveMessage = state.aiStudioSpeechFeedback;
   } catch (error) {
+    if (isStaleScopeDiscardedError(error)) return;
     state.aiStudioSpeechError =
       error instanceof Error
         ? `操作失败（已保留脚本与音色设置）：${error.message}`
@@ -1498,6 +1838,7 @@ async function callAiStudioImageTool(
     state.aiStudioImageFeedback = structured.summary ?? "操作已完成。";
     state.liveMessage = state.aiStudioImageFeedback;
   } catch (error) {
+    if (isStaleScopeDiscardedError(error)) return;
     state.aiStudioImageError =
       error instanceof Error ? `操作失败：${error.message}` : "操作失败，请重试。";
   } finally {
@@ -1584,6 +1925,7 @@ async function callAiStudioDraftTool(
       }
     }
   } catch (error) {
+    if (isStaleScopeDiscardedError(error)) return;
     const msg = error instanceof Error ? error.message : String(error);
     if (options.stayInToolId) {
       state.aiStudioToolError = `草稿操作失败：${msg}`;
@@ -1782,6 +2124,7 @@ async function callAgentShareTool(
       }
     }
   } catch (error) {
+    if (isStaleScopeDiscardedError(error)) return;
     const msg = `受限交接请求失败：${error instanceof Error ? error.message : String(error)}`;
     state.agentShareError = msg;
     state.liveMessage = msg;
@@ -1831,6 +2174,7 @@ async function callPublicHandoffTool(
       state.liveMessage = structured.summary ?? "已取消待接手步骤。";
     }
   } catch (error) {
+    if (isStaleScopeDiscardedError(error)) return;
     const msg = error instanceof Error ? error.message : String(error);
     state.handoffImportErrors[options.handoffRef] = `网页接手操作失败：${msg}`;
     state.liveMessage = state.handoffImportErrors[options.handoffRef]!;
@@ -1936,6 +2280,7 @@ async function runFlowImageZeroSpendEstimate(): Promise<void> {
         : "零消费预估已拦截，请查看阻塞原因。";
     }
   } catch (error) {
+    if (isStaleScopeDiscardedError(error)) return;
     state.flowImageLastPlan = null;
     state.flowImageEstimateError = `调用零消费预估失败：${error instanceof Error ? error.message : String(error)}`;
     state.liveMessage = state.flowImageEstimateError;
@@ -1988,6 +2333,7 @@ async function submitFlowImageManualPlan(): Promise<void> {
       state.liveMessage = structured?.result?.message ?? "已启动 Flow 逐张图片生成。";
     }
   } catch (error) {
+    if (isStaleScopeDiscardedError(error)) return;
     state.flowImageEstimateError = `启动生成失败：${error instanceof Error ? error.message : String(error)}`;
     state.liveMessage = state.flowImageEstimateError;
   } finally {
@@ -2058,6 +2404,7 @@ async function runFlowImageEditInspect(): Promise<void> {
     }
     state.liveMessage = state.flowEditFeedback.text;
   } catch (error) {
+    if (isStaleScopeDiscardedError(error)) return;
     state.flowEditFeedback = {
       ok: false,
       text: `核验失败：${error instanceof Error ? error.message : String(error)}`,
@@ -2135,6 +2482,7 @@ async function runFlowImageEditExecute(): Promise<void> {
     }
     state.liveMessage = state.flowEditFeedback.text;
   } catch (error) {
+    if (isStaleScopeDiscardedError(error)) return;
     state.flowEditFeedback = {
       ok: false,
       text: `执行编辑失败：${error instanceof Error ? error.message : String(error)}`,
@@ -2196,6 +2544,7 @@ async function runFlowImageEditImport(): Promise<void> {
     }
     state.liveMessage = state.flowEditFeedback.text;
   } catch (error) {
+    if (isStaleScopeDiscardedError(error)) return;
     state.flowEditFeedback = {
       ok: false,
       text: `导入失败：${error instanceof Error ? error.message : String(error)}`,
@@ -2221,10 +2570,7 @@ async function callServerToolSafe(
 
   const isPoll = options.isPoll || name === "hub_app_poll";
   const isProjectSwitch = name === "hub_app_select_project";
-  if (isProjectSwitch) {
-    activeScopeEpoch += 1;
-  }
-  const requestScopeEpoch = activeScopeEpoch;
+  const requestScopeEpoch = isProjectSwitch ? activeScopeEpoch + 1 : activeScopeEpoch;
   const requestProjectId = isProjectSwitch ? null : state.loadedProjectId;
   const seq = isPoll ? ++pollRequestSeq : undefined;
   if (isPoll) {
@@ -2301,6 +2647,7 @@ async function callServerToolSafe(
       });
     }
   } catch (error) {
+    if (isStaleScopeDiscardedError(error)) return;
     if (!options.silent) {
       const msg = error instanceof Error ? error.message : String(error);
       state.connectionError = `与 AI Hub 服务通信失败：${msg}`;
@@ -2382,6 +2729,7 @@ async function submitPolicyAction(action: "propose" | "tighten"): Promise<void> 
       render("#btn-toggle-policy-form");
     }
   } catch (error) {
+    if (isStaleScopeDiscardedError(error)) return;
     state.liveMessage = error instanceof Error ? error.message : String(error);
     render("#btn-submit-proposal");
   }
@@ -2418,6 +2766,257 @@ app.onhostcontextchanged = (ctx) => {
   applyHostContext(ctx);
 };
 
+// 0.4 Stage 02: Reusable Source Picker helpers (pick, preview, remove, drag/drop & paste)
+function encodeBytesToBase64(bytes: Uint8Array): string {
+  const chunkSize = 0x8000;
+  let binary = "";
+  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+    const slice = bytes.subarray(offset, Math.min(offset + chunkSize, bytes.length));
+    binary += String.fromCharCode(...slice);
+  }
+  return btoa(binary);
+}
+
+function isValidSourcePickerTarget(val: string | undefined): val is SourcePickerTargetId {
+  return (
+    val === "flow_image_refs" ||
+    val === "flow_video_start" ||
+    val === "flow_video_end" ||
+    val === "flow_video_refs" ||
+    val === "flow_edit_refs" ||
+    val === "colab_upload" ||
+    val === "aistudio_chat" ||
+    val === "aistudio_image" ||
+    val === "aistudio_audio"
+  );
+}
+
+function syncSourcePickerTargetToField(target: SourcePickerTargetId): void {
+  const items = state.sourcePickerSelectedByTarget[target] ?? [];
+  const joined = items.map((x) => x.authorizedPath).join("\n");
+  const first = items[0]?.authorizedPath ?? "";
+
+  switch (target) {
+    case "flow_image_refs":
+      if (state.loadedProjectId) {
+        hydratedFlowComposerScopeKey = `${state.loadedProjectId}\0${state.loadedAccountAlias ?? ""}`;
+      }
+      state.flowImageRefsDraft = joined;
+      state.flowImageLastPlan = null;
+      state.flowImageEstimateError = null;
+      void persistFlowComposerScopedDraftNow();
+      break;
+    case "flow_video_start":
+      state.flowVideoStartFramePath = first;
+      state.flowVideoMultiStartFramePath = first;
+      state.flowVideoEstimate = null;
+      state.flowVideoMultiPreview = null;
+      break;
+    case "flow_video_end":
+      state.flowVideoEndFramePath = first;
+      state.flowVideoMultiEndFramePath = first;
+      state.flowVideoEstimate = null;
+      state.flowVideoMultiPreview = null;
+      break;
+    case "flow_video_refs":
+      state.flowVideoReferencePaths = joined;
+      state.flowVideoMultiRefPathsText = joined;
+      state.flowVideoEstimate = null;
+      state.flowVideoMultiPreview = null;
+      break;
+    case "flow_edit_refs":
+      state.flowEditExtraRefsDraft = joined;
+      break;
+    case "colab_upload":
+      state.colabR10LocalFile = first;
+      state.colabFilesUploadLocalPath = first;
+      break;
+    case "aistudio_chat":
+      state.aiStudioChatAttachmentsInput = joined;
+      state.aiStudioChatDisclosure = null;
+      break;
+    case "aistudio_image":
+      state.aiStudioImageRefsInput = joined;
+      state.aiStudioImagePreview = null;
+      break;
+    case "aistudio_audio":
+      state.aiStudioAudioPathInput = first;
+      state.aiStudioAudioInspection = null;
+      state.aiStudioAudioUploadDisclosure = null;
+      break;
+  }
+}
+
+async function loadSourcePickerCandidates(): Promise<void> {
+  if (!state.canCallServerTools) return;
+  const originEpoch = activeScopeEpoch;
+  const originProjectId = state.loadedProjectId;
+  const originAccount = state.loadedAccountAlias ?? "";
+  state.sourcePickerLoading = true;
+  state.sourcePickerError = null;
+  render();
+  try {
+    const res = await app.callServerTool({
+      name: "hub_app_scoped_task",
+      arguments: {
+        action: "list_authorized_inputs",
+        ...(originProjectId ? { projectId: originProjectId } : {}),
+        ...(originAccount ? { accountAlias: originAccount } : {}),
+        mediaFilter: state.sourcePickerMediaFilter,
+        ...(state.snapshot?.session?.sessionId
+          ? { sessionId: state.snapshot.session.sessionId }
+          : {}),
+      },
+    });
+    if (originEpoch !== activeScopeEpoch) return;
+    const sc = res.structuredContent as
+      | {
+          ok?: boolean;
+          message?: string;
+          authorizedInputs?: SourcePickerEntryView[];
+          result?: {
+            ok?: boolean;
+            message?: string;
+            authorizedInputs?: SourcePickerEntryView[];
+          };
+          snapshot?: unknown;
+        }
+      | undefined;
+    if (sc?.snapshot) {
+      ingestSnapshotFromStructuredContent(sc.snapshot, {
+        requestScopeEpoch: originEpoch,
+        requestProjectId: originProjectId,
+      });
+    }
+    if (originEpoch !== activeScopeEpoch) return;
+    const payload = sc?.result ?? sc;
+    if (res.isError || payload?.ok === false) {
+      state.sourcePickerError = payload?.message ?? "读取可选素材列表失败。";
+      state.sourcePickerErrorTarget = state.sourcePickerTarget;
+      state.sourcePickerCandidates = [];
+    } else {
+      state.sourcePickerCandidates = Array.isArray(payload?.authorizedInputs)
+        ? payload.authorizedInputs
+        : [];
+    }
+  } catch (err) {
+    if (isStaleScopeDiscardedError(err)) return;
+    state.sourcePickerError = err instanceof Error ? err.message : String(err);
+    state.sourcePickerErrorTarget = state.sourcePickerTarget;
+  } finally {
+    if (originEpoch === activeScopeEpoch) {
+      state.sourcePickerLoading = false;
+      render();
+    }
+  }
+}
+
+async function stageFilesForSourcePicker(
+  files: readonly File[],
+  target: SourcePickerTargetId,
+  multiple: boolean,
+): Promise<void> {
+  if (!state.canCallServerTools || files.length === 0) return;
+  const originEpoch = activeScopeEpoch;
+  const originProjectId = state.loadedProjectId;
+  const originAccount = state.loadedAccountAlias ?? "";
+  state.busy = true;
+  state.sourcePickerError = null;
+  state.sourcePickerErrorTarget = target;
+  render();
+  const toStage = multiple ? files : [files[0]!];
+  try {
+    for (const file of toStage) {
+      if (originEpoch !== activeScopeEpoch) return;
+      const buf = new Uint8Array(await file.arrayBuffer());
+      if (originEpoch !== activeScopeEpoch) return;
+      const contentBase64 = encodeBytesToBase64(buf);
+      const res = await app.callServerTool({
+        name: "hub_app_scoped_task",
+        arguments: {
+          action: "stage_dropped_input",
+          ...(originProjectId ? { projectId: originProjectId } : {}),
+          ...(originAccount ? { accountAlias: originAccount } : {}),
+          fileName: file.name || "pasted-asset.png",
+          contentBase64,
+          ...(state.snapshot?.session?.sessionId
+            ? { sessionId: state.snapshot.session.sessionId }
+            : {}),
+        },
+      });
+      if (originEpoch !== activeScopeEpoch) return;
+      const sc = res.structuredContent as
+        | {
+            ok?: boolean;
+            message?: string;
+            stagedInput?: SourcePickerEntryView;
+            result?: {
+              ok?: boolean;
+              message?: string;
+              stagedInput?: SourcePickerEntryView;
+            };
+            snapshot?: unknown;
+          }
+        | undefined;
+      if (sc?.snapshot) {
+        ingestSnapshotFromStructuredContent(sc.snapshot, {
+          requestScopeEpoch: originEpoch,
+          requestProjectId: originProjectId,
+        });
+      }
+      if (originEpoch !== activeScopeEpoch) return;
+      const payload = sc?.result ?? sc;
+      if (res.isError || payload?.ok === false || !payload?.stagedInput) {
+        const errMsg = payload?.message ?? "添加素材被安全策略拦截。";
+        state.sourcePickerError = errMsg;
+        state.sourcePickerErrorTarget = target;
+        state.liveMessage = errMsg;
+        break;
+      }
+      const staged = payload.stagedInput;
+      const existing = state.sourcePickerSelectedByTarget[target] ?? [];
+      if (multiple) {
+        if (!existing.some((x) => x.authorizedPath === staged.authorizedPath)) {
+          state.sourcePickerSelectedByTarget[target] = [...existing, staged];
+        }
+      } else {
+        state.sourcePickerSelectedByTarget[target] = [staged];
+      }
+      if (!state.sourcePickerCandidates.some((x) => x.authorizedPath === staged.authorizedPath)) {
+        state.sourcePickerCandidates = [staged, ...state.sourcePickerCandidates];
+      }
+      syncSourcePickerTargetToField(target);
+      state.liveMessage = `已添加受控素材「${staged.fileName}」。`;
+    }
+  } catch (err) {
+    if (isStaleScopeDiscardedError(err)) return;
+    const msg = err instanceof Error ? err.message : String(err);
+    state.sourcePickerError = msg;
+    state.sourcePickerErrorTarget = target;
+    state.liveMessage = msg;
+  } finally {
+    state.busy = false;
+    if (originEpoch === activeScopeEpoch) {
+      render(
+        state.sourcePickerOpen
+          ? "#btn-source-picker-browse"
+          : `#btn-source-picker-${CSS.escape(target)}`,
+      );
+    }
+  }
+}
+
+function closeSourcePickerModal(): void {
+  const restoreSel = state.sourcePickerReturnFocusSelector ?? `#tab-${state.lastMainTab}`;
+  state.sourcePickerOpen = false;
+  state.sourcePickerTarget = null;
+  state.sourcePickerError = null;
+  state.sourcePickerErrorTarget = null;
+  state.sourcePickerModalPreviewFileId = null;
+  state.sourcePickerReturnFocusSelector = null;
+  render(restoreSel);
+}
+
 // Track Chinese / CJK IME composition so background polling never interrupts typing!
 rootEl.addEventListener("compositionstart", () => {
   isImeComposing = true;
@@ -2448,6 +3047,166 @@ rootEl.addEventListener("click", (event) => {
       const focusSel = isMainTab(normalized) ? `#tab-${normalized}` : null;
       void selectTab(normalized, focusSel);
     }
+    return;
+  }
+
+  // 0.4 Stage 02: Overview zero-spend direct form openers (never auto-submits or spends)
+  if (action === "quick-open-form") {
+    const rawTab = target.dataset.targetTab;
+    const flowMode = target.dataset.flowMode as FlowModeId | undefined;
+    if (rawTab === "flow") {
+      state.flowMode = flowMode === "video" || flowMode === "edit" ? flowMode : "image";
+      void selectTab("flow", "#flow-prompt-input");
+    } else if (rawTab === "colab") {
+      void selectTab("colab", "#tab-colab");
+    }
+    return;
+  }
+
+  // 0.4 Stage 02: Reusable Source Picker actions
+  if (action === "open-source-picker") {
+    const rawTarget = target.dataset.sourceTarget;
+    if (!isValidSourcePickerTarget(rawTarget)) return;
+    const multiple = target.dataset.sourceMultiple !== "false";
+    const rawFilter = target.dataset.sourceFilter as SourcePickerMediaFilterId | undefined;
+    state.sourcePickerOpen = true;
+    state.sourcePickerTarget = rawTarget;
+    state.sourcePickerMultiple = multiple;
+    state.sourcePickerMediaFilter = rawFilter ?? "all";
+    state.sourcePickerError = null;
+    state.sourcePickerModalPreviewFileId = null;
+    state.sourcePickerReturnFocusSelector = target.id
+      ? `#${CSS.escape(target.id)}`
+      : `[data-testid="btn-open-source-picker-${CSS.escape(rawTarget)}"]`;
+    render("#btn-source-picker-browse");
+    void loadSourcePickerCandidates();
+    return;
+  }
+
+  if (action === "close-source-picker") {
+    closeSourcePickerModal();
+    return;
+  }
+
+  if (action === "source-picker-set-filter") {
+    const nextFilter = (target.dataset.filter as SourcePickerMediaFilterId | undefined) ?? "all";
+    state.sourcePickerMediaFilter = nextFilter;
+    render(`[data-testid="source-picker-filter-${CSS.escape(nextFilter)}"]`);
+    void loadSourcePickerCandidates();
+    return;
+  }
+
+  if (action === "source-picker-browse") {
+    const fileInput = rootEl.querySelector<HTMLInputElement>("#source-picker-file-input");
+    fileInput?.click();
+    return;
+  }
+
+  if (action === "source-picker-preview-candidate") {
+    const fileId = target.dataset.fileId ?? null;
+    state.sourcePickerModalPreviewFileId =
+      state.sourcePickerModalPreviewFileId === fileId ? null : fileId;
+    render(fileId ? `[data-testid="source-picker-preview-btn-${CSS.escape(fileId)}"]` : null);
+    return;
+  }
+
+  if (action === "source-picker-toggle-candidate") {
+    const pickerTarget = state.sourcePickerTarget;
+    const fileId = target.dataset.fileId;
+    if (!pickerTarget || !fileId) return;
+    const cand = state.sourcePickerCandidates.find((c) => c.fileId === fileId);
+    if (!cand) return;
+    const current = state.sourcePickerSelectedByTarget[pickerTarget] ?? [];
+    const exists = current.some((x) => x.authorizedPath === cand.authorizedPath);
+    if (exists) {
+      state.sourcePickerSelectedByTarget[pickerTarget] = current.filter(
+        (x) => x.authorizedPath !== cand.authorizedPath,
+      );
+    } else if (state.sourcePickerMultiple) {
+      state.sourcePickerSelectedByTarget[pickerTarget] = [...current, cand];
+    } else {
+      state.sourcePickerSelectedByTarget[pickerTarget] = [cand];
+    }
+    syncSourcePickerTargetToField(pickerTarget);
+    render(`[data-testid="source-picker-toggle-btn-${CSS.escape(fileId)}"]`);
+    return;
+  }
+
+  if (action === "source-chip-toggle-preview") {
+    const rawTarget = target.dataset.sourceTarget;
+    const fileId = target.dataset.fileId;
+    if (!isValidSourcePickerTarget(rawTarget) || !fileId) return;
+    const key = `${rawTarget}:${fileId}`;
+    state.sourcePickerInlinePreviewFileId =
+      state.sourcePickerInlinePreviewFileId === key ? null : key;
+    render(`[data-testid="source-chip-preview-${CSS.escape(rawTarget)}-${CSS.escape(fileId)}"]`);
+    return;
+  }
+
+  if (action === "remove-source-chip") {
+    const rawTarget = target.dataset.sourceTarget;
+    const fileId = target.dataset.fileId;
+    if (!isValidSourcePickerTarget(rawTarget) || !fileId) return;
+    const current = state.sourcePickerSelectedByTarget[rawTarget] ?? [];
+    state.sourcePickerSelectedByTarget[rawTarget] = current.filter((x) => x.fileId !== fileId);
+    if (state.sourcePickerInlinePreviewFileId === `${rawTarget}:${fileId}`) {
+      state.sourcePickerInlinePreviewFileId = null;
+    }
+    syncSourcePickerTargetToField(rawTarget);
+    render(`#btn-source-picker-${CSS.escape(rawTarget)}`);
+    return;
+  }
+
+  // 0.4 Stage 02 (H8): Stop or reconcile shared scoped tasks directly from Task Center
+  if (action === "scoped-task-stop" || action === "scoped-task-reconcile") {
+    const taskId = target.dataset.taskId;
+    if (!taskId || !state.canCallServerTools) return;
+    const originEpoch = activeScopeEpoch;
+    const originProjectId = state.loadedProjectId;
+    const originAccount = state.loadedAccountAlias ?? "";
+    state.busy = true;
+    render();
+    void (async () => {
+      try {
+        const res = await app.callServerTool({
+          name: "hub_app_scoped_task",
+          arguments:
+            action === "scoped-task-stop"
+              ? {
+                  action: "stop",
+                  taskId,
+                  ...(originProjectId ? { projectId: originProjectId } : {}),
+                  ...(originAccount ? { accountAlias: originAccount } : {}),
+                }
+              : {
+                  action: "reconcile",
+                  taskId,
+                  resolution: "confirmed_unsubmitted",
+                  ...(originProjectId ? { projectId: originProjectId } : {}),
+                  ...(originAccount ? { accountAlias: originAccount } : {}),
+                },
+        });
+        if (originEpoch !== activeScopeEpoch) return;
+        const sc = res.structuredContent as
+          | { message?: string; snapshot?: unknown }
+          | undefined;
+        if (sc?.snapshot) {
+          ingestSnapshotFromStructuredContent(sc.snapshot, {
+            liveMessage: sc.message,
+            requestScopeEpoch: originEpoch,
+            requestProjectId: originProjectId,
+          });
+        }
+      } catch (err) {
+        if (isStaleScopeDiscardedError(err)) return;
+        state.liveMessage = err instanceof Error ? err.message : String(err);
+      } finally {
+        state.busy = false;
+        if (originEpoch === activeScopeEpoch) {
+          render("#btn-tasks-back");
+        }
+      }
+    })();
     return;
   }
 
@@ -2843,6 +3602,7 @@ rootEl.addEventListener("click", (event) => {
           ? `已按规格核价（${specKey}）：${quotedCredits ?? "待定"} 积分，未产生上传或扣用。`
           : `按规格核价已拦截：${blockers[0] ?? "存在不兼容项"}`;
       } catch (err) {
+        if (isStaleScopeDiscardedError(err)) return;
         state.flowVideoSubmitError = `按规格核价失败：${err instanceof Error ? err.message : String(err)}`;
       } finally {
         state.busy = false;
@@ -2895,6 +3655,7 @@ rootEl.addEventListener("click", (event) => {
           state.flowVideoEstimate = null;
         }
       } catch (err) {
+        if (isStaleScopeDiscardedError(err)) return;
         state.flowVideoSubmitError = `视频提交失败：${err instanceof Error ? err.message : String(err)}`;
       } finally {
         state.busy = false;
@@ -2996,6 +3757,7 @@ rootEl.addEventListener("click", (event) => {
         }
         state.liveMessage = structured?.message ?? "已完成视频编辑步骤与收费披露核查。";
       } catch (err) {
+        if (isStaleScopeDiscardedError(err)) return;
         if (requestScopeEpoch !== activeScopeEpoch || requestProjectId !== state.loadedProjectId) {
           return;
         }
@@ -3049,6 +3811,7 @@ rootEl.addEventListener("click", (event) => {
           structured?.message ??
           (action === "flow-video-edit-resume" ? "已从断点继续执行。" : "已取消后续步骤。");
       } catch (err) {
+        if (isStaleScopeDiscardedError(err)) return;
         if (requestScopeEpoch !== activeScopeEpoch || requestProjectId !== state.loadedProjectId) {
           return;
         }
@@ -3121,6 +3884,7 @@ rootEl.addEventListener("click", (event) => {
         }
         state.liveMessage = structured?.message ?? "已完成 5 维视频上限核查。";
       } catch (err) {
+        if (isStaleScopeDiscardedError(err)) return;
         if (requestScopeEpoch !== activeScopeEpoch) {
           return;
         }
@@ -3229,6 +3993,7 @@ rootEl.addEventListener("click", (event) => {
           state.liveMessage = structured?.message ?? "多素材预览未返回有效清单。";
         }
       } catch (err) {
+        if (isStaleScopeDiscardedError(err)) return;
         const errOutcome = state.flowVideoMultiTracker.applyPreviewError(token);
         if (errOutcome.accepted) {
           state.liveMessage = `多素材预览失败：${err instanceof Error ? err.message : String(err)}`;
@@ -3323,6 +4088,7 @@ rootEl.addEventListener("click", (event) => {
             state.liveMessage = msg;
             state.colabVerifyAckChecked = false;
           } catch (err) {
+            if (isStaleScopeDiscardedError(err)) return;
             const msg = err instanceof Error ? err.message : "调用首次受监督开停验证接口失败。";
             state.colabVerifyFeedback = { ok: false, text: msg };
             state.liveMessage = msg;
@@ -3676,6 +4442,7 @@ rootEl.addEventListener("click", (event) => {
       state.colabSetupConfirmChecked = false;
       state.colabSetupRemoveConfirmOpen = false;
     } catch (err) {
+      if (isStaleScopeDiscardedError(err)) return;
       const msg = err instanceof Error ? err.message : "调用受管安装接口失败。";
       state.colabSetupFeedback = { ok: false, text: msg };
       state.liveMessage = msg;
@@ -3778,6 +4545,7 @@ rootEl.addEventListener("click", (event) => {
       state.liveMessage = msg;
       state.colabVerifyAckChecked = false;
     } catch (err) {
+      if (isStaleScopeDiscardedError(err)) return;
       const msg = err instanceof Error ? err.message : "调用首次受监督开停验证接口失败。";
       state.colabVerifyFeedback = { ok: false, text: msg };
       state.liveMessage = msg;
@@ -3874,6 +4642,7 @@ rootEl.addEventListener("click", (event) => {
         state.colabDailyUnsavedAckChecked = false;
       }
     } catch (err) {
+      if (isStaleScopeDiscardedError(err)) return;
       const msg = err instanceof Error ? err.message : "调用日常开机与回收接口失败。";
       state.colabDailyFeedback = { ok: false, text: msg };
       state.liveMessage = msg;
@@ -4001,6 +4770,7 @@ rootEl.addEventListener("click", (event) => {
         onOk(r);
       }
     } catch (err) {
+      if (isStaleScopeDiscardedError(err)) return;
       const msg = err instanceof Error ? err.message : "调用文件往返接口失败。";
       state.colabR10Feedback = { ok: false, text: msg };
       state.liveMessage = msg;
@@ -4109,6 +4879,7 @@ rootEl.addEventListener("click", (event) => {
       state.colabR11Feedback = { ok, text: msg };
       state.liveMessage = msg;
     } catch (err) {
+      if (isStaleScopeDiscardedError(err)) return;
       const msg = err instanceof Error ? err.message : "调用脚本与 Notebook 运行接口失败。";
       state.colabR11Feedback = { ok: false, text: msg };
       state.liveMessage = msg;
@@ -4173,6 +4944,7 @@ rootEl.addEventListener("click", (event) => {
       state.colabR12Feedback = { ok, text: msg };
       state.liveMessage = msg;
     } catch (err) {
+      if (isStaleScopeDiscardedError(err)) return;
       const msg = err instanceof Error ? err.message : "调用复用机器与长任务接口失败。";
       state.colabR12Feedback = { ok: false, text: msg };
       state.liveMessage = msg;
@@ -4344,6 +5116,7 @@ rootEl.addEventListener("click", (event) => {
           };
         }
       } catch (err) {
+        if (isStaleScopeDiscardedError(err)) return;
         state.colabLaunchFeedback = {
           ok: false,
           text: err instanceof Error ? err.message : "预估用量调用失败。",
@@ -4478,6 +5251,7 @@ rootEl.addEventListener("click", (event) => {
           };
         }
       } catch (err) {
+        if (isStaleScopeDiscardedError(err)) return;
         state.colabLaunchFeedback = {
           ok: false,
           text: err instanceof Error ? err.message : "启动运行时调用失败。",
@@ -4536,6 +5310,7 @@ rootEl.addEventListener("click", (event) => {
           };
         }
       } catch (err) {
+        if (isStaleScopeDiscardedError(err)) return;
         state.colabFilesFeedback = {
           ok: false,
           text: err instanceof Error ? err.message : "浏览远端目录调用失败。",
@@ -4590,6 +5365,7 @@ rootEl.addEventListener("click", (event) => {
           };
         }
       } catch (err) {
+        if (isStaleScopeDiscardedError(err)) return;
         state.colabFilesFeedback = {
           ok: false,
           text: err instanceof Error ? err.message : "浏览远端目录调用失败。",
@@ -4644,6 +5420,7 @@ rootEl.addEventListener("click", (event) => {
           };
         }
       } catch (err) {
+        if (isStaleScopeDiscardedError(err)) return;
         state.colabFilesFeedback = {
           ok: false,
           text: err instanceof Error ? err.message : "下载文件调用失败。",
@@ -4709,6 +5486,7 @@ rootEl.addEventListener("click", (event) => {
           };
         }
       } catch (err) {
+        if (isStaleScopeDiscardedError(err)) return;
         state.colabFilesFeedback = {
           ok: false,
           text: err instanceof Error ? err.message : "上传文件调用失败。",
@@ -4848,6 +5626,7 @@ rootEl.addEventListener("click", (event) => {
           };
         }
       } catch (err) {
+        if (isStaleScopeDiscardedError(err)) return;
         state.colabReuseFeedback = {
           ok: false,
           text: err instanceof Error ? err.message : "复用交接调用失败。",
@@ -4910,6 +5689,7 @@ rootEl.addEventListener("click", (event) => {
           };
         }
       } catch (err) {
+        if (isStaleScopeDiscardedError(err)) return;
         state.colabControlFeedback = {
           ok: false,
           text: err instanceof Error ? err.message : "控制操作调用失败。",
@@ -6143,6 +6923,7 @@ rootEl.addEventListener("click", (event) => {
         }
         state.aiStudioExpFeedback = sc?.message ?? "已重新核验三项独立资格。";
       } catch (err) {
+        if (isStaleScopeDiscardedError(err)) return;
         state.aiStudioExpError = err instanceof Error ? err.message : String(err);
       } finally {
         state.busy = false;
@@ -6200,6 +6981,7 @@ rootEl.addEventListener("click", (event) => {
           state.aiStudioExpFeedback = structured?.summary ?? "已保存草稿与任务引用。";
         }
       } catch (err) {
+        if (isStaleScopeDiscardedError(err)) return;
         state.aiStudioExpError = err instanceof Error ? err.message : "调用实验草稿接口失败。";
       } finally {
         state.busy = false;
@@ -6264,6 +7046,7 @@ rootEl.addEventListener("click", (event) => {
           state.aiStudioExpImportInput = "";
         }
       } catch (err) {
+        if (isStaleScopeDiscardedError(err)) return;
         state.aiStudioExpError = err instanceof Error ? err.message : "调用结果导入接口失败。";
       } finally {
         state.busy = false;
@@ -6553,9 +7336,44 @@ rootEl.addEventListener("click", (event) => {
   }
 });
 
+// M4: Document-level modal Escape & Tab focus trap so focus cannot escape even if activeElement is document.body
+document.addEventListener("keydown", (event) => {
+  if (isImeComposing || !state.sourcePickerOpen) {
+    return;
+  }
+  if (event.key === "Escape") {
+    event.preventDefault();
+    closeSourcePickerModal();
+    return;
+  }
+  if (event.key === "Tab") {
+    const dialog = rootEl.querySelector<HTMLElement>("#source-picker-dialog");
+    if (!dialog) return;
+    const focusables = Array.from(
+      dialog.querySelectorAll<HTMLElement>(
+        'button:not(:disabled), [href], input:not(:disabled):not(.sr-only):not([tabindex="-1"]), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])',
+      ),
+    );
+    if (focusables.length === 0) {
+      event.preventDefault();
+      return;
+    }
+    const first = focusables[0]!;
+    const last = focusables[focusables.length - 1]!;
+    const active = document.activeElement as HTMLElement | null;
+    if (event.shiftKey && (active === first || !dialog.contains(active))) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && (active === last || !dialog.contains(active))) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
+});
+
 // Keyboard navigation: arrows/Home/End on 4 main tabs + Escape to return from secondary views
 rootEl.addEventListener("keydown", (event) => {
-  if (isImeComposing) {
+  if (isImeComposing || state.sourcePickerOpen) {
     return;
   }
   const target = event.target as HTMLElement | null;
@@ -6626,6 +7444,7 @@ rootEl.addEventListener("input", (event) => {
     const prevDirty = state.flowVideoMultiDirty;
     const edit = state.flowVideoMultiTracker.markEdited(buildFlowVideoMultiDraftKey(state));
     state.flowVideoMultiDirty = edit.dirty;
+    scheduleFlowComposerScopedDraftSave();
     if (state.flowVideoMultiDirty !== prevDirty && !isImeComposing) {
       render({ background: false });
     }
@@ -7068,6 +7887,19 @@ rootEl.addEventListener("input", (event) => {
 rootEl.addEventListener("change", (event) => {
   const target = event.target as HTMLInputElement | HTMLSelectElement | null;
   if (!target) return;
+
+  if (
+    target instanceof HTMLInputElement &&
+    target.id === "source-picker-file-input" &&
+    state.sourcePickerTarget
+  ) {
+    const picked = Array.from(target.files ?? []);
+    target.value = "";
+    if (picked.length > 0) {
+      void stageFilesForSourcePicker(picked, state.sourcePickerTarget, state.sourcePickerMultiple);
+    }
+    return;
+  }
 
   if (target instanceof HTMLSelectElement) {
     // V07 (#27): Global Task Center multi-axis filter selects
@@ -7600,6 +8432,7 @@ rootEl.addEventListener("change", (event) => {
         };
       })
       .catch((err) => {
+        if (isStaleScopeDiscardedError(err)) return;
         state.colabR10Feedback = {
           ok: false,
           text: err instanceof Error ? err.message : "更新云盘独立授权失败。",
@@ -7806,6 +8639,59 @@ rootEl.addEventListener("submit", (event) => {
   }
 });
 
+// 0.4 Stage 02: Drag & Drop + Clipboard Paste staging on Source Picker drop targets
+rootEl.addEventListener("dragover", (event) => {
+  const dropZone = (event.target as HTMLElement | null)?.closest<HTMLElement>(
+    "[data-source-drop-target]",
+  );
+  if (!dropZone) return;
+  event.preventDefault();
+  dropZone.classList.add("is-dragover");
+});
+
+rootEl.addEventListener("dragleave", (event) => {
+  const dropZone = (event.target as HTMLElement | null)?.closest<HTMLElement>(
+    "[data-source-drop-target]",
+  );
+  if (!dropZone) return;
+  const related = event.relatedTarget as Node | null;
+  if (!related || !dropZone.contains(related)) {
+    dropZone.classList.remove("is-dragover");
+  }
+});
+
+rootEl.addEventListener("drop", (event) => {
+  const dropZone = (event.target as HTMLElement | null)?.closest<HTMLElement>(
+    "[data-source-drop-target]",
+  );
+  if (!dropZone) return;
+  event.preventDefault();
+  dropZone.classList.remove("is-dragover");
+  const rawTarget = dropZone.dataset.sourceTarget ?? dropZone.dataset.sourceDropTarget;
+  if (!isValidSourcePickerTarget(rawTarget)) return;
+  const multiple = dropZone.dataset.sourceMultiple !== "false";
+  const files = Array.from(event.dataTransfer?.files ?? []);
+  if (files.length > 0) {
+    void stageFilesForSourcePicker(files, rawTarget, multiple);
+  }
+});
+
+rootEl.addEventListener("paste", (event) => {
+  const dropZone =
+    (event.target as HTMLElement | null)?.closest<HTMLElement>("[data-source-drop-target]") ??
+    (state.sourcePickerOpen
+      ? rootEl.querySelector<HTMLElement>("[data-testid='source-picker-dropzone']")
+      : null);
+  if (!dropZone) return;
+  const files = Array.from(event.clipboardData?.files ?? []);
+  if (files.length === 0) return;
+  const rawTarget = dropZone.dataset.sourceDropTarget;
+  if (!isValidSourcePickerTarget(rawTarget)) return;
+  event.preventDefault();
+  const multiple = dropZone.dataset.sourceMultiple !== "false";
+  void stageFilesForSourcePicker(files, rawTarget, multiple);
+});
+
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden && state.canCallServerTools && !state.busy && !pollInFlight) {
     const sinceVersion = state.snapshot?.stateVersion;
@@ -7828,8 +8714,8 @@ async function bootstrap(): Promise<void> {
     // V08 (#28): Detect SEP-1865 host message dispatch capability
     state.canSendMessages = Boolean(hostCaps?.message);
 
-    // Notify server immediately so panelBridge.liveConnected becomes true even when
-    // initial data arrived via ontoolresult, and hydrate if no initial result was pushed.
+    // Notify server immediately so panelBridge.liveConnected becomes true and panel-only state
+    // (such as private session drafts redacted from hub_open's model result) hydrates on every reopen.
     window.setTimeout(() => {
       if (state.canCallServerTools && !pollInFlight) {
         if (!hasReceivedInitialSnapshot) {
@@ -7838,7 +8724,7 @@ async function bootstrap(): Promise<void> {
             { refresh: true },
             { syncTab: true, focusAfter: null, isPoll: true },
           );
-        } else if (!state.snapshot?.panelBridge?.liveConnected) {
+        } else {
           void callServerToolSafe(
             "hub_app_poll",
             { refresh: true },

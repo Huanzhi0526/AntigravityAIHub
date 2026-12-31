@@ -149,15 +149,52 @@ export class DirectBudgetCoordinator {
   }
 
   /**
-   * Reserves budget inside an already-open `BEGIN IMMEDIATE` transaction so callers
-   * can atomically combine idempotency dedup check + budget reservation + lock acquisition.
+   * Read-only budget availability check (`quoteOnly` zero-spend preview).
+   * Shares the exact same tier, cycle, safetyMargin, cross-day unsettled reservation,
+   * and platform sample calculation as `reserveInTx`, with ZERO database writes.
    */
-  reserveInTx(conn: DatabaseSync, params: DirectBudgetReserveParams): DirectBudgetReserveOutcome {
+  checkAvailability(params: {
+    projectId: string;
+    units: readonly DirectBudgetUnitRequest[];
+    now?: Date;
+  }):
+    | {
+        ok: true;
+        accountAlias: string;
+        cycleKey: string;
+        effectiveAllocatableByUnit: Record<string, number>;
+      }
+    | {
+        ok: false;
+        code: import("../shared/index.js").HubErrorCode;
+        message: string;
+        nextAction: string;
+      } {
+    const conn = this.db.getConnection();
     ensureDirectBudgetSchema(conn);
-    const now = params.now ?? this.clock();
-    const nowIso = now.toISOString();
+    return this.evaluateUnitsInConn(conn, params.projectId, params.units, params.now ?? this.clock());
+  }
 
-    if (!params.units || params.units.length === 0) {
+  private evaluateUnitsInConn(
+    conn: DatabaseSync,
+    projectId: string,
+    units: readonly DirectBudgetUnitRequest[],
+    now: Date,
+  ):
+    | {
+        ok: true;
+        policy: NonNullable<ReturnType<PolicyEngine["getStoredPolicyState"]>>;
+        accountAlias: string;
+        cycleKey: string;
+        effectiveAllocatableByUnit: Record<string, number>;
+      }
+    | {
+        ok: false;
+        code: import("../shared/index.js").HubErrorCode;
+        message: string;
+        nextAction: string;
+      } {
+    if (!units || units.length === 0) {
       return {
         ok: false,
         code: HUB_ERROR_CODES.INVALID_INPUT,
@@ -166,7 +203,7 @@ export class DirectBudgetCoordinator {
       };
     }
 
-    const policy = this.policyEngine.getStoredPolicyState(params.projectId, now);
+    const policy = this.policyEngine.getStoredPolicyState(projectId, now);
     if (!policy || policy.policyVersion <= 0 || policy.revokedAt !== null) {
       return {
         ok: false,
@@ -183,12 +220,12 @@ export class DirectBudgetCoordinator {
         nextAction: "请先在右侧栏「预算」页绑定并确认账号别名。",
       };
     }
+    const boundAccountAlias = policy.accountAlias;
 
     const currentCycleKey = computeBudgetCycleKey(policy.timeZone, policy.cycleType, now);
     const effectiveAllocatableByUnit: Record<string, number> = {};
 
-    // 1. Validate EVERY unit against account / project / task / used / reserved / platform / safetyMargin
-    for (const unit of params.units) {
+    for (const unit of units) {
       if (!Number.isFinite(unit.requiredMinor) || unit.requiredMinor < 0) {
         return {
           ok: false,
@@ -215,7 +252,6 @@ export class DirectBudgetCoordinator {
           ? Number(acctRow.used_minor)
           : 0
         : 0;
-      // Unsettled reservations ALWAYS carry across cycle boundaries!
       const accountReservedMinor = acctRow ? Number(acctRow.reserved_minor) : 0;
       const crossDayUnsettledMinor =
         acctRow && acctRow.cycle_key !== currentCycleKey && accountReservedMinor > 0
@@ -228,7 +264,7 @@ export class DirectBudgetCoordinator {
            FROM project_budget_usage
            WHERE project_id = ? AND platform = ? AND unit_key = ?`,
         )
-        .get(params.projectId, unit.platform, unit.unitKey) as
+        .get(projectId, unit.platform, unit.unitKey) as
         | { used_minor: number; reserved_minor: number }
         | undefined;
 
@@ -322,6 +358,30 @@ export class DirectBudgetCoordinator {
       effectiveAllocatableByUnit[unit.unitKey] = avail.effectiveAllocatableMinor;
     }
 
+    return {
+      ok: true,
+      policy,
+      accountAlias: boundAccountAlias,
+      cycleKey: currentCycleKey,
+      effectiveAllocatableByUnit,
+    };
+  }
+
+  /**
+   * Reserves budget inside an already-open `BEGIN IMMEDIATE` transaction so callers
+   * can atomically combine idempotency dedup check + budget reservation + lock acquisition.
+   */
+  reserveInTx(conn: DatabaseSync, params: DirectBudgetReserveParams): DirectBudgetReserveOutcome {
+    ensureDirectBudgetSchema(conn);
+    const now = params.now ?? this.clock();
+    const nowIso = now.toISOString();
+
+    const check = this.evaluateUnitsInConn(conn, params.projectId, params.units, now);
+    if (!check.ok) {
+      return check;
+    }
+    const { policy, accountAlias: reservedAccountAlias, cycleKey: currentCycleKey, effectiveAllocatableByUnit } = check;
+
     // 2. All units passed -> Persist reservation & increment BOTH shared counters atomically
     const reservationId = `dbres_${crypto.randomBytes(6).toString("hex")}`;
     const storedUnits: StoredReservedUnit[] = params.units.map((u) => ({
@@ -343,7 +403,7 @@ export class DirectBudgetCoordinator {
       .run(
         reservationId,
         params.projectId,
-        policy.accountAlias,
+        reservedAccountAlias,
         primaryPlatform,
         sanitizeDisplayText(params.actionSource, 64),
         sanitizeDisplayText(params.requestKey, 96),
@@ -356,7 +416,7 @@ export class DirectBudgetCoordinator {
 
     for (const unit of storedUnits) {
       this.applyBudgetCounterDeltasInTx(conn, {
-        accountAlias: policy.accountAlias,
+        accountAlias: reservedAccountAlias,
         projectId: params.projectId,
         platform: unit.platform,
         unitKey: unit.unitKey,
@@ -373,7 +433,7 @@ export class DirectBudgetCoordinator {
     return {
       ok: true,
       reservationId,
-      accountAlias: policy.accountAlias,
+      accountAlias: reservedAccountAlias,
       cycleKey: currentCycleKey,
       effectiveAllocatableByUnit,
     };

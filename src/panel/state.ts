@@ -7,6 +7,7 @@ import { renderColabView } from "./views/colab.js";
 import { renderFlowView } from "./views/flow.js";
 import { renderOverviewView } from "./views/overview.js";
 import { renderSettingsView } from "./views/settings.js";
+import { renderSourcePickerModal } from "./views/source-picker.js";
 import { renderTasksView } from "./views/tasks.js";
 import type { GlobalDraftDetail, HubMainTabId, HubTabId } from "../shared/types.js";
 
@@ -16,6 +17,9 @@ export type {
   PanelViewState,
   PolicyFormDraft,
   SettingsSectionId,
+  SourcePickerEntryView,
+  SourcePickerMediaFilterId,
+  SourcePickerTargetId,
   TaskFilterId,
   TaskPlatformFilterId,
   TaskScopeFilterId,
@@ -501,6 +505,19 @@ export function createInitialViewState(): PanelViewState {
     colabReusePostRunPolicy: "release_after_run",
     colabReuseFeedback: null,
     colabControlFeedback: null,
+    // 0.4 Stage 02: Reusable Source Picker state
+    sourcePickerOpen: false,
+    sourcePickerTarget: null,
+    sourcePickerMultiple: true,
+    sourcePickerReturnFocusSelector: null,
+    sourcePickerMediaFilter: "all",
+    sourcePickerLoading: false,
+    sourcePickerError: null,
+    sourcePickerErrorTarget: null,
+    sourcePickerCandidates: [],
+    sourcePickerSelectedByTarget: {},
+    sourcePickerInlinePreviewFileId: null,
+    sourcePickerModalPreviewFileId: null,
   };
 }
 
@@ -667,6 +684,53 @@ export function resetProjectScopedPanelState(
   state.colabVerifyFeedback = null;
   state.colabReuseFeedback = null;
   state.colabControlFeedback = null;
+  // 0.4 Stage 02: Strictly isolate ALL drafts, local upload paths, and Source Picker selections across (project, account) switches
+  resetGlobalDraftForm(state);
+  state.globalDraftFormOpen = false;
+  state.flowPreviewMessage = null;
+  state.flowSetupFeedback = null;
+  state.flowEditSourceArtifactId = "";
+  state.flowEditParentVersionId = "";
+  state.flowEditInstruction = "";
+  state.flowEditExtraRefsDraft = "";
+  state.flowEditHandoffRefDraft = "";
+  state.flowEditImportPathDraft = "";
+  state.colabFilesUploadLocalPath = "";
+  state.colabR10LocalFile = "";
+  state.colabR12SelectedPaths = "";
+  state.colabLaunchPreviewText = null;
+  state.colabLaunchFeedback = null;
+  state.aiStudioToolDrafts = {};
+  state.aiStudioToolParams = {};
+  state.aiStudioToolAttachments = {};
+  state.aiStudioPreviewMessage = null;
+  state.aiStudioToolError = null;
+  state.aiStudioChatPromptInput = "";
+  state.aiStudioChatAttachmentsInput = "";
+  state.aiStudioChatSystemInstruction = "";
+  state.aiStudioImagePromptInput = "";
+  state.aiStudioImageRefsInput = "";
+  state.aiStudioImageImportPath = "";
+  state.aiStudioSpeechScriptInput = "";
+  state.aiStudioSpeechStyleInput = "";
+  state.aiStudioSpeechImportPath = "";
+  state.aiStudioAudioPathInput = "";
+  state.aiStudioAudioAuthorizedDirInput = "";
+  state.aiStudioAudioUserConsent = false;
+  state.aiStudioExpPrompt = "";
+  state.aiStudioExpImportInput = "";
+  state.aiStudioReasoningProposalDraft = "";
+  state.aiStudioReasoningRawOutputDraft = "";
+  state.sourcePickerOpen = false;
+  state.sourcePickerTarget = null;
+  state.sourcePickerReturnFocusSelector = null;
+  state.sourcePickerLoading = false;
+  state.sourcePickerError = null;
+  state.sourcePickerErrorTarget = null;
+  state.sourcePickerCandidates = [];
+  state.sourcePickerSelectedByTarget = {};
+  state.sourcePickerInlinePreviewFileId = null;
+  state.sourcePickerModalPreviewFileId = null;
   resetAiStudioDraftEditor(state, nextDefaultModel);
   resetDiagnosticsUiState(state);
 }
@@ -727,8 +791,10 @@ export function renderHubMarkup(state: PanelViewState): string {
     snapshot.tasks.reconcilingCount;
   const hasPendingProposals = snapshot.policy.pendingProposals.length > 0;
 
+  const inertAttr = state.sourcePickerOpen ? " inert" : "";
+
   const headerHtml = `
-    <header class="hub-header" data-patch-key="hub-header">
+    <header class="hub-header" data-patch-key="hub-header"${inertAttr}>
       <div class="brand-wrap">
         ${renderIcon("hub")}
         <span class="brand-title">AI Hub</span>
@@ -778,7 +844,7 @@ export function renderHubMarkup(state: PanelViewState): string {
   `;
 
   const navTablistHtml = `
-    <nav class="hub-nav" role="tablist" aria-label="主导航" data-patch-key="hub-nav">
+    <nav class="hub-nav" role="tablist" aria-label="主导航" data-patch-key="hub-nav"${inertAttr}>
       ${TAB_ORDER.map((tab) => {
         const selected = state.activeTab === tab;
         const tabIndex = selected || (!isMainTab(state.activeTab) && tab === state.lastMainTab) ? "0" : "-1";
@@ -839,7 +905,7 @@ export function renderHubMarkup(state: PanelViewState): string {
       : `更新 ${formatShortTime(snapshot.generatedAt)}`;
 
   const footerHtml = `
-    <footer class="hub-footer" data-patch-key="hub-footer">
+    <footer class="hub-footer" data-patch-key="hub-footer"${inertAttr}>
       <button
         type="button"
         class="footer-context-btn"
@@ -855,5 +921,7 @@ export function renderHubMarkup(state: PanelViewState): string {
     </footer>
   `;
 
-  return `${headerHtml}${navTablistHtml}${liveHtml}<main class="view" tabindex="-1" data-scroll-key="main-view" data-patch-key="main-view">${errorBannerHtml}${activeContent}</main>${footerHtml}`;
+  const sourcePickerModalHtml = renderSourcePickerModal(state);
+
+  return `${headerHtml}${navTablistHtml}${liveHtml}<main class="view" tabindex="-1" data-scroll-key="main-view" data-patch-key="main-view"${inertAttr}>${errorBannerHtml}${activeContent}</main>${footerHtml}${sourcePickerModalHtml}`;
 }

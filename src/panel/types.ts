@@ -56,6 +56,36 @@ export type TaskSourceFilterId = "all" | "manual" | "agent";
 export type TaskPlatformFilterId = "all" | "colab" | "flow" | "aistudio";
 export type TaskScopeFilterId = "all" | "global" | "workspace_bound" | "legacy_project";
 
+export type SourcePickerTargetId =
+  | "flow_image_refs"
+  | "flow_video_start"
+  | "flow_video_end"
+  | "flow_video_refs"
+  | "flow_edit_refs"
+  | "colab_upload"
+  | "aistudio_chat"
+  | "aistudio_image"
+  | "aistudio_audio";
+
+export type SourcePickerMediaFilterId =
+  | "all"
+  | "image"
+  | "video"
+  | "audio"
+  | "document"
+  | "script";
+
+export interface SourcePickerEntryView {
+  fileId: string;
+  fileName: string;
+  sizeBytes: number;
+  mediaKind: "image" | "video" | "audio" | "document" | "script" | "other";
+  sha256Short: string;
+  sourceLabel: string;
+  authorizedPath: string;
+  previewDataUri: string | null;
+}
+
 export interface PolicyFormDraft {
   accountAlias: string;
   outputDirScope: string;
@@ -461,6 +491,19 @@ export interface PanelViewState {
   colabR12SelectedPaths: string;
   colabR12JobName: string;
   colabR12Feedback: { ok: boolean; text: string } | null;
+  // 0.4 Stage 02: Reusable Source Picker state (isolated per project & account)
+  sourcePickerOpen: boolean;
+  sourcePickerTarget: SourcePickerTargetId | null;
+  sourcePickerMultiple: boolean;
+  sourcePickerReturnFocusSelector: string | null;
+  sourcePickerMediaFilter: SourcePickerMediaFilterId;
+  sourcePickerLoading: boolean;
+  sourcePickerError: string | null;
+  sourcePickerErrorTarget: SourcePickerTargetId | null;
+  sourcePickerCandidates: SourcePickerEntryView[];
+  sourcePickerSelectedByTarget: Partial<Record<SourcePickerTargetId, SourcePickerEntryView[]>>;
+  sourcePickerInlinePreviewFileId: string | null;
+  sourcePickerModalPreviewFileId: string | null;
 }
 
 export interface AiStudioToolDef {

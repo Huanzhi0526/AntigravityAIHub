@@ -424,9 +424,14 @@ import {
   validateTaskWorkspaceBindingInput,
 } from "../workspace/index.js";
 import {
+  ScopedTaskLedger,
   WorkerEngine,
   buildOverviewPriorityAlerts,
+  computeScopedAccountDirSegment,
   isEarlyStopConfirmationRequiredError,
+  normalizeAccountScopeKey,
+  type AuthorizedInputCandidateView,
+  type DispatchScopedTaskResult,
   type DispatchMode,
   type HostExitRecoverySummary,
   type HubArtifactsQueryResult,
@@ -434,6 +439,8 @@ import {
   type HubJobsQueryResult,
   type HubSubmitResult,
   type ReconcileControlSimulation,
+  type ScopedTaskStatus,
+  type ScopedTaskView,
   type StartupReconcileSummary,
   type StepExecutionDriver,
   type SubmitSimulationOptions,
@@ -1314,6 +1321,8 @@ export class HubService {
   readonly flowVideoMultiAssetRunner: FlowMultiAssetVideoRunner;
   // Issue #81 Round 2: Shared atomic budget coordinator for direct execution paths
   readonly directBudgetCoordinator: DirectBudgetCoordinator;
+  // Issue #82 Stage 02: Unified durable task, draft version, budget reservation & single-use receipt ledger
+  readonly scopedTaskLedger: ScopedTaskLedger;
   // R14 (#62)
   readonly flowImageQuota: FlowImageQuotaManager;
   // R15 (#63)
@@ -1365,6 +1374,13 @@ export class HubService {
     this.directBudgetCoordinator = new DirectBudgetCoordinator({
       db: deps.db,
       policyEngine: this.policyEngine,
+      clock: this.clock,
+    });
+    this.scopedTaskLedger = new ScopedTaskLedger({
+      db: deps.db,
+      policyEngine: this.policyEngine,
+      directBudget: this.directBudgetCoordinator,
+      grantManager: this.policyEngine.grantManager,
       clock: this.clock,
     });
     // V11 (#31)
@@ -5845,7 +5861,11 @@ export class HubService {
    */
   private collectServerTrustedInputRoots(
     projectId: string,
-    options?: { jobId?: string; includeProjectWorkspaceForPanel?: boolean },
+    options?: {
+      jobId?: string;
+      includeProjectWorkspaceForPanel?: boolean;
+      accountAliasOverride?: string;
+    },
   ): string[] {
     const trustedRoots: string[] = [];
     try {
@@ -5897,6 +5917,184 @@ export class HubService {
       trustedRoots.push(path.join(dataDir, "outputs"));
       trustedRoots.push(path.join(dataDir, "toolbox-outputs"));
       trustedRoots.push(path.join(dataDir, "r31-artifacts"));
+      let effectiveAcct = options?.accountAliasOverride?.trim() || "";
+      if (!effectiveAcct) {
+        try {
+          const policyState = this.policyEngine.getStoredPolicyState(projectId, this.clock());
+          if (policyState.accountAlias) {
+            effectiveAcct = policyState.accountAlias;
+          }
+        } catch {
+          // Ignore missing policy
+        }
+      }
+      trustedRoots.push(
+        path.join(
+          dataDir,
+          "staged-inputs",
+          projectId,
+          computeScopedAccountDirSegment(effectiveAcct || "unbound"),
+        ),
+      );
+    }
+    return trustedRoots;
+  }
+
+  /**
+   * 0.4 Stage 02 (#82): Resolves the authoritative `(projectId, accountAlias)` scope key,
+   * rejecting explicit cross-account requests when the project's policy has bound a specific account,
+   * and falling back to Flow/Colab verified account aliases before `"unbound"` when no policy is bound yet.
+   */
+  private resolveEffectiveScopeAccount(
+    projectId: string | null,
+    requestedAccountRaw?: string | null,
+    _rawPlatformsHint?: readonly PlatformStatusSummary[],
+  ): {
+    boundPolicyAccount: string | null;
+    effectiveAccount: string;
+    effectiveDraftAccount: string | undefined;
+  } {
+    const isPlaceholder = (val?: string | null): boolean => {
+      const t = val?.trim() ?? "";
+      return (
+        !t ||
+        t.startsWith("未") ||
+        t === "未知" ||
+        t.toLowerCase() === "unbound" ||
+        t.toLowerCase() === "unknown"
+      );
+    };
+
+    let boundPolicyAccount: string | null = null;
+    if (projectId) {
+      try {
+        const policyState = this.policyEngine.getStoredPolicyState(projectId, this.clock());
+        if (
+          policyState &&
+          policyState.policyVersion > 0 &&
+          !isPlaceholder(policyState.accountAlias)
+        ) {
+          boundPolicyAccount = normalizeAccountScopeKey(policyState.accountAlias);
+        }
+      } catch {
+        boundPolicyAccount = null;
+      }
+    }
+
+    const reqTrimmed = requestedAccountRaw?.trim() ?? "";
+    if (
+      boundPolicyAccount &&
+      reqTrimmed &&
+      !isPlaceholder(reqTrimmed) &&
+      normalizeAccountScopeKey(reqTrimmed) !== boundPolicyAccount
+    ) {
+      throw new HubError({
+        code: HUB_ERROR_CODES.POLICY_CONFLICT,
+        message: `账号范围不匹配：当前范围已绑定账号「${boundPolicyAccount}」，拒绝跨账号操作「${sanitizeDisplayText(reqTrimmed, 48)}」。`,
+        retryable: false,
+        possibleCharge: false,
+        nextAction: "请在设置中确认当前绑定账号后再操作，禁止跨账号读写草稿、回执或素材。",
+      });
+    }
+
+    if (boundPolicyAccount) {
+      return {
+        boundPolicyAccount,
+        effectiveAccount: boundPolicyAccount,
+        effectiveDraftAccount: boundPolicyAccount,
+      };
+    }
+
+    if (!isPlaceholder(reqTrimmed)) {
+      const norm = normalizeAccountScopeKey(reqTrimmed);
+      return { boundPolicyAccount: null, effectiveAccount: norm, effectiveDraftAccount: norm };
+    }
+
+    try {
+      const flowVerified = this.flowManagedSetup.getSummary().verifiedAccountAlias;
+      if (!isPlaceholder(flowVerified)) {
+        const norm = normalizeAccountScopeKey(flowVerified);
+        return { boundPolicyAccount: null, effectiveAccount: norm, effectiveDraftAccount: norm };
+      }
+    } catch {
+      // Ignore if unavailable
+    }
+
+    return {
+      boundPolicyAccount: null,
+      effectiveAccount: "unbound",
+      effectiveDraftAccount: undefined,
+    };
+  }
+
+  /**
+   * 0.4 Stage 02 (#82): Strictly scoped input roots for Source Picker & `ScopedTaskLedger`.
+   * NEVER includes unpartitioned global output folders (`outputs`, `toolbox-outputs`, `r31-artifacts`).
+   */
+  private collectScopedTaskTrustedInputRoots(
+    projectId: string,
+    effectiveAccount: string,
+    options?: { jobId?: string },
+  ): string[] {
+    const trustedRoots: string[] = [];
+    try {
+      const policyState = this.policyEngine.getStoredPolicyState(projectId, this.clock());
+      const policyAcctMatches =
+        !policyState.accountAlias ||
+        policyState.accountAlias === "未绑定" ||
+        normalizeAccountScopeKey(policyState.accountAlias) ===
+          normalizeAccountScopeKey(effectiveAccount);
+      if (
+        policyState.policyVersion > 0 &&
+        !policyState.revokedAt &&
+        policyAcctMatches &&
+        policyState.allowedInputDirs.length > 0
+      ) {
+        trustedRoots.push(...policyState.allowedInputDirs.map((d) => d.realPath));
+      }
+    } catch {
+      // Ignore missing policy
+    }
+
+    const trimmedJobId = options?.jobId?.trim();
+    if (trimmedJobId) {
+      try {
+        const rows = this.db
+          .getConnection()
+          .prepare(
+            `SELECT allowed_input_paths_json FROM task_workspace_bindings
+             WHERE project_id = ? AND job_id = ? AND status = 'active'`,
+          )
+          .all(projectId, trimmedJobId) as Array<{ allowed_input_paths_json?: string }>;
+        for (const row of rows) {
+          if (!row.allowed_input_paths_json) continue;
+          const parsed = JSON.parse(row.allowed_input_paths_json) as Array<{
+            kind?: string;
+            realPath?: string;
+          }>;
+          for (const item of parsed) {
+            if (item.kind === "dir" && typeof item.realPath === "string" && item.realPath) {
+              trustedRoots.push(item.realPath);
+            }
+          }
+        }
+      } catch {
+        // Ignore missing table/rows
+      }
+    }
+
+    const dataDir =
+      this.db.getDataDir() ??
+      (this.db.dbPath === ":memory:" ? null : path.dirname(this.db.dbPath));
+    if (dataDir) {
+      trustedRoots.push(
+        path.join(
+          dataDir,
+          "staged-inputs",
+          projectId,
+          computeScopedAccountDirSegment(effectiveAccount || "unbound"),
+        ),
+      );
     }
     return trustedRoots;
   }
@@ -9199,22 +9397,25 @@ export class HubService {
         return { result, isError: false };
       }
 
-      // V01 Global Toolbox draft operations (strict cross-session & Agent privacy isolation)
+      // V01 + Issue #82 Stage 02: Scoped draft operations (strict cross-project, cross-account, cross-session & Agent privacy isolation)
       if (
         input.action === "save_global_draft" ||
         input.action === "list_global_drafts" ||
         input.action === "get_global_draft" ||
         input.action === "close_global_draft"
       ) {
-        const globalProject = this.db.ensureGlobalToolboxProject();
-        const scopeId = input.projectId && isGlobalToolboxId(input.projectId)
-          ? input.projectId
-          : GLOBAL_TOOLBOX_PROJECT_ID;
-        const overview = this.aiStudio.getOverviewDetail(globalProject.projectId);
+        const scopeProject = resolvedProject ?? this.db.ensureGlobalToolboxProject();
+        const scopeId = scopeProject.projectId;
+        const scopeLabel = isGlobalToolboxId(scopeId)
+          ? GLOBAL_TOOLBOX_ALIAS
+          : `项目「${scopeProject.alias}」`;
+        const overview = this.aiStudio.getOverviewDetail(scopeProject.projectId);
 
         if (input.action === "save_global_draft") {
-          const policyAccount = this.policy.getOverview(scopeId).accountAlias ?? undefined;
-          const draftAccountAlias = input.accountAlias !== undefined ? input.accountAlias : policyAccount;
+          const draftAccountAlias = this.resolveEffectiveScopeAccount(
+            scopeId,
+            input.accountAlias,
+          ).effectiveDraftAccount;
           const draft = this.db.saveGlobalDraft({
             draftId: input.draftId,
             scopeId,
@@ -9237,11 +9438,11 @@ export class HubService {
           });
           const snapshot = await this.buildSnapshot({
             sessionId,
-            activeProject: globalProject,
+            activeProject: scopeProject,
             reusedExistingSession,
             refresh: false,
             host,
-            reason: `已在${GLOBAL_TOOLBOX_ALIAS}保存草稿「${draft.title}」（${
+            reason: `已在${scopeLabel}保存草稿「${draft.title}」（${
               draft.sharedWithAgent ? "已显式共享给 Agent" : "仅当前会话可见"
             }）。`,
             callerRole,
@@ -9251,8 +9452,8 @@ export class HubService {
             ok: true,
             action: input.action,
             platform: "aistudio",
-            projectId: globalProject.projectId,
-            summary: `已在${GLOBAL_TOOLBOX_ALIAS}保存草稿「${draft.title}」（${draft.draftId} · ${
+            projectId: scopeProject.projectId,
+            summary: `已在${scopeLabel}保存草稿「${draft.title}」（${draft.draftId} · ${
               draft.sharedWithAgent ? "已显式共享给 Agent" : "未共享，仅当前会话可见"
             }，外发上传 0 次）。`,
             aistudio: overview,
@@ -9266,8 +9467,10 @@ export class HubService {
         }
 
         if (input.action === "list_global_drafts") {
-          const policyAccount = this.policy.getOverview(scopeId).accountAlias ?? undefined;
-          const draftAccountAlias = input.accountAlias !== undefined ? input.accountAlias : policyAccount;
+          const draftAccountAlias = this.resolveEffectiveScopeAccount(
+            scopeId,
+            input.accountAlias,
+          ).effectiveDraftAccount;
           const globalDrafts = this.db.listGlobalDrafts({
             scopeId,
             sessionId,
@@ -9278,11 +9481,11 @@ export class HubService {
           });
           const snapshot = await this.buildSnapshot({
             sessionId,
-            activeProject: globalProject,
+            activeProject: scopeProject,
             reusedExistingSession,
             refresh: false,
             host,
-            reason: `已读取${GLOBAL_TOOLBOX_ALIAS}草稿列表（${globalDrafts.length} 份）。`,
+            reason: `已读取${scopeLabel}草稿列表（${globalDrafts.length} 份）。`,
             callerRole,
             accountAlias: draftAccountAlias,
           });
@@ -9290,11 +9493,11 @@ export class HubService {
             ok: true,
             action: input.action,
             platform: "aistudio",
-            projectId: globalProject.projectId,
+            projectId: scopeProject.projectId,
             summary:
               globalDrafts.length > 0
-                ? `${GLOBAL_TOOLBOX_ALIAS}当前可见 ${globalDrafts.length} 份草稿（未共享内容严格隔离）。`
-                : `${GLOBAL_TOOLBOX_ALIAS}当前暂无可见草稿。`,
+                ? `${scopeLabel}当前可见 ${globalDrafts.length} 份草稿（未共享内容严格隔离）。`
+                : `${scopeLabel}当前暂无可见草稿。`,
             aistudio: overview,
             globalDrafts,
             counters: overview.counters,
@@ -9314,8 +9517,10 @@ export class HubService {
               nextAction: "请先通过 list_global_drafts 获取可见草稿编号。",
             });
           }
-          const policyAccount = this.policy.getOverview(scopeId).accountAlias ?? undefined;
-          const draftAccountAlias = input.accountAlias !== undefined ? input.accountAlias : policyAccount;
+          const draftAccountAlias = this.resolveEffectiveScopeAccount(
+            scopeId,
+            input.accountAlias,
+          ).effectiveDraftAccount;
           const found = this.db.getGlobalDraft({
             draftId: input.draftId,
             scopeId,
@@ -9340,11 +9545,11 @@ export class HubService {
           });
           const snapshot = await this.buildSnapshot({
             sessionId,
-            activeProject: globalProject,
+            activeProject: scopeProject,
             reusedExistingSession,
             refresh: false,
             host,
-            reason: `已找回全局草稿「${found.title}」（${found.draftId}）。`,
+            reason: `已找回${scopeLabel}草稿「${found.title}」（${found.draftId}）。`,
             callerRole,
             accountAlias: draftAccountAlias,
           });
@@ -9352,8 +9557,8 @@ export class HubService {
             ok: true,
             action: input.action,
             platform: "aistudio",
-            projectId: globalProject.projectId,
-            summary: `已从${GLOBAL_TOOLBOX_ALIAS}找回草稿「${found.title}」（${found.draftId} · ${
+            projectId: scopeProject.projectId,
+            summary: `已从${scopeLabel}找回草稿「${found.title}」（${found.draftId} · ${
               found.sharedWithAgent ? "已共享给 Agent" : "仅当前会话可见"
             }）。`,
             aistudio: overview,
@@ -9376,8 +9581,10 @@ export class HubService {
             nextAction: "请提供要关闭的草稿编号。",
           });
         }
-        const policyAccount = this.policy.getOverview(scopeId).accountAlias ?? undefined;
-        const draftAccountAlias = input.accountAlias !== undefined ? input.accountAlias : policyAccount;
+        const draftAccountAlias = this.resolveEffectiveScopeAccount(
+          scopeId,
+          input.accountAlias,
+        ).effectiveDraftAccount;
         const closed = this.db.closeGlobalDraft({
           draftId: input.draftId,
           scopeId,
@@ -9402,11 +9609,11 @@ export class HubService {
         });
         const snapshot = await this.buildSnapshot({
           sessionId,
-          activeProject: globalProject,
+          activeProject: scopeProject,
           reusedExistingSession,
           refresh: false,
           host,
-          reason: `已关闭全局草稿「${closed.title}」（${closed.draftId}）。`,
+          reason: `已关闭${scopeLabel}草稿「${closed.title}」（${closed.draftId}）。`,
           callerRole,
           accountAlias: draftAccountAlias,
         });
@@ -9414,8 +9621,8 @@ export class HubService {
           ok: true,
           action: input.action,
           platform: "aistudio",
-          projectId: globalProject.projectId,
-          summary: `已关闭全局草稿「${closed.title}」（${closed.draftId}），内容仍保存在本地历史中可按需找回。`,
+          projectId: scopeProject.projectId,
+          summary: `已关闭${scopeLabel}草稿「${closed.title}」（${closed.draftId}），内容仍保存在本地历史中可按需找回。`,
           aistudio: overview,
           globalDraft: closed,
           globalDrafts,
@@ -10613,16 +10820,38 @@ export class HubService {
     });
     const aistudioRaw = this.aiStudio.getOverviewDetail(projectId);
     const policy = this.policy.getOverview(projectId);
-    const effectiveDraftAccountAlias =
-      params.accountAlias !== undefined ? params.accountAlias : (policy.accountAlias ?? undefined);
-    const globalDrafts =
-      activeProject && scopeMode === "global"
-        ? this.db.listGlobalDrafts({
-            sessionId: params.sessionId,
-            callerRole,
-            accountAlias: effectiveDraftAccountAlias,
-          })
-        : [];
+    let resolvedAcctInfo: {
+      boundPolicyAccount: string | null;
+      effectiveAccount: string;
+      effectiveDraftAccount: string | undefined;
+    };
+    try {
+      resolvedAcctInfo = this.resolveEffectiveScopeAccount(
+        projectId,
+        params.accountAlias,
+        rawPlatforms,
+      );
+    } catch {
+      resolvedAcctInfo = this.resolveEffectiveScopeAccount(projectId, undefined, rawPlatforms);
+    }
+    const effectiveDraftAccountAlias = resolvedAcctInfo.effectiveDraftAccount;
+    const globalDrafts = activeProject
+      ? this.db.listGlobalDrafts({
+          scopeId: activeProject.projectId,
+          sessionId: params.sessionId,
+          callerRole,
+          accountAlias: effectiveDraftAccountAlias,
+        })
+      : [];
+    const scopedTasks = activeProject
+      ? this.scopedTaskLedger.listTasks({
+          projectId: activeProject.projectId,
+          accountAlias: resolvedAcctInfo.effectiveAccount,
+          sessionId: params.sessionId,
+          callerRole,
+          limit: 30,
+        })
+      : [];
     const imageMemberChannel = this.imageMemberChannel.getMemberChannelStatus(projectId);
     const aistudioBase: AiStudioOverviewDetail =
       params.accountAlias !== undefined && projectId
@@ -10641,7 +10870,16 @@ export class HubService {
       ...aistudioBase,
       imageMemberChannel,
     };
-    const tasks = this.worker.getOverview(projectId, recentEvents);
+    const tasksRaw = this.worker.getOverview(projectId, recentEvents);
+    const scopedReconcilingTasks = scopedTasks.filter((t) => t.status === "reconciling");
+    const scopedInFlightTasks = scopedTasks.filter(
+      (t) => t.status === "queued" || t.status === "running",
+    );
+    const tasks = {
+      ...tasksRaw,
+      reconcilingCount: tasksRaw.reconcilingCount + scopedReconcilingTasks.length,
+      inFlightStepCount: tasksRaw.inFlightStepCount + scopedInFlightTasks.length,
+    };
     // V05 (#25): Attach per-task workspace binding summaries to recent jobs & expose toolbox storage summary
     const workspaceStorage = getWorkspaceStorageSnapshotSummary(this.db);
     if (projectId && tasks.recentJobs.length > 0) {
@@ -11101,7 +11339,7 @@ export class HubService {
 
     const colabReleasePendingAlerts =
       platforms.find((p) => p.id === "colab")?.colabReleasePendingAlerts ?? [];
-    const overviewPriorityAlerts = buildOverviewPriorityAlerts(
+    const overviewPriorityAlertsBase = buildOverviewPriorityAlerts(
       this.db,
       activeProject?.projectId ?? null,
       {
@@ -11112,6 +11350,36 @@ export class HubService {
         pendingGrantCount: policy.grantSummary?.pendingCount ?? 0,
       },
     );
+    const scopedReconcilingAlerts = scopedReconcilingTasks.map((st) => ({
+      id: `scoped_reconcile_${st.taskId}`,
+      category: "possible_charge_pending" as const,
+      priorityRank: 2 as const,
+      severity: "warn" as const,
+      platform: st.platform,
+      title: `任务结果未明，等待核对（${st.platform.toUpperCase()} · ${st.toolId}）`,
+      detail: `${st.errorMessage ?? "提交状态未明，已冻结在途预算预留"}（任务 ${st.taskId}，切勿重复生成）`,
+      actionLabel: "前往任务中心核对",
+      actionTarget: "tasks" as const,
+      cancelDoesNotImplyRefund: true as const,
+      fetchOnlyZeroRegeneration: true as const,
+    }));
+    const mergedAlertItems = [...overviewPriorityAlertsBase.items, ...scopedReconcilingAlerts].sort(
+      (a, b) => a.priorityRank - b.priorityRank,
+    );
+    const overviewPriorityAlerts =
+      scopedReconcilingAlerts.length === 0
+        ? overviewPriorityAlertsBase
+        : {
+            ...overviewPriorityAlertsBase,
+            totalAlertCount: mergedAlertItems.length,
+            possibleChargeCount:
+              overviewPriorityAlertsBase.possibleChargeCount + scopedReconcilingAlerts.length,
+            highestSeverity:
+              overviewPriorityAlertsBase.highestSeverity === "danger"
+                ? ("danger" as const)
+                : ("warn" as const),
+            items: mergedAlertItems,
+          };
 
     return {
       schemaVersion: 1,
@@ -11132,6 +11400,7 @@ export class HubService {
       detectedWorkspace,
       legacyProjects,
       globalDrafts,
+      ...(scopedTasks.length > 0 ? { scopedTasks } : {}),
       activeProject,
       availableProjects,
       platforms,
@@ -12503,6 +12772,572 @@ export class HubService {
       result,
       snapshot,
     };
+  }
+
+  /**
+   * Issue #82 Stage 02: Shared Panel + Agent entry point for unified durable scoped tasks,
+   * draft versioning, atomic DirectBudgetCoordinator reservation, anti-spoofing receipt verification,
+   * interruption reconciliation, and authorized Source Picker listing / panel-only file staging.
+   */
+  async handleScopedTask(
+    input: {
+      action:
+        | "save_draft"
+        | "preview"
+        | "dispatch"
+        | "promote_queued"
+        | "commit_receipt"
+        | "stop"
+        | "mark_interrupted"
+        | "reconcile"
+        | "get"
+        | "list"
+        | "list_authorized_inputs"
+        | "stage_dropped_input";
+      projectId?: string;
+      sessionId?: string;
+      accountAlias?: string;
+      taskId?: string;
+      platform?: PlatformId;
+      toolId?: string;
+      planAction?: import("../shared/types.js").PlanAction;
+      channel?: string;
+      modelId?: string;
+      promptText?: string;
+      params?: Record<string, unknown>;
+      selectedFilePaths?: string[];
+      selectedFileIds?: string[];
+      sharedWithAgent?: boolean;
+      requestKey?: string;
+      quoteOnly?: boolean;
+      initialDispatchStatus?: "queued" | "running";
+      grantId?: string;
+      budgetUnitKey?: string;
+      budgetUnitLabel?: string;
+      budgetScale?: number;
+      requiredMinor?: number;
+      platformVerifiedAvailableMinor?: number | null;
+      platformSampledAt?: string | null;
+      ttlMs?: number;
+      receiptNonce?: string;
+      expectedDraftVersion?: number;
+      expectedAttemptSeq?: number;
+      externalRequestRef?: string;
+      resultText?: string;
+      resultArtifactPath?: string;
+      resultSha256?: string;
+      settledMinor?: number;
+      hostModelCallsDelta?: number;
+      confirmedUnsubmitted?: boolean;
+      reason?: string;
+      resolution?: "confirmed_unsubmitted" | "verified_completed";
+      statusFilter?: ScopedTaskStatus;
+      mediaFilter?: "image" | "video" | "audio" | "document" | "script" | "other" | "all";
+      limit?: number;
+      fileName?: string;
+      contentBase64?: string;
+      jobId?: string;
+    },
+    host: HostDiagnostics,
+    callerRole: "panel" | "agent",
+  ): Promise<ScopedTaskOperationOutcome> {
+    if (callerRole === "panel") {
+      this.markPanelConnected(input.sessionId);
+    }
+
+    let scope: ResolvedRequestScope;
+    try {
+      scope = this.resolveScope(input);
+    } catch (err) {
+      const payload = this.toErrorPayload(err);
+      const snapshot = await this.buildScopeErrorSnapshot(input.sessionId, host, callerRole, payload);
+      return {
+        isError: true,
+        result: {
+          ok: false,
+          action: input.action,
+          projectId: null,
+          accountAlias: "",
+          message: payload.message,
+          errorCode: payload.code,
+          error: payload,
+          externalSubmitCalls: 0,
+        },
+        snapshot,
+      };
+    }
+
+    let effectiveAccount: string;
+    try {
+      effectiveAccount = this.resolveEffectiveScopeAccount(
+        scope.projectId,
+        input.accountAlias,
+      ).effectiveAccount;
+    } catch (acctErr) {
+      const payload = this.toErrorPayload(acctErr);
+      const snapshot = await this.buildSnapshotForScope(scope, host, {
+        callerRole,
+        refresh: false,
+        reason: payload.message,
+      });
+      return {
+        isError: true,
+        result: {
+          ok: false,
+          action: input.action,
+          projectId: scope.projectId,
+          accountAlias: "",
+          message: payload.message,
+          errorCode: payload.code,
+          error: payload,
+          externalSubmitCalls: 0,
+        },
+        snapshot,
+      };
+    }
+    const trustedRoots = this.collectScopedTaskTrustedInputRoots(scope.projectId, effectiveAccount, {
+      jobId: input.jobId,
+    });
+    const combinedSelectedFiles =
+      input.selectedFilePaths !== undefined || input.selectedFileIds !== undefined
+        ? [...(input.selectedFilePaths ?? []), ...(input.selectedFileIds ?? [])]
+        : undefined;
+    const rawWsPath = this.db.getProjectWorkspaceRealPath(scope.projectId);
+    let wsFp: string | null = null;
+    if (rawWsPath) {
+      try {
+        wsFp = normalizeAndValidateWorkspacePath(rawWsPath).workspaceFingerprint;
+      } catch {
+        wsFp = null;
+      }
+    }
+
+    try {
+      if (input.action === "stage_dropped_input") {
+        if (callerRole !== "panel") {
+          throw new HubError({
+            code: HUB_ERROR_CODES.CONFIRMATION_REQUIRED,
+            message: "仅允许本人在右侧栏通过拖放、粘贴或文件选择器导入本地素材。",
+            retryable: false,
+            possibleCharge: false,
+            nextAction: "请由本人在右侧栏添加所需素材文件。",
+          });
+        }
+        const dataDir =
+          this.db.getDataDir() ??
+          (this.db.dbPath === ":memory:"
+            ? path.join(os.tmpdir(), "ai-hub-staged-mem")
+            : path.dirname(this.db.dbPath));
+        const staged = this.scopedTaskLedger.stageDroppedOrPastedInput({
+          dataDir,
+          projectId: scope.projectId,
+          accountAlias: effectiveAccount,
+          fileName: input.fileName ?? "",
+          contentBase64: input.contentBase64 ?? "",
+        });
+        const snapshot = await this.buildSnapshotForScope(scope, host, {
+          callerRole,
+          refresh: false,
+          reason: `已暂存本人选取素材「${staged.fileName}」。`,
+        });
+        return {
+          isError: false,
+          result: {
+            ok: true,
+            action: input.action,
+            projectId: scope.projectId,
+            accountAlias: effectiveAccount,
+            message: `已添加素材「${staged.fileName}」（仅当前项目与账号可见，防覆盖保护已启用）。`,
+            stagedInput: staged,
+            externalSubmitCalls: 0,
+          },
+          snapshot,
+        };
+      }
+
+      if (input.action === "list_authorized_inputs") {
+        const rawCandidates = this.scopedTaskLedger.listAuthorizedInputsForPicker({
+          trustedInputRoots: trustedRoots,
+          mediaFilter: input.mediaFilter ?? "all",
+          limit: input.limit,
+        });
+        const candidates =
+          callerRole === "panel"
+            ? rawCandidates
+            : rawCandidates.map((c) => ({
+                ...c,
+                authorizedPath: `<authorized>/${c.fileName}`,
+                previewDataUri: null,
+              }));
+        const snapshot = await this.buildSnapshotForScope(scope, host, {
+          callerRole,
+          refresh: false,
+          reason: `已读取当前范围可选素材列表（${candidates.length} 项）。`,
+        });
+        return {
+          isError: false,
+          result: {
+            ok: true,
+            action: input.action,
+            projectId: scope.projectId,
+            accountAlias: effectiveAccount,
+            message: `已读取当前获准范围内的可选素材共 ${candidates.length} 项。`,
+            authorizedInputs: candidates,
+            externalSubmitCalls: 0,
+          },
+          snapshot,
+        };
+      }
+
+      if (input.action === "save_draft") {
+        const task = this.scopedTaskLedger.saveDraft({
+          taskId: input.taskId,
+          projectId: scope.projectId,
+          workspaceFingerprint: wsFp,
+          accountAlias: effectiveAccount,
+          sessionId: scope.sessionId,
+          callerRole,
+          platform: input.platform ?? "flow",
+          toolId: input.toolId ?? "image",
+          action: input.planAction,
+          channel: input.channel ?? "flow_cli",
+          modelId: input.modelId ?? "Nano Banana",
+          promptText: input.promptText ?? "",
+          params: input.params,
+          selectedFilePaths: combinedSelectedFiles,
+          trustedInputRoots: trustedRoots,
+          sharedWithAgent: input.sharedWithAgent,
+        });
+        const snapshot = await this.buildSnapshotForScope(scope, host, {
+          callerRole,
+          refresh: false,
+          reason: `已保存任务草稿 ${task.taskId}（版本 v${task.draftVersion}）。`,
+        });
+        return {
+          isError: false,
+          result: {
+            ok: true,
+            action: input.action,
+            projectId: scope.projectId,
+            accountAlias: effectiveAccount,
+            message: `已保存任务草稿 ${task.taskId}（版本 v${task.draftVersion}，外部提交 0 次）。`,
+            task,
+            externalSubmitCalls: 0,
+          },
+          snapshot,
+        };
+      }
+
+      if (input.action === "preview" || input.action === "dispatch") {
+        const platform = input.platform ?? "flow";
+        const budgetUnit =
+          input.requiredMinor !== undefined && input.requiredMinor > 0
+            ? {
+                platform,
+                unitKey:
+                  input.budgetUnitKey ??
+                  (platform === "colab"
+                    ? "cu"
+                    : platform === "flow"
+                      ? "flow_credits"
+                      : `model:${input.modelId ?? "gemini-2.5-pro"}`),
+                unitLabel:
+                  input.budgetUnitLabel ??
+                  (platform === "colab" ? "CU" : platform === "flow" ? "Flow 积分" : "次"),
+                scale: input.budgetScale ?? 1,
+                requiredMinor: input.requiredMinor,
+                platformVerifiedAvailableMinor: input.platformVerifiedAvailableMinor,
+                platformSampledAt: input.platformSampledAt,
+              }
+            : undefined;
+
+        const dispatchRes = this.scopedTaskLedger.previewOrDispatch({
+          taskId: input.taskId,
+          projectId: scope.projectId,
+          workspaceFingerprint: wsFp,
+          accountAlias: effectiveAccount,
+          sessionId: scope.sessionId,
+          callerRole,
+          platform,
+          toolId: input.toolId ?? "image",
+          action: input.planAction,
+          channel: input.channel ?? (platform === "aistudio" ? "aistudio_builtin_browser" : `${platform}_cli`),
+          modelId: input.modelId ?? "default",
+          promptText: input.promptText,
+          params: input.params,
+          selectedFilePaths: combinedSelectedFiles,
+          trustedInputRoots: trustedRoots,
+          requestKey: input.requestKey ?? `preview_${this.clock().getTime()}`,
+          quoteOnly: input.action === "preview" || Boolean(input.quoteOnly),
+          initialDispatchStatus: input.initialDispatchStatus,
+          grantId: input.grantId,
+          budgetUnit,
+          ttlMs: input.ttlMs,
+          sharedWithAgent: input.sharedWithAgent,
+        });
+        const snapshot = await this.buildSnapshotForScope(scope, host, {
+          callerRole,
+          refresh: false,
+          reason: dispatchRes.quoteOnly
+            ? "零消费预估通过（未预留额度、未发起外部提交）。"
+            : dispatchRes.deduplicated
+              ? `幂等命中既有任务 ${dispatchRes.task?.taskId ?? ""}（零重复扣费）。`
+              : `已创建受控任务 ${dispatchRes.task?.taskId ?? ""}。`,
+        });
+        return {
+          isError: false,
+          result: {
+            ok: true,
+            action: input.action,
+            projectId: scope.projectId,
+            accountAlias: effectiveAccount,
+            message: dispatchRes.quoteOnly
+              ? "零消费预估通过（外部提交 0 次，预算预留 0）。"
+              : dispatchRes.deduplicated
+                ? `检测到重复请求，已复用原任务 ${dispatchRes.task?.taskId ?? ""}（未重复预留或提交）。`
+                : `任务 ${dispatchRes.task?.taskId ?? ""} 已建立并绑定回执令牌。`,
+            task: dispatchRes.task ?? undefined,
+            dispatchOutcome: dispatchRes,
+            externalSubmitCalls: 0,
+          },
+          snapshot,
+        };
+      }
+
+      if (input.action === "promote_queued") {
+        const task = this.scopedTaskLedger.promoteQueuedToRunning({
+          taskId: input.taskId ?? "",
+          projectId: scope.projectId,
+          accountAlias: effectiveAccount,
+          callerRole,
+        });
+        const snapshot = await this.buildSnapshotForScope(scope, host, {
+          callerRole,
+          refresh: false,
+          reason: `排队任务 ${task.taskId} 已通过实时授权复核并转入执行。`,
+        });
+        return {
+          isError: false,
+          result: {
+            ok: true,
+            action: input.action,
+            projectId: scope.projectId,
+            accountAlias: effectiveAccount,
+            message: `排队任务 ${task.taskId} 已转入执行状态。`,
+            task,
+            externalSubmitCalls: 0,
+          },
+          snapshot,
+        };
+      }
+
+      if (input.action === "commit_receipt") {
+        const task = this.scopedTaskLedger.commitReceipt({
+          taskId: input.taskId ?? "",
+          projectId: scope.projectId,
+          accountAlias: effectiveAccount,
+          callerRole,
+          receiptNonce: input.receiptNonce ?? "",
+          expectedDraftVersion: input.expectedDraftVersion,
+          expectedAttemptSeq: input.expectedAttemptSeq,
+          channel: input.channel,
+          externalRequestRef: input.externalRequestRef,
+          resultText: input.resultText,
+          resultArtifactPath: input.resultArtifactPath,
+          resultSha256: input.resultSha256,
+          settledMinor: input.settledMinor,
+          hostModelCallsDelta: input.hostModelCallsDelta,
+        });
+        const snapshot = await this.buildSnapshotForScope(scope, host, {
+          callerRole,
+          refresh: false,
+          reason: `任务 ${task.taskId} 绑定回执核验通过并持久化。`,
+        });
+        return {
+          isError: false,
+          result: {
+            ok: true,
+            action: input.action,
+            projectId: scope.projectId,
+            accountAlias: effectiveAccount,
+            message: `任务 ${task.taskId} 回执已核验落盘并完成预算结算。`,
+            task,
+            externalSubmitCalls: 0,
+          },
+          snapshot,
+        };
+      }
+
+      if (input.action === "stop") {
+        const task = this.scopedTaskLedger.stopTask({
+          taskId: input.taskId ?? "",
+          projectId: scope.projectId,
+          accountAlias: effectiveAccount,
+          callerRole,
+          confirmedUnsubmitted: input.confirmedUnsubmitted,
+          reason: input.reason,
+        });
+        const snapshot = await this.buildSnapshotForScope(scope, host, {
+          callerRole,
+          refresh: false,
+          reason: `任务 ${task.taskId} 已停止（当前状态：${task.statusLabel}）。`,
+        });
+        return {
+          isError: false,
+          result: {
+            ok: true,
+            action: input.action,
+            projectId: scope.projectId,
+            accountAlias: effectiveAccount,
+            message: `任务 ${task.taskId} 已停止（${task.statusLabel}），迟到回执已锁定拒绝。`,
+            task,
+            externalSubmitCalls: 0,
+          },
+          snapshot,
+        };
+      }
+
+      if (input.action === "mark_interrupted") {
+        const task = this.scopedTaskLedger.markInterrupted({
+          taskId: input.taskId ?? "",
+          projectId: scope.projectId,
+          accountAlias: effectiveAccount,
+          callerRole,
+          externalRequestRef: input.externalRequestRef,
+          reason: input.reason,
+        });
+        const snapshot = await this.buildSnapshotForScope(scope, host, {
+          callerRole,
+          refresh: false,
+          reason: `任务 ${task.taskId} 已标记为等待核对，预算预留保持冻结。`,
+        });
+        return {
+          isError: false,
+          result: {
+            ok: true,
+            action: input.action,
+            projectId: scope.projectId,
+            accountAlias: effectiveAccount,
+            message: `任务 ${task.taskId} 已进入等待核对状态，禁止盲目重投。`,
+            task,
+            externalSubmitCalls: 0,
+          },
+          snapshot,
+        };
+      }
+
+      if (input.action === "reconcile") {
+        const task = this.scopedTaskLedger.reconcileTask({
+          taskId: input.taskId ?? "",
+          projectId: scope.projectId,
+          accountAlias: effectiveAccount,
+          callerRole,
+          resolution: input.resolution ?? "confirmed_unsubmitted",
+          externalRequestRef: input.externalRequestRef,
+          resultText: input.resultText,
+          resultArtifactPath: input.resultArtifactPath,
+          resultSha256: input.resultSha256,
+          settledMinor: input.settledMinor,
+        });
+        const snapshot = await this.buildSnapshotForScope(scope, host, {
+          callerRole,
+          refresh: false,
+          reason: `任务 ${task.taskId} 对账完成（当前状态：${task.statusLabel}）。`,
+        });
+        return {
+          isError: false,
+          result: {
+            ok: true,
+            action: input.action,
+            projectId: scope.projectId,
+            accountAlias: effectiveAccount,
+            message: `任务 ${task.taskId} 对账恢复完成（${task.statusLabel}，零重复生成）。`,
+            task,
+            externalSubmitCalls: 0,
+          },
+          snapshot,
+        };
+      }
+
+      if (input.action === "get") {
+        const task = this.scopedTaskLedger.getTask({
+          taskId: input.taskId ?? "",
+          projectId: scope.projectId,
+          accountAlias: effectiveAccount,
+          sessionId: scope.sessionId,
+          callerRole,
+        });
+        const snapshot = await this.buildSnapshotForScope(scope, host, {
+          callerRole,
+          refresh: false,
+          reason: `已读取任务 ${task.taskId}（${task.statusLabel}）。`,
+        });
+        return {
+          isError: false,
+          result: {
+            ok: true,
+            action: input.action,
+            projectId: scope.projectId,
+            accountAlias: effectiveAccount,
+            message: `已读取任务 ${task.taskId}（状态：${task.statusLabel}）。`,
+            task,
+            externalSubmitCalls: 0,
+          },
+          snapshot,
+        };
+      }
+
+      // list
+      const tasks = this.scopedTaskLedger.listTasks({
+        projectId: scope.projectId,
+        accountAlias: effectiveAccount,
+        sessionId: scope.sessionId,
+        callerRole,
+        platform: input.platform,
+        status: input.statusFilter,
+        limit: input.limit,
+      });
+      const snapshot = await this.buildSnapshotForScope(scope, host, {
+        callerRole,
+        refresh: false,
+        reason: `已读取当前范围任务列表（${tasks.length} 项）。`,
+      });
+      return {
+        isError: false,
+        result: {
+          ok: true,
+          action: "list",
+          projectId: scope.projectId,
+          accountAlias: effectiveAccount,
+          message: `当前范围可见任务 ${tasks.length} 项。`,
+          tasks,
+          externalSubmitCalls: 0,
+        },
+        snapshot,
+      };
+    } catch (err) {
+      const payload = this.toErrorPayload(err);
+      const snapshot = await this.buildSnapshotForScope(scope, host, {
+        callerRole,
+        refresh: false,
+        reason: payload.message,
+        error: payload,
+      });
+      return {
+        isError: true,
+        result: {
+          ok: false,
+          action: input.action,
+          projectId: scope.projectId,
+          accountAlias: effectiveAccount,
+          message: payload.message,
+          errorCode: payload.code,
+          error: payload,
+          externalSubmitCalls: 0,
+        },
+        snapshot,
+      };
+    }
   }
 
   private toErrorPayload(error: unknown): HubErrorPayload {
@@ -14786,6 +15621,49 @@ export function formatCrossPlatformVideoR31AsText(
     lines.push(
       `已单次复制到工作区：${result.copiedFileName}（SHA-256=${result.copiedSha256?.slice(0, 12) ?? "无"}）`,
     );
+  }
+  return lines.join("\n");
+}
+
+export interface ScopedTaskActionResult {
+  ok: boolean;
+  action: string;
+  projectId: string | null;
+  accountAlias: string;
+  message: string;
+  errorCode?: string;
+  error?: HubErrorPayload;
+  task?: ScopedTaskView;
+  tasks?: ScopedTaskView[];
+  dispatchOutcome?: DispatchScopedTaskResult;
+  authorizedInputs?: AuthorizedInputCandidateView[];
+  stagedInput?: AuthorizedInputCandidateView;
+  externalSubmitCalls: number;
+}
+
+export interface ScopedTaskOperationOutcome {
+  isError: boolean;
+  result: ScopedTaskActionResult;
+  snapshot: HubSnapshot;
+}
+
+export function formatScopedTaskOutcomeAsText(result: ScopedTaskActionResult): string {
+  const lines: string[] = [];
+  lines.push(
+    `任务与范围绑定 [${result.action}] · ${result.ok ? "通过" : `已拦截${result.errorCode ? ` [${result.errorCode}]` : ""}`}`,
+  );
+  lines.push(`说明：${result.message}`);
+  if (result.task) {
+    const t = result.task;
+    lines.push(
+      `任务 ${t.taskId} · 平台=${t.platform}/${t.toolId} · 状态=${t.statusLabel} · 草稿版本=v${t.draftVersion} · 轮次=${t.attemptSeq} · 预留=${t.reservedMinor} · 结算=${t.settledMinor}`,
+    );
+  }
+  if (result.tasks) {
+    lines.push(`任务列表数：${result.tasks.length}`);
+  }
+  if (result.authorizedInputs) {
+    lines.push(`可选已授权素材数：${result.authorizedInputs.length}`);
   }
   return lines.join("\n");
 }

@@ -21,6 +21,7 @@ import type {
   JobLogCategory,
   JobRuntimeView,
   PlatformId,
+  ScopedTaskSnapshotView,
 } from "../../shared/types.js";
 import {
   AGENT_SHARE_AUTH_BOUNDARY_NOTICE,
@@ -1081,7 +1082,88 @@ export function renderTasksView(state: PanelViewState, snapshot: HubSnapshot): s
         `
         : `<div class="section-group" data-testid="job-list">${filteredJobs.map((j) => renderJobCard(state, j, allShares)).join("")}</div>`;
 
-  // V08 (#28): Show standalone (e.g. single message) shares so users can copy/reclaim them
+  function renderScopedTasksSection(
+  state: PanelViewState,
+  scopedTasks: readonly ScopedTaskSnapshotView[],
+): string {
+  if (scopedTasks.length === 0) {
+    return "";
+  }
+  const itemsHtml = scopedTasks
+    .filter((t) => {
+      if (state.taskPlatformFilter !== "all" && t.platform !== state.taskPlatformFilter) {
+        return false;
+      }
+      if (state.taskSourceFilter === "manual" && t.callerRole !== "panel") return false;
+      if (state.taskSourceFilter === "agent" && t.callerRole !== "agent") return false;
+      if (state.taskFilter === "active") return t.status === "queued" || t.status === "running";
+      if (state.taskFilter === "attention") {
+        return t.status === "reconciling" || t.status === "failed";
+      }
+      if (state.taskFilter === "completed") return t.status === "succeeded";
+      return true;
+    })
+    .map((t) => {
+      const badgeCls =
+        t.status === "succeeded"
+          ? "tag tag-ok"
+          : t.status === "reconciling"
+            ? "tag tag-warn"
+            : t.status === "failed"
+              ? "tag tag-danger"
+              : t.status === "running" || t.status === "queued"
+                ? "tag tag-ok"
+                : "tag";
+      const canStop = t.status === "queued" || t.status === "running";
+      const canReconcile = t.status === "reconciling";
+      return `
+        <li class="flat-item" data-testid="scoped-task-item-${escapeHtml(t.taskId)}" data-task-status="${escapeHtml(t.status)}">
+          <div class="row-nowrap">
+            <span class="inline-group">
+              <span class="tag">${escapeHtml(PLATFORM_CHIP_LABELS[t.platform] ?? t.platform)}</span>
+              <strong>${escapeHtml(t.toolId)} · ${escapeHtml(t.modelId)}</strong>
+            </span>
+            <span class="${badgeCls}" data-testid="scoped-task-status-${escapeHtml(t.taskId)}">${escapeHtml(t.statusLabel)}</span>
+          </div>
+          <div class="sub-text">任务编号：<code>${escapeHtml(t.taskId)}</code> · 草稿版本 v${t.draftVersion} · 轮次 #${t.attemptSeq}${t.reservedMinor > 0 || t.settledMinor > 0 ? ` · 预留 ${t.reservedMinor} / 结算 ${t.settledMinor}` : ""}</div>
+          ${t.promptText ? `<div class="sub-text">${escapeHtml(t.promptText.slice(0, 140))}</div>` : ""}
+          ${t.errorMessage ? `<div class="sub-text" style="color:var(--warn, #b45309)">${escapeHtml(t.errorMessage)}</div>` : ""}
+          ${
+            state.canCallServerTools && (canStop || canReconcile)
+              ? `<div class="action-row">
+                  ${
+                    canStop
+                      ? `<button type="button" class="btn-outline" data-action="scoped-task-stop" data-task-id="${escapeHtml(t.taskId)}" data-testid="btn-scoped-task-stop-${escapeHtml(t.taskId)}" ${state.busy ? "disabled" : ""}>停止任务</button>`
+                      : ""
+                  }
+                  ${
+                    canReconcile
+                      ? `<button type="button" class="btn-solid" data-action="scoped-task-reconcile" data-task-id="${escapeHtml(t.taskId)}" data-testid="btn-scoped-task-reconcile-${escapeHtml(t.taskId)}" ${state.busy ? "disabled" : ""}>确认未提交并退回预留</button>`
+                      : ""
+                  }
+                </div>`
+              : ""
+          }
+        </li>
+      `;
+    })
+    .join("");
+
+  if (!itemsHtml) {
+    return "";
+  }
+  return `
+    <section class="card-section" data-patch-key="scoped-tasks-section" data-testid="scoped-tasks-section">
+      <div class="row-nowrap">
+        <strong>当前范围任务与草稿（${scopedTasks.length}）</strong>
+        <span class="sub-text">右栏与 Agent 共享账本</span>
+      </div>
+      <ul class="flat-list" data-testid="scoped-tasks-list">${itemsHtml}</ul>
+    </section>
+  `;
+}
+
+// V08 (#28): Show standalone (e.g. single message) shares so users can copy/reclaim them
   const standaloneSharesHtml =
     standaloneShares.length > 0
       ? `
@@ -1133,9 +1215,10 @@ export function renderTasksView(state: PanelViewState, snapshot: HubSnapshot): s
         </div>
       </div>
       ${dispatchBar}
-      ${jobs.length > 0 ? filterBar : ""}
+      ${jobs.length > 0 || (snapshot.scopedTasks?.length ?? 0) > 0 ? filterBar : ""}
       ${state.agentShareFeedback ? `<div class="notice notice-ok" role="status" data-testid="agent-share-feedback">${escapeHtml(state.agentShareFeedback)}</div>` : ""}
-      ${jobsBody}
+      ${renderScopedTasksSection(state, snapshot.scopedTasks ?? [])}
+      ${jobs.length === 0 && (snapshot.scopedTasks?.length ?? 0) > 0 ? "" : jobsBody}
       ${standaloneSharesHtml}
       ${eventsHtml}
     </div>

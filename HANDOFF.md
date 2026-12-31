@@ -2,14 +2,17 @@
 
 2027-01-01（UTC+8） · Windows · Node.js 24.16.0 · SQLite v5
 
-**0.4 阶段 01（原型与基线）已完成离线验收，准备进入阶段 02（共用交互与权限）。** 以 [GitHub #82 · 右栏打开即用、Flow 一键安装与 AI Studio 会员网页接入](https://github.com/Huanzhi0526/AntigravityAIHub/issues/82) 为唯一开发规格，六个阶段在同一张工单依次推进，不拆分工单。基线包含已完成并关闭的[重构 #81](https://github.com/Huanzhi0526/AntigravityAIHub/issues/81)。
+**0.4 阶段 01（原型与基线）与阶段 02（共用交互与权限）已完成离线与受控端到端验收，准备进入阶段 03（Colab）。** 以 [GitHub #82 · 右栏打开即用、Flow 一键安装与 AI Studio 会员网页接入](https://github.com/Huanzhi0526/AntigravityAIHub/issues/82) 为唯一开发规格，六个阶段在同一张工单依次推进，不拆分工单。基线包含已完成并关闭的[重构 #81](https://github.com/Huanzhi0526/AntigravityAIHub/issues/81)。
 
-**当前进度与阶段 01 验证结论。**
-- **0.3 五项基线问题定量复现完成**：在 `375×600` 隔离无头浏览器与打包服务端上实测记录 Colab 重复开机入口（两套表单分别位于 `y=576px` 与 `y=2158px`）、Flow 首屏长报告（`1570px` 命令检查卡与 `1645px` 限额表将提示词挤至 `y=3850px`）、默认安装器 `capability_unavailable`、总览快捷入口指向 9/9 受阻的 AI Studio（配音台词框位于 `y=1414px`）以及 Playground 按钮触发 `ui/open-link` 跳转外部系统浏览器。
-- **0.4 四页高保真交互原型与矩阵验收通过**：已交付 [四页高保真交互原型](./方案附件/AI-Hub-0.4-高保真交互原型.html)、自动化验收矩阵 [stage01-prototype-matrix.test.ts](./tests/ui/stage01-prototype-matrix.test.ts) 与 [阶段 01 验收报告](./docs/STAGE_01_PROTOTYPE_AND_BASELINE.md)。覆盖总览 / Colab / Flow / AI Studio 四页及任务中心、设置诊断页，支持首次、日常、运行中、受阻、恢复、成功六类全局状态与任务六态区分；通过 `320 / 375 / 420 / 860 × 600` 首屏直达（核心输入与下一步主按钮均无需滚过说明）、明暗主题、键盘 `:focus-visible` 与弹窗焦点陷阱、中文 IME 组词保活、文件选取/拖放/粘贴、`125% / 150%` 缩放零溢出、跨账号深度隔离与撤权锁死验证。
-- **产品代码与安全边界保持纯净**：阶段 01 未改动 `src/` 与 `plugin/` 生产代码，离线稿不参与打包；`npm run typecheck`、`npm run build`、`npm run validate:plugin`、包脱敏校验与全量 `npm test` 通过。未修改日常主配置，真实云端登录、上传、开机、生成与消费均为 `NOT_RUN`。
+**当前进度与阶段 01–02 验证结论。**
+- **阶段 01（原型与基线）完成**：在 `375×600` 隔离无头浏览器与打包服务端复现 0.3 五项基线缺陷，交付 [四页高保真交互原型](./方案附件/AI-Hub-0.4-高保真交互原型.html)、[stage01-prototype-matrix.test.ts](./tests/ui/stage01-prototype-matrix.test.ts) 与 [阶段 01 验收报告](./docs/STAGE_01_PROTOTYPE_AND_BASELINE.md)。
+- **阶段 02（共用交互与权限）完成**：
+  - **持久化范围任务账本与防伪回执**：新增 [scoped-task-ledger.ts](./src/worker/scoped-task-ledger.ts)（SQLite v5 幂等扩展表 `hub_scoped_tasks` 与 `hub_scoped_task_receipts`，不破坏主库 `schemaVersion = 5`），接通 `hub_app_scoped_task` 与 `hub_scoped_task` 双入口、总览待核对置顶告警与任务中心六态（草稿 / 排队 / 执行 / 等待核对 / 成功 / 失败）控制。统一绑定 `taskId`、`draftVersion`、`attemptSeq`、`receiptNonce`、`(projectId, accountAlias)`、授权、共享 `DirectBudgetCoordinator` 预留（含 `quoteOnly` 只读可用性核查）与单次有效回执；严拒错号、跨项目/跨账号、过期（自动转入 `reconciling` 并冻结在途预留）、重复、旧版本/停止后迟到写回，以及未派发草稿伪造中断对账。
+  - **面板作用域纪元防串写与缩放修复**：在 [main.ts](./src/panel/main.ts) 客户端单一工具调用接缝接入全局 `activeScopeEpoch` 与 `(projectId, accountAlias)` 迟到响应拦截（含连续快速切换 `Alpha → Beta → Gamma` 的乱序旧切换丢弃），切换范围时在 [state.ts](./src/panel/state.ts) 统一清空草稿、上传路径与选择器状态；修复 `.hub-shell` `100dvh` 在 `125% / 150%` 缩放下的底部裁切；移除总览页受阻的 AI Studio 推荐快捷项与重复的未配置状态侧栏，替换为零消费直达表单入口。
+  - **通用受控素材选择器**：新增 [source-picker.ts](./src/panel/views/source-picker.ts)，支持选取、缩略图预览、移除、拖放与粘贴（面板专属原子 `.part` 暂存与 `-v2` 防覆盖重命名，按 `(projectId, accountSegment)` 隔离，严格排除未分区的全局 `outputs / toolbox-outputs` 目录，拦截 UNC/保留设备名/软链接/目录联接与敏感文件，Agent 侧仅见脱敏标识并支持按 `cand_*` 引用）；当前已在 Flow 文生图挂载并打通重开恢复，其余 8 个平台挂载点（Flow 视频帧/改图、Colab 上传、AI Studio 对话/图片/音频）将在阶段 03–05 改造对应平台首屏表单时逐页接入。
+  - **自动化回归与红线检查**：新增 [stage02-shared-scope-auth-receipt.test.ts](./tests/integration/stage02-shared-scope-auth-receipt.test.ts) 与 [stage02-shared-interaction-panel.test.ts](./tests/ui/stage02-shared-interaction-panel.test.ts)，连同全量 `npm test`、`npm run validate:plugin` 与 `verify-package`（`sensitiveHits: 0`）通过。未改动 `%USERPROFILE%\.gemini\config`，真实云端登录、上传、开机、生成与消费均为 `NOT_RUN`。
 
-**下一步（阶段 02 开工入口）。** 推进 **02 共用交互与权限**：接续 #49、#53、#54 并直接复用 #81 已落地的 `project-scope.ts`、`readiness.ts`、`next-step-router.ts`、`DirectBudgetCoordinator` 与信任根分离成果，将 0.4 原型确认的导航、任务模型、来源选择器与作用域隔离落入正式面板与共享服务，扩展快速切项目/切号、迟到响应、撤权、重复点击、预算并发、关栏重开与中断恢复用例。旧票关闭不代表已实测，禁止重复造轮子。
+**下一步（阶段 03 开工入口）。** 推进 **03 Colab**（接续 #55–#60）：在正式打包入口接通官方 `google-colab-cli==0.8.1` 可校验暂存安装、复查与失败回滚（优先复用本机兼容 CLI 且免重启刷新识别），并将 Colab 首屏合并为单一开机工作区（硬件、内存、默认/自定时长、预计 CU、只读与可开机区分、原位单次试开验证释放后保留原规格不自动二次开机、运行态核实停机与 `RELEASE_PENDING` 置顶保护外部实例、列表选已有机器、脚本/Notebook 与小文件往返），把用量曲线与技术诊断收折按需展开。
 
 **0.3 工单已归档。** GitHub 回读确认 #48 及 30 张子工单均以 `not_planned` 关闭。原 23 张受阻（含总单）、8 张待实测已移除活动标签，票首注明原状态和接续阶段，原文、验收记录及原生依赖保留。#50、#52、#81 仍为 `completed`。GitHub 将 #48 显示为 32/32（100%），其中只有两张子工单按原范围完成。#52 仅完成可行性评估。仓库仅余 #82 开放，标签 `ready-for-agent`，无评论和原生阻塞依赖。
 
@@ -41,7 +44,7 @@
 ## 新会话接手
 
 1. 读 [AGENTS.md](./AGENTS.md)，运行 `git status -sb`、`git log -n 5 --oneline`，核对 GitHub 与工作区。不要合回 `archive/local-03-before-sync`。
-2. 重读 [#82](https://github.com/Huanzhi0526/AntigravityAIHub/issues/82) 全文与 [阶段 01 验收报告](./docs/STAGE_01_PROTOTYPE_AND_BASELINE.md)，从 **阶段 02（共用交互与权限）** 继续推进，严格复用 #81 已有领域模块。
+2. 重读 [#82](https://github.com/Huanzhi0526/AntigravityAIHub/issues/82) 全文与 [阶段 01 验收报告](./docs/STAGE_01_PROTOTYPE_AND_BASELINE.md)，从 **阶段 03（Colab）** 继续推进，严格复用 #81 与阶段 02 已落地的任务账本、来源选择器及作用域模块。
 3. 按 #82 的顺序实施（02 → 03 Colab → 04 Flow → 05 AI Studio → 06 整体验收），每个平台完成后从实际打包的右栏和 Agent 验收。重点核对安装后免重启、独立后台派发、结果归属和中断恢复。此前验证授权已用完，不沿用到生产开发或新实测。变更日常配置、登录、上传、开机、消费和发布须另行授权。
 
 [安装与回退](./docs/INSTALL_UPGRADE_ROLLBACK.md) · [历史记录](./docs/HISTORY.md)
