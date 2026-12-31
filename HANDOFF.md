@@ -1,10 +1,15 @@
 # AI Hub 项目交接
 
-2027-01-01 01:46（UTC+8） · Windows · Node.js 24.16.0 · SQLite v5
+2027-01-01（UTC+8） · Windows · Node.js 24.16.0 · SQLite v5
 
-**0.4 规格已发布，产品开发尚未开始。** 以 [GitHub #82 · 右栏打开即用、Flow 一键安装与 AI Studio 会员网页接入](https://github.com/Huanzhi0526/AntigravityAIHub/issues/82) 为唯一规格，六个阶段在同一张工单跟踪。已核对本地与远端 `main@8b4386d`，包含已完成并关闭的[重构 #81](https://github.com/Huanzhi0526/AntigravityAIHub/issues/81)。
+**0.4 阶段 01（原型与基线）已完成离线验收，准备进入阶段 02（共用交互与权限）。** 以 [GitHub #82 · 右栏打开即用、Flow 一键安装与 AI Studio 会员网页接入](https://github.com/Huanzhi0526/AntigravityAIHub/issues/82) 为唯一开发规格，六个阶段在同一张工单依次推进，不拆分工单。基线包含已完成并关闭的[重构 #81](https://github.com/Huanzhi0526/AntigravityAIHub/issues/81)。
 
-**0.4 开工入口。** #82 含 62 条用户故事、6 项阶段清单及 0.3 工单交接表。阶段 01 先做原型，阶段 02 接续 #49、#53、#54，阶段 03 接续 #55–#60，阶段 04 接续 #51、#61–#67，阶段 05 接续 #68–#77，阶段 06 接续 #78–#80。先核对 #81 合入后的实际实现。旧票上的缺口有些已有修复，不重复开发，也不凭旧票关闭推定已经实测。
+**当前进度与阶段 01 验证结论。**
+- **0.3 五项基线问题定量复现完成**：在 `375×600` 隔离无头浏览器与打包服务端上实测记录 Colab 重复开机入口（两套表单分别位于 `y=576px` 与 `y=2158px`）、Flow 首屏长报告（`1570px` 命令检查卡与 `1645px` 限额表将提示词挤至 `y=3850px`）、默认安装器 `capability_unavailable`、总览快捷入口指向 9/9 受阻的 AI Studio（配音台词框位于 `y=1414px`）以及 Playground 按钮触发 `ui/open-link` 跳转外部系统浏览器。
+- **0.4 四页高保真交互原型与矩阵验收通过**：已交付 [四页高保真交互原型](./方案附件/AI-Hub-0.4-高保真交互原型.html)、自动化验收矩阵 [stage01-prototype-matrix.test.ts](./tests/ui/stage01-prototype-matrix.test.ts) 与 [阶段 01 验收报告](./docs/STAGE_01_PROTOTYPE_AND_BASELINE.md)。覆盖总览 / Colab / Flow / AI Studio 四页及任务中心、设置诊断页，支持首次、日常、运行中、受阻、恢复、成功六类全局状态与任务六态区分；通过 `320 / 375 / 420 / 860 × 600` 首屏直达（核心输入与下一步主按钮均无需滚过说明）、明暗主题、键盘 `:focus-visible` 与弹窗焦点陷阱、中文 IME 组词保活、文件选取/拖放/粘贴、`125% / 150%` 缩放零溢出、跨账号深度隔离与撤权锁死验证。
+- **产品代码与安全边界保持纯净**：阶段 01 未改动 `src/` 与 `plugin/` 生产代码，离线稿不参与打包；`npm run typecheck`、`npm run build`、`npm run validate:plugin`、包脱敏校验与全量 `npm test` 通过。未修改日常主配置，真实云端登录、上传、开机、生成与消费均为 `NOT_RUN`。
+
+**下一步（阶段 02 开工入口）。** 推进 **02 共用交互与权限**：接续 #49、#53、#54 并直接复用 #81 已落地的 `project-scope.ts`、`readiness.ts`、`next-step-router.ts`、`DirectBudgetCoordinator` 与信任根分离成果，将 0.4 原型确认的导航、任务模型、来源选择器与作用域隔离落入正式面板与共享服务，扩展快速切项目/切号、迟到响应、撤权、重复点击、预算并发、关栏重开与中断恢复用例。旧票关闭不代表已实测，禁止重复造轮子。
 
 **0.3 工单已归档。** GitHub 回读确认 #48 及 30 张子工单均以 `not_planned` 关闭。原 23 张受阻（含总单）、8 张待实测已移除活动标签，票首注明原状态和接续阶段，原文、验收记录及原生依赖保留。#50、#52、#81 仍为 `completed`。GitHub 将 #48 显示为 32/32（100%），其中只有两张子工单按原范围完成。#52 仅完成可行性评估。仓库仅余 #82 开放，标签 `ready-for-agent`，无评论和原生阻塞依赖。
 
@@ -36,7 +41,7 @@
 ## 新会话接手
 
 1. 读 [AGENTS.md](./AGENTS.md)，运行 `git status -sb`、`git log -n 5 --oneline`，核对 GitHub 与工作区。不要合回 `archive/local-03-before-sync`。
-2. 开工前重读 [#82](https://github.com/Huanzhi0526/AntigravityAIHub/issues/82) 全文、评论与原生依赖。从阶段 01 开始，复现 0.3 首屏问题，完成四页高保真交互原型、窄栏与缩放验收。
-3. 按 #82 的顺序实施，每个平台完成后从实际打包的右栏和 Agent 验收。重点核对安装后免重启、独立后台派发、结果归属和中断恢复。此前验证授权已用完，不沿用到生产开发或新实测。变更日常配置、登录、上传、开机、消费和发布须另行授权。
+2. 重读 [#82](https://github.com/Huanzhi0526/AntigravityAIHub/issues/82) 全文与 [阶段 01 验收报告](./docs/STAGE_01_PROTOTYPE_AND_BASELINE.md)，从 **阶段 02（共用交互与权限）** 继续推进，严格复用 #81 已有领域模块。
+3. 按 #82 的顺序实施（02 → 03 Colab → 04 Flow → 05 AI Studio → 06 整体验收），每个平台完成后从实际打包的右栏和 Agent 验收。重点核对安装后免重启、独立后台派发、结果归属和中断恢复。此前验证授权已用完，不沿用到生产开发或新实测。变更日常配置、登录、上传、开机、消费和发布须另行授权。
 
 [安装与回退](./docs/INSTALL_UPGRADE_ROLLBACK.md) · [历史记录](./docs/HISTORY.md)

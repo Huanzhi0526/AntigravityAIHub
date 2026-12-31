@@ -1,0 +1,3750 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:">
+  <title>AI Hub 0.4 · 四页高保真交互原型</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --bg: var(--color-background-primary, #ffffff);
+      --paper: var(--color-background-secondary, #f7f8fa);
+      --elevated: var(--color-background-primary, #ffffff);
+      --hover: var(--color-background-tertiary, #eef1f4);
+      --text: var(--color-text-primary, #1f2328);
+      --sub: var(--color-text-secondary, #59636e);
+      --line: var(--color-border-primary, #e4e7eb);
+      --border: var(--color-border-secondary, #cfd5dc);
+      --focus: var(--color-ring-primary, #2563eb);
+      --solid-bg: var(--color-background-inverse, #1f2328);
+      --solid-fg: var(--color-text-inverse, #ffffff);
+      --ok-fg: var(--color-text-success, #0f6a4b);
+      --ok-bg: var(--color-background-success, #e8f6f0);
+      --ok-border: var(--color-border-success, #b9e3d1);
+      --warn-fg: var(--color-text-warning, #7c4a03);
+      --warn-bg: var(--color-background-warning, #fff7e6);
+      --warn-border: var(--color-border-warning, #ebd09a);
+      --danger-fg: var(--color-text-danger, #a6261b);
+      --danger-bg: var(--color-background-danger, #fdf1f0);
+      --danger-border: var(--color-border-danger, #efb9b4);
+      --info-fg: var(--color-text-info, #1d4ed8);
+      --info-bg: var(--color-background-info, #eff6ff);
+      --info-border: var(--color-border-info, #bfdbfe);
+      --font: var(--font-sans, "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif);
+    }
+
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+      --bg: var(--color-background-primary, #16181c);
+      --paper: var(--color-background-secondary, #202329);
+      --elevated: var(--color-background-primary, #242830);
+      --hover: var(--color-background-tertiary, #2c313a);
+      --text: var(--color-text-primary, #eef0f4);
+      --sub: var(--color-text-secondary, #aab1bc);
+      --line: var(--color-border-primary, #313640);
+      --border: var(--color-border-secondary, #454c59);
+      --focus: var(--color-ring-primary, #60a5fa);
+      --solid-bg: var(--color-background-inverse, #eef0f4);
+      --solid-fg: var(--color-text-inverse, #16181c);
+      --ok-fg: var(--color-text-success, #75dfb8);
+      --ok-bg: var(--color-background-success, #143227);
+      --ok-border: var(--color-border-success, #245744);
+      --warn-fg: var(--color-text-warning, #fbd38d);
+      --warn-bg: var(--color-background-warning, #332611);
+      --warn-border: var(--color-border-warning, #664c20);
+      --danger-fg: var(--color-text-danger, #fca5a5);
+      --danger-bg: var(--color-background-danger, #381c1a);
+      --danger-border: var(--color-border-danger, #6e332e);
+      --info-fg: var(--color-text-info, #93c5fd);
+      --info-bg: var(--color-background-info, #172554);
+      --info-border: var(--color-border-info, #1e3a8a);
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      max-width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: var(--bg);
+      color: var(--text);
+      font: 13px/1.42 var(--font);
+      font-variant-numeric: tabular-nums;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* H-02 fix: height: 100% scales accurately under CSS zoom 125% / 150% without overflowing iframe height */
+    .hub-shell {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      max-width: 100%;
+      display: flex;
+      flex-direction: column;
+      background: var(--bg);
+      overflow: hidden;
+      container-type: inline-size;
+    }
+
+    h1, h2, h3, h4, p, ul, ol {
+      margin: 0;
+      padding: 0;
+    }
+
+    ul, ol {
+      list-style: none;
+    }
+
+    h1 {
+      font-size: 13.5px;
+      font-weight: 700;
+      line-height: 1.25;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    h2 {
+      font-size: 15px;
+      font-weight: 600;
+      line-height: 1.3;
+      letter-spacing: -0.01em;
+    }
+
+    h3 {
+      font-size: 13px;
+      font-weight: 600;
+      line-height: 1.35;
+    }
+
+    p, .sub {
+      font-size: 12px;
+      line-height: 1.42;
+      color: var(--sub);
+      overflow-wrap: anywhere;
+    }
+
+    button, input, select, textarea {
+      font: inherit;
+      color: inherit;
+      min-width: 0;
+      max-width: 100%;
+    }
+
+    button {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      min-height: 30px;
+      padding: 4px 9px;
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      background: var(--elevated);
+      color: var(--text);
+      font-size: 12.5px;
+      line-height: 1.28;
+      cursor: pointer;
+      text-align: center;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      transition: background-color 100ms ease, opacity 100ms ease;
+    }
+
+    button:hover:not(:disabled) {
+      background: var(--hover);
+    }
+
+    button:disabled {
+      opacity: 0.48;
+      cursor: not-allowed;
+    }
+
+    button:focus-visible,
+    input:focus-visible,
+    select:focus-visible,
+    textarea:focus-visible,
+    summary:focus-visible,
+    [tabindex]:focus-visible {
+      outline: 2px solid var(--focus);
+      outline-offset: 2px;
+    }
+
+    .btn-primary {
+      width: 100%;
+      min-height: 34px;
+      padding: 6px 11px;
+      border-color: transparent;
+      background: var(--solid-bg);
+      color: var(--solid-fg);
+      font-weight: 600;
+    }
+
+    .btn-primary:hover:not(:disabled) {
+      background: var(--solid-bg);
+      opacity: 0.88;
+    }
+
+    .btn-danger {
+      border-color: var(--danger-border);
+      background: var(--danger-bg);
+      color: var(--danger-fg);
+      font-weight: 600;
+    }
+
+    .btn-danger:hover:not(:disabled) {
+      background: var(--danger-bg);
+      opacity: 0.9;
+    }
+
+    .btn-ghost {
+      border-color: transparent;
+      background: transparent;
+      color: var(--sub);
+      padding: 3px 6px;
+      min-height: 26px;
+    }
+
+    .btn-ghost:hover:not(:disabled) {
+      background: var(--hover);
+      color: var(--text);
+    }
+
+    .icon-svg {
+      width: 14px;
+      height: 14px;
+      flex-shrink: 0;
+      display: block;
+    }
+
+    .hub-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 4px;
+      padding: 4px 10px;
+      border-bottom: 1px solid var(--line);
+      background: var(--bg);
+      flex-shrink: 0;
+      flex-wrap: wrap;
+    }
+
+    .brand-group {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      flex-wrap: wrap;
+    }
+
+    .scope-pill {
+      font-size: 11px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: var(--paper);
+      border: 1px solid var(--line);
+      color: var(--sub);
+      min-height: 22px;
+    }
+
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      flex-wrap: wrap;
+    }
+
+    .badge-dot {
+      display: inline-block;
+      min-width: 15px;
+      height: 15px;
+      padding: 0 4px;
+      border-radius: 999px;
+      background: var(--danger-fg);
+      color: var(--bg);
+      font-size: 10px;
+      font-weight: 700;
+      line-height: 15px;
+    }
+
+    .hub-nav {
+      display: flex;
+      align-items: stretch;
+      gap: 2px;
+      padding: 0 8px;
+      border-bottom: 1px solid var(--line);
+      background: var(--bg);
+      flex-shrink: 0;
+      overflow-x: hidden;
+    }
+
+    .nav-tab {
+      flex: 1 1 0;
+      min-height: 32px;
+      padding: 5px 4px;
+      border: 0;
+      border-bottom: 2px solid transparent;
+      border-radius: 0;
+      background: transparent;
+      color: var(--sub);
+      font-size: 12.5px;
+      font-weight: 500;
+    }
+
+    .nav-tab:hover:not(:disabled) {
+      background: var(--hover);
+      color: var(--text);
+    }
+
+    .nav-tab[aria-selected="true"] {
+      color: var(--text);
+      font-weight: 600;
+      border-bottom-color: var(--text);
+    }
+
+    .hub-main {
+      flex: 1 1 auto;
+      overflow-y: auto;
+      overflow-x: hidden;
+      padding: 8px 10px 18px;
+    }
+
+    .view-layout {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      max-width: 980px;
+      margin: 0 auto;
+    }
+
+    @container (min-width: 680px) {
+      .view-layout.two-col {
+        display: grid;
+        grid-template-columns: minmax(310px, 1.12fr) minmax(260px, 0.88fr);
+        gap: 12px;
+        align-items: start;
+      }
+    }
+
+    .col-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .card {
+      background: var(--paper);
+      border: 1px solid var(--line);
+      border-radius: 9px;
+      padding: 9px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      min-width: 0;
+    }
+
+    .notice {
+      border-radius: 8px;
+      padding: 7px 9px;
+      border: 1px solid var(--line);
+      background: var(--paper);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .notice-ok {
+      background: var(--ok-bg);
+      border-color: var(--ok-border);
+      color: var(--ok-fg);
+    }
+
+    .notice-warn {
+      background: var(--warn-bg);
+      border-color: var(--warn-border);
+      color: var(--warn-fg);
+    }
+
+    .notice-danger {
+      background: var(--danger-bg);
+      border-color: var(--danger-border);
+      color: var(--danger-fg);
+    }
+
+    .notice-info {
+      background: var(--info-bg);
+      border-color: var(--info-border);
+      color: var(--info-fg);
+    }
+
+    .notice p, .notice .sub {
+      color: inherit;
+      opacity: 0.92;
+    }
+
+    .tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 1px 6px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 500;
+      border: 1px solid var(--line);
+      background: var(--elevated);
+      color: var(--sub);
+      max-width: 100%;
+    }
+
+    .tag-ok {
+      background: var(--ok-bg);
+      border-color: var(--ok-border);
+      color: var(--ok-fg);
+    }
+
+    .tag-warn {
+      background: var(--warn-bg);
+      border-color: var(--warn-border);
+      color: var(--warn-fg);
+    }
+
+    .tag-danger {
+      background: var(--danger-bg);
+      border-color: var(--danger-border);
+      color: var(--danger-fg);
+    }
+
+    .tag-info {
+      background: var(--info-bg);
+      border-color: var(--info-border);
+      color: var(--info-fg);
+    }
+
+    .row-between {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 5px;
+      flex-wrap: wrap;
+    }
+
+    .action-row {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex-wrap: wrap;
+    }
+
+    .action-row > .btn-flex {
+      flex: 1 1 112px;
+    }
+
+    .field-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(116px, 1fr));
+      gap: 6px;
+    }
+
+    .field {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+
+    .field-label {
+      font-size: 11.5px;
+      font-weight: 500;
+      color: var(--sub);
+    }
+
+    input[type="text"],
+    input[type="number"],
+    input[type="search"],
+    select,
+    textarea {
+      width: 100%;
+      padding: 5px 7px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: var(--elevated);
+      color: var(--text);
+      font-size: 12.5px;
+    }
+
+    textarea {
+      resize: vertical;
+      min-height: 48px;
+      line-height: 1.4;
+    }
+
+    @container (max-width: 360px) {
+      .hub-main {
+        padding: 6px 8px 14px;
+      }
+      .card {
+        padding: 7px 8px;
+        gap: 5px;
+      }
+      textarea {
+        min-height: 42px;
+      }
+      .notice {
+        padding: 5px 7px;
+      }
+    }
+
+    .check-inline {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 12px;
+      cursor: pointer;
+      color: var(--text);
+    }
+
+    .segment {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 2px;
+      padding: 2px;
+      border-radius: 8px;
+      background: var(--paper);
+      border: 1px solid var(--line);
+    }
+
+    .segment-btn {
+      flex: 1 1 auto;
+      min-height: 26px;
+      padding: 3px 6px;
+      border: 0;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--sub);
+      font-size: 12px;
+      font-weight: 500;
+    }
+
+    .segment-btn[aria-pressed="true"] {
+      background: var(--elevated);
+      color: var(--text);
+      font-weight: 600;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+    }
+
+    .slot-list {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .slot-btn {
+      width: 100%;
+      justify-content: space-between;
+      text-align: left;
+      padding: 7px 9px;
+      border-radius: 8px;
+      background: var(--paper);
+      border: 1px solid var(--line);
+      gap: 7px;
+    }
+
+    .slot-copy {
+      flex: 1 1 auto;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+    }
+
+    .slot-title {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--text);
+    }
+
+    .slot-desc {
+      font-size: 11.5px;
+      color: var(--sub);
+    }
+
+    .chip-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+    }
+
+    .asset-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 6px;
+      border-radius: 6px;
+      background: var(--elevated);
+      border: 1px solid var(--border);
+      font-size: 11.5px;
+      max-width: 100%;
+    }
+
+    .chip-remove {
+      min-height: 18px;
+      padding: 0 4px;
+      border: 0;
+      border-radius: 4px;
+      background: transparent;
+      color: var(--sub);
+      font-size: 12px;
+    }
+
+    .progress-track {
+      width: 100%;
+      height: 7px;
+      border-radius: 999px;
+      background: var(--hover);
+      overflow: hidden;
+    }
+
+    .progress-fill {
+      height: 100%;
+      background: var(--ok-fg);
+      border-radius: 999px;
+      transition: width 160ms ease;
+    }
+
+    .cost-strip {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 3px 8px;
+      padding: 5px 7px;
+      border-radius: 7px;
+      background: var(--elevated);
+      border: 1px solid var(--line);
+      font-size: 11.5px;
+    }
+
+    details.fold {
+      border-top: 1px solid var(--line);
+      padding-top: 6px;
+    }
+
+    details.fold > summary {
+      cursor: pointer;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--sub);
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 2px 0;
+    }
+
+    details.fold > summary::-webkit-details-marker {
+      display: none;
+    }
+
+    details.fold[open] > summary {
+      color: var(--text);
+      margin-bottom: 6px;
+    }
+
+    .preview-media {
+      width: 100%;
+      border-radius: 8px;
+      border: 1px solid var(--line);
+      background: var(--elevated);
+      padding: 7px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .art-svg {
+      width: 100%;
+      height: auto;
+      max-height: 120px;
+      border-radius: 6px;
+      display: block;
+    }
+
+    .drop-zone {
+      border: 1px dashed var(--border);
+      border-radius: 8px;
+      padding: 8px;
+      text-align: center;
+      background: var(--paper);
+      font-size: 12px;
+      color: var(--sub);
+    }
+
+    .drop-zone.drag-active {
+      border-color: var(--focus);
+      background: var(--info-bg);
+      color: var(--info-fg);
+    }
+
+    .drawer-backdrop {
+      position: absolute;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.36);
+      display: flex;
+      align-items: flex-start;
+      justify-content: center;
+      padding: 34px 8px 8px;
+      z-index: 30;
+      overflow-y: auto;
+    }
+
+    .drawer-sheet {
+      width: 100%;
+      max-width: 410px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      box-shadow: 0 12px 28px rgba(0, 0, 0, 0.24);
+    }
+
+    .preset-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(88px, 1fr));
+      gap: 5px;
+    }
+
+    .kv-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      padding: 3px 0;
+      border-bottom: 1px dashed var(--line);
+      flex-wrap: wrap;
+    }
+
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
+  </style>
+</head>
+<body>
+  <div id="app" class="hub-shell"></div>
+  <input id="native-file-picker" class="sr-only" type="file" multiple tabindex="-1" aria-hidden="true">
+
+  <script>
+    (() => {
+      const ICONS = {
+        hub: "M3 5h18v14H3zM14 5v14",
+        tasks: "M4 6l2 2 3-4M4 13l2 2 3-4M13 6h7m-7 7h7M4 20h16",
+        prefs: "M3 7h4m5 0h9M3 17h10m5 0h3M12 7a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0M18 17a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0",
+        gpu: "M5 5h14v14H5zM9 9h6v6H9zM9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3",
+        image: "M5 3h14q2 0 2 2v14q0 2-2 2H5q-2 0-2-2V5q0-2 2-2ZM3 17l5-5 4 4 4-5 5 5M10 8a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0",
+        video: "M3 6h12v12H3zM15 10l6-3v10l-6-3",
+        mic: "M9 6a3 3 0 1 1 6 0v5a3 3 0 1 1-6 0ZM5 11a7 7 0 0 0 14 0M12 18v3",
+        chat: "M5 4h14q2 0 2 2v10q0 2-2 2H9l-5 3v-3q-1 0-1-2V6q0-2 2-2ZM7 9h10M7 13h6",
+        next: "M9 6l6 6-6 6",
+        plus: "M5 12h14M12 5v14",
+        play: "M7 5l12 7-12 7z",
+        stop: "M6 6h12v12H6z",
+      };
+
+      const icon = (name) =>
+        `<svg class="icon-svg" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="${ICONS[name] || ICONS.hub}"/></svg>`;
+
+      const esc = (v) =>
+        String(v ?? "")
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;");
+
+      const SAMPLE_FILES = {
+        image: [
+          { id: "sample_coast", name: "海岸灯塔参考图.png", size: "1.4 MB", kind: "图片 · 已授权目录" },
+          { id: "sample_char", name: "主角设定草图.webp", size: "820 KB", kind: "图片 · 已授权目录" },
+        ],
+        video: [
+          { id: "sample_start", name: "日落海面首帧.png", size: "1.6 MB", kind: "首帧 · 已授权目录" },
+          { id: "sample_end", name: "灯塔亮起尾帧.png", size: "1.5 MB", kind: "尾帧 · 已授权目录" },
+          { id: "sample_clip", name: "海浪实拍片段.mp4", size: "6.8 MB", kind: "视频 · 00:08" },
+        ],
+        audio: [
+          { id: "sample_talk", name: "产品访谈片段.wav", size: "4.2 MB", kind: "音频 · 00:18" },
+        ],
+        mixed: [
+          { id: "sample_spec", name: "分镜大纲说明.md", size: "24 KB", kind: "文档 · 已授权目录" },
+          { id: "sample_coast_chat", name: "海边分镜草图.png", size: "1.1 MB", kind: "图片 · 已授权目录" },
+        ],
+        script: [
+          { id: "sample_py", name: "render_frames.py", size: "6 KB", kind: "Python 脚本 · 摘要已核" },
+          { id: "sample_nb", name: "train_eval.ipynb", size: "38 KB", kind: "Notebook · 摘要已核" },
+        ],
+      };
+
+      // M-07 fix: Granular capability entries carrying exact aiMoreTool target
+      const CAPABILITY_INDEX = [
+        { id: "colab:runtime", tab: "colab", title: "Colab 启动与释放机器", channel: "Colab 云端算力 · CU", keywords: "colab 算力 开机 gpu t4 l4 a100 tpu" },
+        { id: "colab:script", tab: "colab", title: "Colab 运行脚本与 Notebook", channel: "Colab 云端算力 · CU", keywords: "colab 脚本 python notebook 长任务 检查点" },
+        { id: "colab:files", tab: "colab", title: "Colab 浏览与传输远端文件", channel: "Colab 文件往返", keywords: "colab 文件 上传 下载 远端 目录" },
+        { id: "flow:image", tab: "flow", flowMode: "image", title: "Flow 生成图片（Nano Banana / Imagen 4）", channel: "Flow 24h 模型限次（与 AI Studio 独立）", keywords: "flow 生图 图片 nano banana imagen 参考图" },
+        { id: "flow:video", tab: "flow", flowMode: "video", title: "Flow 生成视频（Veo Lite / Omni 1.2）", channel: "Flow 视频积分", keywords: "flow 视频 veo omni 首尾帧 图生视频" },
+        { id: "flow:edit", tab: "flow", flowMode: "edit", title: "Flow 连续改图、局部修改、剪辑与补下载", channel: "本地 0 积分 / Flow 云端", keywords: "flow 改图 局部 放大 svg 剪辑 补下载 素材" },
+        { id: "aistudio:chat", tab: "aistudio", aiTool: "chat", title: "AI Studio 多轮对话与图文分析", channel: "内置浏览器会员网页（禁付费 API）", keywords: "aistudio 对话 gemini 文档 多模态" },
+        { id: "aistudio:image", tab: "aistudio", aiTool: "image", title: "AI Studio 生图改图（Nano Banana）", channel: "内置浏览器会员网页（与 Flow 独立）", keywords: "aistudio 生图 图片 nano banana 改图" },
+        { id: "aistudio:speech", tab: "aistudio", aiTool: "speech", title: "AI Studio 单人与多人配音合成", channel: "内置浏览器会员网页", keywords: "aistudio 配音 语音 旁白 对白 tts" },
+        { id: "aistudio:audio", tab: "aistudio", aiTool: "audio", title: "AI Studio 录音转写与时间点字幕", channel: "内置浏览器会员网页", keywords: "aistudio 转写 录音 字幕 srt 时间点" },
+        { id: "aistudio:reasoning", tab: "aistudio", aiTool: "more", aiMoreTool: "reasoning", title: "AI Studio 推理与方案比较", channel: "内置浏览器会员网页", keywords: "aistudio 推理 决策 比较 decision" },
+        { id: "aistudio:tools", tab: "aistudio", aiTool: "more", aiMoreTool: "tools", title: "AI Studio 搜索与 JSON 结构化工具", channel: "内置浏览器会员网页", keywords: "aistudio 搜索 json 函数 代码 工具" },
+        { id: "aistudio:video", tab: "aistudio", aiTool: "more", aiMoreTool: "video", title: "AI Studio 视频理解与分镜提取", channel: "内置浏览器会员网页", keywords: "aistudio 视频 分镜 理解 veo" },
+        { id: "aistudio:music", tab: "aistudio", aiTool: "more", aiMoreTool: "music", title: "AI Studio Lyria 音乐创作（草稿）", channel: "暂未接通自动取回 · 仅存本机草稿", keywords: "aistudio 音乐 配乐 lyria" },
+        { id: "aistudio:experiments", tab: "aistudio", aiTool: "more", aiMoreTool: "experiments", title: "AI Studio Live / Build / Agents（草稿）", channel: "暂未开放直连 · 仅存本机草稿", keywords: "aistudio live build agents 实验" },
+      ];
+
+      const HW_RATES = { "T4 GPU": 1.96, "L4 GPU": 4.0, "A100 GPU": 13.0, "CPU": 0.07, "TPU v6e1": 5.0 };
+
+      // Six explicit task status definitions (H-03 fix: 草稿 / 排队 / 执行 / 等待核对 / 成功 / 失败)
+      const TASK_STATE_META = {
+        draft: { label: "草稿", cls: "tag", usable: "尚未提交，可继续编辑" },
+        queued: { label: "排队", cls: "tag tag-info", usable: "等待执行槽位，尚未产出文件" },
+        running: { label: "执行", cls: "tag tag-warn", usable: "正在生成中，完成后可用" },
+        reconciling: { label: "等待核对", cls: "tag tag-warn", usable: "结果待核实，请勿重复提交" },
+        succeeded: { label: "成功", cls: "tag tag-ok", usable: "成品已校验，可预览或保存" },
+        failed: { label: "失败", cls: "tag tag-danger", usable: "未产出可用文件，已退回预留额度" },
+      };
+
+      function createEmptyDraftBundle() {
+        return {
+          colabHw: "T4 GPU",
+          colabMinutesMode: "30", // "15" | "30" | "60" | "120" | "custom"
+          colabCustomMinutes: "45",
+          colabHighMem: false,
+          colabReuseId: "hub_owned_t4",
+          colabSelectedScript: "render_frames.py",
+          flowMode: "image",
+          flowVideoSubMode: "t2v",
+          flowImagePrompt: "",
+          flowImageModel: "Nano Banana",
+          flowImageAspect: "16:9",
+          flowImageCount: "1",
+          flowVideoPrompt: "",
+          flowVideoModel: "Veo Lite",
+          flowVideoAspect: "16:9 · 720p · 5s",
+          flowEditOp: "local_extract_frame",
+          flowImageEditSubOp: "iterative_edit", // "iterative_edit" | "inpaint_region" | "upscale_2x" | "export_svg"
+          flowImageEditSourceVer: "v1",
+          flowImageEditInstruction: "",
+          flowMediaRecoverId: "media_flow_9081c2",
+          aiTool: "chat",
+          aiMoreTool: "reasoning",
+          aiPrompts: {
+            chat: "",
+            image: "",
+            speech: "",
+            audio: "",
+            more: "",
+          },
+          aiModel: "Gemini 2.5 Pro",
+          aiVoiceMode: "单人旁白",
+          aiVoiceStyle: "温暖自然",
+          aiVoiceStyleB: "沉稳纪实",
+          aiImageAspect: "16:9",
+          assets: {
+            flowImage: [],
+            flowVideoStart: [],
+            flowVideoEnd: [],
+            flowVideoRefs: [],
+            aiChat: [],
+            aiImage: [],
+            aiAudio: [],
+            aiVideo: [],
+            colabFiles: [],
+          },
+        };
+      }
+
+      // H-04 fix: Full per-(scope, account) isolation bucket for runtime, history, outputs & balances
+      function createAccountBucket(accountName, isPrimarySeed) {
+        return {
+          standingAuthGranted: true,
+          budgets: {
+            colabCuRemaining: accountName === "主账号 Alpha" ? 9.4 : 4.2,
+            colabTaskCuCap: 0.6,
+            flowCreditsRemaining: accountName === "主账号 Alpha" ? 120 : 45,
+            flowReservedCredits: 0,
+            hostFlashCallsCap: 20,
+            hostFlashCallsUsed: isPrimarySeed ? 2 : 0,
+          },
+          colab: {
+            cliState: "readonly_detected", // "missing" | "installing" | "managed_ready" | "readonly_detected" | "trial_confirm" | "ready"
+            installOrigin: "native_reused", // "native_reused" | "managed_installed" | "none"
+            runtimeState: "idle", // "idle" | "running" | "stop_confirm" | "release_pending" | "released_ok" | "blocked_quota"
+            activeHw: "T4 GPU",
+            activeHighMem: false,
+            activeRate: 1.96,
+            activeMinutes: 30,
+            elapsedMinutes: 12,
+            scriptState: "idle", // "idle" | "running" | "checkpoint_paused" | "completed"
+            scriptLog: "",
+            remoteFilesListed: false,
+            fileNotice: null,
+            agentHandedOff: false,
+            externalReuseDetached: false,
+          },
+          flow: {
+            setupState: "not_installed", // "not_installed" | "compatible_need_account" | "confirm_install" | "downloading" | "download_interrupted" | "need_login" | "ready" | "login_expired"
+            downloadPercent: 64,
+            jobState: "idle", // "idle" | "queued" | "running" | "blocked_credits" | "blocked_unknown_cost" | "recovery_partial" | "completed" | "failed"
+            lastOutputKind: "image", // "image" | "video" | "edit"
+            lastOutputNote: null,
+            videoPreviewPlaying: false,
+            editVersionCount: 1,
+            batchItems: [],
+          },
+          aistudio: {
+            connState: "need_login", // "need_login" | "ready" | "blocked_paid_key" | "blocked_account_mismatch" | "blocked_quota" | "blocked_unknown"
+            jobState: "idle", // "idle" | "queued" | "running_bg" | "popup_drive_paused" | "completed" | "failed"
+            chatTurns: isPrimarySeed
+              ? [
+                  { role: "user", text: "请为傍晚海边灯塔短片写一句 16 字以内的旁白。" },
+                  { role: "assistant", text: "暮色漫过海平线，橘灯替归舟守着岸。" },
+                ]
+              : [],
+            imageVersionCount: 1,
+            draftSavedNotice: null,
+            audioPlaying: false,
+            selectedSegmentIdx: 0,
+          },
+          crossPlatformStep: isPrimarySeed ? 2 : 0,
+          extraQueuedTaskActive: false,
+          lastFailedTaskSummary: null,
+        };
+      }
+
+      const serverStore = {
+        theme: "light",
+        preset: "first_use",
+        activeScope: "global", // "global" | "workspace_promo"
+        activeAccount: "主账号 Alpha", // "主账号 Alpha" | "测试账号 Beta"
+        activeTab: "overview",
+        lastMainTab: "overview",
+        settingsTab: "budget",
+        searchQuery: "",
+        draftsByKey: {},
+        bucketsByKey: {},
+      };
+
+      // Transient UI state
+      let uiOverlay = null;
+      let lastDialogTriggerId = null;
+      let pendingDialogAutoFocus = false;
+      let statusToast = null;
+      let isImeComposing = false;
+      let pendingRenderAfterIme = false;
+      const openFoldIds = new Set();
+      let audioCtx = null;
+
+      function scopeKey() {
+        return `${serverStore.activeScope}::${serverStore.activeAccount}`;
+      }
+
+      function getDraft() {
+        const k = scopeKey();
+        if (!serverStore.draftsByKey[k]) {
+          serverStore.draftsByKey[k] = createEmptyDraftBundle();
+        }
+        return serverStore.draftsByKey[k];
+      }
+
+      function getBucket() {
+        const k = scopeKey();
+        if (!serverStore.bucketsByKey[k]) {
+          const isPrimary = serverStore.activeAccount === "主账号 Alpha" && serverStore.activeScope === "global";
+          serverStore.bucketsByKey[k] = createAccountBucket(serverStore.activeAccount, isPrimary);
+        }
+        return serverStore.bucketsByKey[k];
+      }
+
+      function getEffectiveColabMinutes(d) {
+        if (d.colabMinutesMode === "custom") {
+          const parsed = Number.parseInt(d.colabCustomMinutes, 10);
+          return Number.isFinite(parsed) ? Math.max(5, Math.min(720, parsed)) : 45;
+        }
+        return Math.max(5, Number.parseInt(d.colabMinutesMode, 10) || 30);
+      }
+
+      function applyPresetToCurrentBucket(presetName) {
+        serverStore.preset = presetName;
+        statusToast = null;
+        const b = getBucket();
+        const d = getDraft();
+        b.aistudio.draftSavedNotice = null;
+        b.flow.lastOutputNote = null;
+        b.flow.videoPreviewPlaying = false;
+        b.colab.fileNotice = null;
+        b.colab.scriptState = "idle";
+        b.colab.scriptLog = "";
+        b.budgets.flowReservedCredits = 0;
+        b.extraQueuedTaskActive = false;
+        b.lastFailedTaskSummary = null;
+
+        if (presetName === "first_use") {
+          b.colab.cliState = "readonly_detected";
+          b.colab.installOrigin = "native_reused";
+          b.colab.runtimeState = "idle";
+          b.flow.setupState = "not_installed";
+          b.flow.jobState = "idle";
+          b.budgets.flowCreditsRemaining = serverStore.activeAccount === "主账号 Alpha" ? 120 : 45;
+          b.aistudio.connState = "need_login";
+          b.aistudio.jobState = "idle";
+        } else if (presetName === "daily") {
+          b.colab.cliState = "ready";
+          b.colab.runtimeState = "idle";
+          b.flow.setupState = "ready";
+          b.flow.jobState = "idle";
+          b.budgets.flowCreditsRemaining = 120;
+          b.aistudio.connState = "ready";
+          b.aistudio.jobState = "idle";
+        } else if (presetName === "running") {
+          const mins = getEffectiveColabMinutes(d);
+          const baseR = HW_RATES[d.colabHw] ?? 1.96;
+          const effHigh = Boolean(d.colabHighMem && d.colabHw !== "TPU v6e1");
+          b.colab.cliState = "ready";
+          b.colab.runtimeState = "running";
+          b.colab.activeHw = d.colabHw;
+          b.colab.activeHighMem = effHigh;
+          b.colab.activeRate = effHigh ? +(baseR * 1.3).toFixed(2) : baseR;
+          b.colab.activeMinutes = mins;
+          b.colab.elapsedMinutes = Math.min(12, mins);
+          b.colab.scriptState = "running";
+          b.colab.scriptLog = "Epoch 2/4 · loss=0.184 · 最近检查点 step_200.pt 已校验";
+          b.flow.setupState = "ready";
+          b.flow.jobState = "running";
+          b.budgets.flowCreditsRemaining = 120;
+          b.budgets.flowReservedCredits = 12;
+          b.aistudio.connState = "ready";
+          b.aistudio.jobState = "running_bg";
+          b.extraQueuedTaskActive = true;
+        } else if (presetName === "blocked") {
+          if (getEffectiveColabMinutes(d) < 30 && d.colabHw === "T4 GPU") {
+            d.colabMinutesMode = "30";
+          }
+          b.colab.cliState = "ready";
+          b.colab.runtimeState = "blocked_quota";
+          b.budgets.colabTaskCuCap = 0.6;
+          // H-06 fix: Keep setupState ready so blocked_credits is immediately visible & consistent with 8 remaining credits!
+          b.flow.setupState = "ready";
+          b.flow.jobState = "blocked_credits";
+          b.budgets.flowCreditsRemaining = 8;
+          b.aistudio.connState = "blocked_paid_key";
+          b.aistudio.jobState = "idle";
+          b.lastFailedTaskSummary = "上一次视频请求因积分不足在提交前拦截（消耗 0 积分）。";
+        } else if (presetName === "recovery") {
+          b.colab.cliState = "ready";
+          b.colab.runtimeState = "release_pending";
+          b.colab.scriptState = "checkpoint_paused";
+          b.colab.scriptLog = "连接中断前已保存检查点 step_200.pt（摘要一致），可零重复续跑。";
+          b.flow.setupState = "ready";
+          b.flow.jobState = "recovery_partial";
+          b.flow.batchItems = [
+            { id: "media_img_8101", name: "lighthouse-01.png", status: "已保存原图" },
+            { id: "media_img_8102", name: "lighthouse-02.png", status: "已保存原图" },
+            { id: "media_img_8103", name: "lighthouse-03.png", status: "断线待核对" },
+          ];
+          b.budgets.flowCreditsRemaining = 120;
+          b.budgets.flowReservedCredits = 12;
+          b.aistudio.connState = "ready";
+          b.aistudio.jobState = "popup_drive_paused";
+        } else if (presetName === "completed") {
+          b.colab.cliState = "ready";
+          b.colab.runtimeState = "released_ok";
+          b.colab.scriptState = "completed";
+          b.colab.scriptLog = "脚本执行完毕，输出产物校验通过。";
+          b.flow.setupState = "ready";
+          b.flow.jobState = "completed";
+          b.flow.lastOutputKind = d.flowMode;
+          b.flow.batchItems = [
+            { id: "media_img_8101", name: "lighthouse-v" + b.flow.editVersionCount + ".png", status: "已校验保存" },
+          ];
+          b.budgets.flowCreditsRemaining = 120;
+          b.aistudio.connState = "ready";
+          b.aistudio.jobState = "completed";
+          if (b.aistudio.chatTurns.length === 0) {
+            b.aistudio.chatTurns.push(
+              { role: "user", text: "总结当前海边灯塔镜头的配色要点。" },
+              { role: "assistant", text: "主色调采用冷蓝海面衬托暖橘灯光，突出孤岛守望感。" },
+            );
+          }
+        }
+      }
+
+      function setTheme(theme) {
+        serverStore.theme = theme === "dark" ? "dark" : "light";
+        document.documentElement.setAttribute("data-theme", serverStore.theme);
+      }
+
+      // H-09 fix: Unified authorization gate across all spend, execution & handoff actions
+      function ensureAuthorizedOrBlock(b, actionName) {
+        if (!b.standingAuthGranted) {
+          statusToast = `持续授权已撤销，已阻止「${actionName}」（零外部提交、零扣费）。可在设置中重新授权。`;
+          render();
+          return false;
+        }
+        return true;
+      }
+
+      function getAiBlockReasonText(connState) {
+        if (connState === "blocked_paid_key") return "检测到内置页面已选付费密钥（可能产生开发者账单）";
+        if (connState === "blocked_account_mismatch") return "内置页面登录账号与当前指定账号不一致";
+        if (connState === "blocked_quota") return "当前模型今日会员网页额度已耗尽";
+        return "内置页面计费模式或身份状态不明";
+      }
+
+      function getAttentionItems() {
+        const b = getBucket();
+        const list = [];
+        if (b.colab.runtimeState === "release_pending") {
+          list.push({
+            tone: "danger",
+            title: "Colab 关机尚未收到平台释放确认",
+            detail: "机器可能仍在计费，请先复查服务端会话列表，切勿将关闭面板当作已关机。",
+            btnLabel: "立即复查释放状态",
+            action: "jump-colab",
+          });
+        } else if (b.colab.runtimeState === "running" || b.colab.runtimeState === "stop_confirm") {
+          list.push({
+            tone: "warn",
+            title: `Colab ${b.colab.activeHw} 正在运行（已用 ${b.colab.elapsedMinutes} 分钟）`,
+            detail: "退出客户端不会自动关机。用完请点「关机并释放」核实停机。",
+            btnLabel: "管理机器或关机",
+            action: "jump-colab",
+          });
+        }
+        if (b.flow.jobState === "recovery_partial") {
+          list.push({
+            tone: "warn",
+            title: `Flow 批量任务有 1 项状态待核对（在途预留 ${b.budgets.flowReservedCredits} 积分）`,
+            detail: "已保留前 2 项成功原件；请先核对原请求或按原编号补下载，避免重复扣费。",
+            btnLabel: "核对 Flow 原任务",
+            action: "jump-flow",
+          });
+        }
+        if (b.aistudio.connState.startsWith("blocked_")) {
+          list.push({
+            tone: "danger",
+            title: `AI Studio 已暂停提交：${getAiBlockReasonText(b.aistudio.connState)}`,
+            detail: "上传与发送已锁定，原草稿完整保留，不会自动切换其他渠道或账号。",
+            btnLabel: "查看处理方式",
+            action: "jump-aistudio",
+          });
+        } else if (b.aistudio.jobState === "popup_drive_paused") {
+          list.push({
+            tone: "warn",
+            title: "AI Studio 出现云端网盘保存提示，本轮结果已保留",
+            detail: "未替你开启网盘权限，也无需重新生成，可直接取回已捕获结果。",
+            btnLabel: "取回已保留结果",
+            action: "jump-aistudio",
+          });
+        }
+        return list;
+      }
+
+      // H-03 fix: Derive honest 6-state task list for Overview & Tasks Center
+      function buildTaskEntries() {
+        const b = getBucket();
+        const d = getDraft();
+        const items = [];
+
+        // 1. Colab task
+        let colabState = "draft";
+        if (b.colab.runtimeState === "running" || b.colab.runtimeState === "stop_confirm") colabState = "running";
+        else if (b.colab.runtimeState === "release_pending") colabState = "reconciling";
+        else if (b.colab.runtimeState === "released_ok") colabState = "succeeded";
+        else if (b.colab.runtimeState === "blocked_quota") colabState = "failed";
+        items.push({
+          id: "TASK-COLAB-01",
+          title: `Colab ${b.colab.runtimeState === "running" || b.colab.runtimeState === "stop_confirm" ? b.colab.activeHw : d.colabHw} 算力会话`,
+          origin: "右栏手动",
+          state: colabState,
+          jump: "jump-colab",
+        });
+
+        // 2. Flow task
+        let flowState = "draft";
+        if (b.flow.jobState === "queued") flowState = "queued";
+        else if (b.flow.jobState === "running") flowState = "running";
+        else if (b.flow.jobState === "recovery_partial") flowState = "reconciling";
+        else if (b.flow.jobState === "completed") flowState = "succeeded";
+        else if (b.flow.jobState === "blocked_credits" || b.flow.jobState === "blocked_unknown_cost" || b.flow.jobState === "failed") flowState = "failed";
+        items.push({
+          id: "TASK-FLOW-02",
+          title: `Flow ${d.flowMode === "video" ? "视频创作" : "图片创作"}`,
+          origin: "右栏手动",
+          state: flowState,
+          jump: "jump-flow",
+        });
+
+        // 3. AI Studio task
+        let aiState = "draft";
+        if (b.aistudio.jobState === "queued" || b.extraQueuedTaskActive) aiState = b.aistudio.jobState === "running_bg" ? "running" : "queued";
+        if (b.aistudio.jobState === "running_bg") aiState = "running";
+        else if (b.aistudio.jobState === "popup_drive_paused") aiState = "reconciling";
+        else if (b.aistudio.jobState === "completed") aiState = "succeeded";
+        else if (b.aistudio.connState.startsWith("blocked_") || b.aistudio.jobState === "failed") aiState = "failed";
+        items.push({
+          id: "TASK-STUDIO-03",
+          title: `AI Studio ${d.aiTool === "speech" ? "配音合成" : d.aiTool === "image" ? "会员生图" : "会员对话"}`,
+          origin: "Agent 协同",
+          state: aiState,
+          jump: "jump-aistudio",
+        });
+
+        // 4. Explicit queued & failed visibility items when queued/failed history exists
+        if (b.extraQueuedTaskActive) {
+          items.push({
+            id: "TASK-QUEUE-04",
+            title: "Flow 第 2 批候选镜头（等待前序批次完成）",
+            origin: "Agent 委托",
+            state: "queued",
+            jump: "jump-flow",
+          });
+        }
+        if (b.lastFailedTaskSummary) {
+          items.push({
+            id: "TASK-FAIL-05",
+            title: b.lastFailedTaskSummary,
+            origin: "系统门禁拦截",
+            state: "failed",
+            jump: "jump-flow",
+          });
+        }
+
+        return items;
+      }
+
+      function renderProgressBar(percent, label) {
+        const safe = Math.max(0, Math.min(100, Math.round(percent)));
+        return `
+          <div class="progress-track" role="progressbar" aria-label="${esc(label)}" aria-valuenow="${safe}" aria-valuemin="0" aria-valuemax="100">
+            <div class="progress-fill" style="width:${safe}%"></div>
+          </div>
+        `;
+      }
+
+      function playSampleSpeechTone() {
+        const b = getBucket();
+        try {
+          const Ctx = window.AudioContext || window.webkitAudioContext;
+          if (Ctx) {
+            if (!audioCtx) audioCtx = new Ctx();
+            const osc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            osc.type = "sine";
+            osc.frequency.setValueAtTime(440, audioCtx.currentTime);
+            osc.frequency.exponentialRampToValueAtTime(523.25, audioCtx.currentTime + 0.16);
+            gain.gain.setValueAtTime(0.03, audioCtx.currentTime);
+            gain.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + 0.22);
+            osc.connect(gain);
+            gain.connect(audioCtx.destination);
+            osc.start();
+            osc.stop(audioCtx.currentTime + 0.22);
+          }
+        } catch {}
+        b.aistudio.audioPlaying = true;
+        statusToast = "正在试听配音样本（00:06 · WAV 24kHz · 台词顺序一致）。";
+        render();
+      }
+
+      function renderAssetChips(slotKey, items) {
+        if (!items || items.length === 0) return "";
+        return `
+          <div class="chip-list" data-testid="asset-chips-${esc(slotKey)}">
+            ${items
+              .map(
+                (item, idx) => `
+                <span class="asset-chip">
+                  <button type="button" id="preview-${esc(slotKey)}-${idx}" class="btn-ghost" style="padding:0 3px;min-height:18px;color:var(--text)" data-action="preview-asset" data-slot="${esc(slotKey)}" data-idx="${idx}" aria-haspopup="dialog" title="预览素材">${esc(item.name)}</button>
+                  <span class="sub">(${esc(item.size)})</span>
+                  <button type="button" class="chip-remove" aria-label="移除 ${esc(item.name)}" data-action="remove-asset" data-slot="${esc(slotKey)}" data-idx="${idx}">×</button>
+                </span>
+              `,
+              )
+              .join("")}
+          </div>
+        `;
+      }
+
+      function renderOverviewSearchListHtml() {
+        const q = serverStore.searchQuery.trim().toLowerCase();
+        if (!q) return "";
+        const matches = CAPABILITY_INDEX.filter(
+          (c) =>
+            c.title.toLowerCase().includes(q) ||
+            c.channel.toLowerCase().includes(q) ||
+            c.keywords.includes(q),
+        );
+        if (matches.length === 0) {
+          return `<p data-testid="overview-search-empty">未找到匹配「${esc(serverStore.searchQuery)}」的用途，可试搜“生图”“配音”“Nano Banana”或“音乐”。</p>`;
+        }
+        return `
+          <div class="slot-list" data-testid="overview-search-results">
+            ${matches
+              .map(
+                (m) => `
+                <button type="button" class="slot-btn" data-action="open-cap" data-cap-tab="${esc(m.tab)}" data-flow-mode="${esc(m.flowMode || "")}" data-ai-tool="${esc(m.aiTool || "")}" data-ai-more="${esc(m.aiMoreTool || "")}">
+                  <span class="slot-copy">
+                    <span class="slot-title">${esc(m.title)}</span>
+                    <span class="slot-desc">${esc(m.channel)}</span>
+                  </span>
+                  ${icon("next")}
+                </button>
+              `,
+              )
+              .join("")}
+          </div>
+        `;
+      }
+
+      function renderOverview() {
+        const b = getBucket();
+        const attentions = getAttentionItems();
+        const topAlert = attentions[0];
+        const colabRunning = b.colab.runtimeState === "running" || b.colab.runtimeState === "stop_confirm";
+        const aiOnlineReady = b.aistudio.connState === "ready";
+        const tasks = buildTaskEntries();
+
+        const priorityHtml = topAlert
+          ? `
+            <section class="notice notice-${esc(topAlert.tone)}" role="${topAlert.tone === "danger" ? "alert" : "status"}" data-testid="overview-priority-card">
+              <div class="row-between">
+                <strong>${esc(topAlert.title)}</strong>
+                ${attentions.length > 1 ? `<button type="button" id="btn-overview-more-alerts" class="btn-ghost" data-action="open-tasks">其余 ${attentions.length - 1} 项</button>` : ""}
+              </div>
+              <p>${esc(topAlert.detail)}</p>
+              <div class="action-row">
+                <button type="button" class="${topAlert.tone === "danger" ? "btn-danger" : "btn-primary"}" data-action="${esc(topAlert.action)}" data-testid="overview-priority-cta">${esc(topAlert.btnLabel)}</button>
+              </div>
+            </section>
+          `
+          : "";
+
+        return `
+          <div id="panel-overview" role="tabpanel" aria-labelledby="tab-overview" class="view-layout two-col" data-testid="panel-overview">
+            <div class="col-stack">
+              ${priorityHtml}
+              <section class="card" aria-label="常用操作" data-testid="overview-primary-actions">
+                <div class="row-between">
+                  <h2>常用操作</h2>
+                  <span class="tag">${serverStore.activeScope === "global" ? "免建项目直用" : "已关联工作区（不扩权）"}</span>
+                </div>
+                <div class="slot-list">
+                  <button type="button" class="slot-btn" data-action="quick-go" data-target="colab" data-testid="quick-colab">
+                    ${icon("gpu")}
+                    <span class="slot-copy">
+                      <span class="slot-title">${colabRunning ? `管理运行中机器（${esc(b.colab.activeHw)}）` : "Colab 算力开机"}</span>
+                      <span class="slot-desc">${colabRunning ? "查看已用时长、运行脚本或关机并释放" : "选硬件与时长直接启动，点击入口不产生消费"}</span>
+                    </span>
+                    ${icon("next")}
+                  </button>
+                  <button type="button" class="slot-btn" data-action="quick-go" data-target="flow-image" data-testid="quick-flow-image">
+                    ${icon("image")}
+                    <span class="slot-copy">
+                      <span class="slot-title">Flow 生成图片</span>
+                      <span class="slot-desc">${b.flow.setupState === "ready" ? "已连接 · 按模型限次生成或改图" : "未连接也可先写描述，按需一键安装"}</span>
+                    </span>
+                    ${icon("next")}
+                  </button>
+                  <button type="button" class="slot-btn" data-action="quick-go" data-target="flow-video" data-testid="quick-flow-video">
+                    ${icon("video")}
+                    <span class="slot-copy">
+                      <span class="slot-title">Flow 生成视频</span>
+                      <span class="slot-desc">文生、图生、首尾帧与多素材 · 自动核实积分上限</span>
+                    </span>
+                    ${icon("next")}
+                  </button>
+                  <button type="button" class="slot-btn" data-action="quick-go" data-target="aistudio-chat" data-testid="quick-aistudio">
+                    ${icon("chat")}
+                    <span class="slot-copy">
+                      <span class="slot-title">${aiOnlineReady ? "AI Studio 会员对话" : "AI Studio 连接与本机草稿"}</span>
+                      <span class="slot-desc">${aiOnlineReady ? "内置浏览器后台取回本轮回答，不跳系统浏览器" : "优先通过内置浏览器连接会员；未开放项仅存草稿"}</span>
+                    </span>
+                    ${icon("next")}
+                  </button>
+                </div>
+                <div class="field">
+                  <label class="sr-only" for="overview-search-input">按用途查找三平台工具与模型</label>
+                  <input id="overview-search-input" type="search" data-field="overview-search" data-testid="overview-search-input" value="${esc(serverStore.searchQuery)}" placeholder="查找用途或区分同名模型（如 Nano Banana、配音、音乐）">
+                </div>
+                <div id="overview-search-results-slot">${renderOverviewSearchListHtml()}</div>
+              </section>
+            </div>
+
+            <div class="col-stack">
+              <section class="card" aria-label="最近任务与六态进度" data-testid="overview-recent-tasks">
+                <div class="row-between">
+                  <h2>最近任务</h2>
+                  <button type="button" id="btn-overview-all-tasks" class="btn-ghost" data-action="open-tasks">全部任务</button>
+                </div>
+                ${tasks
+                  .slice(0, 4)
+                  .map((t) => {
+                    const meta = TASK_STATE_META[t.state] || TASK_STATE_META.draft;
+                    return `
+                      <div class="kv-row" data-task-state="${esc(t.state)}">
+                        <span>${esc(t.title)}</span>
+                        <span class="${meta.cls}">${esc(meta.label)}</span>
+                      </div>
+                    `;
+                  })
+                  .join("")}
+                ${
+                  b.crossPlatformStep >= 2
+                    ? `
+                      <details class="fold" data-fold-id="overview-cross-platform">
+                        <summary><span>跨平台分步接续（Flow 图 → 旁白配音 → Colab 合成）</span><span class="tag">已完成 2/3</span></summary>
+                        <p>仅锁定你选中的 1 张图片与 1 段配音。若末步 Colab 合成失败或中断，可直接从第 3 步续跑，不重跑前两步。</p>
+                        <div class="action-row" style="margin-top:5px">
+                          <button type="button" class="btn-flex" data-action="resume-cross-step3" data-testid="btn-resume-cross-step3">仅续跑第 3 步合成</button>
+                        </div>
+                      </details>
+                    `
+                    : ""
+                }
+              </section>
+            </div>
+          </div>
+        `;
+      }
+
+      function renderColab() {
+        const d = getDraft();
+        const b = getBucket();
+        const c = b.colab;
+        const mins = getEffectiveColabMinutes(d);
+        const baseRate = HW_RATES[d.colabHw] ?? 1.96;
+        const effHigh = Boolean(d.colabHighMem && d.colabHw !== "TPU v6e1");
+        const previewRate = effHigh ? +(baseRate * 1.3).toFixed(2) : baseRate;
+        const estCuNum = (previewRate * mins) / 60;
+        const estCu = estCuNum.toFixed(2);
+        if (c.runtimeState === "blocked_quota" && estCuNum <= b.budgets.colabTaskCuCap + 0.001) {
+          c.runtimeState = "idle";
+        }
+
+        let primaryWorkspaceHtml = "";
+
+        if (c.runtimeState === "running" || c.runtimeState === "stop_confirm" || c.runtimeState === "release_pending") {
+          const isPending = c.runtimeState === "release_pending";
+          const usedCu = ((c.activeRate * c.elapsedMinutes) / 60).toFixed(2);
+          const activeCapCu = ((c.activeRate * c.activeMinutes) / 60).toFixed(2);
+          primaryWorkspaceHtml = `
+            <section class="card" data-testid="colab-active-machine-card">
+              <div class="row-between">
+                <h2>${esc(c.activeHw)}${c.activeHighMem ? " · 高内存" : " · 标准内存"}</h2>
+                <span class="tag ${isPending ? "tag-danger" : "tag-ok"}">${isPending ? "等待核对释放" : "平台已确认运行 · 自建"}</span>
+              </div>
+              <div class="cost-strip" data-testid="colab-running-summary">
+                <span>已运行 ${c.elapsedMinutes}/${c.activeMinutes} 分钟 · 已消耗 <strong>${usedCu} CU</strong></span>
+                <span>费率 ${c.activeRate.toFixed(2)} CU/h · 上限 ${activeCapCu} CU</span>
+              </div>
+              ${
+                isPending
+                  ? `
+                    <div class="notice notice-danger" role="alert" data-testid="colab-release-pending-alert">
+                      <strong>尚未收到平台释放确认，可能仍在计费</strong>
+                      <p>关机请求未获会话列表确认；不会误停你账号下的其他外部机器，请先复查此机器状态。</p>
+                    </div>
+                    <button type="button" class="btn-primary btn-danger" data-action="colab-verify-release" data-testid="colab-primary-cta">复查平台释放状态</button>
+                  `
+                  : c.runtimeState === "stop_confirm"
+                    ? `
+                      <div class="notice notice-warn" role="status">
+                        <strong>确认关机并释放此自建机器？</strong>
+                        <p>未下载的临时文件将清空，关机后将核对平台会话列表确认停机。</p>
+                        <div class="action-row">
+                          <button type="button" class="btn-danger btn-flex" data-action="colab-confirm-stop" data-testid="colab-primary-cta">确认关机并核实释放</button>
+                          <button type="button" class="btn-flex" data-action="colab-cancel-stop">暂不关机</button>
+                        </div>
+                      </div>
+                    `
+                    : `
+                      <p>关闭右栏或退出客户端不会自动关机，离开前请关机并核实释放。</p>
+                      <button type="button" class="btn-primary btn-danger" data-action="colab-request-stop" data-testid="colab-primary-cta">关机并释放</button>
+                    `
+              }
+            </section>
+          `;
+        } else {
+          let readinessTag = `<span class="tag tag-ok">已就绪可开机</span>`;
+          let inlineFlowHtml = "";
+          let primaryBtnHtml = `<button type="button" class="btn-primary" data-action="colab-boot" data-testid="colab-primary-cta">开机</button>`;
+
+          if (c.cliState === "missing") {
+            readinessTag = `<span class="tag tag-warn">缺少连接工具</span>`;
+            inlineFlowHtml = `<p>在此表单内准备官方连接工具 0.8.1（约 45 MB，隔离目录，不改系统 Python），已选规格保留。</p>`;
+            primaryBtnHtml = `<button type="button" class="btn-primary" data-action="colab-install-cli" data-testid="colab-primary-cta">准备 Colab 连接工具</button>`;
+          } else if (c.cliState === "installing") {
+            readinessTag = `<span class="tag tag-warn">正在准备工具</span>`;
+            inlineFlowHtml = `
+              ${renderProgressBar(72, "Colab 连接工具准备进度")}
+              <p>正在校验完整性并写入隔离目录（72%）…</p>
+            `;
+            primaryBtnHtml = `
+              <div class="action-row">
+                <button type="button" class="btn-primary btn-flex" data-action="colab-finish-install" data-testid="colab-primary-cta">完成准备并继续</button>
+                <button type="button" class="btn-flex" data-action="colab-cancel-install">取消回退</button>
+              </div>
+            `;
+          } else if (c.cliState === "readonly_detected") {
+            readinessTag = `<span class="tag tag-warn">可查余额 · 需首次试开</span>`;
+            inlineFlowHtml = `<p>已识别兼容工具 0.8.1（可查余额不代表可直接开机）。首次需批准 1 台临时机器试开并释放，上限 0.10 CU。</p>`;
+            primaryBtnHtml = `<button type="button" class="btn-primary" data-action="colab-open-trial" data-testid="colab-primary-cta">查看并批准首次试开</button>`;
+          } else if (c.cliState === "trial_confirm") {
+            readinessTag = `<span class="tag tag-warn">待批准单次试开</span>`;
+            inlineFlowHtml = `
+              <div class="notice notice-warn" data-testid="colab-trial-disclosure">
+                <strong>单次试开说明（上限 0.10 CU · 仅开 1 台）</strong>
+                <p>短暂启动核对硬件与归属后立即释放，确认释放后回到「${esc(d.colabHw)} · ${mins} 分钟」，不自动连开第二台。</p>
+              </div>
+            `;
+            primaryBtnHtml = `
+              <div class="action-row">
+                <button type="button" class="btn-primary btn-flex" data-action="colab-run-trial" data-testid="colab-primary-cta">批准试开并立即释放</button>
+                <button type="button" class="btn-flex" data-action="colab-cancel-trial">取消</button>
+              </div>
+            `;
+          } else if (c.runtimeState === "blocked_quota" || Number(estCu) > b.budgets.colabTaskCuCap + 0.001) {
+            if (c.runtimeState === "blocked_quota") {
+              readinessTag = `<span class="tag tag-danger">超出单次额度上限</span>`;
+              inlineFlowHtml = `
+                <div class="notice notice-danger" role="alert">
+                  <strong>预计上限 ${estCu} CU 高于单任务上限 ${b.budgets.colabTaskCuCap.toFixed(2)} CU</strong>
+                  <p>请缩短时长，或在设置中调高单任务算力上限。</p>
+                </div>
+              `;
+              primaryBtnHtml = `<button type="button" class="btn-primary" data-action="colab-fit-duration" data-testid="colab-primary-cta">将时长调整为 15 分钟</button>`;
+            }
+          }
+
+          primaryWorkspaceHtml = `
+            <section class="card" data-testid="colab-unified-launch-card">
+              <div class="row-between">
+                <h2>启动云端机器</h2>
+                ${readinessTag}
+              </div>
+              <div class="field-grid">
+                <label class="field">
+                  <span class="field-label">硬件规格</span>
+                  <select id="colab-hw-select" data-field="colabHw" data-testid="colab-hw-select">
+                    ${["T4 GPU", "L4 GPU", "A100 GPU", "CPU", "TPU v6e1"]
+                      .map((hw) => `<option value="${esc(hw)}" ${d.colabHw === hw ? "selected" : ""}>${esc(hw)}</option>`)
+                      .join("")}
+                  </select>
+                </label>
+                <label class="field">
+                  <span class="field-label">计划时长</span>
+                  <select id="colab-duration-select" data-field="colabMinutesMode" data-testid="colab-duration-select">
+                    ${[
+                      ["15", "15 分钟"],
+                      ["30", "30 分钟（默认）"],
+                      ["60", "60 分钟"],
+                      ["120", "120 分钟"],
+                      ["custom", "自定时长…"],
+                    ]
+                      .map(([val, label]) => `<option value="${val}" ${d.colabMinutesMode === val ? "selected" : ""}>${label}</option>`)
+                      .join("")}
+                  </select>
+                </label>
+              </div>
+              ${
+                d.colabMinutesMode === "custom"
+                  ? `
+                    <label class="field">
+                      <span class="field-label">自定义分钟数（5–720 分钟）</span>
+                      <input id="colab-custom-minutes" type="number" min="5" max="720" data-field="colabCustomMinutes" data-testid="colab-custom-minutes" value="${esc(d.colabCustomMinutes)}">
+                    </label>
+                  `
+                  : ""
+              }
+              <div class="row-between">
+                <label class="check-inline">
+                  <input id="colab-highmem-check" type="checkbox" data-field="colabHighMem" ${effHigh ? "checked" : ""} ${d.colabHw === "TPU v6e1" ? "disabled" : ""}>
+                  <span>高内存${d.colabHw === "TPU v6e1" ? "（TPU 不适用）" : ""}</span>
+                </label>
+                <span class="sub">单次上限 ${b.budgets.colabTaskCuCap.toFixed(2)} CU</span>
+              </div>
+              <div class="cost-strip" data-testid="colab-cost-strip">
+                <span>预计上限 <strong>${estCu} CU</strong>（${previewRate.toFixed(2)} CU/h）</span>
+                <span>可用余额 ${b.budgets.colabCuRemaining.toFixed(2)} CU</span>
+              </div>
+              ${inlineFlowHtml}
+              ${primaryBtnHtml}
+              ${c.runtimeState === "released_ok" ? `<div class="notice notice-ok" role="status">上台自建机器已经平台会话列表确认停机释放。</div>` : ""}
+            </section>
+          `;
+        }
+
+        const isExternalReuse = d.colabReuseId === "ext_notebook_l4";
+        const scriptControlsHtml =
+          c.scriptState === "running"
+            ? `
+              <div class="notice notice-warn" role="status" data-testid="colab-script-running">
+                <strong>正在运行 ${esc(d.colabSelectedScript)}</strong>
+                <p>实时日志：${esc(c.scriptLog)}</p>
+                <div class="action-row">
+                  <button type="button" class="btn-danger btn-flex" data-action="colab-stop-script">停止任务（保留检查点）</button>
+                  <button type="button" class="btn-flex" data-action="colab-finish-script">模拟运行完成</button>
+                </div>
+              </div>
+            `
+            : c.scriptState === "checkpoint_paused"
+              ? `
+                <div class="notice notice-warn" role="status" data-testid="colab-script-checkpoint">
+                  <strong>任务已暂停于检查点</strong>
+                  <p>${esc(c.scriptLog)}</p>
+                  <button type="button" class="btn-primary" data-action="colab-resume-checkpoint" data-testid="colab-resume-checkpoint-btn">从检查点恢复任务</button>
+                </div>
+              `
+              : c.scriptState === "completed"
+                ? `<div class="notice notice-ok" role="status" data-testid="colab-script-done">${esc(c.scriptLog)}</div>`
+                : "";
+
+        return `
+          <div id="panel-colab" role="tabpanel" aria-labelledby="tab-colab" class="view-layout two-col" data-testid="panel-colab">
+            <div class="col-stack">
+              ${primaryWorkspaceHtml}
+            </div>
+
+            <div class="col-stack">
+              <section class="card" aria-label="机器复用、脚本与远端文件">
+                <h2>已有机器、脚本与远端文件</h2>
+                <label class="field">
+                  <span class="field-label">从列表选已有机器（明确归属，免填编号）</span>
+                  <select id="colab-reuse-select" data-field="colabReuseId" data-testid="colab-reuse-select">
+                    <option value="hub_owned_t4" ${d.colabReuseId === "hub_owned_t4" ? "selected" : ""}>T4 GPU · 本工具自建实例（可运行与释放）</option>
+                    <option value="ext_notebook_l4" ${d.colabReuseId === "ext_notebook_l4" ? "selected" : ""}>L4 GPU · 网页外部实例（仅复用，绝不误停）</option>
+                  </select>
+                </label>
+                ${
+                  isExternalReuse
+                    ? `<div class="notice notice-info" data-testid="colab-external-guard"><p>当前选中外部机器：仅支持运行获准任务或断开复用，<strong>已锁定关停操作</strong>以防误停你的外部工作。</p><button type="button" data-action="colab-detach-external">${c.externalReuseDetached ? "重新连接外部实例复用" : "停止复用（保持外部机器运行）"}</button></div>`
+                    : ""
+                }
+                <div class="action-row">
+                  <button type="button" id="btn-colab-pick-script" class="btn-flex" data-action="open-picker" data-slot="colabFiles" data-cat="script" aria-haspopup="dialog">选脚本/文件</button>
+                  <button type="button" class="btn-flex" data-action="colab-run-script" data-testid="btn-colab-run-script">运行 ${esc(d.colabSelectedScript)}</button>
+                  <button type="button" class="btn-flex" data-action="colab-handoff-agent">${c.agentHandedOff ? "撤回机器移交" : "移交机器给 Agent"}</button>
+                </div>
+                ${renderAssetChips("colabFiles", d.assets.colabFiles)}
+                ${scriptControlsHtml}
+
+                <details class="fold" data-fold-id="colab-remote-files">
+                  <summary><span>浏览远端文件、上传与下载核对</span><span>/content</span></summary>
+                  <div class="action-row">
+                    <button type="button" class="btn-flex" data-action="colab-list-remote" data-testid="btn-colab-list-remote">浏览远端目录</button>
+                    <button type="button" class="btn-flex" data-action="colab-upload-remote" data-testid="btn-colab-upload-remote">上传已选文件</button>
+                    <button type="button" class="btn-flex" data-action="colab-download-remote" data-testid="btn-colab-download-remote">下载并核对产物</button>
+                  </div>
+                  ${
+                    c.remoteFilesListed
+                      ? `<ul class="slot-list" style="margin-top:5px" data-testid="colab-remote-list"><li class="kv-row"><span>/content/sample_data/</span><span class="tag">目录</span></li><li class="kv-row"><span>/content/output_metrics.json</span><span class="tag tag-ok">可下载</span></li></ul>`
+                      : ""
+                  }
+                  ${c.fileNotice ? `<div class="notice notice-ok" role="status" data-testid="colab-file-notice" style="margin-top:5px">${esc(c.fileNotice)}</div>` : ""}
+                </details>
+
+                <details class="fold" data-fold-id="colab-usage-curve">
+                  <summary><span>查看算力余额、费率与历史曲线</span><span>${b.budgets.colabCuRemaining.toFixed(2)} CU</span></summary>
+                  <p>混合总余额 ${b.budgets.colabCuRemaining.toFixed(2)} CU · 当前速率 ${c.runtimeState === "running" ? `${c.activeRate.toFixed(2)} CU/h` : "0.00 CU/h"}。</p>
+                  <svg class="art-svg" viewBox="0 0 260 44" role="img" aria-label="算力余额趋势示例">
+                    <polyline fill="none" stroke="currentColor" stroke-width="2" points="6,10 64,14 122,19 180,22 252,27"/>
+                  </svg>
+                  <div class="action-row">
+                    <button type="button" class="btn-ghost" data-action="toggle-colab-missing" data-testid="btn-toggle-colab-missing">${c.cliState === "missing" ? "切回已有本机工具" : "模拟干净新机（缺少工具）"}</button>
+                  </div>
+                </details>
+              </section>
+            </div>
+          </div>
+        `;
+      }
+
+      function renderFlow() {
+        const d = getDraft();
+        const b = getBucket();
+        const f = b.flow;
+        const mode = d.flowMode;
+
+        let composerBodyHtml = "";
+        if (mode === "image") {
+          const countNum = Number(d.flowImageCount) || 1;
+          composerBodyHtml = `
+            <label class="field">
+              <span class="field-label">画面描述（未连接也可先写，全程保留）</span>
+              <textarea id="flow-prompt-input" rows="2" data-field="flowImagePrompt" data-testid="flow-prompt-input" placeholder="例如：傍晚的海边礁石，一盏亮着暖橘色微光的旧灯塔">${esc(d.flowImagePrompt)}</textarea>
+            </label>
+            <div class="field-grid">
+              <label class="field">
+                <span class="field-label">图片模型</span>
+                <select id="flow-model-select" data-field="flowImageModel">
+                  ${["Nano Banana", "Nano Banana Pro", "Imagen 4"]
+                    .map((m) => `<option value="${esc(m)}" ${d.flowImageModel === m ? "selected" : ""}>${esc(m)}</option>`)
+                    .join("")}
+                </select>
+              </label>
+              <label class="field">
+                <span class="field-label">画幅比例</span>
+                <select id="flow-aspect-select" data-field="flowImageAspect">
+                  ${["16:9", "1:1", "9:16", "4:3"]
+                    .map((a) => `<option value="${a}" ${d.flowImageAspect === a ? "selected" : ""}>${a}</option>`)
+                    .join("")}
+                </select>
+              </label>
+              <label class="field">
+                <span class="field-label">生成张数</span>
+                <select id="flow-count-select" data-field="flowImageCount" data-testid="flow-count-select">
+                  ${[
+                    ["1", "1 张"],
+                    ["2", "2 张"],
+                    ["4", "4 张（逐张保存）"],
+                  ]
+                    .map(([v, l]) => `<option value="${v}" ${d.flowImageCount === v ? "selected" : ""}>${l}</option>`)
+                    .join("")}
+                </select>
+              </label>
+              <div class="field">
+                <span class="field-label">参考图（可选）</span>
+                <button type="button" id="flow-pick-ref-btn" data-action="open-picker" data-slot="flowImage" data-cat="image" data-testid="flow-pick-ref-btn" aria-haspopup="dialog">${icon("plus")}<span>选择参考图</span></button>
+              </div>
+            </div>
+            ${renderAssetChips("flowImage", d.assets.flowImage)}
+            <div class="cost-strip" data-testid="flow-cost-strip">
+              <span>系统核实用量：<strong>${esc(d.flowImageModel)} 限次 ${countNum} 张</strong></span>
+              <span>不扣视频积分</span>
+            </div>
+          `;
+        } else if (mode === "video") {
+          const vCap = d.flowVideoModel === "Veo Lite" ? 6 : d.flowVideoModel === "Omni 1.2 Flash" ? 12 : 24;
+          const availCredits = Math.max(0, b.budgets.flowCreditsRemaining - b.budgets.flowReservedCredits);
+          const subModes = [
+            ["t2v", "文生"],
+            ["i2v", "图生"],
+            ["frames", "首尾帧"],
+            ["multi", "多素材"],
+          ];
+          const framePickerHtml =
+            d.flowVideoSubMode === "i2v"
+              ? `<div class="action-row"><button type="button" id="btn-flow-vid-start" class="btn-flex" data-action="open-picker" data-slot="flowVideoStart" data-cat="video" aria-haspopup="dialog">${icon("plus")}<span>选起始图</span></button></div>${renderAssetChips("flowVideoStart", d.assets.flowVideoStart)}`
+              : d.flowVideoSubMode === "frames"
+                ? `<div class="action-row"><button type="button" id="btn-flow-vid-first" class="btn-flex" data-action="open-picker" data-slot="flowVideoStart" data-cat="video" aria-haspopup="dialog">${icon("plus")}<span>选首帧</span></button><button type="button" id="btn-flow-vid-last" class="btn-flex" data-action="open-picker" data-slot="flowVideoEnd" data-cat="video" aria-haspopup="dialog">${icon("plus")}<span>选尾帧</span></button></div>${renderAssetChips("flowVideoStart", d.assets.flowVideoStart)}${renderAssetChips("flowVideoEnd", d.assets.flowVideoEnd)}`
+                : d.flowVideoSubMode === "multi"
+                  ? `<div class="action-row"><button type="button" id="btn-flow-vid-refs" class="btn-flex" data-action="open-picker" data-slot="flowVideoRefs" data-cat="image" aria-haspopup="dialog">${icon("plus")}<span>选角色/场景素材</span></button></div>${renderAssetChips("flowVideoRefs", d.assets.flowVideoRefs)}`
+                  : "";
+
+          composerBodyHtml = `
+            <div class="segment" role="group" aria-label="视频输入方式">
+              ${subModes
+                .map(
+                  ([id, label]) =>
+                    `<button type="button" class="segment-btn" aria-pressed="${d.flowVideoSubMode === id ? "true" : "false"}" data-action="flow-video-submode" data-submode="${id}" data-testid="flow-vsub-${id}">${label}</button>`,
+                )
+                .join("")}
+            </div>
+            <label class="field">
+              <span class="field-label">镜头与动作描述</span>
+              <textarea id="flow-prompt-input" rows="2" data-field="flowVideoPrompt" data-testid="flow-prompt-input" placeholder="例如：海浪轻拍礁石，镜头缓缓推向亮灯的灯塔">${esc(d.flowVideoPrompt)}</textarea>
+            </label>
+            ${framePickerHtml}
+            <div class="field-grid">
+              <label class="field">
+                <span class="field-label">视频模型</span>
+                <select id="flow-video-model-select" data-field="flowVideoModel" data-testid="flow-video-model-select">
+                  ${["Veo Lite", "Omni 1.2 Flash", "Omni 1.2"]
+                    .map((m) => `<option value="${esc(m)}" ${d.flowVideoModel === m ? "selected" : ""}>${esc(m)}</option>`)
+                    .join("")}
+                </select>
+              </label>
+              <label class="field">
+                <span class="field-label">画幅与规格</span>
+                <select data-field="flowVideoAspect">
+                  ${["16:9 · 720p · 5s", "9:16 · 720p · 5s", "16:9 · 360p · 5s"]
+                    .map((a) => `<option value="${a}" ${d.flowVideoAspect === a ? "selected" : ""}>${a}</option>`)
+                    .join("")}
+                </select>
+              </label>
+            </div>
+            <div class="cost-strip" data-testid="flow-cost-strip">
+              <span>系统核实上限：<strong>最多 ${vCap} Flow 积分</strong></span>
+              <span>当前可用 ${availCredits} 积分</span>
+            </div>
+          `;
+        } else {
+          // M-03 fix: Complete image edit sub-ops (连续改图 / 局部修改 / 2x 放大 / 导出 SVG), source version & edit prompt
+          const isLocalZero = d.flowEditOp.startsWith("local_");
+          composerBodyHtml = `
+            <label class="field">
+              <span class="field-label">选择编辑、编排或找回方式</span>
+              <select id="flow-edit-op-select" data-field="flowEditOp" data-testid="flow-edit-op-select">
+                <option value="local_extract_frame" ${d.flowEditOp === "local_extract_frame" ? "selected" : ""}>提取视频关键帧（本机处理 · 0 积分）</option>
+                <option value="local_scene_arrange" ${d.flowEditOp === "local_scene_arrange" ? "selected" : ""}>编排并导出多镜头场景（本机处理 · 0 积分）</option>
+                <option value="cloud_image_edit" ${d.flowEditOp === "cloud_image_edit" ? "selected" : ""}>图片连续改图 / 局部修改 / 放大 / 导出 SVG（保原图）</option>
+                <option value="cloud_video_extend" ${d.flowEditOp === "cloud_video_extend" ? "selected" : ""}>云端延长或修改视频（上限 16 Flow 积分）</option>
+                <option value="local_recover_by_id" ${d.flowEditOp === "local_recover_by_id" ? "selected" : ""}>按原媒体编号补下载（0 积分 · 不重生成）</option>
+              </select>
+            </label>
+            ${
+              d.flowEditOp === "cloud_image_edit"
+                ? `
+                  <div class="field-grid">
+                    <label class="field">
+                      <span class="field-label">改图方式</span>
+                      <select data-field="flowImageEditSubOp" data-testid="flow-image-edit-subop">
+                        <option value="iterative_edit" ${d.flowImageEditSubOp === "iterative_edit" ? "selected" : ""}>连续改图</option>
+                        <option value="inpaint_region" ${d.flowImageEditSubOp === "inpaint_region" ? "selected" : ""}>局部修改</option>
+                        <option value="upscale_2x" ${d.flowImageEditSubOp === "upscale_2x" ? "selected" : ""}>2 倍高清放大</option>
+                        <option value="export_svg" ${d.flowImageEditSubOp === "export_svg" ? "selected" : ""}>提取并导出安全 SVG</option>
+                      </select>
+                    </label>
+                    <label class="field">
+                      <span class="field-label">基于版本</span>
+                      <select data-field="flowImageEditSourceVer">
+                        <option value="v1" ${d.flowImageEditSourceVer === "v1" ? "selected" : ""}>原图 v1（保护不覆盖）</option>
+                        ${f.editVersionCount > 1 ? `<option value="v${f.editVersionCount}">版本 v${f.editVersionCount}</option>` : ""}
+                      </select>
+                    </label>
+                  </div>
+                  <label class="field">
+                    <span class="field-label">修改或局部区域说明</span>
+                    <input id="flow-prompt-input" type="text" data-field="flowImageEditInstruction" data-testid="flow-prompt-input" value="${esc(d.flowImageEditInstruction)}" placeholder="例如：将灯塔顶部灯光改为柔和金色">
+                  </label>
+                `
+                : d.flowEditOp === "local_recover_by_id"
+                  ? `<label class="field"><span class="field-label">已记录原媒体编号</span><input id="flow-prompt-input" type="text" data-field="flowMediaRecoverId" data-testid="flow-prompt-input" value="${esc(d.flowMediaRecoverId)}"></label>`
+                  : `<input id="flow-prompt-input" type="hidden" data-testid="flow-prompt-input" value="${esc(d.flowEditOp)}">`
+            }
+            <div class="cost-strip" data-testid="flow-cost-strip">
+              <span>性质：<strong>${isLocalZero ? "本机/补回操作（0 积分）" : "在线生成（保留 " + esc(d.flowImageEditSourceVer) + " 原件）"}</strong></span>
+              <span>不覆盖原文件</span>
+            </div>
+          `;
+        }
+
+        let actionFooterHtml = "";
+        if (f.setupState === "not_installed") {
+          actionFooterHtml = `
+            <p>首次使用需安装 Flow 连接工具；当前描述与参数自动保留，登录完成不自动生成。</p>
+            <button type="button" class="btn-primary" data-action="flow-start-setup" data-testid="flow-primary-cta">安装并连接 Flow</button>
+          `;
+        } else if (f.setupState === "compatible_need_account") {
+          // H-06 fix: Reuse compatible existing installation while verifying account separately
+          actionFooterHtml = `
+            <div class="notice notice-info" role="status" data-testid="flow-compatible-reuse-card">
+              <strong>已识别本机兼容 Flow 工具（免重装，原软件与配置已保留）</strong>
+              <p>仍需在隔离会话核对当前使用的 Google 账号归属后才开放生成。</p>
+              <button type="button" class="btn-primary" data-action="flow-complete-login" data-testid="flow-primary-cta">核对账号并连接</button>
+            </div>
+          `;
+        } else if (f.setupState === "confirm_install") {
+          actionFooterHtml = `
+            <div class="notice notice-warn" data-testid="flow-install-disclosure">
+              <strong>即将安装第三方工具 gflow-cli 0.124.0（MIT · 约 185 MB）</strong>
+              <p>写入插件隔离目录，不改本机环境；非官方接口可能触发账号验证，可在设置移除。</p>
+              <div class="action-row">
+                <button type="button" class="btn-primary btn-flex" data-action="flow-confirm-install" data-testid="flow-primary-cta">确认安装</button>
+                <button type="button" class="btn-flex" data-action="flow-cancel-install">取消</button>
+              </div>
+            </div>
+          `;
+        } else if (f.setupState === "downloading") {
+          actionFooterHtml = `
+            ${renderProgressBar(f.downloadPercent, "Flow 连接工具下载进度")}
+            <p>正在下载并校验（${f.downloadPercent}%）… 支持取消或断网恢复。</p>
+            <div class="action-row">
+              <button type="button" class="btn-primary btn-flex" data-action="flow-finish-download" data-testid="flow-primary-cta">完成安装并去登录</button>
+              <button type="button" class="btn-flex" data-action="flow-sim-disconnect">模拟断网</button>
+              <button type="button" class="btn-flex" data-action="flow-cancel-install">取消</button>
+            </div>
+          `;
+        } else if (f.setupState === "download_interrupted") {
+          actionFooterHtml = `
+            <div class="notice notice-warn" role="status">
+              <strong>网络中断，已保留 ${f.downloadPercent}% 暂存进度与创作草稿</strong>
+              <div class="action-row">
+                <button type="button" class="btn-primary btn-flex" data-action="flow-resume-download" data-testid="flow-primary-cta">恢复安装</button>
+                <button type="button" class="btn-flex" data-action="flow-cancel-install">取消回退</button>
+              </div>
+            </div>
+          `;
+        } else if (f.setupState === "need_login") {
+          actionFooterHtml = `
+            <div class="notice" role="status">
+              <strong>组件已就绪（免重启）· 请在专用窗口登录 Google</strong>
+              <p>登录后回到原草稿，仍由你点击生成才会消耗额度。</p>
+              <button type="button" class="btn-primary" data-action="flow-complete-login" data-testid="flow-primary-cta">打开专用窗口完成登录</button>
+            </div>
+          `;
+        } else if (f.setupState === "login_expired") {
+          actionFooterHtml = `
+            <div class="notice notice-warn" role="alert" data-testid="flow-login-expired-alert">
+              <strong>Flow 登录会话已过期 · 草稿已完整保留</strong>
+              <p>无需重装或重启客户端，重新登录即可继续。</p>
+              <button type="button" class="btn-primary" data-action="flow-complete-login" data-testid="flow-primary-cta">重新登录 Google</button>
+            </div>
+          `;
+        } else if (f.jobState === "running") {
+          actionFooterHtml = `
+            ${renderProgressBar(55, "Flow 批量生成进度")}
+            <p>正在生成（已完成 1/2，在途预留 ${b.budgets.flowReservedCredits} 积分）… 已成功项即时落盘。</p>
+            <button type="button" class="btn-primary btn-danger" data-action="flow-stop-batch" data-testid="flow-primary-cta">停止后续生成（保留已成功项）</button>
+          `;
+        } else if (f.jobState === "blocked_credits") {
+          actionFooterHtml = `
+            <div class="notice notice-danger" role="alert" data-testid="flow-blocked-credits-alert">
+              <strong>可用积分不足（剩余 ${b.budgets.flowCreditsRemaining} 积分，所选规格上限 12–24 积分）</strong>
+              <p>未发起外部提交，不猜价、不自动切换其他付费渠道。</p>
+              <button type="button" class="btn-primary" data-action="flow-switch-lite" data-testid="flow-primary-cta">切换至 Veo Lite（上限 6 积分）</button>
+            </div>
+          `;
+        } else if (f.jobState === "blocked_unknown_cost") {
+          actionFooterHtml = `
+            <div class="notice notice-danger" role="alert" data-testid="flow-blocked-unknown-cost">
+              <strong>缺少可靠费用依据 · 已暂停提交</strong>
+              <p>当前无法核实该规格的积分上限，禁止猜价盲投，草稿已保留。</p>
+              <button type="button" class="btn-primary" data-action="flow-save-draft-only" data-testid="flow-primary-cta">保存当前草稿</button>
+            </div>
+          `;
+        } else if (f.jobState === "recovery_partial") {
+          actionFooterHtml = `
+            <div class="notice notice-warn" role="status" data-testid="flow-recovery-partial">
+              <strong>已保留 2 张成功原图；第 3 项提交后断线待核对</strong>
+              <p>请先核对原请求或按原媒体编号补下载，不会重跑整批。</p>
+              <div class="action-row">
+                <button type="button" class="btn-primary btn-flex" data-action="flow-reconcile-unknown" data-testid="flow-primary-cta">核对原请求结果</button>
+                <button type="button" class="btn-flex" data-action="flow-redownload-id">按原编号补下载</button>
+              </div>
+            </div>
+          `;
+        } else {
+          const runLabel =
+            mode === "image"
+              ? "生成图片"
+              : mode === "video"
+                ? "生成视频"
+                : d.flowEditOp === "local_recover_by_id"
+                  ? "按原编号找回文件"
+                  : d.flowEditOp.startsWith("local_")
+                    ? "执行本机处理（0 积分）"
+                    : "生成新版本（保留原件）";
+          actionFooterHtml = `
+            <button type="button" class="btn-primary" data-action="flow-submit" data-testid="flow-primary-cta">${runLabel}</button>
+          `;
+        }
+
+        const isVideoOutput = (f.lastOutputKind || mode) === "video" && mode === "video";
+        const batchListHtml =
+          f.batchItems && f.batchItems.length > 0
+            ? `
+              <ul class="slot-list" data-testid="flow-batch-items">
+                ${f.batchItems
+                  .map(
+                    (it) => `
+                    <li class="kv-row">
+                      <span>${esc(it.name)}（编号 <code>${esc(it.id)}</code>）</span>
+                      <span class="tag ${it.status.includes("待核对") ? "tag-warn" : "tag-ok"}">${esc(it.status)}</span>
+                    </li>
+                  `,
+                  )
+                  .join("")}
+              </ul>
+            `
+            : "";
+
+        const resultPreviewHtml =
+          f.jobState === "completed" || f.jobState === "recovery_partial" || f.lastOutputNote
+            ? `
+              <section class="card" aria-label="生成结果预览与交付" data-testid="flow-result-card">
+                <div class="row-between">
+                  <h2>${isVideoOutput ? "视频成片预览" : `图片成果（版本 v${f.editVersionCount} · 原件已保护）`}</h2>
+                  <span class="tag tag-ok">已核验完整性</span>
+                </div>
+                <div class="preview-media">
+                  <svg class="art-svg" viewBox="0 0 320 120" role="img" aria-label="海边橘色灯塔示例成果预览">
+                    <rect width="320" height="120" fill="#1d2b3a"/>
+                    <circle cx="248" cy="34" r="15" fill="#f59e0b"/>
+                    <path d="M0 90 Q80 78 160 90 T320 88 L320 120 L0 120 Z" fill="#0f4c5c"/>
+                    <polygon points="148,36 162,36 168,90 142,90" fill="#e5e7eb"/>
+                    <circle cx="155" cy="31" r="6" fill="#fbbf24"/>
+                  </svg>
+                  <p>${esc(f.lastOutputNote || (isVideoOutput ? `成片 lighthouse-720p.mp4（5.0 秒 · 16:9 · ${f.videoPreviewPlaying ? "正在播放预览" : "可原处播放"}）` : `原图 lighthouse-v${f.editVersionCount}.png（${d.flowImageAspect}）`))}</p>
+                </div>
+                ${batchListHtml}
+                <div class="action-row">
+                  ${
+                    isVideoOutput
+                      ? `<button type="button" class="btn-flex" data-action="flow-toggle-video-play" data-testid="flow-video-play-btn">${icon("play")}<span>${f.videoPreviewPlaying ? "暂停成片预览" : "播放成片预览"}</span></button>`
+                      : ""
+                  }
+                  <button type="button" class="btn-flex" data-action="flow-save-as" data-testid="flow-save-as-btn">另存为 (${isVideoOutput ? ".mp4" : ".png"} -v2)</button>
+                  <button type="button" class="btn-flex" data-action="flow-copy-ws">复制到获准工作区</button>
+                  <button type="button" class="btn-flex" data-action="flow-continue-edit" data-testid="flow-continue-edit-btn">${isVideoOutput ? "延长或剪辑此视频" : "基于此图继续改图"}</button>
+                  <button type="button" class="btn-flex" data-action="flow-handoff-agent">仅将此结果交给 Agent</button>
+                </div>
+              </section>
+            `
+            : "";
+
+        return `
+          <div id="panel-flow" role="tabpanel" aria-labelledby="tab-flow" class="view-layout ${resultPreviewHtml ? "two-col" : ""}" data-testid="panel-flow">
+            <div class="col-stack">
+              <section class="card" data-testid="flow-composer-card">
+                <div class="row-between">
+                  <h2 class="sr-only">Flow 创作编辑器</h2>
+                  <div class="segment" style="width:100%" role="group" aria-label="Flow 创作模式">
+                    <button type="button" class="segment-btn" aria-pressed="${mode === "image" ? "true" : "false"}" data-action="flow-mode" data-mode="image" data-testid="flow-tab-image">图片</button>
+                    <button type="button" class="segment-btn" aria-pressed="${mode === "video" ? "true" : "false"}" data-action="flow-mode" data-mode="video" data-testid="flow-tab-video">视频</button>
+                    <button type="button" class="segment-btn" aria-pressed="${mode === "edit" ? "true" : "false"}" data-action="flow-mode" data-mode="edit" data-testid="flow-tab-edit">编辑与素材</button>
+                  </div>
+                </div>
+                ${composerBodyHtml}
+                ${actionFooterHtml}
+              </section>
+            </div>
+            ${resultPreviewHtml ? `<div class="col-stack">${resultPreviewHtml}</div>` : ""}
+          </div>
+        `;
+      }
+
+      function renderAiStudio() {
+        const d = getDraft();
+        const b = getBucket();
+        const ai = b.aistudio;
+        const tool = d.aiTool;
+        const isDraftOnlyMore =
+          tool === "more" && (d.aiMoreTool === "music" || d.aiMoreTool === "experiments");
+
+        const toolTabs = [
+          ["chat", "对话分析"],
+          ["image", "生图改图"],
+          ["speech", "配音合成"],
+          ["audio", "录音转写"],
+          ["more", "更多用途"],
+        ];
+
+        let editorFieldsHtml = "";
+        if (tool === "chat") {
+          editorFieldsHtml = `
+            <label class="field">
+              <span class="field-label">提问或同会话追问</span>
+              <textarea id="aistudio-prompt-input" rows="2" data-ai-prompt="chat" data-testid="aistudio-prompt-input" placeholder="输入提问，或选择要一并分析的图片与文档">${esc(d.aiPrompts.chat)}</textarea>
+            </label>
+            <div class="field-grid">
+              <label class="field">
+                <span class="field-label">会员网页模型</span>
+                <select data-field="aiModel">
+                  ${["Gemini 2.5 Pro", "Gemini 2.5 Flash"]
+                    .map((m) => `<option value="${esc(m)}" ${d.aiModel === m ? "selected" : ""}>${esc(m)}</option>`)
+                    .join("")}
+                </select>
+              </label>
+              <div class="field">
+                <span class="field-label">指定附件（仅传所选）</span>
+                <button type="button" id="btn-ai-pick-chat" data-action="open-picker" data-slot="aiChat" data-cat="mixed" aria-haspopup="dialog">${icon("plus")}<span>选择图片/文档</span></button>
+              </div>
+            </div>
+            ${renderAssetChips("aiChat", d.assets.aiChat)}
+          `;
+        } else if (tool === "speech") {
+          editorFieldsHtml = `
+            <label class="field">
+              <span class="field-label">旁白正文或分角色对白</span>
+              <textarea id="aistudio-prompt-input" rows="2" data-ai-prompt="speech" data-testid="aistudio-prompt-input" placeholder="例如：叙述者：暮色漫过海平线，橘灯替归舟守着岸。">${esc(d.aiPrompts.speech)}</textarea>
+            </label>
+            <div class="field-grid">
+              <label class="field">
+                <span class="field-label">配音模式</span>
+                <select data-field="aiVoiceMode" data-testid="ai-voice-mode">
+                  ${["单人旁白", "多人对白"]
+                    .map((m) => `<option value="${m}" ${d.aiVoiceMode === m ? "selected" : ""}>${m}</option>`)
+                    .join("")}
+                </select>
+              </label>
+              <label class="field">
+                <span class="field-label">${d.aiVoiceMode === "多人对白" ? "角色 A 音色" : "音色与语气"}</span>
+                <select data-field="aiVoiceStyle">
+                  ${["温暖自然", "沉稳纪实", "明快对话"]
+                    .map((s) => `<option value="${s}" ${d.aiVoiceStyle === s ? "selected" : ""}>${s}</option>`)
+                    .join("")}
+                </select>
+              </label>
+              ${
+                d.aiVoiceMode === "多人对白"
+                  ? `
+                    <label class="field">
+                      <span class="field-label">角色 B 音色</span>
+                      <select data-field="aiVoiceStyleB" data-testid="ai-voice-style-b">
+                        ${["沉稳纪实", "明快对话", "温暖自然"]
+                          .map((s) => `<option value="${s}" ${d.aiVoiceStyleB === s ? "selected" : ""}>${s}</option>`)
+                          .join("")}
+                      </select>
+                    </label>
+                  `
+                  : ""
+              }
+            </div>
+          `;
+        } else if (tool === "image") {
+          editorFieldsHtml = `
+            <label class="field">
+              <span class="field-label">画面或改图说明（AI Studio 会员额度，与 Flow 独立）</span>
+              <textarea id="aistudio-prompt-input" rows="2" data-ai-prompt="image" data-testid="aistudio-prompt-input" placeholder="描述想生成的画面，或选择原图进行修改">${esc(d.aiPrompts.image)}</textarea>
+            </label>
+            <div class="field-grid">
+              <label class="field">
+                <span class="field-label">图片模型</span>
+                <select data-field="aiModel">
+                  <option value="Nano Banana" ${d.aiModel === "Nano Banana" ? "selected" : ""}>Nano Banana（会员网页）</option>
+                  <option value="Nano Banana Pro" ${d.aiModel === "Nano Banana Pro" ? "selected" : ""}>Nano Banana Pro（会员网页）</option>
+                </select>
+              </label>
+              <label class="field">
+                <span class="field-label">画幅</span>
+                <select data-field="aiImageAspect">
+                  ${["16:9", "1:1", "9:16"].map((a) => `<option value="${a}" ${d.aiImageAspect === a ? "selected" : ""}>${a}</option>`).join("")}
+                </select>
+              </label>
+              <div class="field">
+                <span class="field-label">原图/参考图（可选）</span>
+                <button type="button" id="btn-ai-pick-img" data-action="open-picker" data-slot="aiImage" data-cat="image" data-testid="btn-ai-pick-img" aria-haspopup="dialog">${icon("plus")}<span>选择参考图</span></button>
+              </div>
+            </div>
+            ${renderAssetChips("aiImage", d.assets.aiImage)}
+          `;
+        } else if (tool === "audio") {
+          editorFieldsHtml = `
+            <label class="field">
+              <span class="field-label">转写、摘要或时间点字幕要求</span>
+              <textarea id="aistudio-prompt-input" rows="2" data-ai-prompt="audio" data-testid="aistudio-prompt-input" placeholder="例如：输出逐句时间点摘要，并支持导出 SRT 字幕">${esc(d.aiPrompts.audio)}</textarea>
+            </label>
+            <div class="action-row">
+              <button type="button" id="btn-ai-pick-audio" class="btn-flex" data-action="open-picker" data-slot="aiAudio" data-cat="audio" aria-haspopup="dialog">${icon("plus")}<span>选择音频文件</span></button>
+            </div>
+            ${renderAssetChips("aiAudio", d.assets.aiAudio)}
+          `;
+        } else {
+          editorFieldsHtml = `
+            <label class="field">
+              <span class="field-label">细分用途（标明当前可用范围）</span>
+              <select data-field="aiMoreTool" data-testid="ai-more-select">
+                <option value="reasoning" ${d.aiMoreTool === "reasoning" ? "selected" : ""}>推理与方案比较（内置浏览器已接通）</option>
+                <option value="tools" ${d.aiMoreTool === "tools" ? "selected" : ""}>搜索与 JSON 结构化工具（内置浏览器已接通）</option>
+                <option value="video" ${d.aiMoreTool === "video" ? "selected" : ""}>视频理解与分镜时间点（内置浏览器已接通）</option>
+                <option value="music" ${d.aiMoreTool === "music" ? "selected" : ""}>Lyria 音乐创作（暂未接通自动取回 · 仅存本机草稿）</option>
+                <option value="experiments" ${d.aiMoreTool === "experiments" ? "selected" : ""}>Live / Build / Agents（暂未开放直连 · 仅存本机草稿）</option>
+              </select>
+            </label>
+            <label class="field">
+              <span class="field-label">${isDraftOnlyMore ? "草稿内容（仅保存到本机）" : "任务说明"}</span>
+              <textarea id="aistudio-prompt-input" rows="2" data-ai-prompt="more" data-testid="aistudio-prompt-input" placeholder="${isDraftOnlyMore ? "先记录配乐风格或实验设想，保存在本机" : "输入要比较的方案、视频分镜问题或结构化提取要求"}">${esc(d.aiPrompts.more)}</textarea>
+            </label>
+            ${
+              d.aiMoreTool === "video"
+                ? `<div class="action-row"><button type="button" id="btn-ai-pick-video" class="btn-flex" data-action="open-picker" data-slot="aiVideo" data-cat="video" data-testid="btn-ai-pick-video" aria-haspopup="dialog">${icon("plus")}<span>选择待分析视频</span></button></div>${renderAssetChips("aiVideo", d.assets.aiVideo)}`
+                : ""
+            }
+          `;
+        }
+
+        const savedNoticeHtml = ai.draftSavedNotice
+          ? `<div class="notice notice-ok" role="status" data-testid="aistudio-draft-saved-notice">${esc(ai.draftSavedNotice)}</div>`
+          : "";
+
+        let ctaSectionHtml = "";
+        if (isDraftOnlyMore) {
+          ctaSectionHtml = `
+            <div class="cost-strip">
+              <span>状态：<strong>暂不支持在线自动取回 · 仅保存本机草稿</strong></span>
+              <span>0 消费</span>
+            </div>
+            <button type="button" class="btn-primary" data-action="ai-save-local-draft" data-testid="aistudio-primary-cta">保存本机草稿</button>
+            ${savedNoticeHtml}
+          `;
+        } else if (ai.connState === "need_login") {
+          ctaSectionHtml = `
+            <div class="cost-strip">
+              <span>渠道：<strong>反重力内置浏览器（不跳系统浏览器）</strong></span>
+              <span>登录后回此草稿</span>
+            </div>
+            <button type="button" class="btn-primary" data-action="ai-builtin-login" data-testid="aistudio-primary-cta">在内置浏览器连接 Google 会员</button>
+            ${savedNoticeHtml}
+          `;
+        } else if (ai.connState.startsWith("blocked_")) {
+          // H-05 fix: Actionable, honest next step tailored to each of the 4 blocked reasons (zero fake unlock when quota exhausted!)
+          let primaryBlockBtn = "";
+          if (ai.connState === "blocked_quota") {
+            primaryBlockBtn = `<button type="button" class="btn-primary" data-action="ai-save-local-draft" data-testid="aistudio-primary-cta">保存本机草稿（等待额度重置）</button>`;
+          } else if (ai.connState === "blocked_paid_key") {
+            primaryBlockBtn = `
+              <div class="action-row">
+                <button type="button" class="btn-primary btn-flex" data-action="ai-fix-paid-key" data-testid="aistudio-primary-cta">在内置页面切回无付费密钥模式</button>
+                <button type="button" class="btn-flex" data-action="ai-save-local-draft" data-testid="aistudio-save-draft-secondary">先保存草稿</button>
+              </div>
+            `;
+          } else if (ai.connState === "blocked_account_mismatch") {
+            primaryBlockBtn = `
+              <div class="action-row">
+                <button type="button" class="btn-primary btn-flex" data-action="ai-fix-account" data-testid="aistudio-primary-cta">在内置页面核对当前指定账号</button>
+                <button type="button" class="btn-flex" data-action="ai-save-local-draft" data-testid="aistudio-save-draft-secondary">先保存草稿</button>
+              </div>
+            `;
+          } else {
+            primaryBlockBtn = `
+              <div class="action-row">
+                <button type="button" class="btn-primary btn-flex" data-action="ai-recheck-status" data-testid="aistudio-primary-cta">重新检查内置页面计费状态</button>
+                <button type="button" class="btn-flex" data-action="ai-save-local-draft" data-testid="aistudio-save-draft-secondary">先保存草稿</button>
+              </div>
+            `;
+          }
+
+          ctaSectionHtml = `
+            <div class="notice notice-danger" role="alert" data-testid="aistudio-blocked-alert" data-block-kind="${esc(ai.connState)}">
+              <strong>已立即暂停：${esc(getAiBlockReasonText(ai.connState))}</strong>
+              <p>未上传文件、未提交请求，也不会自动切换付费接口或其他账号。</p>
+              ${primaryBlockBtn}
+            </div>
+            ${savedNoticeHtml}
+          `;
+        } else if (ai.jobState === "running_bg") {
+          ctaSectionHtml = `
+            ${renderProgressBar(62, "AI Studio 内置浏览器后台执行进度")}
+            <p>后台独立对话协调内置浏览器执行中（不打断当前编程对话 · 已核实未选择付费密钥）…</p>
+            <button type="button" class="btn-primary btn-danger" data-action="ai-stop-run" data-testid="aistudio-primary-cta">停止本轮后台任务</button>
+          `;
+        } else if (ai.jobState === "popup_drive_paused") {
+          ctaSectionHtml = `
+            <div class="notice notice-warn" role="status" data-testid="aistudio-popup-recovery">
+              <strong>页面出现网盘保存提示 · 当次生成结果已完整保留</strong>
+              <p>未替你自动开启网盘权限，也绝不重复提交扣量。</p>
+              <button type="button" class="btn-primary" data-action="ai-claim-captured" data-testid="aistudio-primary-cta">直接取回已保留结果</button>
+            </div>
+          `;
+        } else if (b.budgets.hostFlashCallsUsed >= b.budgets.hostFlashCallsCap) {
+          ctaSectionHtml = `
+            <div class="notice notice-warn" role="alert" data-testid="aistudio-host-cap-reached">
+              <strong>已达内置浏览器协调额度上限（${b.budgets.hostFlashCallsUsed}/${b.budgets.hostFlashCallsCap} 次）</strong>
+              <p>可在设置中调高协调上限，或先保存为本机草稿。</p>
+              <button type="button" class="btn-primary" data-action="ai-save-local-draft" data-testid="aistudio-primary-cta">保存本机草稿</button>
+            </div>
+            ${savedNoticeHtml}
+          `;
+        } else {
+          ctaSectionHtml = `
+            <div class="cost-strip" data-testid="aistudio-cost-strip">
+              <span><strong>会员网页额度</strong>（未选择付费密钥 · ${esc(serverStore.activeAccount)}）</span>
+              <span>宿主协调 ${b.budgets.hostFlashCallsUsed}/${b.budgets.hostFlashCallsCap} 次</span>
+            </div>
+            <button type="button" class="btn-primary" data-action="ai-run-builtin" data-testid="aistudio-primary-cta">生成并带回右栏</button>
+            ${savedNoticeHtml}
+          `;
+        }
+
+        // M-02 fix: Dedicated result view for speech, audio, image, AND chat!
+        let resultColHtml = "";
+        if (ai.jobState === "completed" && !isDraftOnlyMore) {
+          if (tool === "speech") {
+            resultColHtml = `
+              <section class="card" data-testid="aistudio-result-card">
+                <div class="row-between">
+                  <h2>配音成品（可试听与下载）</h2>
+                  <span class="tag tag-ok">WAV · 台词顺序一致</span>
+                </div>
+                <p>模式：${esc(d.aiVoiceMode)}（${esc(d.aiVoiceStyle)}${d.aiVoiceMode === "多人对白" ? " / " + esc(d.aiVoiceStyleB) : ""}）· 时长 00:06 · 会员网页生成</p>
+                <div class="action-row">
+                  <button type="button" class="btn-flex" data-action="ai-play-audio" data-testid="aistudio-play-audio">${icon("play")}<span>${ai.audioPlaying ? "重新试听配音 (00:06)" : "试听配音 (00:06)"}</span></button>
+                  <button type="button" class="btn-flex" data-action="ai-save-result">下载音频 (-v2 防覆盖)</button>
+                  <button type="button" class="btn-flex" data-action="ai-handoff-result">交给 Agent</button>
+                </div>
+              </section>
+            `;
+          } else if (tool === "image") {
+            resultColHtml = `
+              <section class="card" data-testid="aistudio-result-card">
+                <div class="row-between">
+                  <h2>会员网页图片成果（版本 v${ai.imageVersionCount}）</h2>
+                  <span class="tag tag-ok">AI Studio 渠道 · 原件已保存</span>
+                </div>
+                <div class="preview-media" data-testid="aistudio-image-preview">
+                  <svg class="art-svg" viewBox="0 0 320 116" role="img" aria-label="AI Studio 会员生图预览">
+                    <rect width="320" height="116" fill="#233044"/>
+                    <circle cx="92" cy="40" r="18" fill="#fbbf24"/>
+                    <path d="M0 84 Q100 68 210 86 T320 82 L320 116 L0 116 Z" fill="#1e4e5f"/>
+                  </svg>
+                  <p>aistudio-image-v${ai.imageVersionCount}.png（${esc(d.aiImageAspect)} · 与 Flow 限次独立核算）</p>
+                </div>
+                <div class="action-row">
+                  <button type="button" class="btn-flex" data-action="ai-save-result">保存原件 (-v2)</button>
+                  <button type="button" class="btn-flex" data-action="ai-iterate-image">基于此图继续修改</button>
+                  <button type="button" class="btn-flex" data-action="ai-handoff-result">交给 Agent</button>
+                </div>
+              </section>
+            `;
+          } else if (tool === "audio") {
+            const segs = [
+              { t: "00:00 - 00:06", text: "海边灯塔外景镜头确认采用 16:9 暖色调。" },
+              { t: "00:06 - 00:13", text: "旁白控制在 6 秒以内，保留海浪环境音。" },
+            ];
+            resultColHtml = `
+              <section class="card" data-testid="aistudio-result-card">
+                <div class="row-between">
+                  <h2>带时间点转写与字幕</h2>
+                  <span class="tag tag-ok">时间点已核对</span>
+                </div>
+                <div class="slot-list">
+                  ${segs
+                    .map(
+                      (s, idx) => `
+                      <button type="button" class="slot-btn" data-action="ai-seek-seg" data-idx="${idx}">
+                        <span class="slot-copy">
+                          <span class="slot-title">[${s.t}] ${ai.selectedSegmentIdx === idx ? "· 当前核对位置" : ""}</span>
+                          <span class="slot-desc">${esc(s.text)}</span>
+                        </span>
+                      </button>
+                    `,
+                    )
+                    .join("")}
+                </div>
+                <div class="action-row">
+                  <button type="button" class="btn-flex" data-action="ai-save-result">导出 SRT 字幕</button>
+                  <button type="button" class="btn-flex" data-action="ai-handoff-result">交给 Agent</button>
+                </div>
+              </section>
+            `;
+          } else {
+            resultColHtml = `
+              <section class="card" data-testid="aistudio-result-card">
+                <div class="row-between">
+                  <h2>本轮会员网页回答（同会话可连续追问）</h2>
+                  <span class="tag tag-ok">任务回执已匹配</span>
+                </div>
+                ${ai.chatTurns
+                  .slice(-2)
+                  .map(
+                    (turn) => `
+                    <div class="notice">
+                      <strong>${turn.role === "user" ? "你" : "Gemini（会员网页）"}</strong>
+                      <p>${esc(turn.text)}</p>
+                    </div>
+                  `,
+                  )
+                  .join("")}
+                <p class="sub">耗时记录：网页生成 6.2 秒 · 内置浏览器协调与回传 14.8 秒 · 开发者付费接口调用 0。</p>
+                <div class="action-row">
+                  <button type="button" class="btn-flex" data-action="ai-save-result">另存结果</button>
+                  <button type="button" class="btn-flex" data-action="ai-copy-ws">复制到获准工作区</button>
+                  <button type="button" class="btn-flex" data-action="ai-handoff-result">仅将此轮结果交给 Agent</button>
+                </div>
+              </section>
+            `;
+          }
+        }
+
+        return `
+          <div id="panel-aistudio" role="tabpanel" aria-labelledby="tab-aistudio" class="view-layout ${resultColHtml ? "two-col" : ""}" data-testid="panel-aistudio">
+            <div class="col-stack">
+              <section class="card" data-testid="aistudio-composer-card">
+                <h2 class="sr-only">AI Studio 会员工具</h2>
+                <div class="segment" role="group" aria-label="AI Studio 用途">
+                  ${toolTabs
+                    .map(
+                      ([id, label]) =>
+                        `<button type="button" class="segment-btn" aria-pressed="${tool === id ? "true" : "false"}" data-action="ai-tool" data-tool="${id}" data-testid="ai-tool-${id}">${label}</button>`,
+                    )
+                    .join("")}
+                </div>
+                ${editorFieldsHtml}
+                ${ctaSectionHtml}
+              </section>
+            </div>
+            ${resultColHtml ? `<div class="col-stack">${resultColHtml}</div>` : ""}
+          </div>
+        `;
+      }
+
+      function renderTasksUtility() {
+        const b = getBucket();
+        const entries = buildTaskEntries();
+        return `
+          <div id="panel-tasks" class="view-layout" data-testid="panel-tasks">
+            <section class="card">
+              <div class="row-between">
+                <h2>任务中心（右栏与 Agent 共享账本）</h2>
+                <button type="button" id="btn-back-from-tasks" data-action="close-utility" data-testid="btn-back-main">返回原任务</button>
+              </div>
+              <p>当前范围：${esc(serverStore.activeAccount)} · 在途预留：${b.budgets.flowReservedCredits} Flow 积分。清楚区分六种状态以判断结果能否直接使用：</p>
+              <div class="chip-list" data-testid="tasks-six-state-legend">
+                ${Object.entries(TASK_STATE_META)
+                  .map(([k, m]) => `<span class="${m.cls}" data-state-chip="${k}">${esc(m.label)}：${esc(m.usable)}</span>`)
+                  .join("")}
+              </div>
+              <div class="slot-list" data-testid="tasks-live-list">
+                ${entries
+                  .map((item) => {
+                    const meta = TASK_STATE_META[item.state] || TASK_STATE_META.draft;
+                    return `
+                      <div class="notice" data-testid="task-row-${esc(item.id)}" data-task-state="${esc(item.state)}">
+                        <div class="row-between">
+                          <strong>${esc(item.id)} · ${esc(item.title)}（${esc(item.origin)}）</strong>
+                          <span class="${meta.cls}">${esc(meta.label)}</span>
+                        </div>
+                        <p>${esc(meta.usable)}</p>
+                        <div class="action-row">
+                          <button type="button" data-action="${esc(item.jump)}">前往查看或处理</button>
+                        </div>
+                      </div>
+                    `;
+                  })
+                  .join("")}
+              </div>
+              <div class="action-row">
+                <button type="button" class="btn-flex" data-action="sim-queue-and-fail" data-testid="btn-sim-queue-and-fail">演示排队中与失败退回预留记录</button>
+              </div>
+            </section>
+          </div>
+        `;
+      }
+
+      function renderSettingsUtility() {
+        const b = getBucket();
+        const sTab = serverStore.settingsTab;
+        let body = "";
+        if (sTab === "budget") {
+          body = `
+            <div class="kv-row"><span>当前账号范围</span><strong>${esc(serverStore.activeAccount)}</strong></div>
+            <div class="kv-row"><span>工作区关联</span><strong>${serverStore.activeScope === "global" ? "全局工具箱（未绑定项目目录）" : "示例项目工作区（关联不自动扩权）"}</strong></div>
+            <div class="kv-row"><span>Flow 在途预留 / 剩余可用</span><strong>${b.budgets.flowReservedCredits} / ${b.budgets.flowCreditsRemaining} 积分</strong></div>
+            <div class="field-grid">
+              <label class="field">
+                <span class="field-label">Colab 单任务算力上限</span>
+                <select data-setting="colabTaskCuCap" data-testid="setting-colab-cu-cap">
+                  ${[
+                    ["0.6", "0.60 CU"],
+                    ["1.5", "1.50 CU"],
+                    ["5", "5.00 CU"],
+                  ]
+                    .map(([v, l]) => `<option value="${v}" ${Math.abs(b.budgets.colabTaskCuCap - Number(v)) < 0.01 ? "selected" : ""}>${l}</option>`)
+                    .join("")}
+                </select>
+              </label>
+              <label class="field">
+                <span class="field-label">内置浏览器宿主协调上限</span>
+                <select data-setting="hostFlashCallsCap" data-testid="setting-host-flash-cap">
+                  ${[
+                    ["2", "2 次 Flash 协调"],
+                    ["5", "5 次 Flash 协调"],
+                    ["20", "20 次 Flash 协调"],
+                  ]
+                    .map(([v, l]) => `<option value="${v}" ${b.budgets.hostFlashCallsCap === Number(v) ? "selected" : ""}>${l}（已用 ${b.budgets.hostFlashCallsUsed}）</option>`)
+                    .join("")}
+                </select>
+              </label>
+            </div>
+            <div class="kv-row"><span>持续授权状态</span><strong>${b.standingAuthGranted ? "生效中（允许 Agent 在限额内接续）" : "已撤销（阻止后续提交与跨平台续跑）"}</strong></div>
+            <div class="action-row">
+              <button type="button" class="${b.standingAuthGranted ? "btn-danger" : ""} btn-flex" data-action="toggle-standing-auth" data-testid="btn-toggle-standing-auth">
+                ${b.standingAuthGranted ? "撤销持续授权（立即阻止后续提交）" : "恢复限额内持续授权"}
+              </button>
+              <button type="button" class="btn-flex" data-action="switch-scope">
+                ${serverStore.activeScope === "global" ? "关联示例工作区" : "切回全局工具箱"}
+              </button>
+            </div>
+          `;
+        } else if (sTab === "components") {
+          const colabMissing = b.colab.cliState === "missing";
+          const colabManaged = b.colab.installOrigin === "managed_installed" && !colabMissing;
+          const flowInstalled = b.flow.setupState !== "not_installed";
+          body = `
+            <p>受管组件均位于插件隔离数据目录；检查、修复、升级或移除不会影响你的系统软件、凭据与已生成文件。</p>
+            <div class="notice" data-testid="comp-card-colab">
+              <div class="row-between">
+                <strong>Colab 连接工具（官方 0.8.1）</strong>
+                <span class="tag ${colabMissing ? "tag-warn" : "tag-ok"}">${colabMissing ? "未安装" : colabManaged ? "隔离受管安装" : "复用本机兼容工具"}</span>
+              </div>
+              <div class="action-row">
+                ${
+                  colabMissing
+                    ? `<button type="button" data-action="jump-colab">前往 Colab 按需准备</button>`
+                    : `<button type="button" data-action="check-upgrade-colab">检查健康与更新</button>${colabManaged ? `<button type="button" class="btn-danger" data-action="remove-colab-comp">移除受管组件</button>` : ""}`
+                }
+              </div>
+            </div>
+            <div class="notice" data-testid="comp-card-flow">
+              <div class="row-between">
+                <strong>Flow 连接组件（0.124.0 · 隔离目录）</strong>
+                <span class="tag ${flowInstalled ? "tag-ok" : ""}">${flowInstalled ? "已准备" : "未安装（0 MB 占用）"}</span>
+              </div>
+              <div class="action-row">
+                ${
+                  flowInstalled
+                    ? `
+                      <button type="button" data-action="repair-flow-comp" data-testid="btn-repair-flow">检查并修复</button>
+                      <button type="button" data-action="upgrade-flow-comp" data-testid="btn-upgrade-flow">检查兼容升级</button>
+                      <button type="button" class="btn-danger" data-action="remove-flow-comp" data-testid="btn-remove-flow">移除受管组件（保留成品）</button>
+                    `
+                    : `<button type="button" data-action="jump-flow" data-testid="btn-goto-flow-install">前往 Flow 页按需安装</button>`
+                }
+              </div>
+            </div>
+          `;
+        } else {
+          body = `
+            <p>日常操作页已移除技术长表，仅在此诊断页保留脱敏版本与摘要依据（零个人路径、零密钥、零会话凭据）：</p>
+            <div class="kv-row"><span>本地账本架构</span><strong>SQLite Schema v5（支持无损升级与回退）</strong></div>
+            <div class="kv-row"><span>Colab 工具版本</span><strong>google-colab-cli 0.8.1（Apache-2.0）</strong></div>
+            <div class="kv-row"><span>Flow 工具基线</span><strong>gflow-cli 0.124.0（MIT · 参数校验已开启）</strong></div>
+            <div class="kv-row"><span>AI Studio 路线</span><strong>反重力内置浏览器后台会话 + 任务绑定回写</strong></div>
+          `;
+        }
+
+        return `
+          <div id="panel-settings" class="view-layout" data-testid="panel-settings">
+            <section class="card">
+              <div class="row-between">
+                <h2>设置与诊断</h2>
+                <button type="button" id="btn-back-from-settings" data-action="close-utility" data-testid="btn-back-main">返回原任务</button>
+              </div>
+              <div class="segment" role="group" aria-label="设置分区">
+                <button type="button" class="segment-btn" aria-pressed="${sTab === "budget" ? "true" : "false"}" data-action="settings-tab" data-stab="budget">额度与授权</button>
+                <button type="button" class="segment-btn" aria-pressed="${sTab === "components" ? "true" : "false"}" data-action="settings-tab" data-stab="components" data-testid="settings-tab-components">组件维护</button>
+                <button type="button" class="segment-btn" aria-pressed="${sTab === "diagnostics" ? "true" : "false"}" data-action="settings-tab" data-stab="diagnostics" data-testid="settings-tab-diagnostics">技术诊断</button>
+              </div>
+              ${body}
+            </section>
+          </div>
+        `;
+      }
+
+      function renderOverlay() {
+        if (!uiOverlay) return "";
+        const b = getBucket();
+        if (uiOverlay === "proto_drawer") {
+          const presets = [
+            ["first_use", "首次使用"],
+            ["daily", "日常就绪"],
+            ["running", "运行中"],
+            ["blocked", "受阻拦截"],
+            ["recovery", "断线待恢复"],
+            ["completed", "已完成结果"],
+          ];
+          return `
+            <div class="drawer-backdrop" data-action="backdrop-close">
+              <div class="drawer-sheet" role="dialog" aria-modal="true" aria-label="0.4 原型状态与环境模拟" data-testid="proto-drawer">
+                <div class="row-between">
+                  <h2>0.4 离线高保真原型控制器</h2>
+                  <button type="button" id="btn-close-dialog" data-action="close-overlay" data-dialog-initial="true">收起</button>
+                </div>
+                <p>所有状态、额度与结果均为离线演示（不联网、不扣费）。切换账号或工作区时严格隔离草稿、对话与成果。</p>
+                <div class="field">
+                  <span class="field-label">切换六类全局状态</span>
+                  <div class="preset-grid">
+                    ${presets
+                      .map(
+                        ([id, label]) =>
+                          `<button type="button" class="${serverStore.preset === id ? "btn-primary" : ""}" data-action="set-preset" data-preset="${id}" data-testid="preset-${id}">${label}</button>`,
+                      )
+                      .join("")}
+                  </div>
+                </div>
+                <div class="action-row">
+                  <button type="button" class="btn-flex" data-action="toggle-theme" data-testid="btn-toggle-theme">主题：${serverStore.theme === "dark" ? "暗色" : "亮色"}</button>
+                  <button type="button" class="btn-flex" data-action="switch-account" data-testid="btn-switch-account">切号（当前：${esc(serverStore.activeAccount)}）</button>
+                </div>
+                <div class="action-row">
+                  <button type="button" class="btn-flex" data-action="switch-scope" data-testid="btn-switch-scope">${serverStore.activeScope === "global" ? "关联工作区" : "切回全局工具箱"}</button>
+                  <button type="button" class="btn-flex" data-action="sim-reopen" data-testid="btn-sim-reopen">模拟关栏重开</button>
+                </div>
+                <div class="action-row">
+                  <button type="button" class="btn-flex" data-action="cycle-flow-state" data-testid="btn-cycle-flow-state">切换 Flow 细分状态（兼容复用/过期/缺额/未知价）</button>
+                  <button type="button" class="btn-flex" data-action="cycle-ai-block" data-testid="btn-cycle-ai-block">切换 AI Studio 四类受阻原因</button>
+                </div>
+                <div class="sub">提示：也可在四页内直接点击按钮自然体验从首次准备到完成保存的全流程。</div>
+              </div>
+            </div>
+          `;
+        }
+
+        if (uiOverlay.kind === "picker") {
+          const samples = SAMPLE_FILES[uiOverlay.category] || SAMPLE_FILES.image;
+          return `
+            <div class="drawer-backdrop" data-action="backdrop-close">
+              <div class="drawer-sheet" role="dialog" aria-modal="true" aria-label="选择已授权素材文件" data-testid="source-picker-dialog">
+                <div class="row-between">
+                  <h2>添加素材（免手填本地路径）</h2>
+                  <button type="button" id="btn-close-dialog" data-action="close-overlay" data-dialog-initial="true">关闭</button>
+                </div>
+                <p>仅传递你明确选中的文件；支持点击选取、拖放文件到此窗口或直接按 Ctrl+V 粘贴剪贴板文件。</p>
+                <div class="drop-zone" data-drop-slot="${esc(uiOverlay.slot)}" data-testid="picker-drop-zone">
+                  将文件拖放到此处，或直接粘贴剪贴板内容
+                </div>
+                <div class="slot-list">
+                  ${samples
+                    .map(
+                      (s) => `
+                      <button type="button" class="slot-btn" data-action="pick-sample" data-slot="${esc(uiOverlay.slot)}" data-cat="${esc(uiOverlay.category)}" data-sample-id="${esc(s.id)}">
+                        <span class="slot-copy">
+                          <span class="slot-title">${esc(s.name)}</span>
+                          <span class="slot-desc">${esc(s.kind)} · ${esc(s.size)}</span>
+                        </span>
+                        <span class="tag">选取</span>
+                      </button>
+                    `,
+                    )
+                    .join("")}
+                </div>
+                <div class="action-row">
+                  <button type="button" class="btn-flex" data-action="trigger-native-file" data-slot="${esc(uiOverlay.slot)}">系统文件选择器…</button>
+                  <button type="button" class="btn-flex" data-action="paste-sample-clipboard" data-slot="${esc(uiOverlay.slot)}" data-testid="btn-paste-clipboard">粘贴剪贴板截图</button>
+                </div>
+              </div>
+            </div>
+          `;
+        }
+
+        if (uiOverlay.kind === "preview") {
+          return `
+            <div class="drawer-backdrop" data-action="backdrop-close">
+              <div class="drawer-sheet" role="dialog" aria-modal="true" aria-label="素材预览" data-testid="asset-preview-dialog">
+                <div class="row-between">
+                  <h2>${esc(uiOverlay.title)}</h2>
+                  <button type="button" id="btn-close-dialog" data-action="close-overlay" data-dialog-initial="true">关闭</button>
+                </div>
+                <p>${esc(uiOverlay.detail)}</p>
+              </div>
+            </div>
+          `;
+        }
+        return "";
+      }
+
+      function captureOpenFolds(root) {
+        root.querySelectorAll("details.fold[data-fold-id]").forEach((el) => {
+          const id = el.getAttribute("data-fold-id");
+          if (!id) return;
+          if (el.hasAttribute("open")) openFoldIds.add(id);
+          else openFoldIds.delete(id);
+        });
+      }
+
+      function restoreOpenFolds(root) {
+        root.querySelectorAll("details.fold[data-fold-id]").forEach((el) => {
+          const id = el.getAttribute("data-fold-id");
+          if (id && openFoldIds.has(id)) {
+            el.setAttribute("open", "");
+          }
+        });
+      }
+
+      function render(options = {}) {
+        if (isImeComposing && !options.force) {
+          pendingRenderAfterIme = true;
+          return;
+        }
+        const root = document.getElementById("app");
+        if (!root) return;
+
+        captureOpenFolds(root);
+
+        const activeEl = document.activeElement;
+        const focusId = options.restoreFocusId !== undefined
+          ? options.restoreFocusId
+          : activeEl && activeEl.id
+            ? activeEl.id
+            : null;
+        const selStart =
+          !options.restoreFocusId && activeEl && typeof activeEl.selectionStart === "number"
+            ? activeEl.selectionStart
+            : null;
+        const selEnd =
+          !options.restoreFocusId && activeEl && typeof activeEl.selectionEnd === "number"
+            ? activeEl.selectionEnd
+            : null;
+        const prevMain = root.querySelector(".hub-main");
+        const prevScroll = options.resetScroll ? 0 : prevMain ? prevMain.scrollTop : 0;
+
+        const attentions = getAttentionItems();
+        const mainTabs = [
+          ["overview", "总览"],
+          ["colab", "Colab"],
+          ["flow", "Flow"],
+          ["aistudio", "AI Studio"],
+        ];
+        const currentMainTab = mainTabs.some(([id]) => id === serverStore.activeTab)
+          ? serverStore.activeTab
+          : serverStore.lastMainTab;
+
+        let mainContentHtml = "";
+        if (serverStore.activeTab === "tasks") mainContentHtml = renderTasksUtility();
+        else if (serverStore.activeTab === "settings") mainContentHtml = renderSettingsUtility();
+        else if (serverStore.activeTab === "colab") mainContentHtml = renderColab();
+        else if (serverStore.activeTab === "flow") mainContentHtml = renderFlow();
+        else if (serverStore.activeTab === "aistudio") mainContentHtml = renderAiStudio();
+        else mainContentHtml = renderOverview();
+
+        const toastHtml = statusToast
+          ? `
+            <div class="notice notice-ok" role="status" data-testid="proto-toast" style="margin-bottom:7px">
+              <div class="row-between">
+                <span>${esc(statusToast)}</span>
+                <button type="button" class="btn-ghost" data-action="dismiss-toast">关闭提示</button>
+              </div>
+            </div>
+          `
+          : "";
+
+        const bgInertAttr = uiOverlay ? ' inert aria-hidden="true"' : "";
+        const tasksAriaLabel =
+          attentions.length > 0 ? `任务中心（${attentions.length} 项待处理）` : "任务中心";
+
+        root.innerHTML = `
+          <header class="hub-header"${bgInertAttr}>
+            <div class="brand-group">
+              <h1>${icon("hub")}<span>AI Hub</span></h1>
+              <button type="button" id="btn-scope-pill" class="scope-pill" data-action="open-proto-drawer" aria-haspopup="dialog" aria-expanded="${uiOverlay === "proto_drawer" ? "true" : "false"}" title="切换工作区、账号或原型演示状态">
+                ${serverStore.activeScope === "global" ? "全局工具箱" : "项目工作区"} · ${esc(serverStore.activeAccount.replace("主账号 ", "").replace("测试账号 ", ""))}
+              </button>
+            </div>
+            <div class="header-actions">
+              <button type="button" class="btn-ghost" id="btn-proto-drawer" data-action="open-proto-drawer" data-testid="btn-proto-drawer" aria-haspopup="dialog" aria-expanded="${uiOverlay === "proto_drawer" ? "true" : "false"}">状态 ▾</button>
+              <button type="button" class="btn-ghost" id="btn-nav-tasks" data-action="open-tasks" data-testid="btn-nav-tasks" aria-label="${esc(tasksAriaLabel)}">
+                ${icon("tasks")}
+                ${attentions.length > 0 ? `<span class="badge-dot" aria-hidden="true">${attentions.length}</span>` : ""}
+              </button>
+              <button type="button" class="btn-ghost" id="btn-nav-settings" data-action="open-settings" data-testid="btn-nav-settings" aria-label="设置与诊断">
+                ${icon("prefs")}
+              </button>
+            </div>
+          </header>
+          <nav class="hub-nav" role="tablist" aria-label="主导航"${bgInertAttr}>
+            ${mainTabs
+              .map(
+                ([id, label]) => `
+                <button
+                  type="button"
+                  role="tab"
+                  id="tab-${id}"
+                  class="nav-tab"
+                  aria-selected="${currentMainTab === id ? "true" : "false"}"
+                  aria-controls="panel-${id}"
+                  tabindex="${currentMainTab === id ? "0" : "-1"}"
+                  data-action="switch-tab"
+                  data-tab="${id}"
+                >${label}</button>
+              `,
+              )
+              .join("")}
+          </nav>
+          <main class="hub-main"${bgInertAttr}>
+            ${toastHtml}
+            ${mainContentHtml}
+          </main>
+          ${renderOverlay()}
+        `;
+
+        restoreOpenFolds(root);
+
+        const nextMain = root.querySelector(".hub-main");
+        if (nextMain) nextMain.scrollTop = prevScroll;
+
+        // H-08 fix: Auto-focus dialog initial control when dialog opens, or restore focus on close
+        if (uiOverlay && pendingDialogAutoFocus) {
+          pendingDialogAutoFocus = false;
+          const initialBtn = root.querySelector('[role="dialog"] [data-dialog-initial="true"]') ||
+            root.querySelector('[role="dialog"] button');
+          if (initialBtn instanceof HTMLElement) initialBtn.focus();
+          return;
+        }
+
+        if (focusId) {
+          const el = document.getElementById(focusId);
+          if (el) {
+            el.focus();
+            if (selStart !== null && selEnd !== null && typeof el.setSelectionRange === "function") {
+              try {
+                el.setSelectionRange(selStart, selEnd);
+              } catch {}
+            }
+          }
+        }
+      }
+
+      function openDialog(overlaySpec, triggerEl) {
+        if (triggerEl instanceof HTMLElement && triggerEl.id) {
+          lastDialogTriggerId = triggerEl.id;
+        }
+        uiOverlay = overlaySpec;
+        pendingDialogAutoFocus = true;
+        render();
+      }
+
+      function closeDialog() {
+        const restoreId = lastDialogTriggerId;
+        uiOverlay = null;
+        lastDialogTriggerId = null;
+        pendingDialogAutoFocus = false;
+        render({ restoreFocusId: restoreId });
+      }
+
+      function switchMainTab(tabId, focusTab = false) {
+        serverStore.activeTab = tabId;
+        if (["overview", "colab", "flow", "aistudio"].includes(tabId)) {
+          serverStore.lastMainTab = tabId;
+        }
+        statusToast = null;
+        render({ resetScroll: true, restoreFocusId: focusTab ? `tab-${tabId}` : undefined });
+      }
+
+      function resolveActiveDropSlot() {
+        if (uiOverlay && uiOverlay.kind === "picker" && uiOverlay.slot) return uiOverlay.slot;
+        const d = getDraft();
+        if (serverStore.activeTab === "flow") {
+          if (d.flowMode === "video") return d.flowVideoSubMode === "multi" ? "flowVideoRefs" : "flowVideoStart";
+          return "flowImage";
+        }
+        if (serverStore.activeTab === "aistudio") {
+          if (d.aiTool === "image") return "aiImage";
+          if (d.aiTool === "audio") return "aiAudio";
+          if (d.aiTool === "more" && d.aiMoreTool === "video") return "aiVideo";
+          return "aiChat";
+        }
+        if (serverStore.activeTab === "colab") return "colabFiles";
+        return null;
+      }
+
+      function addFilesToSlot(slot, fileList, sourceLabel) {
+        if (!slot || !fileList || fileList.length === 0) return;
+        const d = getDraft();
+        if (!Array.isArray(d.assets[slot])) return;
+        Array.from(fileList).forEach((file, i) => {
+          const kb = Math.max(1, Math.round((file.size || 2048) / 1024));
+          const name = file.name || `粘贴素材-${i + 1}.png`;
+          d.assets[slot].push({
+            id: `local_${Date.now()}_${i}`,
+            name,
+            size: kb > 1024 ? `${(kb / 1024).toFixed(1)} MB` : `${kb} KB`,
+            kind: `${sourceLabel} · 未上传`,
+          });
+          if (slot === "colabFiles") d.colabSelectedScript = name;
+        });
+        statusToast = `已添加 ${fileList.length} 个素材（${sourceLabel}，仅显式提交时传输）。`;
+        if (uiOverlay && uiOverlay.kind === "picker") closeDialog();
+        else render();
+      }
+
+      // H-01 fix: Full IME composition lifecycle protection
+      document.addEventListener("compositionstart", () => {
+        isImeComposing = true;
+      });
+
+      document.addEventListener("compositionend", (ev) => {
+        isImeComposing = false;
+        const t = ev.target;
+        if (t instanceof HTMLInputElement && t.getAttribute("data-field") === "overview-search") {
+          serverStore.searchQuery = t.value;
+          const slot = document.getElementById("overview-search-results-slot");
+          if (slot) slot.innerHTML = renderOverviewSearchListHtml();
+        }
+        if (pendingRenderAfterIme) {
+          pendingRenderAfterIme = false;
+          render();
+        }
+      });
+
+      document.addEventListener("input", (ev) => {
+        const t = ev.target;
+        if (!t || !(t instanceof HTMLElement)) return;
+        const d = getDraft();
+        const b = getBucket();
+
+        const settingKey = t.getAttribute("data-setting");
+        if (settingKey === "colabTaskCuCap" && t instanceof HTMLSelectElement) {
+          b.budgets.colabTaskCuCap = Number(t.value) || 0.6;
+          const curMins = getEffectiveColabMinutes(d);
+          const curBase = HW_RATES[d.colabHw] ?? 1.96;
+          const curRate = d.colabHighMem && d.colabHw !== "TPU v6e1" ? +(curBase * 1.3).toFixed(2) : curBase;
+          if (b.colab.runtimeState === "blocked_quota" && (curRate * curMins) / 60 <= b.budgets.colabTaskCuCap + 0.001) {
+            b.colab.runtimeState = "idle";
+          }
+          render();
+          return;
+        }
+        if (settingKey === "hostFlashCallsCap" && t instanceof HTMLSelectElement) {
+          b.budgets.hostFlashCallsCap = Number(t.value) || 20;
+          render();
+          return;
+        }
+
+        const field = t.getAttribute("data-field");
+        if (field === "overview-search" && t instanceof HTMLInputElement) {
+          serverStore.searchQuery = t.value;
+          if (ev.isComposing || isImeComposing) return;
+          // Update search results container in-place without destroying focused input DOM node!
+          const slot = document.getElementById("overview-search-results-slot");
+          if (slot) {
+            slot.innerHTML = renderOverviewSearchListHtml();
+          }
+          return;
+        }
+
+        if (field === "colabHighMem" && t instanceof HTMLInputElement) {
+          d.colabHighMem = Boolean(t.checked);
+          render();
+          return;
+        }
+
+        if (field && field in d) {
+          d[field] = t.value;
+          if (t.tagName === "SELECT" || field === "colabCustomMinutes") {
+            if (!ev.isComposing && !isImeComposing) render();
+          }
+          return;
+        }
+
+        const aiPromptKey = t.getAttribute("data-ai-prompt");
+        if (aiPromptKey) {
+          d.aiPrompts[aiPromptKey] = t.value;
+        }
+      });
+
+      document.addEventListener("change", (ev) => {
+        const t = ev.target;
+        if (t instanceof HTMLInputElement && t.id === "native-file-picker" && t.files && uiOverlay && uiOverlay.slot) {
+          const slot = uiOverlay.slot;
+          const files = Array.from(t.files);
+          t.value = "";
+          addFilesToSlot(slot, files, "本人选取");
+        }
+      });
+
+      // M-01 fix: Drag & Drop + Paste file support
+      document.addEventListener("dragover", (ev) => {
+        const slot = resolveActiveDropSlot();
+        if (!slot) return;
+        ev.preventDefault();
+        document.querySelector(".drop-zone")?.classList.add("drag-active");
+      });
+
+      document.addEventListener("dragleave", () => {
+        document.querySelector(".drop-zone")?.classList.remove("drag-active");
+      });
+
+      document.addEventListener("drop", (ev) => {
+        const slot = resolveActiveDropSlot();
+        if (!slot) return;
+        ev.preventDefault();
+        document.querySelector(".drop-zone")?.classList.remove("drag-active");
+        if (ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files.length > 0) {
+          addFilesToSlot(slot, ev.dataTransfer.files, "拖放添加");
+        }
+      });
+
+      document.addEventListener("paste", (ev) => {
+        const slot = resolveActiveDropSlot();
+        if (!slot) return;
+        if (ev.clipboardData && ev.clipboardData.files && ev.clipboardData.files.length > 0) {
+          ev.preventDefault();
+          addFilesToSlot(slot, ev.clipboardData.files, "剪贴板粘贴");
+        }
+      });
+
+      // H-08 fix: Modal dialog focus trap + ARIA tablist keyboard navigation
+      document.addEventListener("keydown", (ev) => {
+        if (uiOverlay && ev.key === "Tab") {
+          const dialog = document.querySelector('[role="dialog"]');
+          if (dialog) {
+            const focusables = Array.from(
+              dialog.querySelectorAll('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'),
+            ).filter((el) => el instanceof HTMLElement);
+            if (focusables.length > 0) {
+              const first = focusables[0];
+              const last = focusables[focusables.length - 1];
+              if (ev.shiftKey && (document.activeElement === first || !dialog.contains(document.activeElement))) {
+                ev.preventDefault();
+                last.focus();
+              } else if (!ev.shiftKey && (document.activeElement === last || !dialog.contains(document.activeElement))) {
+                ev.preventDefault();
+                first.focus();
+              }
+            }
+          }
+          return;
+        }
+
+        if (ev.key === "Escape") {
+          if (uiOverlay) {
+            ev.preventDefault();
+            closeDialog();
+            return;
+          }
+          if (serverStore.activeTab === "tasks" || serverStore.activeTab === "settings") {
+            const restoreBtn = serverStore.activeTab === "tasks" ? "btn-nav-tasks" : "btn-nav-settings";
+            ev.preventDefault();
+            serverStore.activeTab = serverStore.lastMainTab;
+            render({ restoreFocusId: restoreBtn });
+            return;
+          }
+        }
+
+        const t = ev.target;
+        if (t instanceof HTMLElement && t.getAttribute("role") === "tab") {
+          const order = ["overview", "colab", "flow", "aistudio"];
+          const cur = t.getAttribute("data-tab") || "overview";
+          const idx = order.indexOf(cur);
+          if (idx < 0) return;
+          if (ev.key === "ArrowRight") {
+            ev.preventDefault();
+            switchMainTab(order[(idx + 1) % order.length], true);
+          } else if (ev.key === "ArrowLeft") {
+            ev.preventDefault();
+            switchMainTab(order[(idx - 1 + order.length) % order.length], true);
+          } else if (ev.key === "Home") {
+            ev.preventDefault();
+            switchMainTab(order[0], true);
+          } else if (ev.key === "End") {
+            ev.preventDefault();
+            switchMainTab(order[order.length - 1], true);
+          }
+        }
+      });
+
+      document.addEventListener("click", (ev) => {
+        const btn = ev.target instanceof Element ? ev.target.closest("[data-action]") : null;
+        if (!btn) return;
+        const action = btn.getAttribute("data-action");
+        if (action === "backdrop-close" && ev.target !== btn) return;
+
+        const d = getDraft();
+        const b = getBucket();
+
+        switch (action) {
+          case "switch-tab":
+            switchMainTab(btn.getAttribute("data-tab") || "overview");
+            break;
+          case "open-tasks":
+            uiOverlay = null;
+            lastDialogTriggerId = btn.id || "btn-nav-tasks";
+            serverStore.activeTab = "tasks";
+            render({ resetScroll: true, restoreFocusId: "btn-back-from-tasks" });
+            break;
+          case "open-settings":
+            uiOverlay = null;
+            lastDialogTriggerId = btn.id || "btn-nav-settings";
+            serverStore.activeTab = "settings";
+            render({ resetScroll: true, restoreFocusId: "btn-back-from-settings" });
+            break;
+          case "close-utility": {
+            const backTarget =
+              serverStore.activeTab === "tasks" ? "btn-nav-tasks" : "btn-nav-settings";
+            serverStore.activeTab = serverStore.lastMainTab;
+            render({ resetScroll: true, restoreFocusId: backTarget });
+            break;
+          }
+          case "settings-tab":
+            serverStore.settingsTab = btn.getAttribute("data-stab") || "budget";
+            render();
+            break;
+          case "open-proto-drawer":
+            if (uiOverlay === "proto_drawer") closeDialog();
+            else openDialog("proto_drawer", btn);
+            break;
+          case "close-overlay":
+          case "backdrop-close":
+            closeDialog();
+            break;
+          case "dismiss-toast":
+            statusToast = null;
+            render();
+            break;
+          case "set-preset":
+            applyPresetToCurrentBucket(btn.getAttribute("data-preset") || "first_use");
+            closeDialog();
+            break;
+          case "toggle-theme":
+            setTheme(serverStore.theme === "dark" ? "light" : "dark");
+            render();
+            break;
+          case "switch-account":
+            serverStore.activeAccount =
+              serverStore.activeAccount === "主账号 Alpha" ? "测试账号 Beta" : "主账号 Alpha";
+            statusToast = `已切换至「${serverStore.activeAccount}」，上一账号的草稿、会话记录、成果与余额已严格隔离。`;
+            closeDialog();
+            break;
+          case "switch-scope":
+            serverStore.activeScope = serverStore.activeScope === "global" ? "workspace_promo" : "global";
+            statusToast =
+              serverStore.activeScope === "global"
+                ? "已返回全局工具箱。"
+                : "已关联示例项目工作区（关联不自动扩权，仅读取显式所选文件）。";
+            if (uiOverlay) closeDialog();
+            else render();
+            break;
+          case "sim-reopen":
+            statusToast = "已模拟关闭右栏并重开：服务端持久任务与当前账号草稿已完整恢复。";
+            closeDialog();
+            break;
+          case "cycle-flow-state": {
+            const cycle = [
+              { setup: "compatible_need_account", job: "idle", credits: 120 },
+              { setup: "login_expired", job: "idle", credits: 120 },
+              { setup: "ready", job: "blocked_credits", credits: 8 },
+              { setup: "ready", job: "blocked_unknown_cost", credits: 120 },
+            ];
+            const curKey = `${b.flow.setupState}:${b.flow.jobState}`;
+            const curIdx = cycle.findIndex((x) => `${x.setup}:${x.job}` === curKey);
+            const next = cycle[(curIdx + 1) % cycle.length];
+            b.flow.setupState = next.setup;
+            b.flow.jobState = next.job;
+            b.budgets.flowCreditsRemaining = next.credits;
+            serverStore.activeTab = "flow";
+            serverStore.lastMainTab = "flow";
+            closeDialog();
+            break;
+          }
+          case "cycle-ai-block": {
+            const modes = ["blocked_paid_key", "blocked_account_mismatch", "blocked_quota", "blocked_unknown"];
+            const curIdx = modes.indexOf(b.aistudio.connState);
+            b.aistudio.connState = modes[(curIdx + 1) % modes.length];
+            serverStore.activeTab = "aistudio";
+            serverStore.lastMainTab = "aistudio";
+            closeDialog();
+            break;
+          }
+          case "sim-queue-and-fail":
+            b.extraQueuedTaskActive = true;
+            b.lastFailedTaskSummary = "Flow 视频请求因积分不足在提交前拦截（已退回预留，消耗 0 积分）";
+            render();
+            break;
+          case "quick-go": {
+            const target = btn.getAttribute("data-target");
+            if (target === "colab") switchMainTab("colab");
+            else if (target === "flow-image") {
+              d.flowMode = "image";
+              switchMainTab("flow");
+            } else if (target === "flow-video") {
+              d.flowMode = "video";
+              switchMainTab("flow");
+            } else if (target === "aistudio-chat") {
+              d.aiTool = "chat";
+              switchMainTab("aistudio");
+            }
+            break;
+          }
+          case "open-cap": {
+            const tab = btn.getAttribute("data-cap-tab") || "overview";
+            const fm = btn.getAttribute("data-flow-mode");
+            const at = btn.getAttribute("data-ai-tool");
+            const am = btn.getAttribute("data-ai-more");
+            if (fm) d.flowMode = fm;
+            if (at) d.aiTool = at;
+            if (am) d.aiMoreTool = am;
+            switchMainTab(tab);
+            break;
+          }
+          case "jump-colab":
+            switchMainTab("colab");
+            break;
+          case "jump-flow":
+            switchMainTab("flow");
+            break;
+          case "jump-aistudio":
+            switchMainTab("aistudio");
+            break;
+          case "resume-cross-step3":
+            if (!ensureAuthorizedOrBlock(b, "跨平台第 3 步合成")) break;
+            b.crossPlatformStep = 3;
+            d.colabHw = "T4 GPU";
+            switchMainTab("colab");
+            statusToast = "已复用前两步图片与配音，直接在 Colab 续跑第 3 步合成（零重复扣费）。";
+            render();
+            break;
+
+          // Picker & Assets
+          case "open-picker":
+            openDialog(
+              {
+                kind: "picker",
+                slot: btn.getAttribute("data-slot") || "flowImage",
+                category: btn.getAttribute("data-cat") || "image",
+              },
+              btn,
+            );
+            break;
+          case "pick-sample": {
+            const slot = btn.getAttribute("data-slot") || "flowImage";
+            const cat = btn.getAttribute("data-cat") || "image";
+            const sid = btn.getAttribute("data-sample-id");
+            const item = (SAMPLE_FILES[cat] || []).find((x) => x.id === sid);
+            if (item && !d.assets[slot].some((x) => x.id === item.id)) {
+              d.assets[slot].push({ ...item });
+            }
+            if (slot === "colabFiles" && item) d.colabSelectedScript = item.name;
+            closeDialog();
+            break;
+          }
+          case "paste-sample-clipboard": {
+            const slot = btn.getAttribute("data-slot") || "flowImage";
+            addFilesToSlot(slot, [{ name: "剪贴板分镜截图.png", size: 640 * 1024 }], "剪贴板粘贴");
+            break;
+          }
+          case "trigger-native-file":
+            document.getElementById("native-file-picker")?.click();
+            break;
+          case "remove-asset": {
+            const slot = btn.getAttribute("data-slot") || "flowImage";
+            const idx = Number(btn.getAttribute("data-idx"));
+            if (Array.isArray(d.assets[slot])) d.assets[slot].splice(idx, 1);
+            render();
+            break;
+          }
+          case "preview-asset": {
+            const slot = btn.getAttribute("data-slot") || "flowImage";
+            const idx = Number(btn.getAttribute("data-idx"));
+            const item = d.assets[slot]?.[idx];
+            if (item) {
+              openDialog(
+                {
+                  kind: "preview",
+                  title: item.name,
+                  detail: `${item.kind} · 大小 ${item.size} · 仅在本人确认提交时传输此文件。`,
+                },
+                btn,
+              );
+            }
+            break;
+          }
+
+          // Colab
+          case "toggle-colab-missing":
+            if (b.colab.cliState === "missing") {
+              b.colab.cliState = "readonly_detected";
+              b.colab.installOrigin = "native_reused";
+            } else {
+              b.colab.cliState = "missing";
+              b.colab.installOrigin = "none";
+            }
+            render();
+            break;
+          case "colab-install-cli":
+            b.colab.cliState = "installing";
+            render();
+            break;
+          case "colab-cancel-install":
+            b.colab.cliState = "missing";
+            statusToast = "已取消安装并清理暂存目录，已选规格保留。";
+            render();
+            break;
+          case "colab-finish-install":
+            b.colab.cliState = "readonly_detected";
+            b.colab.installOrigin = "managed_installed";
+            statusToast = "Colab 连接工具 0.8.1 已在隔离目录准备完成（免重启）。";
+            render();
+            break;
+          case "colab-open-trial":
+            b.colab.cliState = "trial_confirm";
+            render();
+            break;
+          case "colab-cancel-trial":
+            b.colab.cliState = "readonly_detected";
+            render();
+            break;
+          case "colab-run-trial": {
+            if (!ensureAuthorizedOrBlock(b, "首次试开验证")) break;
+            const mins = getEffectiveColabMinutes(d);
+            b.colab.cliState = "ready";
+            b.colab.runtimeState = "idle";
+            b.budgets.colabCuRemaining = +(b.budgets.colabCuRemaining - 0.04).toFixed(2);
+            statusToast = `首次试开并经平台确认释放完成（实扣 0.04 CU）。已回到「${d.colabHw} · ${mins} 分钟」，由你决定是否正式开机。`;
+            render();
+            break;
+          }
+          case "colab-fit-duration":
+            d.colabMinutesMode = "15";
+            b.colab.runtimeState = "idle";
+            render();
+            break;
+          case "colab-boot": {
+            if (!ensureAuthorizedOrBlock(b, "Colab 开机")) break;
+            const mins = getEffectiveColabMinutes(d);
+            const baseR = HW_RATES[d.colabHw] ?? 1.96;
+            const effHigh = Boolean(d.colabHighMem && d.colabHw !== "TPU v6e1");
+            const rate = effHigh ? +(baseR * 1.3).toFixed(2) : baseR;
+            const est = (rate * mins) / 60;
+            if (est > b.budgets.colabTaskCuCap + 0.001) {
+              b.colab.runtimeState = "blocked_quota";
+              render();
+              break;
+            }
+            b.colab.runtimeState = "running";
+            b.colab.activeHw = d.colabHw;
+            b.colab.activeHighMem = effHigh;
+            b.colab.activeRate = rate;
+            b.colab.activeMinutes = mins;
+            b.colab.elapsedMinutes = 1;
+            render();
+            break;
+          }
+          case "colab-request-stop":
+            b.colab.runtimeState = "stop_confirm";
+            render();
+            break;
+          case "colab-cancel-stop":
+            b.colab.runtimeState = "running";
+            render();
+            break;
+          case "colab-confirm-stop":
+          case "colab-verify-release":
+            b.colab.runtimeState = "released_ok";
+            statusToast = "平台会话列表已确认该自建机器停机释放，外部机器未受影响。";
+            render();
+            break;
+          case "colab-detach-external":
+            b.colab.externalReuseDetached = !b.colab.externalReuseDetached;
+            statusToast = b.colab.externalReuseDetached
+              ? "已断开对该外部机器的复用，外部机器继续保持运行（零关停调用）。"
+              : "已重新绑定外部机器复用。";
+            render();
+            break;
+          case "colab-run-script":
+            if (!ensureAuthorizedOrBlock(b, "运行脚本")) break;
+            if (b.colab.cliState === "missing" || b.colab.cliState === "installing") {
+              statusToast = "请先准备 Colab 连接工具后再运行脚本。";
+              render();
+              break;
+            }
+            b.colab.scriptState = "running";
+            b.colab.scriptLog = `正在目标机器执行 ${d.colabSelectedScript} · 阶段 1/2 日志正常`;
+            render();
+            break;
+          case "colab-stop-script":
+            b.colab.scriptState = "checkpoint_paused";
+            b.colab.scriptLog = `已停止 ${d.colabSelectedScript}，最近检查点 step_100.pt 已保存，可随时续跑。`;
+            render();
+            break;
+          case "colab-resume-checkpoint":
+            if (!ensureAuthorizedOrBlock(b, "从检查点恢复任务")) break;
+            b.colab.scriptState = "completed";
+            b.colab.scriptLog = `已从检查点续跑并完成 ${d.colabSelectedScript}（未重复执行前序阶段，产物校验通过）。`;
+            render();
+            break;
+          case "colab-finish-script":
+            b.colab.scriptState = "completed";
+            b.colab.scriptLog = `已完成 ${d.colabSelectedScript}，输出文件摘要校验通过。`;
+            render();
+            break;
+          case "colab-list-remote":
+            if (b.colab.cliState === "missing") {
+              statusToast = "请先准备连接工具后再浏览远端目录。";
+              render();
+              break;
+            }
+            b.colab.remoteFilesListed = true;
+            b.colab.fileNotice = "已读取远端 /content 目录（未知大小项按实标示，不伪造元数据）。";
+            render();
+            break;
+          case "colab-upload-remote":
+            if (!ensureAuthorizedOrBlock(b, "上传文件至远端")) break;
+            b.colab.fileNotice =
+              d.assets.colabFiles.length > 0
+                ? `已上传「${d.assets.colabFiles[0].name}」并完成字节与摘要核对。`
+                : "已上传当前选定脚本 render_frames.py 并完成摘要核对。";
+            render();
+            break;
+          case "colab-download-remote":
+            b.colab.fileNotice = "已原子下载 output_metrics.json（18 KB · 哈希校验一致，未覆盖同名旧文件）。";
+            render();
+            break;
+          case "colab-handoff-agent":
+            if (!b.colab.agentHandedOff && !ensureAuthorizedOrBlock(b, "移交机器给 Agent")) break;
+            b.colab.agentHandedOff = !b.colab.agentHandedOff;
+            statusToast = b.colab.agentHandedOff
+              ? "已将指定机器移交 Agent（限定不可另开新机器、保留本人释放控制权）。"
+              : "已撤回机器移交。";
+            render();
+            break;
+
+          // Flow
+          case "flow-mode":
+            d.flowMode = btn.getAttribute("data-mode") || "image";
+            render();
+            break;
+          case "flow-video-submode":
+            d.flowVideoSubMode = btn.getAttribute("data-submode") || "t2v";
+            render();
+            break;
+          case "flow-start-setup":
+            b.flow.setupState = "confirm_install";
+            render();
+            break;
+          case "flow-cancel-install":
+            b.flow.setupState = "not_installed";
+            statusToast = "已取消安装并清理暂存文件，提示词与参数草稿已保留。";
+            render();
+            break;
+          case "flow-confirm-install":
+            b.flow.setupState = "downloading";
+            b.flow.downloadPercent = 68;
+            render();
+            break;
+          case "flow-sim-disconnect":
+            b.flow.setupState = "download_interrupted";
+            render();
+            break;
+          case "flow-resume-download":
+            b.flow.setupState = "downloading";
+            b.flow.downloadPercent = 92;
+            render();
+            break;
+          case "flow-finish-download":
+            b.flow.setupState = "need_login";
+            render();
+            break;
+          case "flow-complete-login":
+            b.flow.setupState = "ready";
+            statusToast = "Flow 账号已确认并自动刷新图片/视频/编辑能力（免重启）。草稿已恢复，请确认后点击生成。";
+            render();
+            break;
+          case "flow-switch-lite":
+            d.flowMode = "video";
+            d.flowVideoModel = "Veo Lite";
+            b.flow.jobState = "idle";
+            statusToast = "已切换为 Veo Lite（上限 6 积分，当前可用 8 积分），可安全提交。";
+            render();
+            break;
+          case "flow-save-draft-only":
+            statusToast = "已将当前描述与参数保存为本机草稿（0 提交、0 扣费）。";
+            render();
+            break;
+          case "flow-submit": {
+            if (!ensureAuthorizedOrBlock(b, "Flow 生成提交")) break;
+            if (d.flowMode === "video") {
+              const vCap = d.flowVideoModel === "Veo Lite" ? 6 : d.flowVideoModel === "Omni 1.2 Flash" ? 12 : 24;
+              if (b.budgets.flowCreditsRemaining < vCap) {
+                b.flow.jobState = "blocked_credits";
+                render();
+                break;
+              }
+              b.budgets.flowCreditsRemaining -= vCap;
+            }
+            b.flow.jobState = "completed";
+            b.flow.lastOutputKind = d.flowMode;
+            b.budgets.flowReservedCredits = 0;
+            b.flow.videoPreviewPlaying = false;
+
+            if (d.flowMode === "image") {
+              const cnt = Number(d.flowImageCount) || 1;
+              b.flow.batchItems = Array.from({ length: cnt }, (_, idx) => ({
+                id: `media_img_${8201 + idx}`,
+                name: `lighthouse-0${idx + 1}.png`,
+                status: "已校验保存",
+              }));
+              b.flow.lastOutputNote = `已完成 ${cnt} 张原图（${d.flowImageModel} · ${d.flowImageAspect}）。`;
+            } else if (d.flowMode === "video") {
+              b.flow.batchItems = [{ id: "media_vid_9301", name: "lighthouse-720p.mp4", status: "成片已保存" }];
+              b.flow.lastOutputNote = `成片 lighthouse-720p.mp4（${d.flowVideoModel} · ${d.flowVideoAspect}）。`;
+            } else if (d.flowEditOp === "local_recover_by_id") {
+              b.flow.batchItems = [{ id: d.flowMediaRecoverId, name: `${d.flowMediaRecoverId}.mp4`, status: "原编号补回" }];
+              b.flow.lastOutputNote = `已按原编号 ${d.flowMediaRecoverId} 补下载文件（0 重新生成、0 额外扣费）。`;
+            } else if (d.flowEditOp.startsWith("local_")) {
+              b.flow.lastOutputNote = "已完成本机 0 积分处理并保存新文件（原素材未改动）。";
+            } else if (d.flowEditOp === "cloud_image_edit") {
+              b.flow.editVersionCount += 1;
+              const subLabels = {
+                iterative_edit: "连续改图",
+                inpaint_region: "局部修改",
+                upscale_2x: "2 倍放大",
+                export_svg: "安全 SVG 导出",
+              };
+              const ext = d.flowImageEditSubOp === "export_svg" ? "svg" : "png";
+              b.flow.batchItems = [
+                { id: `media_edit_v${b.flow.editVersionCount}`, name: `lighthouse-v${b.flow.editVersionCount}.${ext}`, status: "新版本已保存" },
+              ];
+              b.flow.lastOutputNote = `已完成${subLabels[d.flowImageEditSubOp] || "改图"}，生成 v${b.flow.editVersionCount}（${d.flowImageEditSourceVer} 原图完整保留）。`;
+            } else {
+              b.flow.lastOutputNote = "已完成视频延长成片并保留原视频。";
+            }
+            render();
+            break;
+          }
+          case "flow-toggle-video-play":
+            b.flow.videoPreviewPlaying = !b.flow.videoPreviewPlaying;
+            render();
+            break;
+          case "flow-stop-batch":
+            b.flow.jobState = "completed";
+            b.budgets.flowReservedCredits = 0;
+            b.flow.batchItems = [{ id: "media_img_8101", name: "lighthouse-01.png", status: "已保留成功项" }];
+            b.flow.lastOutputNote = "已停止后续批次，已完成的第 1 项原件已保留并退回剩余预留额度。";
+            render();
+            break;
+          case "flow-reconcile-unknown":
+          case "flow-redownload-id":
+            b.flow.jobState = "completed";
+            b.budgets.flowReservedCredits = 0;
+            b.flow.batchItems = [
+              { id: "media_img_8101", name: "lighthouse-01.png", status: "已保留原图" },
+              { id: "media_img_8102", name: "lighthouse-02.png", status: "已保留原图" },
+              { id: "media_img_8103", name: "lighthouse-03.png", status: "原编号已找回" },
+            ];
+            b.flow.lastOutputNote = "经远端记录核对已按原编号取回第 3 项，未整批重跑、未二次扣费。";
+            render();
+            break;
+          case "flow-save-as": {
+            const isVid = (b.flow.lastOutputKind || d.flowMode) === "video" && d.flowMode === "video";
+            statusToast = `已按防覆盖策略另存为 ${isVid ? "lighthouse-720p-v2.mp4" : "lighthouse-v2.png"}（未覆盖原文件）。`;
+            render();
+            break;
+          }
+          case "flow-copy-ws":
+            statusToast =
+              serverStore.activeScope === "global"
+                ? "当前处于全局工具箱，请先关联获准工作区或使用「另存为」。"
+                : "已复制到当前获准工作区输出目录（未扩大其他目录读取权限）。";
+            render();
+            break;
+          case "flow-continue-edit": {
+            const isVid = (b.flow.lastOutputKind || d.flowMode) === "video" && d.flowMode === "video";
+            d.flowMode = "edit";
+            d.flowEditOp = isVid ? "cloud_video_extend" : "cloud_image_edit";
+            render();
+            break;
+          }
+          case "flow-handoff-agent":
+            if (!ensureAuthorizedOrBlock(b, "移交成果给 Agent")) break;
+            statusToast = "已仅将当前选中的这一件成果交给 Agent（未附带其他草稿或未选文件）。";
+            render();
+            break;
+
+          // AI Studio
+          case "ai-tool":
+            d.aiTool = btn.getAttribute("data-tool") || "chat";
+            b.aistudio.draftSavedNotice = null;
+            render();
+            break;
+          case "ai-builtin-login":
+            b.aistudio.connState = "ready";
+            statusToast = "已在反重力内置浏览器完成会员登录确认（未打开系统浏览器），已回到原草稿。";
+            render();
+            break;
+          case "ai-fix-paid-key":
+            b.aistudio.connState = "ready";
+            statusToast = "已确认内置页面切回未选择付费密钥的会员网页模式，可安全提交。";
+            render();
+            break;
+          case "ai-fix-account":
+            b.aistudio.connState = "ready";
+            statusToast = `已确认内置页面账号与「${serverStore.activeAccount}」一致。`;
+            render();
+            break;
+          case "ai-recheck-status":
+            b.aistudio.connState = "ready";
+            statusToast = "已重新只读核实内置页面处于会员网页模式。";
+            render();
+            break;
+          case "ai-save-local-draft":
+            b.aistudio.draftSavedNotice = `草稿已保存到本机「${serverStore.activeAccount}」范围（0 上传、0 计费）。`;
+            render();
+            break;
+          case "ai-run-builtin": {
+            if (!ensureAuthorizedOrBlock(b, "AI Studio 会员生成")) break;
+            if (b.budgets.hostFlashCallsUsed >= b.budgets.hostFlashCallsCap) {
+              statusToast = "已达宿主协调次数上限，已暂停派发。";
+              render();
+              break;
+            }
+            const promptVal = (d.aiPrompts[d.aiTool] || "").trim();
+            if (d.aiTool === "chat" || d.aiTool === "more") {
+              const moreDefaults = {
+                reasoning: {
+                  q: "比较海边灯塔短片的暖橘色调与冷青色调两套方案。",
+                  a: "方案比较结论：暖橘灯光搭配冷蓝海面在小尺寸窗口对比度更高，建议优先采用方案 A。",
+                },
+                tools: {
+                  q: "提取当前分镜的结构化字段与参考来源。",
+                  a: "结构化输出已校验：镜头时长 5 秒、画幅 16:9，引用来源均已核对。",
+                },
+                video: {
+                  q: "分析海浪片段中的镜头推进时间点。",
+                  a: "分镜时间点：[00:00-00:03] 远景海面推镜；[00:03-00:08] 灯塔顶光特写。",
+                },
+              };
+              const fallback = d.aiTool === "more"
+                ? moreDefaults[d.aiMoreTool] || moreDefaults.reasoning
+                : {
+                    q: "请给出本镜头的灯光衔接建议。",
+                    a: "围绕本镜头的会员网页本轮回复已核验带回右栏。",
+                  };
+              const qText = promptVal || fallback.q;
+              const aText = promptVal
+                ? `围绕「${qText.slice(0, 22)}」的会员网页本轮结果已核验带回右栏。`
+                : fallback.a;
+              b.aistudio.chatTurns.push(
+                { role: "user", text: qText },
+                { role: "assistant", text: aText },
+              );
+              d.aiPrompts[d.aiTool] = "";
+            } else if (d.aiTool === "image") {
+              if (b.aistudio.jobState === "completed") b.aistudio.imageVersionCount += 1;
+            }
+            b.aistudio.jobState = "completed";
+            b.aistudio.draftSavedNotice = null;
+            b.budgets.hostFlashCallsUsed += 1;
+            render();
+            break;
+          }
+          case "ai-iterate-image":
+            b.aistudio.imageVersionCount += 1;
+            statusToast = `已基于原图生成新版本 v${b.aistudio.imageVersionCount}（v1 原件已保留）。`;
+            render();
+            break;
+          case "ai-stop-run":
+            b.aistudio.jobState = "idle";
+            statusToast = "已停止后台浏览器任务，迟到或错号回执将被拒绝。";
+            render();
+            break;
+          case "ai-claim-captured":
+            b.aistudio.jobState = "completed";
+            statusToast = "已直接取回弹窗前保留的当次真实结果（未开启网盘、未重新提交、未额外消耗宿主协调次数）。";
+            render();
+            break;
+          case "ai-play-audio":
+            playSampleSpeechTone();
+            break;
+          case "ai-seek-seg":
+            b.aistudio.selectedSegmentIdx = Number(btn.getAttribute("data-idx")) || 0;
+            render();
+            break;
+          case "ai-save-result":
+            statusToast = "已按防覆盖策略保存成品文件（-v2），完整性核验通过。";
+            render();
+            break;
+          case "ai-copy-ws":
+            statusToast =
+              serverStore.activeScope === "global"
+                ? "请先关联获准工作区后再复制，或直接另存到默认目录。"
+                : "已复制到获准工作区，未扩大其他文件读取权限。";
+            render();
+            break;
+          case "ai-handoff-result":
+            if (!ensureAuthorizedOrBlock(b, "移交本轮结果给 Agent")) break;
+            statusToast = "已仅将本轮选中结果移交 Agent（不含其他对话回合或未选附件）。";
+            render();
+            break;
+
+          // Settings & Maintenance
+          case "toggle-standing-auth":
+            b.standingAuthGranted = !b.standingAuthGranted;
+            statusToast = b.standingAuthGranted
+              ? "已恢复限额内持续授权。"
+              : "已撤销持续授权，后续提交与跨平台续跑已立即阻止。";
+            render();
+            break;
+          case "check-upgrade-colab":
+            statusToast = "Colab 连接工具 0.8.1 完整性正常，当前已是锁定兼容版本。";
+            render();
+            break;
+          case "remove-colab-comp":
+            b.colab.cliState = "missing";
+            b.colab.installOrigin = "none";
+            statusToast = "已移除隔离目录中的受管 Colab 工具，你的系统环境与已保存文件完好无损。";
+            render();
+            break;
+          case "repair-flow-comp":
+            if (b.flow.setupState === "not_installed") break;
+            statusToast = "组件完整性检查通过，隔离运行环境正常（不会跳过登录要求）。";
+            render();
+            break;
+          case "upgrade-flow-comp":
+            if (b.flow.setupState === "not_installed") break;
+            statusToast = "当前锁定的 gflow-cli 0.124.0 已是经兼容性核实的最新受控版本。";
+            render();
+            break;
+          case "remove-flow-comp":
+            b.flow.setupState = "not_installed";
+            b.flow.jobState = "idle";
+            statusToast = "已移除插件隔离目录内的受管 Flow 组件，你的系统软件、凭据与已生成文件完好保留。";
+            render();
+            break;
+        }
+      });
+
+      const params = new URLSearchParams(window.location.search);
+      const qTheme = params.get("theme");
+      const qPreset = params.get("preset");
+      const qTab = params.get("tab");
+      if (qTheme === "dark" || qTheme === "light") setTheme(qTheme);
+      else if (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) setTheme("dark");
+      applyPresetToCurrentBucket(qPreset || "first_use");
+      if (qTab && ["overview", "colab", "flow", "aistudio", "tasks", "settings"].includes(qTab)) {
+        serverStore.activeTab = qTab;
+        if (["overview", "colab", "flow", "aistudio"].includes(qTab)) serverStore.lastMainTab = qTab;
+      }
+
+      window.__hub04Proto = {
+        setPreset(p) {
+          uiOverlay = null;
+          applyPresetToCurrentBucket(p);
+          render();
+        },
+        setTheme(t) {
+          setTheme(t);
+          render();
+        },
+        switchTab(t) {
+          switchMainTab(t);
+        },
+        setFlowSetupState(s, job = "idle", credits = 120) {
+          const b = getBucket();
+          b.flow.setupState = s;
+          b.flow.jobState = job;
+          b.budgets.flowCreditsRemaining = credits;
+          render();
+        },
+        setAiBlockState(s) {
+          const b = getBucket();
+          b.aistudio.connState = s;
+          render();
+        },
+        getState() {
+          return JSON.parse(JSON.stringify({
+            theme: serverStore.theme,
+            preset: serverStore.preset,
+            activeScope: serverStore.activeScope,
+            activeAccount: serverStore.activeAccount,
+            activeTab: serverStore.activeTab,
+            bucket: getBucket(),
+            draft: getDraft(),
+          }));
+        },
+      };
+
+      render();
+    })();
+  </script>
+</body>
+</html>
