@@ -1,6 +1,6 @@
 # Antigravity AI Hub 协作约定
 
-先读 [HANDOFF.md](./HANDOFF.md) 核对接手点，再读 [0.3 方案](./AI-Hub-0.3-首次使用与连接方案.md) 和目标 Issue 的全文、评论与原生依赖。中文、UTF-8。项目以 GitHub Issue 为工单来源，`ready-for-agent` 只表示任务描述可接手。开工前核实前置已完成并合入所用分支。并行任务用各自工作树。
+先读 [HANDOFF.md](./HANDOFF.md) 核对接手点，再读目标 Issue 的全文、评论与原生依赖。0.4 统一在 [#82](https://github.com/Huanzhi0526/AntigravityAIHub/issues/82) 分阶段开发与验收。[0.3 方案](./AI-Hub-0.3-首次使用与连接方案.md) 与旧工单供追溯，归档不代表验收通过。中文、UTF-8。项目以 GitHub Issue 为工单来源，`ready-for-agent` 只表示任务描述可接手。开工前核实前置已完成并合入所用分支。并行任务用各自工作树。
 
 ## 产品和安全边界
 

@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AI Hub 0.4 · 右栏讨论稿</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#eff1f4;color:#202226;font:14px/1.55 "Segoe UI","Microsoft YaHei",sans-serif}
+body{--line:#e6e8eb;--paper:white;--soft:#f4f5f7;--muted:#646972;--ink:#202226}
+main,aside{max-width:430px;margin:3vh auto 0}aside,header,nav,.row{display:flex;align-items:center;gap:8px}
+aside,header{justify-content:space-between}aside{padding:0 10px;color:var(--muted);font-size:12px}main{margin-top:10px;background:var(--paper);border:1px solid var(--line);border-radius:16px;min-height:min(690px,84vh);overflow:hidden}
+header,section{padding:18px}header{font-size:16px;padding-bottom:10px}nav{padding:0 16px;border-bottom:1px solid var(--line);gap:16px}
+button,select,textarea{font:inherit;color:inherit;background:var(--paper);border:1px solid var(--line);border-radius:9px;padding:9px;cursor:pointer;min-width:0}
+nav button{border:0;border-radius:0;padding:10px 0;border-bottom:2px solid transparent;color:var(--muted)}
+nav .on{border-color:var(--ink);font-weight:600;color:var(--ink)}button:hover{background:var(--soft)}button:active{transform:translateY(1px)}
+.group{display:flex;gap:3px;padding:3px;border-radius:10px;background:var(--soft);margin-bottom:18px}
+.group button{flex:1;background:transparent;border:0;padding:6px}.group .on{background:var(--paper);box-shadow:0 1px 3px #0002}
+textarea{display:block;width:100%;resize:vertical;cursor:text;margin:7px 0 12px;min-height:122px}
+.row>*{flex:1;min-width:0}select{width:100%;margin:6px 0 12px}label,p,small,summary{font-size:13px;color:var(--muted)}
+h2{font-size:19px;margin:2px 0 12px}h3{font-size:14px;margin:20px 0 10px}p{margin:8px 0 14px}small{font-size:12px}
+.primary,.item{width:100%;margin:5px 0}.primary{background:var(--ink);color:var(--paper);font-weight:600;padding:11px}.primary:hover{opacity:.84}
+.item{text-align:left;padding:13px}.item span{float:right;color:var(--muted)}summary{cursor:pointer}details{margin:12px 0}hr{border:0;border-top:1px solid var(--line);margin:20px 0}
+.note{background:var(--soft);padding:12px;border-radius:10px;margin:10px 0}.tag{color:#13745b;font-weight:500}
+@media(prefers-color-scheme:dark){body{color-scheme:dark;background:#15161a;color:#eceef1;--ink:#eceef1;--paper:#202126;--soft:#2d2f34;--line:#393b40;--muted:#b6bac1}.tag{color:#7dd5b7}}
+@media(max-width:450px){main{border-radius:0;border:0;min-height:90vh}aside{margin-top:8px}nav{gap:13px}section{padding:14px}}
+</style>
+<aside>0.4 离线示例 · 不联网、不扣费 <button onclick="location.reload()">重新体验</button></aside>
+<main><header><b>AI Hub</b><small>全局工具箱</small></header><nav></nav><section></section></main>
+<script>
+const pages=['总览','Colab','Flow','AI Studio'], modes=['图片','视频']
+let page=0,mode=0,ready=false,running=false,verify=false,stage=0,saved=false
+const drafts=[{},{},{}], machine={hw:'T4 GPU',time:'30 分钟'}
+function go(p,m=mode){page=p;mode=m;draw()}
+function btn(label,js,css='primary'){return '<button class="'+css+'" onclick="'+js+'">'+label+'</button>'}
+function item(label,js){return btn(label+'<span>›</span>',js,'item')}
+function field(label,key,choices){return '<label>'+label+'<select id="'+key+'">'+choices.map(c=>'<option>'+c+'</option>').join('')+'</select></label>'}
+function home(){return '<h2>常用操作</h2>'+item(running?'管理正在运行的机器':'打开 Colab 开机面板','go(1)')+item('生成图片 · Flow','go(2,0)')+item('生成视频 · Flow','go(2,1)')+'<hr><h3>最近任务</h3><p>'+(running?'Colab 运行中':saved?'已暂存配音稿':stage===4?'Flow 示例任务已完成':'还没有任务')+'</p>'}
+function colab(){
+ if(running)return '<h2>'+machine.hw+' <small class="tag">运行中</small></h2><p>计划使用 '+machine.time+'。退出客户端后可能继续计费。</p>'+btn('关机并释放','running=false;draw()')+'<hr><small>运行脚本 · 管理文件（示意）</small>'
+ if(verify)return '<h2>首次使用，先试开一次</h2><p>将短暂开机并释放，会消耗算力。验证通过后回到刚才的规格，由你决定是否正式开机。</p><div class="note">示例上限 0.1 CU · 仅验证一台机器</div>'+btn('同意试开并释放','verify=false;ready=true;draw()')+btn('取消','verify=false;draw()','item')
+ return '<h2>启动机器</h2>'+field('硬件','hw',['T4 GPU','L4 GPU','A100 GPU','CPU'])+field('计划时长','time',['15 分钟','30 分钟','60 分钟'])+'<p>标准内存 · 当前按示例费率估算</p><div id="cost" class="note"></div>'+(ready?'<p>请在退出客户端前关机，避免继续计费。</p>':'<p>首次需要短暂试开并释放，确认后才会消耗算力。</p>')+btn(ready?'开机':'查看首次试开',ready?'running=true;draw()':'verify=true;draw()')+'<hr><details><summary>查看用量</summary><p>正式版在这里展开余额与历史曲线。</p></details>'
+}
+function flow(){
+ const tabs='<div class="group">'+modes.map((m,i)=>btn(m,'go(2,'+i+')',mode===i?'on':'')).join('')+'</div>'
+ const body='<label>想生成什么'+modes[mode]+'？<textarea id="prompt" placeholder="例如，傍晚的海边，一盏橘色的小灯"></textarea></label><div class="row">'+field('模型','model',mode?['Veo Lite','Omni']:['Nano Banana','Nano Banana Pro'])+field('画幅','ratio',['16:9','9:16'])+'</div>'
+ const steps=[
+ '<p>首次使用需要安装 Flow 连接工具。安装后再登录，草稿会保留。</p>'+btn('安装并连接 Flow','stage=1;draw()'),
+ '<div class="note">即将安装第三方工具 gflow-cli，可能触发账号验证。仅供此插件使用。<details><summary>安装详情</summary>示例版本 0.124.0，预计约 185 MB，可在设置中移除。</details></div>'+btn('确认安装','stage=2;draw()')+btn('取消','stage=0;draw()','item'),
+ '<p>安装完成。请在专用窗口登录 Google 账号。</p>'+btn('模拟完成登录','stage=3;draw()'),
+ '<p class="tag">已连接 · '+(mode?'示例上限 12 积分':'示例用量 1 张')+'</p>'+btn('生成'+modes[mode],'stage=4;draw()')]
+ return tabs+body+steps[stage===4?3:stage]+(stage===4&&last===mode?'<div role="status" class="note">已模拟完成。正式版在这里预览和保存'+modes[mode]+'。</div>':'')
+}
+function studio(){return '<h2>写配音稿</h2><p>插件暂时不能用 AI Studio 会员额度生成音频。这里可以先写台词。</p><label>旁白或对白<textarea id="prompt" placeholder="输入你想让角色说的话"></textarea></label>'+btn('暂存草稿','saved=true;draw()')+(saved?'<p class="tag">已暂存于本页，刷新后清空。</p>':'')+'<hr><details><summary>暂未接通的功能</summary><p>对话、生图、在线配音、录音转写等暂不可用。</p></details>'}
+let last=-1
+function draw(){
+ document.querySelector('nav').innerHTML=pages.map((p,i)=>btn(p,'go('+i+')',i===page?'on':'')).join('')
+ document.querySelector('section').innerHTML=[home,colab,flow,studio][page]()
+ const obj=page===1?machine:drafts[page===3?2:mode]
+ function price(){const e=document.querySelector('#cost');if(e)e.textContent='预计使用 '+(([2,5,10,0][document.querySelector('#hw').selectedIndex]*parseInt(machine.time)/60).toFixed(2))+' CU'}
+ document.querySelectorAll('textarea,select').forEach(e=>{if(obj[e.id]!=null)e.value=obj[e.id];e.oninput=()=>{obj[e.id]=e.value;price();if(page===3&&saved){saved=false;document.querySelector('section .tag')?.remove()}}})
+ price()
+}
+document.addEventListener('click',e=>{if(page===2&&stage>=3&&e.target.matches('.primary'))last=mode},true)
+draw()
+</script>
+</html>

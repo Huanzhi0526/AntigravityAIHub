@@ -59,3 +59,9 @@
 | `google-colab-cli`（[上游仓库](https://github.com/googlecolab/google-colab-cli)） | `0.8.1` | Apache-2.0 | 优先复用本机兼容版本；R07 锁定 `0.8.1` 受管隔离安装；R02 只读实测通过；R08–R12 覆盖首次受监督开停验证、日常开停、真实 `0.8.1` `ls -s` 文件往返、已批准 `.py`/`.ipynb` 运行、指定实例复用与长任务断点恢复；硬禁未授权命令与误删外部实例 |
 | `gflow-cli`（[上游仓库](https://github.com/ffroliva/gflow-cli)） | `0.124.0` | MIT | R03 隔离未登录真实 `--help --json` 契约已验证；R13 锁定 `0.124.0` 与隔离 `GFLOW_CLI_HOME`（剥离供应商 Key 与 `.env`）；R14–R19 严格按真实 0.124.0 契约实现按模型限次生图/改图放大、四模式生视频、顶层 `scene` 编排与 `data media`/`data download` 补下载 |
 | `uv`（[Astral uv](https://github.com/astral-sh/uv)） | 按本机/受管隔离按需调用 | Apache-2.0 / MIT | 仅作为 Windows 干净环境受管隔离安装 `google-colab-cli==0.8.1` / `gflow-cli==0.124.0` 的受控工具链候选，不随插件包分发，不修改用户全局 PATH 或既有 Python 环境 |
+
+## 0.4 AI Studio 调研候选（2026-12-31，未引入）
+
+内置优先方案核对了 [antigravity-aistudio](https://github.com/qq136692547-cmyk/antigravity-aistudio) 0.2.3（README 徽章标示 Apache-2.0，未核实独立 LICENSE）和 [antigravity-builtin-browser](https://github.com/DYY-Studio/antigravity-builtin-browser)（MIT）。前者仅参考 Agent 分工，后者依赖外部浏览器或代理。均未复制、安装或分发。
+
+[OpenCLI 适配器](https://github.com/a179-sanae/opencli-plugin-aistudio/tree/bbba007fe3c9ab6424761a88a75573e53b464fe4) 1.0.0 与 [OpenCLI](https://github.com/jackwener/OpenCLI/tree/bf43f06d4f2eeb2e9aef0e30b346ecfb6a8fa443) 均为 Apache-2.0。本轮只核对源代码及公开资料，未安装、复制代码或分发。若后续采用，核对 LICENSE、NOTICE、修改标记、扩展权限和平台许可。其他候选及不采用原因见[会员接入调研](./docs/AI_STUDIO_0.4_RESEARCH.md)。
