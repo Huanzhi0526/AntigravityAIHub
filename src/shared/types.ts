@@ -713,8 +713,8 @@ export interface ColabCliFingerprint {
   binarySha256Prefix: string | null;
   /** Short SHA-256 hex prefix (12 chars) of the normalized executable path (never leaks raw path). */
   pathFingerprint: string;
-  /** Discovery source: injected / path / user_local. */
-  source: "injected" | "path" | "user_local";
+  /** Discovery source: injected / path / user_local / managed. */
+  source: "injected" | "path" | "user_local" | "managed";
   /** Sanitized human-readable location label (never contains usernames or personal dirs). */
   locationLabel: string;
   /** Executable file size in bytes when readable, otherwise null. */

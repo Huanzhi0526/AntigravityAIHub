@@ -1,5 +1,6 @@
 import type { PanelViewState } from "../types.js";
 import { escapeHtml } from "../utils.js";
+import { renderSourcePickerField } from "./source-picker.js";
 import {
   COLAB_REAL_ROUNDTRIP_STATUS_LABELS,
   type ColabRealFileRoundtripSummary,
@@ -143,9 +144,15 @@ export function renderColabFileRoundtripSection(
           <span>单独授权 Google Drive 归档（关闭时本机上传与下载仍完全可用）</span>
         </label>
       </div>
+      ${renderSourcePickerField(state, {
+        target: "colab_upload",
+        label: "选择本地上传文件",
+        multiple: false,
+        hint: "从工作区或受控目录选取、预览或移除文件，无需手填本地路径",
+      })}
       ${
         runtimes.length === 0
-          ? `<div class="sub-text" data-testid="colab-r10-no-runtime">暂无运行中的自建实例；开机后可使用真实 <code>ls</code>、<code>upload</code> 与 <code>download</code> 完成文件往返校验。</div>`
+          ? `<div class="sub-text" data-testid="colab-r10-no-runtime">暂无运行中的自建实例；可先在上方选好待传文件，开机后即可读取远端目录并完成上传、下载与往返校验。</div>`
           : `
             <div class="colab-files-controls">
               <div class="field-group">
@@ -161,7 +168,7 @@ export function renderColabFileRoundtripSection(
               ${entriesHtml}
               <div class="colab-files-upload-box">
                 <div class="field-label">授权文件上传与往返校验（拒绝路径穿越与静默覆盖）</div>
-                <input id="colab-r10-local-file" type="text" class="text-input" data-field="colab-r10-local-file" data-testid="input-colab-r10-local-file" value="${escapeHtml(state.colabR10LocalFile)}" placeholder="已授权目录内的本地文件路径" />
+                <input id="colab-r10-local-file" type="text" class="text-input" data-field="colab-r10-local-file" data-testid="input-colab-r10-local-file" value="${escapeHtml(state.colabR10LocalFile)}" placeholder="已选素材自动填入，或输入已授权目录内的文件路径" />
                 <input id="colab-r10-remote-path" type="text" class="text-input" data-field="colab-r10-remote-path" data-testid="input-colab-r10-remote-path" value="${escapeHtml(state.colabR10RemotePath)}" placeholder="/content/sample.txt" />
                 <div class="action-row" style="flex-wrap:wrap;">
                   <button type="button" class="btn-outline" data-action="colab-r10-upload" data-runtime-id="${escapeHtml(selectedRuntimeId)}" data-testid="btn-colab-r10-upload" ${state.canCallServerTools && !state.busy && selectedRuntimeId ? "" : "disabled"}>上传文件</button>

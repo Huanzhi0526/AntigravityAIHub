@@ -310,7 +310,14 @@ export async function recognizeLocalColabCli(
       readOnlyStrict: true,
     });
 
-  const located = options.runner ? await runner.locate() : locateColabCli(resolvedLocator);
+  const hasExplicitOnDiskTarget = Boolean(
+    resolvedLocator.explicitExecutablePath &&
+      fs.existsSync(resolvedLocator.explicitExecutablePath),
+  );
+  const located =
+    options.runner && !hasExplicitOnDiskTarget
+      ? await runner.locate()
+      : locateColabCli(resolvedLocator);
   if (!located.found) {
     return {
       recognition: makeColabRecognitionSummary({

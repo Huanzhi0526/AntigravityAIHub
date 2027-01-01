@@ -106,13 +106,20 @@ function renderDailyRuntimeRow(
   `;
 }
 
+export interface ColabDailySectionContext {
+  cuBalanceText?: string;
+  isCliInstalled?: boolean;
+  connectionStatus?: string;
+}
+
 /**
- * R09 (#57): Daily Colab runtime launch, recovery & verified release card.
- * Uses strictly natural Chinese copy for all user-visible panel strings.
+ * R09 (#57) + 0.4 Stage 03 (#82): Unified first-screen Colab launch, in-place trial verification entry,
+ * recovery & verified release workspace. Uses strictly natural Chinese copy for all user-visible panel strings.
  */
 export function renderColabDailyRuntimeSection(
   state: PanelViewState,
   summary: ColabDailyRuntimeSummary | undefined,
+  context?: ColabDailySectionContext,
 ): string {
   if (!summary) {
     return "";
@@ -150,6 +157,9 @@ export function renderColabDailyRuntimeSection(
     validDuration &&
     rateUpper !== null;
 
+  const cliMissing = context?.isCliInstalled === false;
+  const loginPending = !cliMissing && context?.connectionStatus === "unconfigured";
+
   const badgeClass = summary.releasePendingLocked
     ? "tag tag-danger"
     : summary.evidenceReady
@@ -158,8 +168,12 @@ export function renderColabDailyRuntimeSection(
   const badgeText = summary.releasePendingLocked
     ? "待确认释放（已暂停新开机）"
     : summary.evidenceReady
-      ? "已具备释放验证证据"
-      : "仅可预估用量";
+      ? "可开机"
+      : cliMissing
+        ? "待安装 CLI"
+        : loginPending
+          ? "待登录账号"
+          : "可查余额（只读）";
 
   const optionHtml = options
     .map((opt) => {
@@ -169,7 +183,7 @@ export function renderColabDailyRuntimeSection(
         : !opt.accountEligible
           ? "（当前账号无资格）"
           : !summary.evidenceReady
-            ? "（待验证证据）"
+            ? "（待首次试开核验）"
             : !opt.available
               ? "（不在允许范围）"
               : "";
@@ -182,23 +196,55 @@ export function renderColabDailyRuntimeSection(
       ? summary.allowedHardwareRange.map((h) => h.toUpperCase()).join(" / ")
       : "暂无可用规格";
 
+  // Sort any RELEASE_PENDING / stopping runtimes first so unconfirmed shutdowns stay pinned on top
+  const sortedRuntimes = [...summary.recentRuntimes].sort((a, b) => {
+    const aPend = a.status === "release_pending" || a.status === "stopping" ? 0 : 1;
+    const bPend = b.status === "release_pending" || b.status === "stopping" ? 0 : 1;
+    return aPend - bPend;
+  });
+
   const runtimeListHtml =
-    summary.recentRuntimes.length > 0
-      ? `<ul class="flat-list" data-testid="colab-daily-runtimes-list">${summary.recentRuntimes
+    sortedRuntimes.length > 0
+      ? `<ul class="flat-list" data-testid="colab-daily-runtimes-list">${sortedRuntimes
           .slice(0, 5)
           .map((rt) => renderDailyRuntimeRow(state, rt))
           .join("")}</ul>`
       : `<div class="sub-text" data-testid="colab-daily-runtimes-empty">暂无日常自建实例记录。</div>`;
 
+  const presetMinutes = [30, 60, 120].filter(
+    (m) => m > summary.reclaimMarginMinutes && m <= summary.maxAllowedDurationMinutes,
+  );
+  const presetsHtml =
+    presetMinutes.length > 0
+      ? `<div class="inline-group" style="gap:4px;flex-wrap:wrap;" data-testid="colab-daily-duration-presets">${presetMinutes
+          .map((mins) => {
+            const active = parsedDuration === mins;
+            return `<button type="button" class="${active ? "btn-solid" : "btn-outline"}" style="min-height:24px;padding:2px 8px;font-size:11px;" data-action="colab-daily-set-duration" data-minutes="${mins}" data-testid="btn-colab-duration-preset-${mins}" ${state.busy ? "disabled" : ""}>${mins} 分钟</button>`;
+          })
+          .join("")}</div>`
+      : "";
+
+  const balanceChipHtml = context?.cuBalanceText
+    ? `<span class="tag" data-testid="colab-daily-balance-chip">余额 ${escapeHtml(context.cuBalanceText)}</span>`
+    : "";
+
+  const readonlyVerifyBannerHtml =
+    !summary.evidenceReady && !summary.releasePendingLocked
+      ? cliMissing
+        ? `<div class="notice notice-warn" data-testid="colab-win-unverified-block" data-readiness-state="not_installed">尚未安装 Colab CLI；您可先选好规格，在上方完成官方 0.8.1 安装与账号连接后再执行首次单机试开验证。</div>`
+        : loginPending
+          ? `<div class="notice notice-warn" data-testid="colab-win-unverified-block" data-readiness-state="login_required">Colab 尚未完成账号登录；请先完成登录复查，再执行首次单机试开验证。</div>`
+          : `<div class="notice notice-warn" data-testid="colab-win-unverified-block" data-readiness-state="readonly_only">当前为<strong>可查余额（只读）</strong>状态，尚未取得开机释放确认。首次使用请点击下方「首次受监督开停验证」（仅试开一台并核实释放，释放后保留您所选规格，不自动连续开机）。</div>`
+      : "";
+
   return `
-    <section class="section-group section-split" data-patch-key="colab-daily-runtime" data-testid="colab-daily-runtime-card" data-evidence-ready="${summary.evidenceReady ? "true" : "false"}" data-unattended-disabled="true">
+    <section class="section-group" data-patch-key="colab-daily-runtime" data-testid="colab-daily-runtime-card" data-evidence-ready="${summary.evidenceReady ? "true" : "false"}" data-unattended-disabled="true">
       <div class="row-nowrap" style="flex-wrap:wrap;gap:6px;">
-        <h3>日常开机与回收</h3>
-        <span class="${badgeClass}" data-testid="colab-daily-readiness-badge">${escapeHtml(badgeText)}</span>
-      </div>
-      <div class="sub-text" data-testid="colab-daily-no-script-note">可直接选规格启动机器，无需先写脚本；关机、睡眠或断网后重开时先核对原会话，不重复开机。</div>
-      <div class="notice notice-warn" role="status" data-testid="colab-daily-unattended-notice">
-        <strong>无人值守长任务已禁用：</strong>${escapeHtml(summary.unattendedDisabledReason)}
+        <h2 style="font-size:15px;margin:0;">算力开机</h2>
+        <div class="inline-group" style="flex-wrap:wrap;gap:4px;">
+          ${balanceChipHtml}
+          <span class="${badgeClass}" data-testid="colab-daily-readiness-badge">${escapeHtml(badgeText)}</span>
+        </div>
       </div>
       ${
         summary.manualBooleanBypassRejected
@@ -227,7 +273,10 @@ export function renderColabDailyRuntimeSection(
             : ""
         }
         <div class="colab-launch-field">
-          <label class="field-label" for="colab-daily-duration">计划时长（分钟，范围 ${summary.reclaimMarginMinutes + 1}–${summary.maxAllowedDurationMinutes}）</label>
+          <div class="row-nowrap" style="flex-wrap:wrap;gap:6px;">
+            <label class="field-label" for="colab-daily-duration">计划时长（分钟，${summary.reclaimMarginMinutes + 1}–${summary.maxAllowedDurationMinutes}）</label>
+            ${presetsHtml}
+          </div>
           <input id="colab-daily-duration" type="number" min="${summary.reclaimMarginMinutes + 1}" max="${summary.maxAllowedDurationMinutes}" step="1" class="text-input" data-field="colab-daily-duration" data-testid="input-colab-daily-duration" value="${escapeHtml(state.colabDailyDurationMinutes)}" />
         </div>
         <div class="colab-launch-estimate" style="flex-wrap:wrap;" data-testid="colab-daily-estimate-summary">
@@ -236,9 +285,15 @@ export function renderColabDailyRuntimeSection(
           <span>回收余量：<strong>${summary.reclaimMarginMinutes} 分钟</strong></span>
           <span>允许范围：<strong>${escapeHtml(allowedRangeText)}</strong></span>
         </div>
+        ${readonlyVerifyBannerHtml}
         <div class="action-row" style="flex-wrap:wrap;">
-          <button type="button" class="btn-outline" data-action="colab-daily-precheck" data-testid="btn-colab-daily-precheck" ${state.canCallServerTools && !state.busy ? "" : "disabled"}>刷新用量依据</button>
+          ${
+            !summary.evidenceReady && !summary.releasePendingLocked
+              ? `<button type="button" class="btn-solid" data-action="r01-in-place-next-step" data-platform="colab" data-cap-id="colab:runtime" data-step-kind="verify_first_launch" data-testid="colab-verify-first-launch-btn" ${state.canCallServerTools && !state.busy ? "" : "disabled"}>首次受监督开停验证</button>`
+              : ""
+          }
           <button type="button" class="btn-primary" data-action="colab-daily-launch" data-testid="btn-colab-daily-launch" ${canLaunch ? "" : "disabled"}>启动日常实例</button>
+          <button type="button" class="btn-outline" data-action="colab-daily-precheck" data-testid="btn-colab-daily-precheck" ${state.canCallServerTools && !state.busy ? "" : "disabled"}>刷新用量依据</button>
           <button type="button" class="btn-outline" data-action="colab-daily-reconcile-all" data-testid="btn-colab-daily-reconcile-all" ${state.canCallServerTools && !state.busy ? "" : "disabled"}>先查会话对账找回</button>
         </div>
       </div>
@@ -248,6 +303,10 @@ export function renderColabDailyRuntimeSection(
           : ""
       }
       ${runtimeListHtml}
+      <div class="sub-text" data-testid="colab-daily-no-script-note">可直接选规格启动机器，无需先写脚本；关机、睡眠或断网后重开时先核对原会话，不重复开机。</div>
+      <div class="sub-text" role="status" data-testid="colab-daily-unattended-notice">
+        <strong>无人值守长任务已禁用：</strong>${escapeHtml(summary.unattendedDisabledReason)}
+      </div>
     </section>
   `;
 }

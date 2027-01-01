@@ -58,7 +58,7 @@
 |---|---:|---|---|
 | `google-colab-cli`（[上游仓库](https://github.com/googlecolab/google-colab-cli)） | `0.8.1` | Apache-2.0 | 优先复用本机兼容版本；R07 锁定 `0.8.1` 受管隔离安装；R02 只读实测通过；R08–R12 覆盖首次受监督开停验证、日常开停、真实 `0.8.1` `ls -s` 文件往返、已批准 `.py`/`.ipynb` 运行、指定实例复用与长任务断点恢复；硬禁未授权命令与误删外部实例 |
 | `gflow-cli`（[上游仓库](https://github.com/ffroliva/gflow-cli)） | `0.124.0` | MIT | R03 隔离未登录真实 `--help --json` 契约已验证；R13 锁定 `0.124.0` 与隔离 `GFLOW_CLI_HOME`（剥离供应商 Key 与 `.env`）；R14–R19 严格按真实 0.124.0 契约实现按模型限次生图/改图放大、四模式生视频、顶层 `scene` 编排与 `data media`/`data download` 补下载 |
-| `uv`（[Astral uv](https://github.com/astral-sh/uv)） | 按本机/受管隔离按需调用 | Apache-2.0 / MIT | 仅作为 Windows 干净环境受管隔离安装 `google-colab-cli==0.8.1` / `gflow-cli==0.124.0` 的受控工具链候选，不随插件包分发，不修改用户全局 PATH 或既有 Python 环境 |
+| `uv`（[Astral uv](https://github.com/astral-sh/uv)） | `0.12.23`（或优先复用本机兼容 `uv`） | Apache-2.0 / MIT | 仅作为 Windows 干净环境受管隔离安装 `google-colab-cli==0.8.1` / `gflow-cli==0.124.0` 的受控工具链；未安装 `uv` 时按锁定 GitHub Release 二进制归档 SHA-256（`win32-x64`: `75d05de6762778c31ee183398de7dd15093fad0ed90b1f236d8205ea5ec00c90`）校验落盘至插件隔离目录 `managed-tools/uv/`（不执行浮动 `irm \| iex` 脚本），不随插件包分发，不修改用户全局 PATH 或既有 Python 环境 |
 
 ## 0.4 AI Studio 调研候选（2026-12-31，未引入）
 

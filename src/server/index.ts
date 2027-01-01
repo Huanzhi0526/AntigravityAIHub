@@ -10,6 +10,8 @@ import {
   ColabCombinedStepDriver,
   ColabLongJobDriver,
   ColabManagedInstaller,
+  COLAB_PINNED_RELEASE,
+  NodeColabManagedInstallerTransport,
   ColabReadOnlyAdapter,
   ColabRuntimeLedger,
   ColabShortJobDriver,
@@ -170,15 +172,15 @@ async function main(): Promise<void> {
       ? rawTargetPlatform
       : process.platform;
 
-  // R02 (#50): Single unified Colab locator used by server startup, read-only adapter, and runners.
-  // Does NOT require AI_HUB_COLAB_CLI_PATH; auto-discovers trusted local CLI via PATH / user-local / uv tools.
+  // R02 (#50) + 0.4 Stage 03 (#82): Single unified Colab locator used by server startup, read-only adapter, and runners.
+  // Reuses compatible local CLI first (PATH / user-local / uv tools) and auto-discovers Hub managed install without restart.
+  const managedColabRootDir = path.join(config.dataDir, "managed-tools", "colab");
   const sharedColabLocateOptions = resolveColabLocatorOptions({
     env: process.env,
     platform: targetPlatform,
     explicitExecutablePath: explicitColabCliPath,
+    managedColabRootDir,
   });
-  // Perform initial non-mutating discovery check with the unified locator (never unlocks exec!).
-  const initialColabLocate = locateColabCli(sharedColabLocateOptions);
 
   const colabReadOnlyRunner = new ProcessColabExecRunner({
     locateOptions: sharedColabLocateOptions,
@@ -212,7 +214,7 @@ async function main(): Promise<void> {
 
   policyEngine.setColabEligibilityChecker((req) => {
     const liveLocated = locateColabCli(sharedColabLocateOptions);
-    const cliDetected = liveLocated.found || initialColabLocate.found || Boolean(explicitColabCliPath);
+    const cliDetected = liveLocated.found || Boolean(explicitColabCliPath);
     const colabExecPath =
       (liveLocated.found ? liveLocated.executablePath : null) ?? explicitColabCliPath ?? null;
     const observedVer =
@@ -390,12 +392,25 @@ async function main(): Promise<void> {
     clock,
   });
 
-  // R07 (#55): Isolated managed Colab CLI (google-colab-cli==0.8.1) staged installer.
-  // Never downloads automatically on startup; real unattended downloads stay disabled by default
-  // until clean-machine Windows x64 verification is explicitly approved.
+  // R07 (#55) + 0.4 Stage 03 (#82): Isolated managed Colab CLI (google-colab-cli==0.8.1) staged installer.
+  // Never downloads automatically on startup; executes SHA-256 verified staging install only after explicit user confirmation.
+  const loopbackWheelOverride = process.env.AI_HUB_COLAB_INSTALLER_WHEEL_URL?.trim();
+  const loopbackWheelShaOverride = process.env.AI_HUB_COLAB_INSTALLER_LOOPBACK_SHA256?.trim();
+  const isLoopbackColabMirror =
+    Boolean(loopbackWheelOverride) &&
+    /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?\//i.test(loopbackWheelOverride ?? "");
   const colabManagedInstaller = new ColabManagedInstaller({
     db,
     dataDir: config.dataDir,
+    transport: new NodeColabManagedInstallerTransport({
+      dataDir: config.dataDir,
+      env: process.env,
+      targetPlatform,
+    }),
+    pinnedRelease:
+      isLoopbackColabMirror && loopbackWheelShaOverride && /^[0-9a-f]{64}$/i.test(loopbackWheelShaOverride)
+        ? { ...COLAB_PINNED_RELEASE, wheelSha256: loopbackWheelShaOverride.toLowerCase() }
+        : COLAB_PINNED_RELEASE,
     locatorOptions: sharedColabLocateOptions,
     recognitionRunner: colabReadOnlyRunner,
     targetPlatform,
@@ -559,7 +574,7 @@ async function main(): Promise<void> {
           return buildDefaultStepExecutionChannel(ctx);
         }
         const liveLocated = locateColabCli(sharedColabLocateOptions);
-        const cliDetected = liveLocated.found || initialColabLocate.found || forceColabCliDriver || Boolean(explicitColabCliPath);
+        const cliDetected = liveLocated.found || forceColabCliDriver || Boolean(explicitColabCliPath);
         const colabExecPath = (liveLocated.found ? liveLocated.executablePath : null) ?? explicitColabCliPath ?? null;
         const observedVer =
           colabAdapter instanceof ColabReadOnlyAdapter
@@ -650,7 +665,7 @@ async function main(): Promise<void> {
           };
         }
         const liveLocated = locateColabCli(sharedColabLocateOptions);
-        const cliDetected = liveLocated.found || initialColabLocate.found || forceColabCliDriver || Boolean(explicitColabCliPath);
+        const cliDetected = liveLocated.found || forceColabCliDriver || Boolean(explicitColabCliPath);
         if (!cliDetected) {
           return {
             stepId: step.stepId,

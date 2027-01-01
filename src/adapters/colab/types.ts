@@ -8,7 +8,7 @@ export type ColabCliLocateResult =
       found: true;
       executablePath: string;
       locationLabel: string;
-      source: "injected" | "path" | "user_local";
+      source: "injected" | "path" | "user_local" | "managed";
     }
   | {
       found: false;

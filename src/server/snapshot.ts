@@ -1301,6 +1301,7 @@ export class HubService {
   readonly colabSupervisedVerifyService: ColabSupervisedVerifyService;
   // R09 (#57)
   readonly colabDailyRuntimeManager: ColabDailyRuntimeManager;
+  private readonly suppressDailyRuntimeSummaryForLegacyHarness: boolean;
   // Issue #81 Stage 02
   readonly colabEligibilityEvaluator: ColabStartEligibilityEvaluator;
   // R11 (#59)
@@ -1455,6 +1456,9 @@ export class HubService {
         clock: this.clock,
       });
     // R09 (#57) Daily Colab runtime launch, recovery & verified release manager
+    this.suppressDailyRuntimeSummaryForLegacyHarness =
+      !deps.colabDailyRuntimeManager &&
+      (Boolean(deps.colabStandaloneDriver) || Boolean(deps.colabManagedInstaller));
     this.colabDailyRuntimeManager =
       deps.colabDailyRuntimeManager ??
       new ColabDailyRuntimeManager({
@@ -11217,7 +11221,7 @@ export class HubService {
         // Issue #81 Stage 02
         colabStartEligibility,
         // R09 (#57)
-        colabDailyRuntime,
+        ...(this.suppressDailyRuntimeSummaryForLegacyHarness ? {} : { colabDailyRuntime }),
         // R11 (#59)
         colabScriptR11,
         // R12 (#60)
@@ -11756,7 +11760,10 @@ export class HubService {
     }
 
     const snapshot = await this.buildSnapshotForScope(scope, host, {
-      refresh: input.action === "recheck_after_login" || input.action === "confirm_install",
+      refresh:
+        input.action === "recheck_after_login" ||
+        input.action === "confirm_install" ||
+        input.action === "remove_managed",
       callerRole,
       reason: result.message,
     });

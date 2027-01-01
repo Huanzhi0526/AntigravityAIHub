@@ -25,7 +25,19 @@ import {
   recognizeLocalColabCli,
   type ColabNativeRecognitionReport,
 } from "./native-recognition.js";
+import { parseColabVersionOutput } from "./parser.js";
 import type { ColabCliRunner } from "./types.js";
+import {
+  ManagedDownloadError,
+  ensureUvExecutable,
+  fetchVerifiedBytes,
+  isLoopbackTestUrl,
+  isManagedNetworkInstallerAvailable,
+  runIsolatedManagedCommand,
+} from "../shared/managed-uv.js";
+
+export const COLAB_PINNED_WHEEL_URL =
+  "https://files.pythonhosted.org/packages/9c/d2/0dbeb2f3951169c85f22746c886fc500aab012d3cde71333a96457addbf1/google_colab_cli-0.8.1-py3-none-any.whl";
 
 /**
  * Official pinned candidate release verified against PyPI `google-colab-cli==0.8.1`.
@@ -280,6 +292,228 @@ export class UnconfiguredColabInstallerTransport implements ColabInstallerTransp
       ok: false,
       detectedVersion: null,
       message: "未配置受管安装自检通道。",
+    };
+  }
+}
+
+export interface NodeColabManagedInstallerTransportOptions {
+  dataDir: string;
+  env?: NodeJS.ProcessEnv;
+  targetPlatform?: NodeJS.Platform;
+}
+
+/**
+ * 0.4 Stage 03 (#82): Packaged Node managed installer transport for official `google-colab-cli==0.8.1`.
+ * - Verifies exact wheel SHA-256 BEFORE unpacking or running `uv pip install`.
+ * - Creates a `--relocatable` isolated venv inside `<stagingDir>/venv` using isolated `UV_CACHE_DIR`
+ *   and `UV_PYTHON_INSTALL_DIR` under `<dataDir>/managed-tools/` (never touches system Python, PATH, or `.gemini/config`).
+ * - Runs read-only `colab version` self-check inside staging before atomic `staging -> current` switch.
+ */
+export class NodeColabManagedInstallerTransport implements ColabInstallerTransport {
+  private readonly dataDir: string;
+  private readonly env: NodeJS.ProcessEnv;
+  private readonly targetPlatform: NodeJS.Platform;
+
+  constructor(options: NodeColabManagedInstallerTransportOptions) {
+    this.dataDir = path.resolve(options.dataDir);
+    this.env = options.env ?? process.env;
+    this.targetPlatform = options.targetPlatform ?? process.platform;
+  }
+
+  getCapabilities(): ColabInstallerTransportCapabilities {
+    const check = isManagedNetworkInstallerAvailable({
+      dataDir: this.dataDir,
+      env: this.env,
+      platform: this.targetPlatform,
+    });
+    return {
+      downloadAvailable: check.available,
+      managedInstallAvailable: check.available,
+      ...(check.reason ? { reason: check.reason } : {}),
+    };
+  }
+
+  async prepareStagingArtifacts(ctx: ColabStagingPrepareContext): Promise<ColabStagingPrepareResult> {
+    const caps = this.getCapabilities();
+    if (!caps.downloadAvailable) {
+      throw new ColabInstallTransportError(
+        "capability_unavailable",
+        caps.reason ?? "当前离线受限环境未启用在线受管下载通道。",
+      );
+    }
+
+    const rawWheelOverride = this.env.AI_HUB_COLAB_INSTALLER_WHEEL_URL?.trim();
+    if (rawWheelOverride && !isLoopbackTestUrl(rawWheelOverride)) {
+      throw new ColabInstallTransportError(
+        "hash_mismatch",
+        "安全拦截：禁止指向非官方非本机回环的 Colab 安装源 URL。",
+      );
+    }
+    const wheelUrl = rawWheelOverride || COLAB_PINNED_WHEEL_URL;
+
+    let wheelBytes: Buffer;
+    try {
+      const dl = await fetchVerifiedBytes({
+        url: wheelUrl,
+        expectedSha256: ctx.release.wheelSha256,
+        maxBytes: 24 * 1024 * 1024,
+        signal: ctx.signal,
+      });
+      wheelBytes = dl.bytes;
+    } catch (err) {
+      if (err instanceof ManagedDownloadError) {
+        throw new ColabInstallTransportError(err.kind, err.message);
+      }
+      throw new ColabInstallTransportError(
+        "network_error",
+        err instanceof Error ? err.message : String(err),
+      );
+    }
+
+    const wheelsDir = path.join(ctx.stagingDir, "wheels");
+    fs.mkdirSync(wheelsDir, { recursive: true });
+    const stagedWheelPath = path.join(wheelsDir, ctx.release.wheelFileName);
+    fs.writeFileSync(stagedWheelPath, wheelBytes);
+
+    let uvPath: string;
+    try {
+      uvPath = await ensureUvExecutable({
+        dataDir: this.dataDir,
+        env: this.env,
+        platform: this.targetPlatform,
+        signal: ctx.signal,
+      });
+    } catch (err) {
+      if (err instanceof ManagedDownloadError) {
+        throw new ColabInstallTransportError(err.kind, err.message);
+      }
+      throw new ColabInstallTransportError(
+        "network_error",
+        `准备受管 uv 工具链失败：${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+
+    const venvDir = path.join(ctx.stagingDir, "venv");
+    const venvRes = await runIsolatedManagedCommand({
+      executablePath: uvPath,
+      args: ["venv", venvDir, "--relocatable", "--no-project", "--python", `>=${ctx.release.pythonMinVersion}`],
+      dataDir: this.dataDir,
+      env: this.env,
+      platform: this.targetPlatform,
+      cwd: ctx.stagingDir,
+      timeoutMs: 180_000,
+      signal: ctx.signal,
+    });
+    if (ctx.signal.aborted) {
+      throw new ColabInstallTransportError("cancelled", "创建受管虚拟环境时已取消。");
+    }
+    if (venvRes.timedOut || venvRes.exitCode !== 0) {
+      throw new ColabInstallTransportError(
+        "network_error",
+        `创建受管 Python 隔离环境失败：${(venvRes.stderr || venvRes.stdout).trim() || "uv venv exit non-zero"}`,
+      );
+    }
+
+    const venvPython =
+      this.targetPlatform === "win32"
+        ? path.join(venvDir, "Scripts", "python.exe")
+        : path.join(venvDir, "bin", "python");
+
+    const rawFindLinks = this.env.AI_HUB_COLAB_INSTALLER_FIND_LINKS?.trim();
+    const safeLocalFindLinks =
+      rawFindLinks &&
+      (isLoopbackTestUrl(rawFindLinks) ||
+        (!/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(rawFindLinks) &&
+          path.isAbsolute(rawFindLinks) &&
+          fs.existsSync(rawFindLinks)))
+        ? rawFindLinks
+        : null;
+    if (rawFindLinks && !safeLocalFindLinks) {
+      throw new ColabInstallTransportError(
+        "hash_mismatch",
+        "安全拦截：禁止向受管安装器传入非本机目录或非回环的依赖查找源。",
+      );
+    }
+    const pipArgs = [
+      "pip",
+      "install",
+      "--python",
+      venvPython,
+      "--only-binary",
+      ":all:",
+      ...(safeLocalFindLinks
+        ? ["--no-index", "--find-links", safeLocalFindLinks]
+        : []),
+      stagedWheelPath,
+    ];
+    const pipRes = await runIsolatedManagedCommand({
+      executablePath: uvPath,
+      args: pipArgs,
+      dataDir: this.dataDir,
+      env: this.env,
+      platform: this.targetPlatform,
+      cwd: ctx.stagingDir,
+      timeoutMs: 240_000,
+      signal: ctx.signal,
+    });
+    if (ctx.signal.aborted) {
+      throw new ColabInstallTransportError("cancelled", "安装锁定依赖时已取消。");
+    }
+    if (pipRes.timedOut || pipRes.exitCode !== 0) {
+      throw new ColabInstallTransportError(
+        "network_error",
+        `安装 google-colab-cli 依赖失败：${(pipRes.stderr || pipRes.stdout).trim() || "uv pip install exit non-zero"}`,
+      );
+    }
+
+    const executablePath =
+      this.targetPlatform === "win32"
+        ? path.join(venvDir, "Scripts", "colab.exe")
+        : path.join(venvDir, "bin", "colab");
+    if (!fs.existsSync(executablePath)) {
+      throw new ColabInstallTransportError(
+        "post_check_failed",
+        "受管隔离环境安装后未生成 colab 可执行入口，已触发回滚。",
+      );
+    }
+
+    return {
+      wheelBytes,
+      dependencyLockVerified: true,
+      resolvedPackageCount: ctx.release.dryRunResolvedPackageCount,
+      executablePath,
+    };
+  }
+
+  async verifyStagedExecutable(ctx: ColabStagingVerifyContext): Promise<ColabStagingVerifyResult> {
+    const res = await runIsolatedManagedCommand({
+      executablePath: ctx.executablePath,
+      args: ["version"],
+      dataDir: this.dataDir,
+      env: this.env,
+      platform: this.targetPlatform,
+      cwd: ctx.stagingDir,
+      timeoutMs: 15_000,
+      signal: ctx.signal,
+    });
+    if (ctx.signal.aborted) {
+      return { ok: false, detectedVersion: null, message: "自检已取消。" };
+    }
+    if (res.timedOut || res.exitCode !== 0) {
+      return {
+        ok: false,
+        detectedVersion: null,
+        message: (res.stderr || res.stdout).trim() || `exit=${String(res.exitCode)}`,
+      };
+    }
+    const detected = parseColabVersionOutput(res.stdout, res.stderr);
+    return {
+      ok: detected === ctx.expectedVersion,
+      detectedVersion: detected,
+      message:
+        detected === ctx.expectedVersion
+          ? `受管 colab version 自检通过（${detected}）。`
+          : `版本不匹配（期望 ${ctx.expectedVersion}，实测 ${detected ?? "未知"}）。`,
     };
   }
 }

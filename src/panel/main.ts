@@ -2827,10 +2827,18 @@ function syncSourcePickerTargetToField(target: SourcePickerTargetId): void {
     case "flow_edit_refs":
       state.flowEditExtraRefsDraft = joined;
       break;
-    case "colab_upload":
+    case "colab_upload": {
       state.colabR10LocalFile = first;
       state.colabFilesUploadLocalPath = first;
+      const curRemote = state.colabR10RemotePath.trim();
+      if (
+        items[0]?.fileName &&
+        (!curRemote || curRemote === "/content" || curRemote === "/content/")
+      ) {
+        state.colabR10RemotePath = `/content/${items[0].fileName}`;
+      }
       break;
+    }
     case "aistudio_chat":
       state.aiStudioChatAttachmentsInput = joined;
       state.aiStudioChatDisclosure = null;
@@ -4053,9 +4061,15 @@ rootEl.addEventListener("click", (event) => {
     };
     state.liveMessage = `${title}：${detail}`;
     if (platId === "colab" && stepKind === "verify_first_launch") {
+      const colabPlat = state.snapshot?.platforms.find((p) => p.id === "colab");
+      const hasDailyForm = Boolean(colabPlat?.colabDailyRuntime);
       state.colabVerifyPanelOpen = true;
-      state.colabVerifyHardware = state.colabLaunchHardware || "t4";
-      state.colabVerifyHighMem = Boolean(state.colabLaunchHighMem);
+      state.colabVerifyHardware = hasDailyForm
+        ? (state.colabDailyHardware || "t4")
+        : (state.colabLaunchHardware || "t4");
+      state.colabVerifyHighMem = hasDailyForm
+        ? state.colabDailyMemoryTier === "high_mem"
+        : Boolean(state.colabLaunchHighMem);
       if (state.canCallServerTools) {
         void (async () => {
           state.busy = true;
@@ -4372,11 +4386,15 @@ rootEl.addEventListener("click", (event) => {
   }
 
   // R07 (#55): Managed Colab CLI (google-colab-cli==0.8.1) setup disclosure & staged install handlers
-  const collectColabDraft = () => ({
-    hardware: state.colabLaunchHardware,
-    durationMinutes: state.colabLaunchDurationMinutes,
-    highMem: state.colabLaunchHighMem,
-  });
+  const collectColabDraft = () => {
+    const colabPlat = state.snapshot?.platforms.find((p) => p.id === "colab");
+    const useDaily = Boolean(colabPlat?.colabDailyRuntime);
+    return {
+      hardware: useDaily ? state.colabDailyHardware : state.colabLaunchHardware,
+      durationMinutes: useDaily ? state.colabDailyDurationMinutes : state.colabLaunchDurationMinutes,
+      highMem: useDaily ? state.colabDailyMemoryTier === "high_mem" : state.colabLaunchHighMem,
+    };
+  };
 
   const applyRestoredColabDraft = (
     draft:
@@ -4394,12 +4412,17 @@ rootEl.addEventListener("click", (event) => {
       draft.hardware === "tpu"
     ) {
       state.colabLaunchHardware = draft.hardware;
+      if (draft.hardware !== "v100") {
+        state.colabDailyHardware = draft.hardware;
+      }
     }
     if (typeof draft.durationMinutes === "string" && draft.durationMinutes.trim()) {
       state.colabLaunchDurationMinutes = draft.durationMinutes.trim();
+      state.colabDailyDurationMinutes = draft.durationMinutes.trim();
     }
     if (typeof draft.highMem === "boolean") {
       state.colabLaunchHighMem = draft.highMem;
+      state.colabDailyMemoryTier = draft.highMem ? "high_mem" : "standard";
     }
   };
 
@@ -4651,6 +4674,16 @@ rootEl.addEventListener("click", (event) => {
       render(focusSelector);
     }
   };
+
+  if (action === "colab-daily-set-duration") {
+    const mins = target.dataset.minutes?.trim();
+    if (mins && /^\d+$/.test(mins)) {
+      state.colabDailyDurationMinutes = mins;
+      state.colabLaunchDurationMinutes = mins;
+      render("#colab-daily-duration");
+    }
+    return;
+  }
 
   if (action === "colab-daily-precheck") {
     const parsedDur = Number.parseInt(state.colabDailyDurationMinutes.trim(), 10);

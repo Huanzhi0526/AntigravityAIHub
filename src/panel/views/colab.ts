@@ -153,7 +153,7 @@ function renderStandaloneLaunchSection(
     .join("");
 
   const blockedBanner = !windowsVerified
-    ? `<div class="notice notice-warn" data-testid="colab-win-unverified-block" data-readiness-state="readonly_only">Colab 当前处于<strong>只读</strong>状态（windowsExecutionVerified=false），已锁定真实开机；可先「预估用量」，或在当前任务原处发起首次受监督开停验证（不跳转设置页）。</div>`
+    ? `<div class="notice notice-warn" data-testid="colab-win-unverified-block" data-readiness-state="readonly_only">当前为<strong>可查余额（只读）</strong>状态，已锁定真实开机；可先「预估用量」，或在当前位置发起首次受监督开停验证。</div>`
     : !selectedOpt.cliSupported
       ? `<div class="notice notice-warn" data-testid="colab-hw-unsupported-block">${escapeHtml(selectedOpt.reason)}</div>`
       : !selectedOpt.available
@@ -971,9 +971,15 @@ export function renderColabView(state: PanelViewState, snapshot: HubSnapshot): s
             </div>
           `
         : "";
+    const cuBalanceSummaryText = bal.unitText ? `${bal.numText} ${bal.unitText}` : bal.numText;
     const colabSetupCardHtml = renderColabSetupSection(state, plat.colabManagedInstall);
     const colabVerifyCardHtml = renderColabVerifySection(state, plat.colabSupervisedVerify);
-    const colabDailyCardHtml = renderColabDailyRuntimeSection(state, plat.colabDailyRuntime);
+    const hasUnifiedDailyWorkspace = Boolean(plat.colabDailyRuntime);
+    const colabDailyCardHtml = renderColabDailyRuntimeSection(state, plat.colabDailyRuntime, {
+      cuBalanceText: cuBalanceSummaryText,
+      isCliInstalled: plat.dependency?.installed,
+      connectionStatus: plat.connectionStatus,
+    });
     const colabScriptR11CardHtml = renderColabScriptNotebookSection(state, plat.colabScriptR11);
     const colabReuseLongJobR12CardHtml = renderColabReuseLongJobSection(state, plat.colabLongJobR12);
 
@@ -1027,12 +1033,21 @@ export function renderColabView(state: PanelViewState, snapshot: HubSnapshot): s
         }" data-testid="colab-recognition-status-chip" data-recognition-status="${escapeHtml(recognition.status)}">${escapeHtml(COLAB_RECOGNITION_STATUS_LABELS[recognition.status] ?? recognition.statusLabel)}</span>`
       : "";
 
-    return `
-      ${releaseBanner}
-      ${errorBanner}
-      <section class="section-group" data-patch-key="colab-metrics">
+    const fallbackStandaloneLaunchHtml = !hasUnifiedDailyWorkspace
+      ? renderStandaloneLaunchSection(
+          state,
+          plat.colabHardwareOptions ?? DEFAULT_HW_OPTIONS,
+          plat.colabStartEligibility
+            ? plat.colabStartEligibility.canLaunchNormal
+            : Boolean(plat.colabSupervisedVerify?.evidenceSatisfiedForExecution),
+          2,
+        )
+      : "";
+
+    const metricsSectionHtml = `
+      <section class="section-group section-split" data-patch-key="colab-metrics">
         <div class="row-nowrap">
-          <h2>算力用量</h2>
+          <h3>算力用量与历史</h3>
           <button type="button" class="icon-btn" data-action="refresh" data-testid="btn-colab-refresh" aria-label="刷新算力用量" title="刷新算力用量" ${state.busy ? "disabled" : ""}>${renderIcon("refresh")}</button>
         </div>
         <div class="inline-group">${usageStateBadgeHtml}${recognitionStatusBadgeHtml}${staleBadgeHtml}${guardBadgeHtml}<span class="tag">${escapeHtml(plat.connectionStatusLabel)} · ${escapeHtml(plat.capabilityLevelLabel)}</span><span class="sub-text">${escapeHtml(sampledMeta)}</span></div>
@@ -1046,7 +1061,7 @@ export function renderColabView(state: PanelViewState, snapshot: HubSnapshot): s
           <div class="metric-col">
             <span class="metric-label">当前消耗</span>
             <b class="metric-big" data-testid="metric-colab-burn_rate"${burn.triState ? ` data-tri-state="${escapeHtml(burn.triState)}"` : ""}>${escapeHtml(burn.numText)}${burn.unitText ? `<span class="metric-unit">${escapeHtml(burn.unitText)}</span>` : ""}</b>
-            <span class="sub-text">${escapeHtml(burn.sourceLabel)}${burn.isVerifiedZero ? " · 已核实为零" : ""}${burn.isStale ? " · 待刷新" : ""}</span>
+            <span class="sub-text">${escapeHtml(burn.sourceLabel)}${bal.isVerifiedZero || burn.isVerifiedZero ? " · 已核实为零" : ""}${burn.isStale ? " · 待刷新" : ""}</span>
           </div>
         </div>
         <div class="sub-text" data-testid="colab-sampled-time">${
@@ -1057,40 +1072,42 @@ export function renderColabView(state: PanelViewState, snapshot: HubSnapshot): s
         ${sparklineHtml}
         ${renderRecognitionSection(recognition)}
       </section>
+    `;
+
+    return `
+      ${releaseBanner}
+      ${errorBanner}
       ${unconfiguredGuide}
       ${colabSetupCardHtml}
-      ${colabVerifyCardHtml}
       ${colabDailyCardHtml}
-      ${colabScriptR11CardHtml}
-      ${colabReuseLongJobR12CardHtml}
+      ${fallbackStandaloneLaunchHtml}
+      ${colabVerifyCardHtml}
       ${colabInPlaceNoticeHtml}
-      ${renderStandaloneLaunchSection(
-        state,
-        plat.colabHardwareOptions ?? DEFAULT_HW_OPTIONS,
-        plat.colabStartEligibility
-          ? plat.colabStartEligibility.canLaunchNormal
-          : Boolean(plat.colabSupervisedVerify?.evidenceSatisfiedForExecution),
-        2,
-      )}
-      ${renderStandaloneRuntimesList(state, plat.colabStandaloneRuntimes ?? [], plat.officialUrl)}
-      ${renderColabFilesSection(state, plat.colabStandaloneRuntimes ?? [], plat.colabFileTransfers ?? [])}
-      ${renderColabFileRoundtripSection(state, plat.colabFileRoundtrip)}
-      ${renderColabReuseSection(
-        state,
-        plat.colabStandaloneRuntimes ?? [],
-        plat.colabApprovedScripts ?? [],
-        plat.colabRuntimeHandoffs ?? [],
-        plat.colabControlCapabilities ?? [],
-      )}
       <section class="section-group section-split" data-patch-key="colab-runtimes">
         <div class="row-nowrap">
-          <h3>运行时</h3>
+          <h3>账号实例列表（区分自建与外部归属）</h3>
           <button type="button" class="btn-outline" data-action="refresh" ${state.busy ? "disabled" : ""}>${renderIcon("refresh")}<span>刷新</span></button>
         </div>
         ${runtimeSection}
       </section>
+      ${renderStandaloneRuntimesList(state, plat.colabStandaloneRuntimes ?? [], plat.officialUrl)}
+      ${colabScriptR11CardHtml}
+      ${colabReuseLongJobR12CardHtml}
       ${longJobHtml}
       ${shortJobHtml}
+      ${renderColabFileRoundtripSection(state, plat.colabFileRoundtrip)}
+      ${
+        !hasUnifiedDailyWorkspace || (plat.colabStandaloneRuntimes?.length ?? 0) > 0
+          ? `${renderColabFilesSection(state, plat.colabStandaloneRuntimes ?? [], plat.colabFileTransfers ?? [])}${renderColabReuseSection(
+              state,
+              plat.colabStandaloneRuntimes ?? [],
+              plat.colabApprovedScripts ?? [],
+              plat.colabRuntimeHandoffs ?? [],
+              plat.colabControlCapabilities ?? [],
+            )}`
+          : ""
+      }
+      ${metricsSectionHtml}
       <section class="section-group section-split" data-patch-key="colab-links">
         <div class="slot-list">
           <button type="button" class="slot-btn" data-action="open-utility-view" data-tab="tasks">
