@@ -70,7 +70,13 @@ export class FlowReadOnlyAdapter implements PlatformAdapter {
     this.locator = options.locator ?? new DefaultFlowExecutableLocator(options);
     this.contractMode = resolveFlowContractMode(options.env ?? process.env, options.contractMode);
     this.hasExplicitExecutor = Boolean(options.executor);
-    this.executor = options.executor ?? new NodeFlowCommandExecutor({ contractMode: this.contractMode });
+    this.executor =
+      options.executor ??
+      new NodeFlowCommandExecutor({
+        contractMode: this.contractMode,
+        managedRootDir: options.managedRootDir,
+        sourceEnv: options.env,
+      });
     this.cache = options.cache ?? new InMemoryFlowReadOnlyCache();
     this.now = options.now ?? (() => new Date());
     this.hasExplicitContractInspector = Boolean(options.contractInspector);
@@ -136,6 +142,11 @@ export class FlowReadOnlyAdapter implements PlatformAdapter {
    */
   async refreshCommandContractIfLive(): Promise<FlowCommandContractSummary | null> {
     const probe = this.locator.locate();
+    if (!probe.found && !this.hasExplicitStaticContract && !this.hasExplicitContractInspector) {
+      this.lastCommandContract = null;
+      this.lastContractFingerprint = null;
+      return null;
+    }
     if (this.canAutoInspectContract(probe)) {
       return this.inspectCommandContract();
     }

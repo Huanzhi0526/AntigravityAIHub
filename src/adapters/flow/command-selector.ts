@@ -1,8 +1,10 @@
 import { execFile } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import {
   HUB_ERROR_CODES,
+  HubError,
   sanitizeDisplayText,
   type FlowCommandContractSummary,
 } from "../../shared/index.js";
@@ -13,11 +15,17 @@ import {
   GFLOW_DEFAULT_TIMEOUT_MS,
   GFLOW_EXIT_CODE_CREDIT_CAP,
 } from "./constants.js";
-import { classifyFlowCommandIssue } from "./parser.js";
 import type {
-  FlowRealEditDriver,
-  FlowRealEditDriverInvocation,
-  FlowRealEditDriverOutput,
+  FlowImageEditDriver,
+  FlowImageEditDriverRequest,
+  FlowImageEditDriverResult,
+} from "./image-editor.js";
+import { classifyFlowCommandIssue } from "./parser.js";
+import {
+  buildRealFlowImageEditArgv,
+  type FlowRealEditDriver,
+  type FlowRealEditDriverInvocation,
+  type FlowRealEditDriverOutput,
 } from "./image-edit-contract.js";
 import { DefaultFlowExecutableLocator } from "./locator.js";
 import { buildIsolatedFlowEnv } from "./managed-setup.js";
@@ -580,6 +588,90 @@ export function createNodeFlowRealEditDriver(options: {
         outcome: "failed",
         errorMessage: "命令执行退出码为 0，但未在输出目录找到有效结果文件。",
       };
+    },
+  };
+}
+
+/**
+ * 0.4 Stage 04 (#82): Default packaged CLI-backed V14 panel/artifact `FlowImageEditDriver` for direct
+ * `reference_edit` (`gflow image i2i`) while keeping `inpaint_local` / `svg_edit` / local-path `upscale`
+ * honestly routed without faking mask inpaint.
+ */
+export function createNodeFlowImageEditorDriver(options: {
+  executablePath: string;
+  executor: FlowRealCliExecutor;
+  managedRootDir: string;
+  outRootDir: string;
+  timeoutMs?: number;
+}): FlowImageEditDriver {
+  const realDriver = createNodeFlowRealEditDriver(options);
+  return {
+    supportsDirectEdit: true,
+    supportsInpaint: false,
+    supportsUpscale: false,
+    supportsExtractAsset: false,
+    async executeEdit(req: FlowImageEditDriverRequest): Promise<FlowImageEditDriverResult> {
+      if (req.operation !== "reference_edit") {
+        throw new HubError({
+          code: HUB_ERROR_CODES.ADAPTER_UNAVAILABLE,
+          message: `gflow-cli 0.124.0 当前仅对本机原图文件直连支持参考改图（reference_edit），操作 ${req.operation} 不支持本机直连。`,
+          retryable: false,
+          possibleCharge: false,
+          nextAction: "请改用参考改图或通过网页接手完成该操作。",
+        });
+      }
+      const scratchDir = path.join(
+        options.outRootDir,
+        "v14-direct-scratch",
+        `edit-${Date.now()}-${crypto.randomBytes(4).toString("hex")}`,
+      );
+      fs.mkdirSync(scratchDir, { recursive: true });
+      try {
+        const prompt = req.instruction.trim() || "参考原图细节微调优化";
+        const argv = buildRealFlowImageEditArgv({
+          opId: "reference_edit",
+          prompt,
+          modelId: "nano3",
+          sourceRef: req.sourcePath,
+          extraRefs: req.extraRefPaths,
+          outDir: scratchDir,
+        });
+        const out = await realDriver.execute({
+          opId: "reference_edit",
+          argv,
+          parentPath: req.sourcePath,
+          parentSha256: req.sourceSha256,
+          prompt,
+          modelId: "nano3",
+          aspect: "16:9",
+          requestKey: `${req.sourceArtifactId}-v${req.versionNumber}`,
+        });
+        if (out.outcome === "outcome_unknown") {
+          throw new HubError({
+            code: HUB_ERROR_CODES.SUBMISSION_UNKNOWN,
+            message: out.errorMessage ?? "gflow 参考改图执行超时，结果不明（已禁止盲目重投）。",
+            retryable: false,
+            possibleCharge: true,
+            nextAction: "请先核对 Flow 最近生成记录，不要立即重复提交。",
+          });
+        }
+        if (out.outcome !== "completed" || !out.bytes || out.bytes.byteLength === 0) {
+          throw new HubError({
+            code: HUB_ERROR_CODES.ADAPTER_UNAVAILABLE,
+            message: out.errorMessage ?? "gflow 参考改图未产出有效图片文件。",
+            retryable: true,
+            possibleCharge: false,
+            nextAction: "请核对 Flow 登录会话与模型限次后重试。",
+          });
+        }
+        return {
+          bytes: out.bytes,
+          creditsCharged: 0,
+          remoteRef: out.remoteRef ?? null,
+        };
+      } finally {
+        fs.rmSync(scratchDir, { recursive: true, force: true });
+      }
     },
   };
 }

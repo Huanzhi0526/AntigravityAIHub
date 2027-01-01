@@ -95,11 +95,17 @@ function probeDirectoryForGflow(
   const relCandidates =
     platform === "win32"
       ? [
+          ["current", "Scripts", "gflow.exe"],
+          ["current", "venv", "Scripts", "gflow.exe"],
+          ["venv", "Scripts", "gflow.exe"],
           ["Scripts", "gflow.exe"],
           ["bin", "gflow.exe"],
           ["gflow.exe"],
         ]
       : [
+          ["current", "bin", "gflow"],
+          ["current", "venv", "bin", "gflow"],
+          ["venv", "bin", "gflow"],
           ["bin", "gflow"],
           ["gflow"],
         ];

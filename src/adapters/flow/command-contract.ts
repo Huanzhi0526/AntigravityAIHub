@@ -1319,6 +1319,25 @@ class NodeFlowHelpRunner implements FlowHelpRunner {
       const isNodeScript = /\.(?:mjs|js|cjs)$/i.test(executablePath);
       const spawnExe = isNodeScript ? process.execPath : executablePath;
       const spawnArgs = isNodeScript ? [executablePath, ...argv] : [...argv];
+      const safeContractEnv: Record<string, string> = {};
+      for (const [k, v] of Object.entries(process.env)) {
+        if (typeof v !== "string") continue;
+        if (
+          /(?:API_KEY|AUTH_TOKEN|ACCESS_TOKEN|REFRESH_TOKEN|SECRET_KEY|COOKIE|DOTENV)/i.test(k) ||
+          k.toUpperCase() === "GOOGLE_APPLICATION_CREDENTIALS" ||
+          k.toUpperCase() === "HF_TOKEN"
+        ) {
+          continue;
+        }
+        safeContractEnv[k] = v;
+      }
+      safeContractEnv.GFLOW_CLI_HOME = options.isolatedHomeDir;
+      safeContractEnv.GFLOW_CLI_UPDATE_CHECK = "0";
+      safeContractEnv.GFLOW_CLI_DISABLE_DOTENV = "1";
+      safeContractEnv.PYTHONNOUSERSITE = "1";
+      safeContractEnv.NO_COLOR = "1";
+      safeContractEnv.PYTHONUTF8 = "1";
+
       execFile(
         spawnExe,
         spawnArgs,
@@ -1328,13 +1347,7 @@ class NodeFlowHelpRunner implements FlowHelpRunner {
           timeout: options.timeoutMs,
           maxBuffer: MAX_HELP_OUTPUT_BYTES,
           encoding: "utf-8",
-          env: {
-            ...process.env,
-            GFLOW_CLI_HOME: options.isolatedHomeDir,
-            GFLOW_CLI_UPDATE_CHECK: "0",
-            NO_COLOR: "1",
-            PYTHONUTF8: "1",
-          },
+          env: safeContractEnv,
         },
         (error, stdout, stderr) => {
           const outText = typeof stdout === "string" ? stdout : "";

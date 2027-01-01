@@ -52,7 +52,11 @@ import {
   FLOW_ASSETS_R19_CLI_VERSION,
   FLOW_ASSETS_R19_IMAGE_DOWNLOAD_LIMITATION,
   FLOW_ASSETS_R19_REQUEST_KEY_HONESTY,
+  FlowReadOnlyAdapter,
   FlowRealAssetRecoveryService,
+  createNodeFlowImageEditorDriver,
+  createNodeFlowRealEditDriver,
+  createNodeFlowVideoEditCloudExecutor,
   type FlowCommandSelector,
   // V19 (#39)
   GeminiChatEngine,
@@ -1331,6 +1335,10 @@ export class HubService {
   // R19 (#67)
   readonly flowAssetRecovery: FlowRealAssetRecoveryService;
   private readonly flowCommandSelector?: FlowCommandSelector;
+  private readonly flowManagedRootDir: string;
+  private readonly flowEditR15OutDir: string;
+  private readonly allowDynamicFlowExecutorRebind: boolean;
+  private readonly allowDynamicFlowImageEditorRebind: boolean;
   private readonly ownedAiStudioStore: AiStudioStore | null;
   private readonly adapters: AdapterRegistry;
   private readonly policy: PolicyProvider;
@@ -1523,6 +1531,7 @@ export class HubService {
       deps.db.dbPath === ":memory:"
         ? path.join(os.tmpdir(), "ai-hub-ephemeral-managed-tools", "flow")
         : path.join(path.dirname(deps.db.dbPath), "managed-tools", "flow");
+    this.flowManagedRootDir = managedFlowRootDir;
     this.flowManagedSetup =
       deps.flowManagedSetupManager ??
       new FlowManagedSetupManager({
@@ -1599,6 +1608,7 @@ export class HubService {
       deps.db.dbPath === ":memory:"
         ? path.join(os.tmpdir(), "ai-hub-ephemeral-flow-image-edits-r15")
         : path.join(path.dirname(deps.db.dbPath), "artifacts", "flow-image-edits-r15");
+    this.flowEditR15OutDir = flowEditR15OutDir;
     this.flowImageEditR15 =
       deps.flowImageEditR15Runner ??
       new FlowRealImageEditRunner({
@@ -1623,6 +1633,17 @@ export class HubService {
         clock: this.clock,
       });
     this.flowCommandSelector = deps.flowCommandSelector;
+    this.allowDynamicFlowExecutorRebind =
+      Boolean(deps.flowCommandSelector) &&
+      !deps.flowVideoT2vRunner &&
+      !deps.flowVideoMultiAssetRunner &&
+      !deps.flowVideoEditPipeline &&
+      !deps.flowImageEditR15Runner &&
+      !deps.flowAssetRecoveryService;
+    this.allowDynamicFlowImageEditorRebind =
+      Boolean(deps.flowCommandSelector) &&
+      !deps.flowImageEditor &&
+      (!deps.flowImageEditDriver || Boolean(deps.flowImageEditR15Driver));
     if (deps.aiStudio) {
       this.aiStudio = deps.aiStudio;
       this.ownedAiStudioStore = null;
@@ -2048,9 +2069,20 @@ export class HubService {
     }
 
     const result = await this.flowManagedSetup.performAction(input, callerRole);
+    const shouldRefreshFlowState =
+      input.action === "install" ||
+      input.action === "retry_install" ||
+      input.action === "login" ||
+      input.action === "recheck" ||
+      input.action === "confirm_account_switch" ||
+      input.action === "reject_account_switch" ||
+      input.action === "remove";
+    if (shouldRefreshFlowState) {
+      await this.refreshFlowRuntimeBindings();
+    }
     const snapshot = await this.buildSnapshotForScope(scope, host, {
       callerRole,
-      refresh: false,
+      refresh: shouldRefreshFlowState,
       reason: result.message,
     });
     return {
@@ -2058,6 +2090,61 @@ export class HubService {
       result,
       snapshot,
     };
+  }
+
+  /**
+   * 0.4 Stage 04 (#82): Re-discovers Flow CLI immediately after one-click install / login / removal
+   * and hot-rebinds all Flow image, video, edit, scene, and asset-recovery executors without restarting Antigravity.
+   */
+  async refreshFlowRuntimeBindings(): Promise<void> {
+    if (!this.flowCommandSelector || !this.allowDynamicFlowExecutorRebind) {
+      return;
+    }
+    const selected = this.flowCommandSelector.resolveExecutable();
+    const exePath = selected.found
+      ? (selected.nodeScriptPath ?? selected.executablePath)
+      : null;
+    const cliExecutor = selected.found ? this.flowCommandSelector.createCliExecutor() : null;
+
+    this.flowVideoT2vRunner.rebindCliExecutor(exePath, cliExecutor);
+    this.flowVideoMultiAssetRunner.rebindCliExecutor(exePath, cliExecutor);
+    this.flowAssetRecovery.rebindCliExecutor(exePath, cliExecutor);
+    if (this.allowDynamicFlowImageEditorRebind) {
+      this.flowImageEditor.setEditDriver(
+        exePath && cliExecutor
+          ? createNodeFlowImageEditorDriver({
+              executablePath: exePath,
+              executor: cliExecutor,
+              managedRootDir: this.flowManagedRootDir,
+              outRootDir: this.flowEditR15OutDir,
+            })
+          : undefined,
+      );
+    }
+    this.flowImageEditR15.setDriver(
+      exePath && cliExecutor
+        ? createNodeFlowRealEditDriver({
+            executablePath: exePath,
+            executor: cliExecutor,
+            managedRootDir: this.flowManagedRootDir,
+            outRootDir: this.flowEditR15OutDir,
+          })
+        : null,
+    );
+    this.flowVideoEditPipeline.setCloudExecutor(
+      exePath && cliExecutor
+        ? createNodeFlowVideoEditCloudExecutor({
+            executablePath: exePath,
+            executor: cliExecutor,
+            managedRootDir: this.flowManagedRootDir,
+          })
+        : null,
+    );
+
+    const flowAdapter = this.adapters.getAdapter("flow");
+    if (flowAdapter instanceof FlowReadOnlyAdapter && !selected.isTestRecorder) {
+      await flowAdapter.refreshCommandContractIfLive().catch(() => undefined);
+    }
   }
 
   // R28 (#76): Shared public HubService entry for 4-tool independent verification & injection guard

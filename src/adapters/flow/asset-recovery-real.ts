@@ -530,8 +530,8 @@ export class FlowRealAssetRecoveryService {
   private readonly db: HubDatabase;
   private readonly artifactsRootDir: string;
   private readonly managedRootDir: string;
-  private readonly executablePath: string | null;
-  private readonly executor: FlowRealCliExecutor;
+  private executablePath: string | null;
+  private executor: FlowRealCliExecutor;
   private readonly timeoutMs: number;
   private readonly clock: () => Date;
   private lastRecoveryResult: FlowAssetRecoveryResultR19 | null = null;
@@ -557,6 +557,13 @@ export class FlowRealAssetRecoveryService {
 
   getArtifactsRootDir(): string {
     return this.artifactsRootDir;
+  }
+
+  rebindCliExecutor(executablePath: string | null, executor?: FlowRealCliExecutor | null): void {
+    this.executablePath = executablePath;
+    if (executor) {
+      this.executor = executor;
+    }
   }
 
   getLastRecoveryResult(): FlowAssetRecoveryResultR19 | null {

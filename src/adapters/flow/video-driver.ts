@@ -67,6 +67,7 @@ import {
   type FlowContractMode,
 } from "./command-selector.js";
 import type { FlowImageStepDriver } from "./image-driver.js";
+import { buildFlowSubprocessEnv } from "./executor.js";
 import { DefaultFlowExecutableLocator } from "./locator.js";
 import { classifyFlowCommandIssue } from "./parser.js";
 import type { FlowCommandResult, FlowExecutableLocator } from "./types.js";
@@ -125,6 +126,7 @@ export interface FlowVideoStepDriverOptions {
   ledger?: FlowVideoLedger;
   locator?: FlowExecutableLocator;
   executor?: FlowVideoCommandExecutor;
+  managedRootDir?: string;
   cliScriptPath?: string;
   contractMode?: FlowContractMode;
   disabled?: boolean;
@@ -965,6 +967,14 @@ export function buildFlowVideoDownloadArgv(params: {
  * - Strictly enforces `shell: false`, `windowsHide: true`, timeout, and output bounds.
  */
 export class NodeFlowVideoCommandExecutor implements FlowVideoCommandExecutor {
+  private readonly managedRootDir?: string;
+  private readonly sourceEnv?: NodeJS.ProcessEnv;
+
+  constructor(options?: { managedRootDir?: string; sourceEnv?: NodeJS.ProcessEnv }) {
+    this.managedRootDir = options?.managedRootDir;
+    this.sourceEnv = options?.sourceEnv;
+  }
+
   async run(request: FlowVideoCommandRequest): Promise<FlowCommandResult> {
     assertFlowVideoCommandArgv(request.argv);
 
@@ -976,6 +986,11 @@ export class NodeFlowVideoCommandExecutor implements FlowVideoCommandExecutor {
       : isNodeScriptPath
         ? [request.executablePath, ...request.argv]
         : [...request.argv];
+    const execEnv = buildFlowSubprocessEnv({
+      managedRootDir: this.managedRootDir,
+      sourceEnv: this.sourceEnv,
+      overrides: request.envOverrides,
+    });
 
     return new Promise<FlowCommandResult>((resolve) => {
       execFile(
@@ -984,16 +999,12 @@ export class NodeFlowVideoCommandExecutor implements FlowVideoCommandExecutor {
         {
           shell: false,
           windowsHide: true,
+          ...(execEnv.cwd ? { cwd: execEnv.cwd } : {}),
           timeout: request.timeoutMs,
           maxBuffer: MAX_OUTPUT_BYTES,
           encoding: "utf-8",
           signal: request.signal,
-          env: {
-            ...process.env,
-            NO_COLOR: "1",
-            PYTHONUTF8: "1",
-            ...(request.envOverrides ?? {}),
-          },
+          env: execEnv.env,
         },
         (error, stdout, stderr) => {
           const outText = typeof stdout === "string" ? stdout : "";
@@ -1259,8 +1270,15 @@ export class FlowVideoStepDriver implements StepExecutionDriver {
         platform: options.platform,
         disabled: isTruthyFlag(this.env[FLOW_ENV_KEYS.DISABLED]) || isFalsyFlag(this.env[FLOW_ENV_KEYS.ENABLED]),
       });
-    this.hasInjectedExecutor = Boolean(options.executor);
-    this.executor = options.executor ?? new NodeFlowVideoCommandExecutor();
+    this.hasInjectedExecutor = Boolean(
+      options.executor && !(options.executor instanceof NodeFlowVideoCommandExecutor),
+    );
+    this.executor =
+      options.executor ??
+      new NodeFlowVideoCommandExecutor({
+        managedRootDir: options.managedRootDir,
+        sourceEnv: this.env,
+      });
     this.timeoutMs = options.timeoutMs ?? GFLOW_DEFAULT_TIMEOUT_MS;
     this.pollIntervalMs =
       options.pollIntervalMs ??

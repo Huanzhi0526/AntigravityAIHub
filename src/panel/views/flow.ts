@@ -296,31 +296,18 @@ function renderFlowImageComposer(
       <div class="composer-box">
         <textarea
           id="flow-prompt-input"
+          rows="2"
           aria-label="Flow 提示词"
           data-flow-prompt="true"
-          placeholder="描述想生成的画面细节"
+          placeholder="描述想生成的画面细节（未连接也可先编辑并自动保存）"
         >${escapeHtml(state.flowPromptDraft)}</textarea>
-        <div class="field-stack">
-          ${renderSourcePickerField(state, {
-            target: "flow_image_refs",
-            label: "参考图素材（可选）",
-            buttonLabel: "添加参考图",
-            multiple: true,
-            defaultMediaFilter: "image",
-          })}
-          <details class="source-manual-details" open>
-            <summary>高级：手动查看或编辑已授权路径</summary>
-            <label class="field-label" for="flow-image-refs-input">授权参考图路径（可选，每行一个）</label>
-            <textarea
-              id="flow-image-refs-input"
-              class="field-textarea flow-refs-textarea"
-              data-testid="flow-image-refs"
-              data-flow-refs="true"
-              rows="2"
-              placeholder="填写项目已授权输入目录内的本地参考图路径（留空则为文生图）"
-            >${escapeHtml(state.flowImageRefsDraft)}</textarea>
-          </details>
-        </div>
+        ${renderSourcePickerField(state, {
+          target: "flow_image_refs",
+          label: "参考图素材（可选）",
+          buttonLabel: "添加参考图",
+          multiple: true,
+          defaultMediaFilter: "image",
+        })}
         <div class="composer-params">
           <select id="flow-image-model" aria-label="图片模型" data-flow-param="imageModel">
             ${selectOptions(["Nano Banana", "Nano Banana Pro", "imagen-4"], state.flowImageModel)}
@@ -335,18 +322,6 @@ function renderFlowImageComposer(
             <option value="daily_flow_credits" ${state.flowCreditPool === "daily_flow_credits" ? "selected" : ""}>每日 Flow 积分</option>
             <option value="monthly_flow_credits" ${state.flowCreditPool === "monthly_flow_credits" ? "selected" : ""}>月度 Flow 积分</option>
           </select>
-        </div>
-        <div class="flow-quote-input-row">
-          <label class="field-label" for="flow-credits-per-item">单张报价上界（积分，留空视为未知）</label>
-          <input
-            id="flow-credits-per-item"
-            class="field-input flow-credits-input"
-            type="text"
-            inputmode="decimal"
-            data-flow-credits-per-item="true"
-            value="${escapeHtml(state.flowCreditsPerItemDraft)}"
-            placeholder="如 0 或 2"
-          />
         </div>
         <div class="row flow-composer-actions">
           <button type="button" class="btn-link" data-action="open-settings-section" data-section="budget">查看积分上限</button>
@@ -405,6 +380,32 @@ function renderFlowImageComposer(
             }
           </div>
         </div>
+        <details class="source-manual-details" open>
+          <summary>高级：手动查看路径或填写单张报价上界</summary>
+          <div class="field-stack">
+            <label class="field-label" for="flow-image-refs-input">授权参考图路径（可选，每行一个）</label>
+            <textarea
+              id="flow-image-refs-input"
+              class="field-textarea flow-refs-textarea"
+              data-testid="flow-image-refs"
+              data-flow-refs="true"
+              rows="2"
+              placeholder="填写项目已授权输入目录内的本地参考图路径（留空则为文生图）"
+            >${escapeHtml(state.flowImageRefsDraft)}</textarea>
+            <div class="flow-quote-input-row">
+              <label class="field-label" for="flow-credits-per-item">单张报价上界（积分，留空视为未知）</label>
+              <input
+                id="flow-credits-per-item"
+                class="field-input flow-credits-input"
+                type="text"
+                inputmode="decimal"
+                data-flow-credits-per-item="true"
+                value="${escapeHtml(state.flowCreditsPerItemDraft)}"
+                placeholder="如 0 或 2"
+              />
+            </div>
+          </div>
+        </details>
       </div>
     </section>
   `;
@@ -524,24 +525,52 @@ function renderFlowVideoComposerSection(
     inputMode === "image_to_video"
       ? `
         <div class="field-group">
+          ${renderSourcePickerField(state, {
+            target: "flow_video_start",
+            label: "首帧/源图片",
+            buttonLabel: "选取首帧图片",
+            multiple: false,
+            defaultMediaFilter: "image",
+          })}
           <label class="sub-text" for="flow-video-start-frame">首帧/源图片（已授权路径）</label>
-          <input type="text" id="flow-video-start-frame" class="text-input" data-testid="flow-video-start-frame" data-flow-video-input="startFramePath" value="${escapeHtml(state.flowVideoStartFramePath)}" placeholder="例如：authorized/start.png" />
+          <input type="text" id="flow-video-start-frame" class="text-input" data-testid="flow-video-start-frame" data-flow-video-input="startFramePath" value="${escapeHtml(state.flowVideoStartFramePath)}" placeholder="已选素材自动填入，例如：authorized/start.png" />
         </div>
       `
       : inputMode === "first_last_frame"
         ? `
           <div class="field-group">
+            ${renderSourcePickerField(state, {
+              target: "flow_video_start",
+              label: "首帧图片",
+              buttonLabel: "选取首帧图片",
+              multiple: false,
+              defaultMediaFilter: "image",
+            })}
             <label class="sub-text" for="flow-video-start-frame">首帧图片（已授权路径）</label>
-            <input type="text" id="flow-video-start-frame" class="text-input" data-testid="flow-video-start-frame" data-flow-video-input="startFramePath" value="${escapeHtml(state.flowVideoStartFramePath)}" placeholder="例如：authorized/start.png" />
+            <input type="text" id="flow-video-start-frame" class="text-input" data-testid="flow-video-start-frame" data-flow-video-input="startFramePath" value="${escapeHtml(state.flowVideoStartFramePath)}" placeholder="已选素材自动填入，例如：authorized/start.png" />
           </div>
           <div class="field-group">
+            ${renderSourcePickerField(state, {
+              target: "flow_video_end",
+              label: "尾帧图片",
+              buttonLabel: "选取尾帧图片",
+              multiple: false,
+              defaultMediaFilter: "image",
+            })}
             <label class="sub-text" for="flow-video-end-frame">尾帧图片（已授权路径）</label>
-            <input type="text" id="flow-video-end-frame" class="text-input" data-testid="flow-video-end-frame" data-flow-video-input="endFramePath" value="${escapeHtml(state.flowVideoEndFramePath)}" placeholder="例如：authorized/end.png" />
+            <input type="text" id="flow-video-end-frame" class="text-input" data-testid="flow-video-end-frame" data-flow-video-input="endFramePath" value="${escapeHtml(state.flowVideoEndFramePath)}" placeholder="已选素材自动填入，例如：authorized/end.png" />
           </div>
         `
         : inputMode === "reference_assets"
           ? `
             <div class="field-group">
+              ${renderSourcePickerField(state, {
+                target: "flow_video_refs",
+                label: "角色/参考图片（1–3 张）",
+                buttonLabel: "选取参考图片",
+                multiple: true,
+                defaultMediaFilter: "image",
+              })}
               <label class="sub-text" for="flow-video-ref-assets">参考图片路径（1–3 张，换行或逗号分隔）</label>
               <textarea id="flow-video-ref-assets" class="text-input" rows="2" data-testid="flow-video-ref-assets" data-flow-video-input="referenceAssetPaths" placeholder="例如：authorized/hero.png&#10;authorized/prop.png">${escapeHtml(state.flowVideoReferencePaths)}</textarea>
             </div>
@@ -580,6 +609,13 @@ function renderFlowVideoComposerSection(
       ${estimateCardHtml}
       ${submitStatusHtml}
       <div class="composer-box">
+        <textarea
+          id="flow-prompt-input"
+          rows="2"
+          aria-label="Flow 提示词"
+          data-flow-prompt="true"
+          placeholder="描述镜头运动、构图和时长（不复用图片报价）"
+        >${escapeHtml(state.flowPromptDraft)}</textarea>
         <div class="composer-params">
           <select id="flow-video-input-mode" aria-label="输入方式" data-testid="flow-video-input-mode" data-flow-param="videoInputMode">
             <option value="text_to_video" ${inputMode === "text_to_video" ? "selected" : ""}>文字生成</option>
@@ -604,17 +640,7 @@ function renderFlowVideoComposerSection(
             <option value="monthly_flow_credits" ${state.flowVideoCreditPool === "monthly_flow_credits" ? "selected" : ""}>月度 Flow 积分</option>
           </select>
         </div>
-        <div class="field-group">
-          <label class="sub-text" for="flow-video-credit-cap">单条积分上界（可选，提交前仍会按规格实时复核）</label>
-          <input type="number" min="0" step="1" id="flow-video-credit-cap" class="text-input" data-testid="flow-video-credit-cap" data-flow-video-input="creditsPerItemUpperBound" value="${escapeHtml(state.flowVideoCreditUpperBound)}" placeholder="例如：10（留空则依赖实时报价源）" />
-        </div>
         ${fileInputsHtml}
-        <textarea
-          id="flow-prompt-input"
-          aria-label="Flow 提示词"
-          data-flow-prompt="true"
-          placeholder="描述镜头运动、构图和时长（不复用图片报价）"
-        >${escapeHtml(state.flowPromptDraft)}</textarea>
         <div class="action-row" style="justify-content:space-between;flex-wrap:wrap;">
           <button type="button" class="btn-link" data-action="open-settings-section" data-section="budget">查看积分上限</button>
           <div class="inline-group" style="flex-wrap:wrap;">
@@ -664,6 +690,10 @@ function renderFlowVideoComposerSection(
                   }>${renderIcon("send")}<span>生成视频</span></button>`
             }
           </div>
+        </div>
+        <div class="field-group">
+          <label class="sub-text" for="flow-video-credit-cap">单条积分上界（可选，提交前仍会按规格实时复核）</label>
+          <input type="number" min="0" step="1" id="flow-video-credit-cap" class="text-input" data-testid="flow-video-credit-cap" data-flow-video-input="creditsPerItemUpperBound" value="${escapeHtml(state.flowVideoCreditUpperBound)}" placeholder="例如：10（留空则依赖实时报价源）" />
         </div>
       </div>
     </section>
@@ -879,6 +909,13 @@ function renderFlowImageEditSection(
           >${escapeHtml(state.flowEditInstruction)}</textarea>
         </div>
         <div class="field-group">
+          ${renderSourcePickerField(state, {
+            target: "flow_edit_refs",
+            label: "额外参考图素材（可选）",
+            buttonLabel: "添加参考图",
+            multiple: true,
+            defaultMediaFilter: "image",
+          })}
           <label class="sub-text" for="flow-edit-extra-refs">额外参考图路径（可选，须在已授权目录内）</label>
           <textarea
             id="flow-edit-extra-refs"
@@ -1233,7 +1270,7 @@ function renderFlowCommandContractCard(plat: PlatformStatusSummary): string {
       <div class="sub-text" data-testid="flow-contract-blocked">${escapeHtml(blockedSummary)}</div>
       ${
         unsupportedRows
-          ? `<details class="flat-details" ${cc.status !== "verified" ? "open" : ""}>
+          ? `<details class="flat-details" ${cc.status === "drifted" ? "open" : ""}>
               <summary><span>不可执行 / 漂移项明细（${cc.unsupportedActions.length}）</span></summary>
               <ul class="flat-list" data-testid="flow-contract-unsupported-list">${unsupportedRows}</ul>
             </details>`
@@ -1325,10 +1362,10 @@ export function renderFlowView(state: PanelViewState, snapshot: HubSnapshot): st
             : `
               <div class="notice" data-testid="flow-setup-notice" data-readiness-state="${isFlowNotInstalled ? "not_installed" : "login_required"}">
                 <div class="row-nowrap">
-                  <div class="priority-title">${isFlowNotInstalled ? "未安装隔离版 gflow-cli" : "Flow 尚未登录"}</div>
+                  <div class="priority-title">${isFlowNotInstalled ? "未连接 Flow（可先编写提示词）" : "Flow 尚未登录"}</div>
                   <span class="tag tag-warn" data-testid="flow-readiness-badge">${isFlowNotInstalled ? "未装" : "需登录"}</span>
                 </div>
-                <p class="sub-text">${isFlowNotInstalled ? "输入内容可继续编辑保存；安装并连接 Flow 后才会开放生成。此版本不执行真实下载或登录。" : "已检测到 Flow 组件，请在当前任务原处完成账号登录后再核对可用限额。"}</p>
+                <p class="sub-text">${isFlowNotInstalled ? "可先在下方写提示词与选素材；点击「安装并连接 Flow」即可一键准备隔离环境并登录，完成后自动回到原草稿。" : "已定位 Flow 组件，请在专用隔离窗口完成登录后自动复查可用额度。"}</p>
                 <div class="action-row">
                   <button type="button" class="btn-solid" data-action="r01-in-place-next-step" data-platform="flow" data-cap-id="flow:image" data-step-kind="${isFlowNotInstalled ? "install_and_connect" : "login"}" data-testid="flow-install-connect-btn">${isFlowNotInstalled ? "安装并连接 Flow" : "登录账号"}</button>
                   <button type="button" class="btn-outline" data-action="refresh" data-testid="flow-recheck-btn" ${state.busy ? "disabled" : ""}>重新检查</button>
@@ -1383,9 +1420,11 @@ export function renderFlowView(state: PanelViewState, snapshot: HubSnapshot): st
 
     let contentHtml = "";
     if (mode === "edit") {
+      // 0.4 Stage 04 (#82): Editor-First layout — image/video edit form placed above capability matrix tables
       contentHtml = `
-        ${renderFlowImageEditMatrixCard(snapshot, plat)}
         ${renderFlowImageEditSection(state, snapshot, plat)}
+        ${renderFlowVideoEditCard(state, plat)}
+        ${renderFlowVideoSceneSection(state, snapshot)}
         <section class="section-group" data-patch-key="flow-edit">
           <h3>快捷复用素材</h3>
           <div class="slot-list">
@@ -1415,16 +1454,15 @@ export function renderFlowView(state: PanelViewState, snapshot: HubSnapshot): st
             </button>
           </div>
         </section>
-        ${renderFlowVideoEditCard(state, plat)}
-        ${renderFlowVideoSceneSection(state, snapshot)}
+        ${renderFlowImageEditMatrixCard(snapshot, plat)}
       `;
     } else if (mode === "image") {
-      // V13 (#33) + R14 (#62): Dedicated Flow Image mode UI with 0-credit per-model rolling 24h quota card
+      // 0.4 Stage 04 (#82): Editor-First Flow Image layout — composer & results placed BEFORE quota long-tables
       contentHtml = `
-        ${renderFlowImageQuotaCard(snapshot, plat)}
-        ${renderFlowImagePoolStrip(snapshot, plat)}
-        ${renderFlowImageGallery(state, plat)}
         ${renderFlowImageComposer(state, snapshot, plat)}
+        ${renderFlowImageGallery(state, plat)}
+        ${renderFlowImagePoolStrip(snapshot, plat)}
+        ${renderFlowImageQuotaCard(snapshot, plat)}
       `;
     } else {
       const itemsHtml =
@@ -1438,14 +1476,13 @@ export function renderFlowView(state: PanelViewState, snapshot: HubSnapshot): st
           )}</div>`
         : "";
 
-      // V15 (#35): Dedicated spec-bound Flow video composer (Image mode above stays intact!)
-      // R16 (#64): Mount verified gflow-cli 0.124.0 5-dim limits & pool-isolation guard card inside Video mode ONLY
+      // 0.4 Stage 04 (#82): Editor-First Flow Video layout — composer & results placed BEFORE 5-dim diagnostic tables
       contentHtml = `
         ${videoDisabledBanner}
-        ${renderFlowVideoLimitsCard(state, plat)}
-        ${renderFlowVideoMultiAssetCard(state, plat)}
-        ${itemsHtml}
         ${renderFlowVideoComposerSection(state, plat, creditMetrics)}
+        ${itemsHtml}
+        ${renderFlowVideoMultiAssetCard(state, plat)}
+        ${renderFlowVideoLimitsCard(state, plat)}
       `;
     }
 
@@ -1455,9 +1492,9 @@ export function renderFlowView(state: PanelViewState, snapshot: HubSnapshot): st
       ${connectionNotice}
       ${inPlaceNoticeHtml}
       ${renderFlowManagedSetupCard(state, plat)}
-      ${renderFlowCommandContractCard(plat)}
       ${contentHtml}
       ${renderFlowAssetsRecoveryCard(plat)}
+      ${renderFlowCommandContractCard(plat)}
       ${flowDetailsHtml}
     `;
   });

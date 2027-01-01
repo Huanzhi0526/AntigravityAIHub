@@ -117,6 +117,7 @@ export interface FlowExecutableLocator {
 export interface FlowAdapterOptions {
   executablePath?: string;
   isolatedDir?: string;
+  managedRootDir?: string;
   disabled?: boolean;
   allowPathFallback?: boolean;
   expectedVersion?: string;

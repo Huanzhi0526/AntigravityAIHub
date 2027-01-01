@@ -505,6 +505,7 @@ function ingestSnapshotFromStructuredContent(
     requestScopeEpoch?: number;
     requestProjectId?: string | null;
     isProjectSwitch?: boolean;
+    fromHostNotification?: boolean;
   } = {},
 ): boolean {
   let candidate = structuredContent;
@@ -535,10 +536,21 @@ function ingestSnapshotFromStructuredContent(
     }
   }
 
-  // Drop stale / out-of-order poll & non-switch responses strictly by sequence counter & stateVersion.
-  // Project switches are already strictly ordered by activeScopeEpoch above; authoritative switch resets highestAppliedStateVersion.
+  const nextProjectId = candidate.activeProject?.projectId ?? null;
+  const nextAccountScope = resolveSnapshotAccountScope(candidate);
+  const projectChanged = hasReceivedInitialSnapshot && nextProjectId !== state.loadedProjectId;
+  const accountChanged =
+    hasReceivedInitialSnapshot && nextAccountScope !== (state.loadedAccountAlias ?? "");
+  const isAuthoritativeProjectChange =
+    Boolean(options.isProjectSwitch) || (Boolean(options.fromHostNotification) && projectChanged);
+
+  // Drop stale / out-of-order poll & non-switch responses strictly by sequence counter & per-project stateVersion.
+  // Project switches are ordered by activeScopeEpoch (panel) or authoritative host notification; reset highestAppliedStateVersion on project change.
   if (options.fromPollSeq !== undefined) {
     if (options.fromPollSeq < highestAppliedPollSeq) {
+      return false;
+    }
+    if (hasReceivedInitialSnapshot && nextProjectId !== state.loadedProjectId) {
       return false;
     }
     if (candidate.stateVersion < highestAppliedStateVersion) {
@@ -547,21 +559,15 @@ function ingestSnapshotFromStructuredContent(
     highestAppliedPollSeq = options.fromPollSeq;
   } else if (
     hasReceivedInitialSnapshot &&
-    !options.isProjectSwitch &&
+    !isAuthoritativeProjectChange &&
     candidate.stateVersion < highestAppliedStateVersion
   ) {
     return false;
   }
 
-  highestAppliedStateVersion = options.isProjectSwitch
+  highestAppliedStateVersion = isAuthoritativeProjectChange
     ? candidate.stateVersion
     : Math.max(highestAppliedStateVersion, candidate.stateVersion);
-
-  const nextProjectId = candidate.activeProject?.projectId ?? null;
-  const nextAccountScope = resolveSnapshotAccountScope(candidate);
-  const projectChanged = hasReceivedInitialSnapshot && nextProjectId !== state.loadedProjectId;
-  const accountChanged =
-    hasReceivedInitialSnapshot && nextAccountScope !== (state.loadedAccountAlias ?? "");
 
   if (!hasReceivedInitialSnapshot) {
     hydratedFlowComposerScopeKey = "";
@@ -2747,6 +2753,7 @@ app.ontoolresult = (result) => {
   const isInitial = !hasReceivedInitialSnapshot;
   const updated = ingestSnapshotFromStructuredContent(result.structuredContent, {
     syncTabFromServer: isInitial,
+    fromHostNotification: true,
   });
   if (updated) {
     render({ resetScroll: isInitial, background: !isInitial });
@@ -2810,19 +2817,22 @@ function syncSourcePickerTargetToField(target: SourcePickerTargetId): void {
       state.flowVideoStartFramePath = first;
       state.flowVideoMultiStartFramePath = first;
       state.flowVideoEstimate = null;
-      state.flowVideoMultiPreview = null;
+      if (state.flowVideoMultiPreview) state.flowVideoMultiDirty = true;
+      state.flowVideoMultiTracker.syncContext(buildFlowVideoMultiDraftKey(state));
       break;
     case "flow_video_end":
       state.flowVideoEndFramePath = first;
       state.flowVideoMultiEndFramePath = first;
       state.flowVideoEstimate = null;
-      state.flowVideoMultiPreview = null;
+      if (state.flowVideoMultiPreview) state.flowVideoMultiDirty = true;
+      state.flowVideoMultiTracker.syncContext(buildFlowVideoMultiDraftKey(state));
       break;
     case "flow_video_refs":
       state.flowVideoReferencePaths = joined;
       state.flowVideoMultiRefPathsText = joined;
       state.flowVideoEstimate = null;
-      state.flowVideoMultiPreview = null;
+      if (state.flowVideoMultiPreview) state.flowVideoMultiDirty = true;
+      state.flowVideoMultiTracker.syncContext(buildFlowVideoMultiDraftKey(state));
       break;
     case "flow_edit_refs":
       state.flowEditExtraRefsDraft = joined;

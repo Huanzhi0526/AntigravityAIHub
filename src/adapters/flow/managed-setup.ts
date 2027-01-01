@@ -1,3 +1,4 @@
+import { spawn, type ChildProcess } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -16,11 +17,25 @@ import {
   type FlowPinnedReleaseDisclosure,
 } from "../../shared/index.js";
 import type { HubDatabase } from "../../storage/index.js";
+import {
+  ManagedDownloadError,
+  ensureUvExecutable,
+  fetchVerifiedBytes,
+  isLoopbackTestUrl,
+  isManagedNetworkInstallerAvailable,
+  runIsolatedManagedCommand,
+} from "../shared/managed-uv.js";
 import { DefaultFlowCommandContractInspector } from "./command-contract.js";
 import { GFLOW_BASELINE_VERSION, GFLOW_RECOMMENDED_PYTHON, GFLOW_TOOL_NAME } from "./constants.js";
-import { DefaultFlowExecutableLocator } from "./locator.js";
+import { DefaultFlowExecutableLocator, parseGflowVersionOutput } from "./locator.js";
 import { deriveRedactedFlowAccountAlias, parseFlowAuthStatus } from "./parser.js";
 import type { FlowCommandResult } from "./types.js";
+
+export const FLOW_PINNED_WHEEL_FILENAME = "gflow_cli-0.124.0-py3-none-any.whl";
+export const FLOW_PINNED_WHEEL_URL =
+  "https://files.pythonhosted.org/packages/68/7d/02cd64a26a7b9d3c3f1b5e0f237f15a4e03ecd24274e204dbe98aefb65f9/gflow_cli-0.124.0-py3-none-any.whl";
+export const FLOW_PINNED_WHEEL_SHA256 =
+  "7d6c60d5fd180d401f00b2ddf0599c9cb23f2026196d2fa84d7c69f8ec2f4850";
 
 /**
  * 专用隔离交互式登录命令参数（严格独立于只读白名单 `ALLOWED_FLOW_READONLY_ARGV`）。
@@ -585,6 +600,563 @@ export class DefaultOfflineSafeFlowSetupTransport implements FlowSetupTransport 
   }
 }
 
+export interface NodeFlowManagedSetupTransportOptions {
+  dataDir: string;
+  env?: NodeJS.ProcessEnv;
+  targetPlatform?: NodeJS.Platform;
+  loginTimeoutMs?: number;
+}
+
+/**
+ * 0.4 Stage 04 (#82): 正式打包的 Flow 一键受管隔离安装与专用窗口交互登录传输层。
+ * - 优先检测并复用本机兼容的 `gflow-cli==0.124.0`（保留原软件与配置，仍强制在隔离会话内核实账号）。
+ * - 缺少工具时按锁定 URL 与 SHA-256 校验下载 `gflow_cli-0.124.0-py3-none-any.whl`，通过受管 `uv` 创建 `--relocatable`
+ *   Python 3.13 隔离环境并原子切换至 `managed-tools/flow/current`，支持取消、断网重试与失败回退。
+ * - 交互式登录使用独立 `GFLOW_CLI_HOME` 与专用 `browser-profile` 执行 `gflow auth login --browser chrome`，
+ *   自动剥离其他厂商 API Key 与 `.env`，绝不读取日常 Chrome 配置。
+ */
+export class NodeFlowManagedSetupTransport implements FlowSetupTransport {
+  private readonly dataDir: string;
+  private readonly env: NodeJS.ProcessEnv;
+  private readonly targetPlatform: NodeJS.Platform;
+  private readonly loginTimeoutMs: number;
+  private readonly contractInspector: DefaultFlowCommandContractInspector;
+
+  constructor(options: NodeFlowManagedSetupTransportOptions) {
+    this.dataDir = path.resolve(options.dataDir);
+    this.env = options.env ?? process.env;
+    this.targetPlatform = options.targetPlatform ?? process.platform;
+    this.loginTimeoutMs = Math.max(2_000, options.loginTimeoutMs ?? 300_000);
+    this.contractInspector = new DefaultFlowCommandContractInspector();
+  }
+
+  getCapabilities(): FlowSetupTransportCapabilities {
+    const check = isManagedNetworkInstallerAvailable({
+      dataDir: this.dataDir,
+      env: this.env,
+      platform: this.targetPlatform,
+    });
+    return {
+      downloadAvailable: check.available,
+      interactiveLoginAvailable: check.available,
+      ...(check.reason ? { reason: check.reason } : {}),
+    };
+  }
+
+  private buildSubprocessEnv(ctx: FlowSetupTransportContext): Record<string, string> {
+    const merged: Record<string, string> = { ...ctx.isolatedEnv.env };
+    for (const [k, v] of Object.entries(this.env)) {
+      if (
+        typeof v === "string" &&
+        (k.startsWith("FAKE_") || k.startsWith("AI_HUB_FLOW_") || k.startsWith("AI_HUB_GFLOW_"))
+      ) {
+        merged[k] = v;
+      }
+    }
+    return merged;
+  }
+
+  private async runInFlowIsolation(
+    ctx: FlowSetupTransportContext,
+    executablePath: string,
+    argv: readonly string[],
+    timeoutMs: number,
+  ): Promise<FlowCommandResult> {
+    if (ctx.signal?.aborted) {
+      return { exitCode: 1, stdout: "", stderr: "cancelled", timedOut: false };
+    }
+    const isNodeScript = /\.(?:mjs|js|cjs)$/i.test(executablePath);
+    const cmd = isNodeScript ? process.execPath : executablePath;
+    const args = isNodeScript ? [executablePath, ...argv] : [...argv];
+    const childEnv = this.buildSubprocessEnv(ctx);
+
+    return new Promise<FlowCommandResult>((resolve) => {
+      let settled = false;
+      let timedOut = false;
+      const outChunks: Buffer[] = [];
+      const errChunks: Buffer[] = [];
+      let outLen = 0;
+      let errLen = 0;
+      const maxBytes = 1024 * 1024;
+      let child: ChildProcess | null = null;
+
+      const finish = (exitCode: number | null, errorMessage?: string) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        ctx.signal?.removeEventListener("abort", onAbort);
+        resolve({
+          exitCode: typeof exitCode === "number" ? exitCode : 1,
+          stdout: Buffer.concat(outChunks).toString("utf8"),
+          stderr: Buffer.concat(errChunks).toString("utf8"),
+          timedOut,
+          ...(errorMessage ? { errorMessage } : {}),
+        });
+      };
+
+      const onAbort = () => {
+        try {
+          child?.kill("SIGTERM");
+        } catch {
+          // Ignore
+        }
+        setTimeout(() => finish(1, "cancelled"), 250).unref();
+      };
+
+      const timer = setTimeout(() => {
+        timedOut = true;
+        try {
+          child?.kill("SIGTERM");
+        } catch {
+          // Ignore
+        }
+        setTimeout(() => finish(1, "timed out"), 250).unref();
+      }, timeoutMs);
+      timer.unref();
+
+      try {
+        fs.mkdirSync(ctx.isolatedEnv.cleanCwd, { recursive: true });
+        child = spawn(cmd, args, {
+          cwd: ctx.isolatedEnv.cleanCwd,
+          env: childEnv,
+          shell: false,
+          windowsHide: true,
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+      } catch (err) {
+        finish(1, err instanceof Error ? err.message : String(err));
+        return;
+      }
+
+      ctx.signal?.addEventListener("abort", onAbort, { once: true });
+      child.stdout?.on("data", (c: Buffer) => {
+        if (outLen < maxBytes) {
+          const s = c.subarray(0, maxBytes - outLen);
+          outChunks.push(s);
+          outLen += s.length;
+        }
+      });
+      child.stderr?.on("data", (c: Buffer) => {
+        if (errLen < maxBytes) {
+          const s = c.subarray(0, maxBytes - errLen);
+          errChunks.push(s);
+          errLen += s.length;
+        }
+      });
+      child.on("error", (err) => finish(1, err.message));
+      child.on("close", (code) => finish(code));
+    });
+  }
+
+  async detectCompatibleExisting(ctx: FlowSetupTransportContext): Promise<FlowSetupCompatibleEnvDetection> {
+    const locator = new DefaultFlowExecutableLocator({
+      allowPathFallback: true,
+      env: this.env,
+      platform: this.targetPlatform,
+    });
+    const probe = locator.locate();
+    if (!probe.found || !probe.executablePath) {
+      return { detected: false, sourceLabel: null, detectedVersion: null, executablePath: null };
+    }
+    const resolvedManaged = path.resolve(ctx.managedRootDir);
+    const resolvedFound = path.resolve(probe.executablePath);
+    const relToManaged = path.relative(resolvedManaged, resolvedFound);
+    if (!relToManaged.startsWith("..") && !path.isAbsolute(relToManaged)) {
+      // Found binary is inside managed-tools/flow itself, not a pre-existing user CLI
+      return { detected: false, sourceLabel: null, detectedVersion: null, executablePath: null };
+    }
+
+    const verRes = await this.runInFlowIsolation(ctx, probe.executablePath, ["--version"], 12_000);
+    if (verRes.timedOut || verRes.exitCode !== 0) {
+      return { detected: false, sourceLabel: null, detectedVersion: null, executablePath: null };
+    }
+    const parsed = parseGflowVersionOutput(verRes.stdout, verRes.stderr, GFLOW_BASELINE_VERSION);
+    const isExactCompat = parsed.detectedVersion === GFLOW_BASELINE_VERSION;
+    return {
+      detected: isExactCompat,
+      sourceLabel: isExactCompat ? probe.locationLabel : null,
+      detectedVersion: parsed.detectedVersion,
+      executablePath: isExactCompat ? probe.executablePath : null,
+    };
+  }
+
+  private async resolveActiveExecutable(ctx: FlowSetupTransportContext): Promise<string | null> {
+    const managedLocator = new DefaultFlowExecutableLocator({
+      isolatedDir: ctx.managedRootDir,
+      allowPathFallback: false,
+      env: this.env,
+      platform: this.targetPlatform,
+    });
+    const managedProbe = managedLocator.locate();
+    if (managedProbe.found && managedProbe.executablePath) {
+      return managedProbe.executablePath;
+    }
+    const compat = await this.detectCompatibleExisting(ctx);
+    return compat.detected ? compat.executablePath : null;
+  }
+
+  async installManaged(ctx: FlowSetupTransportContext): Promise<FlowSetupInstallResult> {
+    const caps = this.getCapabilities();
+    if (!caps.downloadAvailable) {
+      return {
+        ok: false,
+        executablePath: null,
+        capabilityUnavailable: true,
+        errorCode: HUB_ERROR_CODES.ADAPTER_UNAVAILABLE,
+        errorMessage: caps.reason ?? "当前受限离线运行环境未提供在线受管安装通道。",
+      };
+    }
+
+    // User Story 29: Prefer reusing existing trusted compatible 0.124.0 installation without reinstalling or overwriting!
+    const existing = await this.detectCompatibleExisting(ctx);
+    if (existing.detected && existing.executablePath && existing.detectedVersion === GFLOW_BASELINE_VERSION) {
+      return {
+        ok: true,
+        executablePath: existing.executablePath,
+      };
+    }
+
+    const rawWheelOverride = this.env.AI_HUB_FLOW_INSTALLER_WHEEL_URL?.trim();
+    if (rawWheelOverride && !isLoopbackTestUrl(rawWheelOverride)) {
+      return {
+        ok: false,
+        executablePath: null,
+        errorCode: "HASH_MISMATCH",
+        errorMessage: "安全拦截：禁止指向非官方非本机回环的 Flow 安装源 URL。",
+      };
+    }
+    const loopbackShaOverride = this.env.AI_HUB_FLOW_INSTALLER_LOOPBACK_SHA256?.trim();
+    const expectedSha256 =
+      rawWheelOverride &&
+      isLoopbackTestUrl(rawWheelOverride) &&
+      loopbackShaOverride &&
+      /^[0-9a-f]{64}$/i.test(loopbackShaOverride)
+        ? loopbackShaOverride.toLowerCase()
+        : FLOW_PINNED_WHEEL_SHA256;
+    const wheelUrl = rawWheelOverride || FLOW_PINNED_WHEEL_URL;
+
+    const stagingParent = path.join(path.resolve(ctx.managedRootDir), "staging");
+    const stageId = `flow-stage-${Date.now()}-${crypto.randomBytes(4).toString("hex")}`;
+    const stageDir = path.join(stagingParent, stageId);
+    const stageVenvDir = path.join(stageDir, "venv");
+    const currentDir = path.join(path.resolve(ctx.managedRootDir), "current");
+    const backupDir = path.join(path.resolve(ctx.managedRootDir), `backup-${Date.now()}`);
+
+    try {
+      fs.mkdirSync(stageDir, { recursive: true });
+      let wheelBytes: Buffer;
+      try {
+        const dl = await fetchVerifiedBytes({
+          url: wheelUrl,
+          expectedSha256,
+          maxBytes: 48 * 1024 * 1024,
+          signal: ctx.signal,
+        });
+        wheelBytes = dl.bytes;
+      } catch (err) {
+        if (err instanceof ManagedDownloadError) {
+          if (err.kind === "cancelled") {
+            return { ok: false, executablePath: null, cancelled: true };
+          }
+          if (err.kind === "network_error") {
+            return {
+              ok: false,
+              executablePath: null,
+              networkInterrupted: true,
+              errorCode: HUB_ERROR_CODES.ADAPTER_UNAVAILABLE,
+              errorMessage: err.message,
+            };
+          }
+          return {
+            ok: false,
+            executablePath: null,
+            errorCode: "HASH_MISMATCH",
+            errorMessage: err.message,
+          };
+        }
+        return {
+          ok: false,
+          executablePath: null,
+          networkInterrupted: true,
+          errorCode: HUB_ERROR_CODES.ADAPTER_UNAVAILABLE,
+          errorMessage: err instanceof Error ? err.message : String(err),
+        };
+      }
+
+      const wheelsDir = path.join(stageDir, "wheels");
+      fs.mkdirSync(wheelsDir, { recursive: true });
+      const stagedWheelPath = path.join(wheelsDir, FLOW_PINNED_WHEEL_FILENAME);
+      fs.writeFileSync(stagedWheelPath, wheelBytes);
+
+      let uvPath: string;
+      try {
+        uvPath = await ensureUvExecutable({
+          dataDir: this.dataDir,
+          env: this.env,
+          platform: this.targetPlatform,
+          signal: ctx.signal,
+        });
+      } catch (err) {
+        if (err instanceof ManagedDownloadError && err.kind === "cancelled") {
+          return { ok: false, executablePath: null, cancelled: true };
+        }
+        return {
+          ok: false,
+          executablePath: null,
+          networkInterrupted: true,
+          errorCode: HUB_ERROR_CODES.ADAPTER_UNAVAILABLE,
+          errorMessage: `准备受管 uv 工具链失败：${err instanceof Error ? err.message : String(err)}`,
+        };
+      }
+
+      const venvRes = await runIsolatedManagedCommand({
+        executablePath: uvPath,
+        args: ["venv", stageVenvDir, "--relocatable", "--no-project", "--python", ctx.release.pythonVersion],
+        dataDir: this.dataDir,
+        env: this.env,
+        platform: this.targetPlatform,
+        cwd: stageDir,
+        timeoutMs: 180_000,
+        signal: ctx.signal,
+      });
+      if (ctx.signal?.aborted) {
+        return { ok: false, executablePath: null, cancelled: true };
+      }
+      if (venvRes.timedOut || venvRes.exitCode !== 0) {
+        return {
+          ok: false,
+          executablePath: null,
+          networkInterrupted: true,
+          errorCode: HUB_ERROR_CODES.ADAPTER_UNAVAILABLE,
+          errorMessage: `创建 Python ${ctx.release.pythonVersion} 隔离环境失败：${(venvRes.stderr || venvRes.stdout).trim() || "uv venv failed"}`,
+        };
+      }
+
+      const venvPython =
+        this.targetPlatform === "win32"
+          ? path.join(stageVenvDir, "Scripts", "python.exe")
+          : path.join(stageVenvDir, "bin", "python");
+
+      const rawFindLinks = this.env.AI_HUB_FLOW_INSTALLER_FIND_LINKS?.trim();
+      const safeFindLinks =
+        rawFindLinks &&
+        (isLoopbackTestUrl(rawFindLinks) ||
+          (!/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(rawFindLinks) &&
+            path.isAbsolute(rawFindLinks) &&
+            fs.existsSync(rawFindLinks)))
+          ? rawFindLinks
+          : null;
+      if (rawFindLinks && !safeFindLinks) {
+        return {
+          ok: false,
+          executablePath: null,
+          errorCode: "HASH_MISMATCH",
+          errorMessage: "安全拦截：禁止向 Flow 安装器传入非本机目录或非回环的依赖查找源。",
+        };
+      }
+
+      const pipRes = await runIsolatedManagedCommand({
+        executablePath: uvPath,
+        args: [
+          "pip",
+          "install",
+          "--python",
+          venvPython,
+          "--only-binary",
+          ":all:",
+          ...(safeFindLinks ? ["--no-index", "--find-links", safeFindLinks] : []),
+          stagedWheelPath,
+        ],
+        dataDir: this.dataDir,
+        env: this.env,
+        platform: this.targetPlatform,
+        cwd: stageDir,
+        timeoutMs: 240_000,
+        signal: ctx.signal,
+      });
+      if (ctx.signal?.aborted) {
+        return { ok: false, executablePath: null, cancelled: true };
+      }
+      if (pipRes.timedOut || pipRes.exitCode !== 0) {
+        return {
+          ok: false,
+          executablePath: null,
+          networkInterrupted: true,
+          errorCode: HUB_ERROR_CODES.ADAPTER_UNAVAILABLE,
+          errorMessage: `安装 gflow-cli 0.124.0 依赖失败：${(pipRes.stderr || pipRes.stdout).trim() || "uv pip install failed"}`,
+        };
+      }
+
+      const stagedExe =
+        this.targetPlatform === "win32"
+          ? path.join(stageVenvDir, "Scripts", "gflow.exe")
+          : path.join(stageVenvDir, "bin", "gflow");
+      if (!fs.existsSync(stagedExe)) {
+        return {
+          ok: false,
+          executablePath: null,
+          errorCode: HUB_ERROR_CODES.ADAPTER_UNAVAILABLE,
+          errorMessage: "受管隔离环境未生成 gflow 可执行文件，已自动回滚。",
+        };
+      }
+
+      const verCheck = await this.runInFlowIsolation(ctx, stagedExe, ["--version"], 12_000);
+      const parsedVer = parseGflowVersionOutput(verCheck.stdout, verCheck.stderr, GFLOW_BASELINE_VERSION);
+      if (verCheck.timedOut || verCheck.exitCode !== 0 || parsedVer.detectedVersion !== GFLOW_BASELINE_VERSION) {
+        return {
+          ok: false,
+          executablePath: null,
+          errorCode: HUB_ERROR_CODES.ADAPTER_UNAVAILABLE,
+          errorMessage: `受管 gflow 自检版本异常（期望 ${GFLOW_BASELINE_VERSION}，实测 ${parsedVer.detectedVersion ?? "未知"}），已回滚。`,
+        };
+      }
+
+      const hadPrev = fs.existsSync(currentDir);
+      if (hadPrev) {
+        fs.renameSync(currentDir, backupDir);
+      }
+      try {
+        fs.renameSync(stageVenvDir, currentDir);
+      } catch (renameErr) {
+        if (hadPrev && fs.existsSync(backupDir) && !fs.existsSync(currentDir)) {
+          fs.renameSync(backupDir, currentDir);
+        }
+        throw renameErr;
+      }
+      if (hadPrev && fs.existsSync(backupDir)) {
+        fs.rmSync(backupDir, { recursive: true, force: true });
+      }
+
+      const finalExe =
+        this.targetPlatform === "win32"
+          ? path.join(currentDir, "Scripts", "gflow.exe")
+          : path.join(currentDir, "bin", "gflow");
+
+      return {
+        ok: true,
+        executablePath: finalExe,
+      };
+    } finally {
+      if (fs.existsSync(stageDir)) {
+        fs.rmSync(stageDir, { recursive: true, force: true });
+      }
+    }
+  }
+
+  async inspectContract(
+    ctx: FlowSetupTransportContext,
+    executablePath: string | null,
+  ): Promise<FlowCommandContractSummary> {
+    const resolvedExe = executablePath ?? (await this.resolveActiveExecutable(ctx));
+    if (!resolvedExe || !fs.existsSync(resolvedExe)) {
+      return this.contractInspector.inspect({
+        found: false,
+        disabled: false,
+        executablePath: null,
+        source: "none",
+        locationLabel: "受管隔离目录尚未完成 gflow-cli 安装",
+      });
+    }
+    return this.contractInspector.inspect({
+      found: true,
+      disabled: false,
+      executablePath: resolvedExe,
+      source: "option_bin",
+      locationLabel: FLOW_MANAGED_ROOT_LABEL,
+    });
+  }
+
+  async launchDedicatedLogin(ctx: FlowSetupTransportContext): Promise<FlowSetupLoginResult> {
+    const caps = this.getCapabilities();
+    if (!caps.interactiveLoginAvailable) {
+      return {
+        ok: false,
+        commandArgv: FLOW_LOGIN_COMMAND_ARGV,
+        errorCode: HUB_ERROR_CODES.AUTH_REQUIRED,
+        errorMessage: caps.reason ?? "当前受限离线环境未提供专用窗口登录通道。",
+      };
+    }
+    const exe = await this.resolveActiveExecutable(ctx);
+    if (!exe) {
+      return {
+        ok: false,
+        commandArgv: FLOW_LOGIN_COMMAND_ARGV,
+        errorCode: HUB_ERROR_CODES.ADAPTER_UNAVAILABLE,
+        errorMessage: "尚未检测到可用的 gflow-cli，请先完成受管安装。",
+      };
+    }
+    const res = await this.runInFlowIsolation(ctx, exe, FLOW_LOGIN_COMMAND_ARGV, this.loginTimeoutMs);
+    if (ctx.signal?.aborted) {
+      return { ok: false, cancelled: true, commandArgv: FLOW_LOGIN_COMMAND_ARGV };
+    }
+    if (res.timedOut || res.exitCode !== 0) {
+      return {
+        ok: false,
+        commandArgv: FLOW_LOGIN_COMMAND_ARGV,
+        errorCode: HUB_ERROR_CODES.AUTH_REQUIRED,
+        errorMessage:
+          sanitizeDisplayText((res.stderr || res.stdout).trim(), 180) ||
+          "专用隔离浏览器窗口登录未完成或已关闭。",
+      };
+    }
+    return {
+      ok: true,
+      commandArgv: FLOW_LOGIN_COMMAND_ARGV,
+    };
+  }
+
+  async checkAuthStatus(ctx: FlowSetupTransportContext): Promise<FlowSetupAuthCheckResult> {
+    const exe = await this.resolveActiveExecutable(ctx);
+    if (!exe) {
+      return {
+        commandResult: {
+          exitCode: 1,
+          stdout: "",
+          stderr: "gflow executable not found",
+          timedOut: false,
+        },
+      };
+    }
+    const res = await this.runInFlowIsolation(ctx, exe, FLOW_AUTH_STATUS_REAL_ARGV, 15_000);
+    return { commandResult: res };
+  }
+
+  async queryCreditsUser(ctx: FlowSetupTransportContext): Promise<FlowCommandResult> {
+    const exe = await this.resolveActiveExecutable(ctx);
+    if (!exe) {
+      return {
+        exitCode: 1,
+        stdout: "",
+        stderr: "gflow executable not found",
+        timedOut: false,
+      };
+    }
+    return this.runInFlowIsolation(ctx, exe, FLOW_CREDITS_USER_REAL_ARGV, 15_000);
+  }
+
+  async removeManaged(ctx: FlowSetupTransportContext): Promise<{ removed: boolean; detail: string }> {
+    const resolved = path.resolve(ctx.managedRootDir);
+    const norm = resolved.replace(/\\/g, "/").toLowerCase();
+    if (!resolved.includes(`${path.sep}managed-tools${path.sep}flow`) || norm.includes("/.gemini/config")) {
+      return {
+        removed: false,
+        detail: "安全守卫已阻止移除非受管目录路径。",
+      };
+    }
+    if (!fs.existsSync(resolved)) {
+      return {
+        removed: true,
+        detail: "受管目录已为空，未触碰本机任何其他 gflow 或 Chrome 配置。",
+      };
+    }
+    fs.rmSync(resolved, { recursive: true, force: true });
+    return {
+      removed: true,
+      detail: `已仅移除受管隔离目录（${FLOW_MANAGED_ROOT_LABEL}），本机已有 gflow 与日常浏览器配置均保持原样。`,
+    };
+  }
+}
+
 interface StoredFlowSetupState {
   phase: FlowManagedSetupPhase;
   updatedAt: string;
@@ -661,6 +1233,7 @@ export class FlowManagedSetupManager {
   private readonly sourceEnv: NodeJS.ProcessEnv;
   private readonly clock: () => Date;
   private readonly liveOnlineTransport: boolean;
+  private activeAbortController: AbortController | null = null;
 
   constructor(options: {
     db: HubDatabase;
@@ -759,7 +1332,7 @@ export class FlowManagedSetupManager {
       .run(DEFAULT_ROW_KEY, JSON.stringify(state), nowIso);
   }
 
-  private buildEnvContext(ensureDirs = false): FlowSetupTransportContext {
+  private buildEnvContext(ensureDirs = false, signal?: AbortSignal): FlowSetupTransportContext {
     const isolatedEnv = buildIsolatedFlowEnv({
       managedRootDir: this.managedRootDir,
       sourceEnv: this.sourceEnv,
@@ -769,6 +1342,7 @@ export class FlowManagedSetupManager {
       managedRootDir: this.managedRootDir,
       isolatedEnv,
       release: FLOW_PINNED_RELEASE,
+      ...(signal ? { signal } : {}),
     };
   }
 
@@ -924,6 +1498,10 @@ export class FlowManagedSetupManager {
     }
 
     if (action === "cancel") {
+      if (this.activeAbortController) {
+        this.activeAbortController.abort();
+        this.activeAbortController = null;
+      }
       if (state.phase !== "cancelled") {
         state.cancelledFromPhase = state.phase;
       }
@@ -993,7 +1571,9 @@ export class FlowManagedSetupManager {
       if (action === "retry_install") {
         state.retryCount += 1;
       }
-      const ctx = this.buildEnvContext(true);
+      const abortController = new AbortController();
+      this.activeAbortController = abortController;
+      const ctx = this.buildEnvContext(true, abortController.signal);
       state.strippedEnvKeysCount = ctx.isolatedEnv.strippedKeys.length;
       state.phase = "installing";
       state.lastErrorCode = null;
@@ -1010,6 +1590,7 @@ export class FlowManagedSetupManager {
       try {
         installRes = await this.transport.installManaged(ctx);
       } catch (err) {
+        this.activeAbortController = null;
         const msg = err instanceof Error ? err.message : String(err);
         state.phase = "network_retryable";
         state.lastErrorCode = HUB_ERROR_CODES.ADAPTER_UNAVAILABLE;
@@ -1018,6 +1599,7 @@ export class FlowManagedSetupManager {
         this.saveState(state);
         return this.fail(action, state, HUB_ERROR_CODES.ADAPTER_UNAVAILABLE, state.note, true, "重试安装");
       }
+      this.activeAbortController = null;
 
       if (installRes.cancelled) {
         state.cancelledFromPhase = "disclosed";
@@ -1095,19 +1677,37 @@ export class FlowManagedSetupManager {
       }
 
       if (!state.managedInstalled) {
-        state.note = "请先完成受管隔离安装，再发起专用窗口登录。";
-        this.saveState(state);
-        return this.fail(
-          action,
-          state,
-          HUB_ERROR_CODES.CONFIRMATION_REQUIRED,
-          state.note,
-          true,
-          "先完成隔离安装",
-        );
+        // User Story 29 & 32: Returning user with expired session or pre-existing compatible 0.124.0 CLI can log in directly without reinstalling!
+        const preCtx = this.buildEnvContext(false);
+        const existing = await this.transport.detectCompatibleExisting(preCtx);
+        const preContract = existing.executablePath
+          ? await this.transport.inspectContract(preCtx, existing.executablePath)
+          : await this.transport.inspectContract(preCtx, null);
+        if (preContract.status === "verified") {
+          state.managedInstalled = true;
+          state.compatibleExistingDetected = existing.detected;
+          state.existingInstallPreserved = true;
+          state.existingSourceLabel = existing.detected ? existing.sourceLabel : state.existingSourceLabel;
+          state.managedExecutablePath = existing.executablePath;
+          state.contractStatus = preContract.status;
+          state.contractDigest = preContract.helpDigest;
+        } else {
+          state.note = "请先完成受管隔离安装，再发起专用窗口登录。";
+          this.saveState(state);
+          return this.fail(
+            action,
+            state,
+            HUB_ERROR_CODES.CONFIRMATION_REQUIRED,
+            state.note,
+            true,
+            "先完成隔离安装",
+          );
+        }
       }
 
-      const ctx = this.buildEnvContext(true);
+      const abortController = new AbortController();
+      this.activeAbortController = abortController;
+      const ctx = this.buildEnvContext(true, abortController.signal);
       state.strippedEnvKeysCount = ctx.isolatedEnv.strippedKeys.length;
       state.phase = "login_in_progress";
       state.lastErrorCode = null;
@@ -1115,6 +1715,7 @@ export class FlowManagedSetupManager {
       this.saveState(state);
 
       const loginRes = await this.transport.launchDedicatedLogin(ctx);
+      this.activeAbortController = null;
       if (loginRes.cancelled) {
         state.cancelledFromPhase = "installed_unauthenticated";
         state.phase = "cancelled";

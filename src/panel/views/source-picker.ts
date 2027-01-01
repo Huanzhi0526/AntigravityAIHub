@@ -11,6 +11,7 @@ export interface SourcePickerFieldConfig {
   target: SourcePickerTargetId;
   label: string;
   buttonLabel?: string;
+  buttonIdSuffix?: string;
   multiple?: boolean;
   defaultMediaFilter?: SourcePickerMediaFilterId;
   hint?: string;
@@ -41,7 +42,9 @@ export function renderSourcePickerField(
   const selected = state.sourcePickerSelectedByTarget[config.target] ?? [];
   const multiple = config.multiple ?? true;
   const filter = config.defaultMediaFilter ?? "all";
-  const btnId = `btn-source-picker-${config.target}`;
+  const suffix = config.buttonIdSuffix ? `-${config.buttonIdSuffix}` : "";
+  const btnId = `btn-source-picker-${config.target}${suffix}`;
+  const btnTestId = `btn-open-source-picker-${config.target}${suffix}`;
   const buttonLabel = config.buttonLabel ?? (multiple ? "选择素材" : "选择文件");
 
   const chipsHtml =
@@ -121,7 +124,7 @@ export function renderSourcePickerField(
           data-source-target="${escapeHtml(config.target)}"
           data-source-multiple="${multiple ? "true" : "false"}"
           data-source-filter="${escapeHtml(filter)}"
-          data-testid="btn-open-source-picker-${escapeHtml(config.target)}"
+          data-testid="${escapeHtml(btnTestId)}"
           ${state.busy || !state.canCallServerTools ? "disabled" : ""}
         >${renderIcon("folder")}<span>${escapeHtml(buttonLabel)}</span></button>
       </div>

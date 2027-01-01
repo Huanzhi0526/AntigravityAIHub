@@ -546,7 +546,7 @@ function writeFileAtomically(targetPath: string, bytes: Uint8Array): void {
 
 export class FlowImageEditor {
   private readonly db: HubDatabase;
-  private readonly editDriver?: FlowImageEditDriver;
+  private editDriver?: FlowImageEditDriver;
   private readonly flowDisabled: () => boolean;
   private readonly clock: () => Date;
   private readonly dailyLimitByOperation: Partial<Record<FlowImageEditOperation, number>>;
@@ -564,6 +564,10 @@ export class FlowImageEditor {
     this.clock = options.clock ?? (() => new Date());
     this.dailyLimitByOperation = options.dailyLimitByOperation ?? {};
     ensureFlowImageVersionsSchema(this.db);
+  }
+
+  setEditDriver(driver?: FlowImageEditDriver): void {
+    this.editDriver = driver;
   }
 
   private getAllowedInputDirs(projectId: string): StoredAllowedDir[] {
@@ -607,7 +611,10 @@ export class FlowImageEditor {
     return row?.account_alias?.trim() || "";
   }
 
-  private getProjectOutputRoot(projectId: string): { rootDir: string; scopePrefix: string } {
+  private getProjectOutputRoot(
+    projectId: string,
+    relativePathHint?: string | null,
+  ): { rootDir: string; scopePrefix: string } {
     const wsRoot = this.db.getProjectWorkspaceRealPath(projectId);
     const row = this.db
       .getConnection()
@@ -618,7 +625,33 @@ export class FlowImageEditor {
     if (wsRoot) {
       return { rootDir: wsRoot, scopePrefix };
     }
+    const cleanHint = relativePathHint ? normalizeRelativeDisplayPath(relativePathHint) : "";
     const def = resolveDefaultSaveDir(this.db);
+    if (
+      def.absolutePath &&
+      cleanHint &&
+      !cleanHint.split("/").includes("..") &&
+      fs.existsSync(path.resolve(def.absolutePath, cleanHint))
+    ) {
+      return { rootDir: def.absolutePath, scopePrefix: "edits" };
+    }
+    if (this.db.dbPath !== ":memory:") {
+      const perProjectArtifactsDir = path.join(
+        path.dirname(this.db.dbPath),
+        "artifacts",
+        projectId,
+      );
+      if (
+        (cleanHint &&
+          !cleanHint.split("/").includes("..") &&
+          fs.existsSync(path.resolve(perProjectArtifactsDir, cleanHint))) ||
+        fs.existsSync(perProjectArtifactsDir) ||
+        !def.absolutePath
+      ) {
+        fs.mkdirSync(perProjectArtifactsDir, { recursive: true });
+        return { rootDir: perProjectArtifactsDir, scopePrefix };
+      }
+    }
     if (def.absolutePath) {
       return { rootDir: def.absolutePath, scopePrefix: "edits" };
     }
@@ -801,7 +834,8 @@ export class FlowImageEditor {
           nextAction: "请选择已完成且可解码的原图或衍生版本继续编辑。",
         });
       }
-      const activePath = this.resolveSafeLocalFile(rootDir, activeRow.relative_path);
+      const activeOutput = this.getProjectOutputRoot(projectId, activeRow.relative_path);
+      const activePath = this.resolveSafeLocalFile(activeOutput.rootDir, activeRow.relative_path);
       const bytes = fs.readFileSync(activePath);
       const inspected = inspectEditedImageBytes(bytes);
       if (!inspected.ok || inspected.format === "unknown") {
@@ -830,8 +864,8 @@ export class FlowImageEditor {
         height: inspected.height,
         sizeBytes: inspected.sizeBytes,
         accountAlias: activeRow.account_alias || this.getPolicyAccountAlias(projectId) || "未绑定",
-        outputRootDir: rootDir,
-        outputScopePrefix: scopePrefix,
+        outputRootDir: activeOutput.rootDir,
+        outputScopePrefix: activeOutput.scopePrefix,
       };
     }
 
@@ -907,7 +941,8 @@ export class FlowImageEditor {
         });
       }
 
-      const realPath = this.resolveSafeLocalFile(rootDir, relPath);
+      const artOutput = this.getProjectOutputRoot(projectId, relPath);
+      const realPath = this.resolveSafeLocalFile(artOutput.rootDir, relPath);
       const bytes = fs.readFileSync(realPath);
       const inspected = inspectEditedImageBytes(bytes);
       if (!inspected.ok || inspected.format === "unknown") {
@@ -990,7 +1025,8 @@ export class FlowImageEditor {
       });
     }
 
-    const activePath = this.resolveSafeLocalFile(rootDir, activeRow.relative_path);
+    const finalOutput = this.getProjectOutputRoot(projectId, activeRow.relative_path);
+    const activePath = this.resolveSafeLocalFile(finalOutput.rootDir, activeRow.relative_path);
     const bytes = fs.readFileSync(activePath);
     const inspected = inspectEditedImageBytes(bytes);
     if (!inspected.ok || inspected.format === "unknown") {
@@ -1019,8 +1055,8 @@ export class FlowImageEditor {
       height: inspected.height,
       sizeBytes: inspected.sizeBytes,
       accountAlias: activeRow.account_alias || this.getPolicyAccountAlias(projectId) || "未绑定",
-      outputRootDir: rootDir,
-      outputScopePrefix: scopePrefix,
+      outputRootDir: finalOutput.rootDir,
+      outputScopePrefix: finalOutput.scopePrefix,
     };
   }
 

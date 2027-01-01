@@ -6,6 +6,7 @@ import type {
 } from "../../shared/types.js";
 import type { PanelViewState } from "../types.js";
 import { escapeHtml } from "../utils.js";
+import { renderSourcePickerField } from "./source-picker.js";
 
 function sanitizeArgvTokenForPanel(token: string): string {
   const scrubbed = token
@@ -109,6 +110,14 @@ export function renderFlowVideoMultiAssetCard(
     mode === "i2v"
       ? `
         <div class="flow-quote-input-row" data-patch-key="flow-multi-start-row">
+          ${renderSourcePickerField(state, {
+            target: "flow_video_start",
+            label: "起始帧图片素材",
+            buttonLabel: "选取起始帧",
+            buttonIdSuffix: "multi",
+            multiple: false,
+            defaultMediaFilter: "image",
+          })}
           <label class="field-label" for="flow-multi-start-path">起始帧图片路径</label>
           <input
             id="flow-multi-start-path"
@@ -124,6 +133,14 @@ export function renderFlowVideoMultiAssetCard(
       : mode === "first_last_frame"
         ? `
           <div class="flow-quote-input-row" data-patch-key="flow-multi-start-row">
+            ${renderSourcePickerField(state, {
+              target: "flow_video_start",
+              label: "起始帧图片素材",
+              buttonLabel: "选取起始帧",
+              buttonIdSuffix: "multi",
+              multiple: false,
+              defaultMediaFilter: "image",
+            })}
             <label class="field-label" for="flow-multi-start-path">起始帧图片路径</label>
             <input
               id="flow-multi-start-path"
@@ -136,6 +153,14 @@ export function renderFlowVideoMultiAssetCard(
             />
           </div>
           <div class="flow-quote-input-row" data-patch-key="flow-multi-end-row">
+            ${renderSourcePickerField(state, {
+              target: "flow_video_end",
+              label: "结束帧图片素材",
+              buttonLabel: "选取结束帧",
+              buttonIdSuffix: "multi",
+              multiple: false,
+              defaultMediaFilter: "image",
+            })}
             <label class="field-label" for="flow-multi-end-path">结束帧图片路径</label>
             <input
               id="flow-multi-end-path"
@@ -150,6 +175,14 @@ export function renderFlowVideoMultiAssetCard(
         `
         : `
           <div class="flow-quote-input-row" data-patch-key="flow-multi-refs-row">
+            ${renderSourcePickerField(state, {
+              target: "flow_video_refs",
+              label: `角色/参考图片素材（最多 ${maxRefs} 张）`,
+              buttonLabel: "选取参考图片",
+              buttonIdSuffix: "multi",
+              multiple: true,
+              defaultMediaFilter: "image",
+            })}
             <label class="field-label" for="flow-multi-refs-text">参考素材路径（每行 1 张，最多 ${maxRefs} 张）</label>
             <textarea
               id="flow-multi-refs-text"

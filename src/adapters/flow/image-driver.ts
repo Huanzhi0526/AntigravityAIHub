@@ -61,6 +61,7 @@ import {
   type FlowImageInspectionResult,
 } from "./image-inspector.js";
 import { FlowImageLedger } from "./image-ledger.js";
+import { buildFlowSubprocessEnv } from "./executor.js";
 import { DefaultFlowExecutableLocator } from "./locator.js";
 import { classifyFlowCommandIssue } from "./parser.js";
 import type { FlowCommandResult, FlowExecutableLocator } from "./types.js";
@@ -114,6 +115,7 @@ export interface FlowImageStepDriverOptions {
   ledger?: FlowImageLedger;
   locator?: FlowExecutableLocator;
   executor?: FlowImageCommandExecutor;
+  managedRootDir?: string;
   cliScriptPath?: string;
   disabled?: boolean;
   timeoutMs?: number;
@@ -603,6 +605,14 @@ export function buildFlowMediaDownloadArgv(params: {
  *   configured for offline integration tests (executed via `process.execPath` with `shell: false`).
  */
 export class NodeFlowImageCommandExecutor implements FlowImageCommandExecutor {
+  private readonly managedRootDir?: string;
+  private readonly sourceEnv?: NodeJS.ProcessEnv;
+
+  constructor(options?: { managedRootDir?: string; sourceEnv?: NodeJS.ProcessEnv }) {
+    this.managedRootDir = options?.managedRootDir;
+    this.sourceEnv = options?.sourceEnv;
+  }
+
   async run(request: FlowImageCommandRequest): Promise<FlowCommandResult> {
     if (request.realContract) {
       assertFlowArgsMatchRealContract(request.argv);
@@ -614,6 +624,11 @@ export class NodeFlowImageCommandExecutor implements FlowImageCommandExecutor {
     const execArgs = request.nodeScriptPath
       ? [request.nodeScriptPath, ...request.argv]
       : [...request.argv];
+    const execEnv = buildFlowSubprocessEnv({
+      managedRootDir: this.managedRootDir,
+      sourceEnv: this.sourceEnv,
+      overrides: request.envOverrides,
+    });
 
     return new Promise<FlowCommandResult>((resolve) => {
       execFile(
@@ -622,16 +637,12 @@ export class NodeFlowImageCommandExecutor implements FlowImageCommandExecutor {
         {
           shell: false,
           windowsHide: true,
+          ...(execEnv.cwd ? { cwd: execEnv.cwd } : {}),
           timeout: request.timeoutMs,
           maxBuffer: MAX_OUTPUT_BYTES,
           encoding: "utf-8",
           signal: request.signal,
-          env: {
-            ...process.env,
-            NO_COLOR: "1",
-            PYTHONUTF8: "1",
-            ...(request.envOverrides ?? {}),
-          },
+          env: execEnv.env,
         },
         (error, stdout, stderr) => {
           const outText = typeof stdout === "string" ? stdout : "";
@@ -878,8 +889,15 @@ export class FlowImageStepDriver implements StepExecutionDriver {
         platform: options.platform,
         disabled: options.disabled,
       });
-    this.hasInjectedExecutor = Boolean(options.executor);
-    this.executor = options.executor ?? new NodeFlowImageCommandExecutor();
+    this.hasInjectedExecutor = Boolean(
+      options.executor && !(options.executor instanceof NodeFlowImageCommandExecutor),
+    );
+    this.executor =
+      options.executor ??
+      new NodeFlowImageCommandExecutor({
+        managedRootDir: options.managedRootDir,
+        sourceEnv: this.env,
+      });
     this.timeoutMs = options.timeoutMs ?? GFLOW_DEFAULT_TIMEOUT_MS;
     this.contractMode = resolveFlowContractMode(this.env, options.contractMode);
     this.mode =

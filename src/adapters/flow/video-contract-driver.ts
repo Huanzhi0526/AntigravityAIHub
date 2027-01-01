@@ -976,8 +976,8 @@ export class FlowRealTextToVideoRunner {
   private budgetCoordinator: DirectBudgetCoordinator | null;
   private readonly managedRootDir: string;
   private readonly outRootDir: string;
-  private readonly executablePath: string | null;
-  private readonly executor: FlowRealCliExecutor | null;
+  private executablePath: string | null;
+  private executor: FlowRealCliExecutor | null;
   private readonly timeoutMs: number;
   private readonly liveOnlineMode: boolean;
   private readonly now: () => Date;
@@ -1010,6 +1010,11 @@ export class FlowRealTextToVideoRunner {
 
   setBudgetCoordinator(coordinator: DirectBudgetCoordinator | null): void {
     this.budgetCoordinator = coordinator;
+  }
+
+  rebindCliExecutor(executablePath: string | null, executor: FlowRealCliExecutor | null): void {
+    this.executablePath = executablePath;
+    this.executor = executor;
   }
 
   hasBudgetCoordinator(): boolean {

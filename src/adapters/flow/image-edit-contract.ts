@@ -964,7 +964,7 @@ export interface RunRealFlowImageEditResult {
 export class FlowRealImageEditRunner {
   private readonly db: HubDatabase;
   private readonly outRootDir: string;
-  private readonly driver: FlowRealEditDriver | null;
+  private driver: FlowRealEditDriver | null;
   private readonly guard: SubmissionGuardLedger;
   private readonly now: () => Date;
 
@@ -975,6 +975,10 @@ export class FlowRealImageEditRunner {
     this.guard = options.submissionGuard ?? new SubmissionGuardLedger(options.db);
     this.now = options.now ?? (() => new Date());
     ensureFlowImageEditR15Schema(this.db);
+  }
+
+  setDriver(driver: FlowRealEditDriver | null): void {
+    this.driver = driver;
   }
 
   private getRow(versionId: string): StoredR15LineageRow | undefined {

@@ -36,10 +36,12 @@ import {
   FlowImageQuotaManager,
   FlowImageStepDriver,
   FlowVideoStepDriver,
+  NodeFlowManagedSetupTransport,
   ProcessColabExecRunner,
   createColabAdapter,
   createFlowAdapter,
   createLoopbackPlaygroundBridgeFromEnv,
+  createNodeFlowImageEditorDriver,
   createNodeFlowRealEditDriver,
   createNodeFlowVideoEditCloudExecutor,
   evaluateFlowVideoLimitAndPoolGuard,
@@ -259,6 +261,15 @@ async function main(): Promise<void> {
     : null;
   const flowImageQuotaManager = new FlowImageQuotaManager({ db, now: clock });
   const flowImageEditR15OutDir = path.join(config.dataDir, "artifacts", "flow-image-edits-r15");
+  const flowImageEditDriver =
+    flowRealExePath && flowRealCliExecutor
+      ? createNodeFlowImageEditorDriver({
+          executablePath: flowRealExePath,
+          executor: flowRealCliExecutor,
+          managedRootDir: managedFlowRootDir,
+          outRootDir: flowImageEditR15OutDir,
+        })
+      : undefined;
   const flowImageEditR15Driver =
     flowRealExePath && flowRealCliExecutor
       ? createNodeFlowRealEditDriver({
@@ -279,6 +290,7 @@ async function main(): Promise<void> {
 
   const flowAdapter = createFlowAdapter({
     locator: flowCommandSelector,
+    managedRootDir: managedFlowRootDir,
     contractMode: flowCommandSelector.contractMode,
     platform: targetPlatform,
     env: process.env,
@@ -460,6 +472,7 @@ async function main(): Promise<void> {
     db,
     policyEngine,
     locator: flowCommandSelector,
+    managedRootDir: managedFlowRootDir,
     quotaManager: flowImageQuotaManager,
     contractMode: flowCommandSelector.contractMode,
     getCommandContract: () => flowAdapter.getLastCommandContract(),
@@ -480,6 +493,7 @@ async function main(): Promise<void> {
     db,
     policyEngine,
     locator: flowCommandSelector,
+    managedRootDir: managedFlowRootDir,
     contractMode: flowCommandSelector.contractMode,
     now: clock,
   });
@@ -1073,11 +1087,18 @@ async function main(): Promise<void> {
     colabEligibilityEvaluator,
     // R11 (#59)
     colabScriptNotebookRunner,
-    // Issue #81 Stage 03: Default packaged formal Flow 0.124.0 wiring (R14-R19)
+    // Issue #81 Stage 03 + 0.4 Stage 04 (#82): Default packaged formal Flow 0.124.0 wiring + one-click managed setup & live hot-reload
+    flowSetupTransport: new NodeFlowManagedSetupTransport({
+      dataDir: config.dataDir,
+      env: process.env,
+      targetPlatform,
+      loginTimeoutMs: parseOptionalPositiveIntEnv("AI_HUB_FLOW_LOGIN_TIMEOUT_MS"),
+    }),
     flowCommandSelector,
     flowImageQuotaManager,
     flowVideoCliExecutablePath: flowRealExePath,
     flowVideoCliExecutor: flowRealCliExecutor,
+    flowImageEditDriver,
     flowImageEditR15Driver,
     flowVideoEditCloudExecutor,
     flowAssetCliExecutablePath: flowRealExePath,
