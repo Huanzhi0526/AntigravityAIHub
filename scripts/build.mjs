@@ -164,7 +164,7 @@ async function main() {
     fs.readFileSync(path.join(pluginSourceDir, "plugin.json"), "utf-8"),
   );
   const pluginName = manifest.name || "ai-hub";
-  const pluginVersion = manifest.version || "0.3.0";
+  const pluginVersion = manifest.version || "0.4.0";
 
   copyAllowlistedPluginAssets();
   const panel = await buildPanelHtml();

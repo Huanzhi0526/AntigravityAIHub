@@ -40,8 +40,8 @@ import { HUB_MIGRATIONS, HubDatabase, type Migration } from "../../src/storage/i
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..", "..");
-const distZipPath = path.join(repoRoot, "dist", "ai-hub-0.3.0.zip");
-const distManifestPath = path.join(repoRoot, "dist", "ai-hub-0.3.0.manifest.json");
+const distZipPath = path.join(repoRoot, "dist", "ai-hub-0.4.0.zip");
+const distManifestPath = path.join(repoRoot, "dist", "ai-hub-0.4.0.manifest.json");
 const releaseDocPath = path.join(repoRoot, "docs", "RELEASE_ACCEPTANCE_0.3.md");
 
 function makeOfflinePlatformSummary(id: "colab" | "flow" | "aistudio"): PlatformStatusSummary {
@@ -86,21 +86,21 @@ describe("R32 (#80) — 0.3.0 release acceptance, 32-ticket audit, 57-story trac
       zipSha256: string;
     };
 
-    assert.equal(rootPkg.version, "0.3.0");
+    assert.equal(rootPkg.version, "0.4.0");
     assert.equal(pluginManifest.name, "ai-hub");
-    assert.equal(pluginManifest.version, "0.3.0");
-    assert.equal(HUB_VERSION, "0.3.0");
-    assert.equal(LIFECYCLE_PLUGIN_VERSION, "0.3.0");
+    assert.equal(pluginManifest.version, "0.4.0");
+    assert.equal(HUB_VERSION, "0.4.0");
+    assert.equal(LIFECYCLE_PLUGIN_VERSION, "0.4.0");
     assert.equal(distManifest.pluginName, "ai-hub");
-    assert.equal(distManifest.pluginVersion, "0.3.0");
+    assert.equal(distManifest.pluginVersion, "0.4.0");
     assert.equal(distManifest.databaseSchemaVersion, 5);
-    assert.equal(distManifest.zipFileName, "ai-hub-0.3.0.zip");
+    assert.equal(distManifest.zipFileName, "ai-hub-0.4.0.zip");
 
-    assert.ok(fs.existsSync(distZipPath), "Missing dist/ai-hub-0.3.0.zip");
+    assert.ok(fs.existsSync(distZipPath), "Missing dist/ai-hub-0.4.0.zip");
     const zipCheck = verifyPluginPackageZip(distZipPath);
     assert.equal(zipCheck.valid, true, `Package verify errors: ${zipCheck.errors.join("; ")}`);
     assert.equal(zipCheck.sensitiveHits, 0);
-    assert.equal(zipCheck.pluginVersion, "0.3.0");
+    assert.equal(zipCheck.pluginVersion, "0.4.0");
 
     const actualSha = crypto
       .createHash("sha256")
@@ -109,7 +109,7 @@ describe("R32 (#80) — 0.3.0 release acceptance, 32-ticket audit, 57-story trac
     assert.equal(distManifest.zipSha256, actualSha);
 
     const pkgInfo = buildLifecyclePackageInfo(5);
-    assert.equal(pkgInfo.version, "0.3.0");
+    assert.equal(pkgInfo.version, "0.4.0");
     assert.equal(pkgInfo.databaseSchemaVersion, 5);
     assert.equal(pkgInfo.realDesktopHostLoadStatus, "NOT_RUN");
     assert.equal(pkgInfo.realPlatformSpendStatus, "NOT_RUN");
@@ -287,7 +287,7 @@ describe("R32 (#80) — 0.3.0 release acceptance, 32-ticket audit, 57-story trac
         pluginsDir,
         overwriteExisting: true,
       });
-      assert.equal(installed.pluginVersion, "0.3.0");
+      assert.equal(installed.pluginVersion, "0.4.0");
 
       const agyOut = execFileSync(
         "agy",
@@ -387,7 +387,7 @@ describe("R32 (#80) — 0.3.0 release acceptance, 32-ticket audit, 57-story trac
         backupDir: prepV5.backupDir,
       });
       assert.equal(rb.ok, true);
-      assert.equal(rb.restoredVersion, "0.3.0");
+      assert.equal(rb.restoredVersion, "0.4.0");
 
       const preflight = preflightUninstall({ pluginsDir, dataDir });
       assert.equal(preflight.canUninstallDirectly, true);

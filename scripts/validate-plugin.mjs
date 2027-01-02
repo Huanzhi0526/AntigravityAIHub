@@ -11,7 +11,7 @@ const manifest = JSON.parse(
   fs.readFileSync(path.join(repoRoot, "plugin", "plugin.json"), "utf-8"),
 );
 const pluginName = manifest.name || "ai-hub";
-const pluginVersion = manifest.version || "0.3.0";
+const pluginVersion = manifest.version || "0.4.0";
 
 const targets = [
   { label: "plugin directory", targetPath: path.join(repoRoot, "build", "plugin") },

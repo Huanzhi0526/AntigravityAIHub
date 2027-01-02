@@ -36,7 +36,7 @@ import { SimulatedStepDriver, WorkerEngine } from "../../src/worker/index.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..", "..");
-const distZipPath = path.join(repoRoot, "dist", "ai-hub-0.3.0.zip");
+const distZipPath = path.join(repoRoot, "dist", "ai-hub-0.4.0.zip");
 
 function createTempSandbox(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), `ai-hub-t18-unit-${prefix}-`));
@@ -174,7 +174,7 @@ describe("T18 Lifecycle Manager — isolation guards, safe upgrade/rollback, and
     try {
       // 1. Install compatible 0.2.0 package into isolated plugins dir
       const installed = installPluginIsolated({ zipPath: distZipPath, pluginsDir });
-      assert.equal(installed.pluginVersion, "0.3.0");
+      assert.equal(installed.pluginVersion, "0.4.0");
       assert.ok(fs.existsSync(installed.serverEntryPath));
       assert.ok(fs.existsSync(installed.panelHtmlPath));
 
@@ -404,7 +404,7 @@ describe("T18 Lifecycle Manager — isolation guards, safe upgrade/rollback, and
         forceBackupBaseMergeForTesting: true,
       });
       assert.equal(rb.ok, true);
-      assert.equal(rb.restoredVersion, "0.3.0");
+      assert.equal(rb.restoredVersion, "0.4.0");
       assert.equal(rb.blindOverwriteAvoided, true);
       assert.equal(rb.restoreStrategy, "backup_base_with_merged_pending_attempts");
       assert.equal(rb.dispatchRemainsPaused, true);

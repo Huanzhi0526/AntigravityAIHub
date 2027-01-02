@@ -244,7 +244,7 @@ describe("T18 Panel Lifecycle & Capability Matrix UI Bridge (SEP-1865 + strict C
         arguments: { projectId: proj.projectId, tab: "budget" },
       });
       const initialSnap = initialResult.structuredContent as unknown as HubSnapshot;
-      assert.equal(initialSnap.lifecycle?.packageInfo.version, "0.3.0");
+      assert.equal(initialSnap.lifecycle?.packageInfo.version, "0.4.0");
       assert.equal(initialSnap.lifecycle?.uninstallReadiness.blockingCode, "RELEASE_PENDING");
 
       await page.addInitScript((initRes) => {
@@ -266,7 +266,7 @@ describe("T18 Panel Lifecycle & Capability Matrix UI Bridge (SEP-1865 + strict C
       await frame.locator('[data-action="settings-set-section"][data-section="maintenance"]').click();
       await frame.getByTestId("lifecycle-preflight-card").waitFor({ state: "visible", timeout: 10000 });
       const versionBadge = await frame.getByTestId("lifecycle-package-version").innerText();
-      assert.ok(versionBadge.includes("v0.3.0"));
+      assert.ok(versionBadge.includes("v0.4.0"));
       assert.ok(versionBadge.includes("Schema v5") || versionBadge.includes("DB v5"));
 
       const uninstallBadge = await frame.getByTestId("lifecycle-uninstall-status").innerText();

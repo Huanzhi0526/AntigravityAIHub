@@ -4,23 +4,23 @@ import type {
 } from "../shared/index.js";
 
 export const LIFECYCLE_PLUGIN_NAME = "ai-hub";
-export const LIFECYCLE_PLUGIN_VERSION = "0.3.0";
+export const LIFECYCLE_PLUGIN_VERSION = "0.4.0";
 export const COMPATIBLE_SCHEMA_CEILING = 5;
 
 /**
- * Single source of truth describing what this packaged version (v0.3.0) has verified
+ * Single source of truth describing what this packaged version (v0.4.0) has verified
  * via automated / read-only / strict validation vs what remains BLOCKED or NOT_RUN.
  */
 export const HUB_PACKAGE_CAPABILITY_MATRIX: readonly CapabilityMatrixEntry[] = [
   {
     target: "desktop_host",
     displayName: "Antigravity 插件包、原生四页右侧栏、全局工具箱与组件维护",
-    currentStageLabel: "0.3.0 打包、桥接、防重提交、组件维护与升级回退已自动化验证 · 真实桌面交互与 5 人试用待实测（NOT_RUN）",
+    currentStageLabel: "0.4.0 打包、桥接、防重提交、组件维护与升级回退已自动化及隔离桌面联测验证 · 5 人试用待实测（NOT_RUN）",
     verifiedCapabilities: [
-      "R01 / R05 / R06 / R30 / R32：build/plugin 目录与 dist/ai-hub-0.3.0.zip 均通过 agy plugin validate --strict --json（0 error / 0 warning / 0 notes）与确定性 SHA-256 清单核验",
+      "R01 / R05 / R06 / R30 / R32 / #82：build/plugin 目录与 dist/ai-hub-0.4.0.zip 均通过 agy plugin validate --strict --json（0 error / 0 warning / 0 notes）与确定性 SHA-256 清单核验",
       "按用途 5 态就绪路由（R01）与账号隔离草稿、消除未就绪假发送/诊断跳转；统一授权与预算接续（R05，零消费 quoteOnly 屏障不因安装/登录完成自动转为真实提交）与 6 阶段失联防重提交守卫（R06，仅重试已证实未提交项）",
       "无头 Chromium + 严格默认 CSP（default-src 'none'）+ SEP-1865 postMessage 桥接验证原生四页侧栏（总览/Colab/Flow/AI Studio + 顶栏任务中心/设置）、320–1000 px、明暗双主题、125%/150% 缩放、全键盘与 IME/焦点/选区保护，日常四页零字面量 NOT_RUN 工程墙",
-      "三平台受管组件维护与安全回退（R30，使用中资源/未决结算锁止、仅删受管件绝不碰外部用户工具与凭据）、0.1.0 (v4) → 0.2.0 / 0.3.0 (v5) 迁移前一致性备份、迁移失败封锁回退与 RELEASE_PENDING 卸载守卫",
+      "三平台受管组件维护与安全回退（R30，含 v5 范围任务盘点与项目暂停拦截、使用中资源/未决结算锁止、仅删受管件绝不碰外部用户工具与凭据）、0.1.0 (v4) → 0.2.0 / 0.3.0 / 0.4.0 (v5) 迁移前一致性备份、迁移失败封锁回退与 RELEASE_PENDING 卸载守卫",
     ],
     notEnabledOrNotRun: [
       "真实 Antigravity 桌面 App 主配置目录冷启动/连续唤起/换号/跨工作区/关闭重开/刷新/320–1000 px/明暗主题/125% 与 150% 缩放人工真机核验（NOT_RUN）",
@@ -83,7 +83,7 @@ export function buildLifecyclePackageInfo(databaseSchemaVersion: number): Lifecy
     pluginName: LIFECYCLE_PLUGIN_NAME,
     version: LIFECYCLE_PLUGIN_VERSION,
     databaseSchemaVersion,
-    packageFormat: "Antigravity Native Plugin (build/plugin + dist/ai-hub-0.3.0.zip)",
+    packageFormat: "Antigravity Native Plugin (build/plugin + dist/ai-hub-0.4.0.zip)",
     compatibleSchemaCeiling: COMPATIBLE_SCHEMA_CEILING,
     realDesktopHostLoadStatus: "NOT_RUN",
     realPlatformSpendStatus: "NOT_RUN",

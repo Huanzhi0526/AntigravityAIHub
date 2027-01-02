@@ -32,7 +32,7 @@ import { HubDatabase, type Migration } from "../../src/storage/index.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..", "..");
-const distZipPath = path.join(repoRoot, "dist", "ai-hub-0.3.0.zip");
+const distZipPath = path.join(repoRoot, "dist", "ai-hub-0.4.0.zip");
 const lifecycleCliPath = path.join(repoRoot, "scripts", "lifecycle-cli.mjs");
 
 function buildOfflineServerEnv(sandboxDir: string): Record<string, string> {
@@ -115,7 +115,7 @@ describe("T18 Full Isolated Lifecycle E2E (install zip -> run -> upgrade fail lo
         pluginsDir,
       });
       assert.equal(installResult.pluginName, "ai-hub");
-      assert.equal(installResult.pluginVersion, "0.3.0");
+      assert.equal(installResult.pluginVersion, "0.4.0");
       assert.ok(fs.existsSync(installResult.serverEntryPath));
 
       const agyStdout = execFileSync(
@@ -376,7 +376,7 @@ describe("T18 Full Isolated Lifecycle E2E (install zip -> run -> upgrade fail lo
         backupDir: prep.backupDir,
       });
       assert.equal(rbRes.ok, true);
-      assert.equal(rbRes.restoredVersion, "0.3.0");
+      assert.equal(rbRes.restoredVersion, "0.4.0");
       assert.equal(rbRes.blindOverwriteAvoided, true);
       assert.ok(rbRes.preservedPendingJobIds.includes(job2.jobId));
 

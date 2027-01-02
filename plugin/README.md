@@ -1,8 +1,8 @@
-# Antigravity AI Hub 插件（v0.3.0）
+# Antigravity AI Hub 插件（v0.4.0）
 
 Antigravity AI Hub 是面向 Windows 桌面版 Antigravity App 的原生四页全局工具箱插件：按用途判断下一步、按需准备受管组件（优先复用本机兼容工具），支持在原生右侧栏直用或委托 Agent 在既有授权和预算边界内自主协作使用 Google Colab、Flow 与 AI Studio 会员权益。
 
-## 当前版本范围（0.3.0 · 全部 32/32 子票本地自动化与契约闭环：R01–R32 / Issues #49–#80）
+## 当前版本范围（0.4.0 · 右栏打开即用、Colab/Flow 正式包受管安装与热绑定、AI Studio 九类草稿工作台与跨平台受控成片：#82）
 
 - **统一 MCP 接口（51 个工具，右栏与 Agent 共用同一本地 Hub 服务）**：
   - 完整保留 0.2 的 10 个共享核心接口（`hub_open`、`hub_status`、`hub_policy`、`hub_plan`、`hub_submit`、`hub_control`、`hub_jobs`、`hub_artifacts`、`hub_diagnostics`、`hub_handoff`）与原有面板专用接口，并在 0.3 新增面向 R01–R31 的双入口共享工具（覆盖用途引导、授权接续、防重提交、Colab 受管安装/首次受监督开停验证/日常开停/真实 0.8.1 文件往返/脚本 Notebook/复用长任务、Flow 受管安装登录/按模型生图/改图放大/四模式生视频/场景编排/真实 0.124.0 补下载、AI Studio R04 可行性门禁/R20 无自建服务器连接器与 9 类工具会员通道、组件维护回退及 R31 跨平台成片）。

@@ -50,7 +50,7 @@ import { ensureReconcileSchema } from "../../src/worker/reconcile.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..", "..");
-const distZipPath = path.join(repoRoot, "dist", "ai-hub-0.3.0.zip");
+const distZipPath = path.join(repoRoot, "dist", "ai-hub-0.4.0.zip");
 
 function createTempSandbox(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), `ai-hub-v25-unit-${prefix}-`));

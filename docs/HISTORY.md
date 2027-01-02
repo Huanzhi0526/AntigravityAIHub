@@ -2,6 +2,18 @@
 
 只用于追溯。当前状态看 [项目交接](../HANDOFF.md)，日常开发约定看 [AGENTS](../AGENTS.md)。
 
+## 0.4.0（Issue #82 · 01–06 阶段收口） · 2026-12-31 至 2027-01-02
+
+阶段验收、桌面分步联测与 18 项能力真实可用边界见 [阶段 05–06 验收报告](./STAGE_05_06_ACCEPTANCE.md)、[阶段 01 原型与基线](./STAGE_01_PROTOTYPE_AND_BASELINE.md) 与 [会员接入调研](./AI_STUDIO_0.4_RESEARCH.md)。
+
+- 按顺序完成 [Issue #82](https://github.com/Huanzhi0526/AntigravityAIHub/issues/82) 六个阶段开发、全仓回归与零消费桌面联测，插件与包版本正式升为 `0.4.0`，SQLite 主库保持 **Schema v5**：
+  - `32362a4`（01）：复现 0.3 五项基线缺陷，交付四页高保真交互原型与矩阵测试。
+  - `1eb99f7`（02）：落地持久化范围任务账本（`ScopedTaskLedger`）、作用域纪元防串写、`125%/150%` 缩放修复与通用受控素材选择器（`Source Picker`）。
+  - `37164ab`（03）：正式包接通 Colab `0.8.1` 受管安装器、免重启实时发现、首屏合并开机工作区与 V100 禁选/首次验证顶部取消保护。
+  - `189f64d`（04）及联测契约修复：正式包接通 Flow `uv` + Python 3.13 + `gflow-cli==0.124.0` 一键隔离安装、专用浏览器交互登录与免重启热绑定；面板对齐 `0.124.0` 四图片模型、四视频模型、`360p/720p` 直出分辨率、视频上下控件双向同步、Lite `5s/8s` 与参考图限制及不兼容参数禁用重选拦截。
+  - 阶段 05–06：落地 AI Studio 九类本机草稿工作台与内置浏览器只读状态检查；补齐 v5 范围任务升级/卸载盘点与项目暂停拦截、跨平台分步成片（R31）双入口项目/账号归属过滤、撤权即停、总览多任务卡片与可复制脱敏清单。
+- 验证与范围调整：全仓自动化回归 **258 套 / 610 项全绿（0 失败）**，严格校验 `0 error / 0 warning / 0 notes`，隔离桌面 7 步零消费联测全部通过。正式安装包 `dist/ai-hub-0.4.0.zip` SHA-256 为 `2d99236bc36bbe83d7d8a319e6e17141bd10309917861ed01b37ac424fe983bb`。经用户确认，AI Studio 内置浏览器会员网页真实可用生成及三平台在线消费/5 人试用拆入 [0.5 规格 #83](https://github.com/Huanzhi0526/AntigravityAIHub/issues/83) 继续迭代。
+
 ## 0.3.x 架构重构（Issue #81 · 01–06 阶段） · 2026-12-30 至 31 日
 
 历次审阅记录见 [首轮](./ISSUE_81_INDEPENDENT_REVIEW.md)、[第二轮](./ISSUE_81_INDEPENDENT_REVIEW_2.md)、[第三轮](./ISSUE_81_INDEPENDENT_REVIEW_3.md) 和 [最终验收](./REFACTOR_ACCEPTANCE_ISSUE_81.md)。
