@@ -97,6 +97,7 @@ export function resetFlowVideoDraftFieldsToDefaults(
   options?: { keepDraftId?: boolean },
 ): void {
   state.flowPromptDraft = "";
+  state.flowVideoEstimate = null;
   state.flowVideoT2vModel = DEFAULT_FLOW_VIDEO_MODEL;
   state.flowVideoT2vDuration = DEFAULT_FLOW_VIDEO_DURATION;
   state.flowVideoT2vResolution = DEFAULT_FLOW_VIDEO_RESOLUTION;
@@ -124,6 +125,7 @@ export function applyFlowVideoDraftToState(
   state.flowVideoMultiMode = draft.mode;
   state.flowPromptDraft = draft.prompt;
   state.flowVideoT2vMaxCredits = draft.maxCredits;
+  state.flowVideoEstimate = null;
   state.flowVideoT2vModel = draft.model;
   state.flowVideoT2vDuration = draft.duration;
   state.flowVideoT2vResolution = draft.resolution;
@@ -184,13 +186,9 @@ export function createInitialViewState(): PanelViewState {
     flowImageModel: "Nano Banana",
     flowAspectRatio: "16:9",
     flowImageCount: "1 张",
-    flowVideoModel: "veo-3-fast",
-    flowVideoDuration: "5s",
     flowVideoMode: "text_to_video",
     // V15 (#35)
     flowVideoInputMode: "text_to_video",
-    flowVideoResolution: "720p",
-    flowVideoAspectRatio: "16:9",
     flowVideoCreditPool: "daily_flow_credits",
     flowVideoStartFramePath: "",
     flowVideoEndFramePath: "",
@@ -206,6 +204,9 @@ export function createInitialViewState(): PanelViewState {
     flowCreditsPerItemDraft: "",
     flowImageLastPlan: null,
     flowImageEstimateError: null,
+    studioDrafts: {},
+    studioNotice: "",
+    studioExpanded: {},
     aiStudioSearchQuery: "",
     selectedAiStudioToolId: null,
     aiStudioToolDrafts: {},
@@ -321,6 +322,7 @@ export function createInitialViewState(): PanelViewState {
     aiStudioToolsR28Error: null,
     // R31 (#79): Cross-platform video assembly status message
     crossPlatformNotice: null,
+    crossPlatformManifest: null,
     panelConnected: false,
     showProjectSwitcher: false,
     showPolicyForm: false,
@@ -598,6 +600,7 @@ export function resetProjectScopedPanelState(
   state.agentShareFeedback = null;
   state.copiedShareRef = null;
   // V13 (#33) / V14 (#34) / V15 (#35) / V16 (#36) / R16 (#64) / R17 (#65) / R18 (#66)
+  state.flowImageModel = "Nano Banana";
   state.flowImageLastPlan = null;
   state.flowImageEstimateError = null;
   state.flowImageRefsDraft = "";
@@ -607,10 +610,6 @@ export function resetProjectScopedPanelState(
   state.flowVideoEstimate = null;
   state.flowVideoSubmitError = null;
   state.flowVideoSubmitStatus = null;
-  state.flowVideoModel = "veo-3-fast";
-  state.flowVideoDuration = "5s";
-  state.flowVideoResolution = "720p";
-  state.flowVideoAspectRatio = "16:9";
   state.flowVideoInputMode = "text_to_video";
   state.flowVideoMode = "text_to_video";
   state.flowVideoCreditPool = "daily_flow_credits";
@@ -672,6 +671,7 @@ export function resetProjectScopedPanelState(
   state.aiStudioToolsR28Error = null;
   // R31 (#79) & Colab project-scoped lists/feedback
   state.crossPlatformNotice = null;
+  state.crossPlatformManifest = null;
   state.colabFilesEntries = [];
   state.colabFilesListedDir = null;
   state.colabFilesFeedback = null;
@@ -682,6 +682,8 @@ export function resetProjectScopedPanelState(
   state.colabR12Feedback = null;
   state.colabDailyFeedback = null;
   state.colabVerifyFeedback = null;
+  state.colabVerifyAckChecked = false;
+  state.colabVerifyPanelOpen = false;
   state.colabReuseFeedback = null;
   state.colabControlFeedback = null;
   // 0.4 Stage 02: Strictly isolate ALL drafts, local upload paths, and Source Picker selections across (project, account) switches
@@ -728,6 +730,9 @@ export function resetProjectScopedPanelState(
   state.sourcePickerError = null;
   state.sourcePickerErrorTarget = null;
   state.sourcePickerCandidates = [];
+  state.selectedAiStudioToolId = null;
+  state.studioDrafts = {};
+  state.studioNotice = "";
   state.sourcePickerSelectedByTarget = {};
   state.sourcePickerInlinePreviewFileId = null;
   state.sourcePickerModalPreviewFileId = null;

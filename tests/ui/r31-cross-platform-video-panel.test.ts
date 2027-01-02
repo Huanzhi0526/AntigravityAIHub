@@ -124,6 +124,15 @@ describe("R31 (#79) Overview cross-platform video card UI", () => {
       const state = createInitialViewState();
       state.canCallServerTools = true;
       state.snapshot = paused.snapshot;
+      assert.match(renderOverviewView(state, started.snapshot), /从断点继续/);
+      const summary = paused.snapshot.crossPlatformVideoR31!;
+      const other = { ...summary.pipelines[0]!, pipelineId: "r31_other", title: "另一条任务" };
+      state.crossPlatformManifest = { pipelineId: pid, json: '{"title":"<demo>"}' };
+      const multiple = renderOverviewView(state, { ...paused.snapshot,
+        crossPlatformVideoR31: { ...summary, pipelines: [other, ...summary.pipelines] } });
+      assert.equal(multiple.match(/data-testid="cross-platform-video-card"/g)?.length, 2);
+      assert.equal(multiple.match(/&lt;demo&gt;/g)?.length, 1);
+      assert.ok(!multiple.includes(tmpRoot));
       const htmlFragment = renderOverviewView(state, paused.snapshot);
 
       // Strict hygiene: zero literal NOT_RUN anywhere in HTML (text or attributes)

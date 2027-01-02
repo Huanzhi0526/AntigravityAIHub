@@ -65,3 +65,9 @@
 内置优先方案核对了 [antigravity-aistudio](https://github.com/qq136692547-cmyk/antigravity-aistudio) 0.2.3（README 徽章标示 Apache-2.0，未核实独立 LICENSE）和 [antigravity-builtin-browser](https://github.com/DYY-Studio/antigravity-builtin-browser)（MIT）。前者仅参考 Agent 分工，后者依赖外部浏览器或代理。均未复制、安装或分发。
 
 [OpenCLI 适配器](https://github.com/a179-sanae/opencli-plugin-aistudio/tree/bbba007fe3c9ab6424761a88a75573e53b464fe4) 1.0.0 与 [OpenCLI](https://github.com/jackwener/OpenCLI/tree/bf43f06d4f2eeb2e9aef0e30b346ecfb6a8fa443) 均为 Apache-2.0。本轮只核对源代码及公开资料，未安装、复制代码或分发。若后续采用，核对 LICENSE、NOTICE、修改标记、扩展权限和平台许可。其他候选及不采用原因见[会员接入调研](./docs/AI_STUDIO_0.4_RESEARCH.md)。
+
+## 0.4 阶段 05 · 2027-01-01 复核
+
+沿用已打包的 MCP Apps SDK。按[宿主协议](https://antigravity.google/docs/mcp-apps/)使用 ui/message 的目标 new，受限于宿主消息能力。[浏览器说明](https://antigravity.google/docs/browser/)区分 App 内置环境与 Chrome 后备，消息能力本身无法证明实际执行环境。[会员方案](https://aistudio.google.com/docs/google-ai-plans)区分网页额度与 API，未从[附加条款](https://aistudio.google.com/docs/terms)核实会员网页自动提交许可。
+
+重新查看上述 antigravity-aistudio 与 OpenCLI 适配器仓库。前者只参考任务分工，独立授权文件未核实。后者 Apache-2.0，需 Chrome Bridge，不满足默认内置环境要求。未核实新版本的维护承诺，无新增依赖、复制、安装或分发。

@@ -47,6 +47,7 @@ function renderPipelineCard(
   p: CrossPlatformVideoR31PipelineView,
   canCallServerTools: boolean,
   busy: boolean,
+  manifest: PanelViewState["crossPlatformManifest"],
 ): string {
   const isPaused = p.status.startsWith("paused_");
   const tierLabel = p.executionTier === "isolated_controlled" ? "受控隔离演练" : "生产默认";
@@ -67,7 +68,7 @@ function renderPipelineCard(
                 : ""
             }
           </span>
-          <span class="badge ${escapeHtml(formatStageTone(s.status))}" style="flex-shrink:0;white-space:nowrap;">${escapeHtml(meta)}</span>
+          <span class="badge ${escapeHtml(formatStageTone(s.status))}" style="max-width:60%;white-space:normal;overflow-wrap:anywhere;">${escapeHtml(meta)}</span>
         </li>
       `;
     })
@@ -81,7 +82,7 @@ function renderPipelineCard(
   const usageLine = `移交 ${p.usageSummary.flowImageSubmissions} · 旁白 ${p.usageSummary.narrationSubmissions} · 配音 ${p.usageSummary.ttsSubmissions} · 合成 ${p.usageSummary.colabRunAttempts} · 剩余额度 ${p.usageSummary.remainingBudgetMinor}`;
 
   return `
-    <article class="card-section" data-testid="cross-platform-video-card" style="padding:10px 12px;margin-top:8px;min-width:0;overflow-wrap:anywhere;">
+    <article data-patch-key="video-${escapeHtml(p.pipelineId)}" class="card-section" data-testid="cross-platform-video-card" style="padding:10px 12px;margin-top:8px;min-width:0;overflow-wrap:anywhere;">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
         <div style="display:flex;align-items:center;gap:6px;min-width:0;">
           ${renderIcon("video")}
@@ -92,6 +93,9 @@ function renderPipelineCard(
       <div class="sub-text" style="margin-top:4px;overflow-wrap:anywhere;">
         账号 ${escapeHtml(p.accountAlias)} · ${escapeHtml(tierLabel)} · 进度 ${p.completedStageCount}/4 · 线上实测待完成 · 人工试听待完成
       </div>
+      <div class="sub-text">任务 ${escapeHtml(p.pipelineId)} · 已选 ${p.selectedImages.length} 张</div>
+      <details><summary>核对已选素材</summary><ul>${p.selectedImages.map(img =>
+        `<li>${escapeHtml(img.fileName)} · ${escapeHtml(img.sha256.slice(0, 12))}</li>`).join("")}</ul></details>
       <ul style="list-style:none;margin:8px 0 0;padding:0;">${stageRows}</ul>
       <div class="sub-text" style="margin-top:8px;overflow-wrap:anywhere;">用量：${escapeHtml(usageLine)}</div>
       <div class="sub-text" style="margin-top:2px;overflow-wrap:anywhere;">
@@ -108,7 +112,7 @@ function renderPipelineCard(
           ? `
             <div class="action-row" style="margin-top:8px;flex-wrap:wrap;gap:6px;">
               ${
-                isPaused
+                isPaused || p.status === "draft" || p.status === "running"
                   ? `<button type="button" class="btn-solid" data-action="cross-platform-resume" data-pipeline-id="${escapeHtml(p.pipelineId)}" data-testid="btn-cross-platform-resume" ${busy ? "disabled" : ""}>从断点继续</button>`
                   : ""
               }
@@ -118,6 +122,8 @@ function renderPipelineCard(
           `
           : ""
       }
+      ${manifest?.pipelineId === p.pipelineId
+        ? `<label>脱敏清单（可复制）<textarea class="field-textarea" readonly rows="6">${escapeHtml(manifest.json)}</textarea></label>` : ""}
     </article>
   `;
 }
@@ -128,7 +134,7 @@ export function renderOverviewCrossPlatformVideoSection(
 ): string {
   const summary = snapshot.crossPlatformVideoR31;
   const pipelines = summary?.pipelines ?? [];
-  const latest = pipelines[0] ?? null;
+
 
   return `
     <section class="section-group section-split" data-patch-key="overview-cross-platform-video" data-testid="cross-platform-video-section" style="min-width:0;max-width:100%;overflow-wrap:anywhere;">
@@ -141,11 +147,11 @@ export function renderOverviewCrossPlatformVideoSection(
         }
       </div>
       ${
-        latest
-          ? renderPipelineCard(latest, state.canCallServerTools, state.busy)
+        pipelines.length
+          ? pipelines.map(p => renderPipelineCard(p, state.canCallServerTools, state.busy, state.crossPlatformManifest)).join("")
           : `
             <p class="sub-text" data-testid="cross-platform-video-empty" style="margin-top:6px;overflow-wrap:anywhere;">
-              可将已选定的 Flow 图片选择性移交至 AI Studio 撰写旁白与配音，再在已核对的 Colab 实例上合成成片并按授权回收。每一步均核对账号与额度，移交不扩权，中断后可从断点零重复续跑。
+              在对话中指定要交接的 Flow 图片后，可在这里核对素材和接续进度。AI Studio 会员执行尚未开放，受控演练不代表真实生成。
             </p>
           `
       }

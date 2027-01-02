@@ -195,6 +195,7 @@ describe("R04 (#52) AI Studio feasibility panel UI", () => {
       await page.goto(baseUrl, { waitUntil: "domcontentloaded" });
       const frame = page.frameLocator("#mcp-app-frame");
 
+      await frame.getByTestId("studio-diagnostics").click();
       const card = frame.locator('[data-testid="aistudio-feasibility-card"]');
       await card.waitFor({ state: "visible", timeout: 10_000 });
       assert.equal(await card.getAttribute("data-verdict"), "blocked");

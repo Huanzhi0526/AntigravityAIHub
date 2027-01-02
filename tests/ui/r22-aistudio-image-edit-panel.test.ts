@@ -163,7 +163,7 @@ describe("R22 (#70) AI Studio Image Member Channel Panel UI", () => {
 
     const transport = new StdioClientTransport({
       command: process.execPath,
-      args: [serverEntryPath],
+      args: [serverEntryPath, "--data-dir", path.join(tempHome, "data")],
       env: buildIsolatedOfflineEnv(tempHome),
     });
     const client = new Client({ name: "r22-ui-host", version: "0.2.0" }, {});
@@ -232,6 +232,7 @@ describe("R22 (#70) AI Studio Image Member Channel Panel UI", () => {
       const frame = page.frameLocator("#mcp-app-frame");
       await frame.locator('[data-testid="aistudio-tool-image"]').waitFor({ state: "visible", timeout: 10000 });
       await frame.locator('[data-testid="aistudio-tool-image"]').click();
+      await frame.getByTestId("studio-advanced").click();
       await frame.getByTestId("aistudio-image-view").waitFor({ state: "visible", timeout: 10000 });
 
       // R22 channel isolation badge & honest R04-blocked status card

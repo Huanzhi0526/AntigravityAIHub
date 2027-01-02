@@ -4696,6 +4696,8 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
         "list",
         "list_authorized_inputs",
         "stage_dropped_input",
+        "browser_check",
+        "browser_report",
       ]),
       projectId: z.string().min(1).max(64).optional(),
       sessionId: z.string().min(1).max(64).optional(),
@@ -4742,6 +4744,7 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
         .optional(),
       limit: z.number().int().min(1).max(100).optional(),
       fileName: z.string().min(1).max(160).optional(),
+      observation: z.enum(["login", "paid_key", "account_changed", "exhausted", "unknown", "drive", "upgrade", "unavailable", "member"]).optional(),
       contentBase64: z.string().min(1).max(12_000_000).optional(),
       jobId: z.string().min(1).max(64).optional(),
     })
@@ -4788,7 +4791,7 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
     {
       title: "统一任务归属、预算预留与回执绑定（Agent 与右栏共享）",
       description:
-        "与右侧栏共享同一持久化任务账本：支持零消费预估（quoteOnly）、按项目与账号隔离的任务派发与共享预算预留、单次有效回执绑定核验（拒绝错号、过期、重复与迟到覆盖）、停止与断线对账恢复。",
+        "AI Studio 仅支持本地草稿和只读检查。browser_check 需 requestKey 与已有 grantId，仅允许一次内置页面只读检查。browser_report 只传 taskId、receiptNonce、observation，禁止上传、生成或回传网页原文。与右侧栏共享同一持久化任务账本：支持零消费预估（quoteOnly）、按项目与账号隔离的任务派发与共享预算预留、单次有效回执绑定核验（拒绝错号、过期、重复与迟到覆盖）、停止与断线对账恢复。",
       inputSchema: SCOPED_TASK_INPUT_SCHEMA,
       annotations: {
         readOnlyHint: false,
@@ -4811,7 +4814,8 @@ export function createHubMcpServer(options: CreateHubMcpServerOptions): McpServe
         structuredContent: {
           ...outcome.result,
           result: outcome.result,
-          snapshot: redactSnapshotForModel(outcome.snapshot),
+          ...(args.action === "browser_report" || args.action === "browser_check"
+            ? {} : { snapshot: redactSnapshotForModel(outcome.snapshot) }),
         } as unknown as Record<string, unknown>,
       };
     },

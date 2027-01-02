@@ -279,6 +279,7 @@ describe("V04 (#24) sidebar cross-platform purpose search, honest action gating 
       await frame.getByTestId("overview-capability-search-input").fill("配音");
       await frame.getByTestId("overview-cap-result-aistudio:speech").waitFor({ state: "visible" });
       await frame.getByTestId("overview-cap-action-aistudio:speech").click();
+      await frame.getByTestId("studio-advanced").click();
       await frame.getByTestId("aistudio-tool-capability-meta").waitFor({ state: "visible" });
       const speechMeta = (
         await frame.getByTestId("aistudio-tool-capability-meta").textContent()
@@ -298,6 +299,7 @@ describe("V04 (#24) sidebar cross-platform purpose search, honest action gating 
       assert.ok(savedScroll > 0, "Expected catalog to be scrollable before opening tool");
 
       await frame.getByTestId("aistudio-tool-reasoning").click();
+      await frame.getByTestId("studio-advanced").click();
       await frame.getByTestId("aistudio-tool-channel-disclaimer").waitFor({ state: "visible" });
       const reasoningDisclaimer = (
         await frame.getByTestId("aistudio-tool-channel-disclaimer").textContent()
@@ -313,6 +315,7 @@ describe("V04 (#24) sidebar cross-platform purpose search, honest action gating 
       // Search query preserved across tool entry & back
       await frame.locator("#aistudio-tool-search").fill("Nano Banana");
       await frame.getByTestId("aistudio-tool-image").click();
+      await frame.getByTestId("studio-advanced").click();
       await frame.getByTestId("aistudio-tool-channel-disclaimer").waitFor({ state: "visible" });
       await frame.locator("#btn-aistudio-back-catalog").click();
       assert.equal(await frame.locator("#aistudio-tool-search").inputValue(), "Nano Banana");

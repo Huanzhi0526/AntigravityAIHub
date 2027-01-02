@@ -397,14 +397,11 @@ describe("T13 Side Panel UI Bridge (SEP-1865 + strict CSP + real bundled MCP Ser
       await page.keyboard.press("Enter");
       await copyBtn.filter({ hasText: "已复制提示词" }).waitFor({ timeout: 5000 });
 
-      const openPgBtn = frame.locator('[data-testid="handoff-panel-s_ai"] [data-action="open-link"]').first();
-      await openPgBtn.focus();
-      await page.keyboard.press("Enter");
-      await page.waitForTimeout(100);
+      assert.equal(await frame.locator('[data-action="open-link"][data-url*="aistudio.google.com"]').count(), 0);
       const openedLinks = await page.evaluate(
         () => (window as unknown as { __hostBridge: { openedLinks: string[] } }).__hostBridge.openedLinks,
       );
-      assert.deepEqual(openedLinks, [PURE_PLAYGROUND_URL]);
+      assert.deepEqual(openedLinks, []);
 
       // 4. Zero horizontal overflow at 320px, 375px, 860px WITH waiting_handoff workbench open!
       for (const width of [320, 375, 860]) {

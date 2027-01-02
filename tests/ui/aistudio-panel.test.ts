@@ -154,8 +154,8 @@ function buildSimulatedHostHtml(): string {
 </html>`;
 }
 
-describe("AI Studio T04 Side Panel UI (billing risks, pure Playground link, keyboard drafts, close/reopen, zero overflow)", () => {
-  it("renders billing risk alerts, verifies pure Playground openLink, saves/closes/recovers drafts via keyboard, isolates projects, and passes 320/375/860 zero-overflow", async () => {
+describe("AI Studio T04 Side Panel UI (billing risks, no external navigation, keyboard drafts, close/reopen, zero overflow)", () => {
+  it("renders billing risk alerts, rejects external Playground links, saves/closes/recovers drafts via keyboard, isolates projects, and passes 320/375/860 zero-overflow", async () => {
     const browserExecutable = findLocalChromiumExecutable();
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "ai-hub-t04-ui-data-"));
     const isolatedCwd = fs.mkdtempSync(path.join(os.tmpdir(), "ai-hub-t04-ui-cwd-"));
@@ -315,6 +315,7 @@ describe("AI Studio T04 Side Panel UI (billing risks, pure Playground link, keyb
       // 1. Navigate to AI Studio tab and verify billing risk badge, quota split, and hard-blocking alert banners render clearly
       await frame.locator("#tab-aistudio").click();
       await frame.getByTestId("platform-card-aistudio").waitFor({ state: "visible", timeout: 10000 });
+      await frame.getByTestId("studio-diagnostics").click();
       const billingBadge = (await frame.getByTestId("aistudio-billing-badge").textContent()) ?? "";
       assert.ok(billingBadge.includes("付费风险已拦截"));
 
@@ -328,15 +329,11 @@ describe("AI Studio T04 Side Panel UI (billing risks, pure Playground link, keyb
       assert.ok(quotaSplitText.includes("网页可见限额：未知"));
       assert.ok(quotaSplitText.includes("本机今日计数：0 次"));
 
-      // 2. Click "打开普通 Playground" via keyboard and verify exact PURE URL sent over ui/open-link
-      const openPlaygroundBtn = frame.getByTestId("aistudio-open-playground");
-      await openPlaygroundBtn.focus();
-      await page.keyboard.press("Enter");
-      await page.waitForTimeout(100);
+      assert.equal(await frame.locator('[data-action="open-link"][data-url*="aistudio.google.com"]').count(), 0);
       const openedLinks = await page.evaluate(
         () => (window as unknown as { __hostBridge: { openedLinks: string[] } }).__hostBridge.openedLinks,
       );
-      assert.deepEqual(openedLinks, [PURE_PLAYGROUND_URL]);
+      assert.deepEqual(openedLinks, []);
 
       // 3. Pure keyboard workflow: open new local draft, verify sensitive .env file is blocked cleanly
       const newDraftBtn = frame.getByTestId("aistudio-new-draft");
@@ -439,6 +436,7 @@ describe("AI Studio T04 Side Panel UI (billing risks, pure Playground link, keyb
       });
 
       const reopenedFrame = page.frameLocator("#mcp-app-frame");
+      await reopenedFrame.getByTestId("studio-diagnostics").click();
       await reopenedFrame.getByTestId("aistudio-billing-badge").filter({ hasText: "普通非付费网页" }).waitFor({
         timeout: 10000,
       });

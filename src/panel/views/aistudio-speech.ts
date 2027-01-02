@@ -338,11 +338,7 @@ export function renderAiStudioSpeechView(
           <button type="button" class="btn-outline" data-action="aistudio-speech-preview" data-testid="aistudio-speech-preview-btn" ${state.busy ? "disabled" : ""}>预览角色分配</button>
           <button type="button" class="btn-solid" data-action="aistudio-speech-synthesize" data-testid="aistudio-speech-synthesize-btn" ${state.busy ? "disabled" : ""}>受控试听合成</button>
           <button type="button" class="btn-outline" data-action="aistudio-speech-create-waiting" data-testid="aistudio-speech-waiting-btn" ${state.busy ? "disabled" : ""}>创建待导入任务</button>
-          ${
-            state.canOpenLinks
-              ? `<button type="button" class="btn-link" data-action="open-link" data-url="${escapeHtml(slots.entryUrl)}">打开 AI Studio 语音页</button>`
-              : ""
-          }
+
         </div>
       </section>
 

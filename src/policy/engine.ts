@@ -1951,7 +1951,7 @@ export class PolicyEngine implements PolicyProvider {
               )}s）不在 Flow 白名单内（允许：${ALLOWED_FLOW_VIDEO_DURATIONS_SECONDS.map(
                 (d) => `${d}s`,
               ).join("、")}）。`,
-              nextAction: "请选择允许的视频时长（4s、5s 或 8s）并重新核价。",
+              nextAction: "请选择当前模型支持的视频时长并重新核价。",
             });
           }
 
@@ -1965,7 +1965,7 @@ export class PolicyEngine implements PolicyProvider {
                   step.resolution,
                   24,
                 )}」不在 Flow 白名单内（允许：${ALLOWED_FLOW_VIDEO_RESOLUTIONS.join("、")}）。`,
-                nextAction: "请选择允许的视频分辨率（720p 或 1080p）并重新核价。",
+                nextAction: "请选择当前模型支持的生成分辨率并重新核价。",
               });
             }
           }

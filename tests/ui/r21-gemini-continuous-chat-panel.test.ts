@@ -199,6 +199,7 @@ describe("R21 (#69) AI Studio continuous chat right-sidebar panel UI", () => {
 
         await frame.locator('[data-testid="aistudio-tool-chat"]').waitFor({ state: "visible", timeout: 10000 });
         await frame.locator('[data-testid="aistudio-tool-chat"]').click();
+        await frame.getByTestId("studio-advanced").click();
         await frame.locator('[data-testid="aistudio-chat-view"]').waitFor({ state: "visible", timeout: 10000 });
 
         // R21 card & honest blocked status

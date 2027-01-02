@@ -217,11 +217,7 @@ function renderHandoffPanel(state: PanelViewState, hoff: AiStudioHandoffStepView
       <textarea id="handoff-prompt-text-${escapeHtml(hoff.handoffRef)}" class="field-textarea mono-text" readonly aria-label="待接手提示词">${escapeHtml(hoff.promptText)}</textarea>
       <div class="action-row">
         <button type="button" class="btn-outline" data-action="copy-handoff-prompt" data-handoff-ref="${escapeHtml(hoff.handoffRef)}">${copied ? "已复制提示词" : "复制提示词"}</button>
-        ${
-          state.canOpenLinks
-            ? `<button type="button" class="btn-link" data-action="open-link" data-url="${escapeHtml(hoff.purePlaygroundUrl)}">打开网页</button>`
-            : ""
-        }
+
       </div>
       <div class="field-stack">
         <label class="field-label" for="handoff-import-input-${escapeHtml(hoff.handoffRef)}">粘贴网页返回结果（校验通过后接续下一步）</label>
@@ -1114,8 +1110,9 @@ export function renderTasksView(state: PanelViewState, snapshot: HubSnapshot): s
               : t.status === "running" || t.status === "queued"
                 ? "tag tag-ok"
                 : "tag";
-      const canStop = t.status === "queued" || t.status === "running";
-      const canReconcile = t.status === "reconciling";
+      const checking = t.channel === "aistudio_builtin_check";
+      const canStop = t.status === "queued" || t.status === "running" || (checking && t.status === "reconciling");
+      const canReconcile = !checking && t.status === "reconciling";
       return `
         <li class="flat-item" data-testid="scoped-task-item-${escapeHtml(t.taskId)}" data-task-status="${escapeHtml(t.status)}">
           <div class="row-nowrap">
@@ -1126,6 +1123,7 @@ export function renderTasksView(state: PanelViewState, snapshot: HubSnapshot): s
             <span class="${badgeCls}" data-testid="scoped-task-status-${escapeHtml(t.taskId)}">${escapeHtml(t.statusLabel)}</span>
           </div>
           <div class="sub-text">任务编号：<code>${escapeHtml(t.taskId)}</code> · 草稿版本 v${t.draftVersion} · 轮次 #${t.attemptSeq}${t.reservedMinor > 0 || t.settledMinor > 0 ? ` · 预留 ${t.reservedMinor} / 结算 ${t.settledMinor}` : ""}</div>
+          ${checking && t.resultText ? `<div class="sub-text">${escapeHtml(t.resultText)}</div>` : ""}
           ${t.promptText ? `<div class="sub-text">${escapeHtml(t.promptText.slice(0, 140))}</div>` : ""}
           ${t.errorMessage ? `<div class="sub-text" style="color:var(--warn, #b45309)">${escapeHtml(t.errorMessage)}</div>` : ""}
           ${

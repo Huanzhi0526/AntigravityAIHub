@@ -208,6 +208,7 @@ describe("R25 (#73) AI Studio 录音转写与字幕面板 UI 测试（SEP-1865 h
       const frame = page.frameLocator("#mcp-app-frame");
       await frame.getByTestId("aistudio-tool-audio").waitFor({ state: "visible", timeout: 10000 });
       await frame.getByTestId("aistudio-tool-audio").click();
+      await frame.getByTestId("studio-advanced").click();
       await frame.getByTestId("aistudio-audio-view").waitFor({ state: "visible", timeout: 10000 });
 
       // 1. 自然中文门禁提示且不包含字面量 NOT_RUN

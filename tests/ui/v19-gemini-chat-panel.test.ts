@@ -221,6 +221,7 @@ describe("V19 (#39) AI Studio Chat Tool Panel UI", () => {
         // Open "对话与分析" tool view
         await frame.locator('[data-testid="aistudio-tool-chat"]').waitFor({ state: "visible", timeout: 10000 });
         await frame.locator('[data-testid="aistudio-tool-chat"]').click();
+        await frame.getByTestId("studio-advanced").click();
         await frame.locator('[data-testid="aistudio-chat-view"]').waitFor({ state: "visible", timeout: 10000 });
 
         // Pre-send disclosure visible with account, model, channel, paid fallback 0

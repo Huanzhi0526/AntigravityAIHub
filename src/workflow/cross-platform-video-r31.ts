@@ -1,3 +1,4 @@
+import { isProjectDispatchPaused } from "../storage/dispatch-state.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -143,6 +144,7 @@ export interface R31ControlledExecutors {
 
 export interface CrossPlatformVideoR31ServiceOptions {
   db: HubDatabase;
+  currentScope?: (projectId: string) => { account: string | null; revoked: boolean };
   artifactRootDir?: string;
   memberConnector?: AiStudioMemberConnector;
   feasibilityProvider?: () => AiStudioFeasibilityAssessment;
@@ -587,6 +589,7 @@ function safeDirLabel(dirPath: string): string {
  */
 export class CrossPlatformVideoR31Service {
   private readonly db: HubDatabase;
+  private readonly currentScope?: CrossPlatformVideoR31ServiceOptions["currentScope"];
   private readonly artifactRootDir: string;
   private readonly memberConnector?: AiStudioMemberConnector;
   private readonly feasibilityProvider: () => AiStudioFeasibilityAssessment;
@@ -597,6 +600,7 @@ export class CrossPlatformVideoR31Service {
 
   constructor(options: CrossPlatformVideoR31ServiceOptions) {
     this.db = options.db;
+    this.currentScope = options.currentScope;
     this.artifactRootDir = options.artifactRootDir ?? buildDefaultArtifactRoot();
     this.memberConnector = options.memberConnector;
     this.feasibilityProvider = options.feasibilityProvider ?? (() => evaluateAiStudioFeasibility());
@@ -693,7 +697,8 @@ export class CrossPlatformVideoR31Service {
       accountAlias: row.account_alias,
       executionTier: row.execution_tier,
       status: row.status,
-      statusLabel: CROSS_PLATFORM_R31_STATUS_LABELS[row.status] ?? row.status,
+      statusLabel: row.status === "running" && !this.activeRuns.has(row.pipeline_id)
+        ? "等待接续" : CROSS_PLATFORM_R31_STATUS_LABELS[row.status] ?? row.status,
       currentStageId: row.current_stage_id,
       completedStageCount,
       totalStageCount: 4,
@@ -736,17 +741,11 @@ export class CrossPlatformVideoR31Service {
 
   getSummary(projectId?: string | null, limit = 10): CrossPlatformVideoR31Summary {
     const conn = this.db.getConnection();
-    const rows = projectId
-      ? (conn
-          .prepare(
-            "SELECT * FROM r31_video_pipelines WHERE project_id = ? ORDER BY updated_at DESC, pipeline_id DESC LIMIT ?",
-          )
-          .all(projectId, Math.max(1, limit)) as unknown as PipelineRow[])
-      : (conn
-          .prepare(
-            "SELECT * FROM r31_video_pipelines ORDER BY updated_at DESC, pipeline_id DESC LIMIT ?",
-          )
-          .all(Math.max(1, limit)) as unknown as PipelineRow[]);
+    const account = projectId ? this.currentScope?.(projectId).account ?? null : null;
+    const rows = !projectId || limit <= 0 ? [] : conn.prepare(
+      `SELECT * FROM r31_video_pipelines WHERE project_id = ? AND (? IS NULL OR account_alias = ?)
+       ORDER BY updated_at DESC, pipeline_id DESC LIMIT ?`,
+    ).all(projectId, account, account, limit) as unknown as PipelineRow[];
 
     const pipelines = rows.map((r) => this.mapPipelineView(r));
     return {
@@ -967,8 +966,11 @@ export class CrossPlatformVideoR31Service {
     pipelineId: string | null,
     extra: Partial<CrossPlatformVideoR31ActionResult> & { ok: boolean; message: string },
   ): CrossPlatformVideoR31ActionResult {
-    const pipeline = pipelineId ? this.getPipeline(pipelineId) : null;
-    const summary = this.getSummary(projectId);
+    const candidate = pipelineId ? this.getPipeline(pipelineId) : null;
+    const bound = projectId ? this.currentScope?.(projectId).account : null;
+    const pipeline = candidate && candidate.projectId === projectId &&
+      (!bound || candidate.accountAlias === bound) ? candidate : null;
+    const summary = extra.summary ?? this.getSummary(projectId);
     return {
       ok: extra.ok,
       action,
@@ -1712,6 +1714,14 @@ export class CrossPlatformVideoR31Service {
       return { ok: false, errorCode: HUB_ERROR_CODES.INVALID_INPUT, status: "paused_error", message: msg };
     }
 
+    if ((input.disposition && input.disposition !== row.requested_disposition) ||
+        (input.colabHardware && input.colabHardware !== row.colab_hardware) ||
+        (input.colabOwnership && input.colabOwnership !== row.colab_ownership) ||
+        (input.colabRuntimeId && input.colabRuntimeId !== row.colab_runtime_id) ||
+        (input.colabSessionName && input.colabSessionName !== row.colab_session_name)) {
+      return { ok: false, errorCode: HUB_ERROR_CODES.AUTH_REQUIRED, status: "paused_error",
+        message: "不能在接续时替换实例、硬件、归属或回收方式。" };
+    }
     const runtimeId = input.colabRuntimeId ?? row.colab_runtime_id ?? "rt_colab_r31";
     const sessionName = input.colabSessionName ?? row.colab_session_name ?? `hub-r31-${row.pipeline_id.slice(-6)}`;
     const colabAccount = sanitizeAccountAlias(input.colabAccountAlias ?? row.colab_account_alias ?? row.account_alias);
@@ -1781,9 +1791,19 @@ export class CrossPlatformVideoR31Service {
     }
 
     // 核验已批准合成脚本（如显式提供，则复用 R11 inspectAndValidateScriptFileR11）
-    const scriptPath = input.approvedScriptPath ?? row.approved_script_path;
-    let scriptSha256 = input.approvedScriptSha256 ?? row.approved_script_sha256 ?? sha256Hex("r31-builtin-controlled-composer");
+    if ((input.approvedScriptPath && input.approvedScriptPath !== row.approved_script_path) ||
+        (input.approvedScriptSha256 && input.approvedScriptSha256 !== row.approved_script_sha256)) {
+      return { ok: false, errorCode: HUB_ERROR_CODES.AUTH_REQUIRED, status: "paused_error",
+        message: "接续时不能新增或替换已选合成脚本。" };
+    }
+    const scriptPath = row.approved_script_path;
+    let scriptSha256 = row.approved_script_sha256 ?? sha256Hex("r31-builtin-controlled-composer");
     if (scriptPath) {
+      const safe = resolveSafeFileIfAllowed(scriptPath, safeJsonParse<string[]>(row.authorized_input_roots_json, []));
+      if (!row.approved_script_sha256 || !safe.ok || safe.realPath !== scriptPath) {
+        return { ok: false, errorCode: HUB_ERROR_CODES.PATH_FORBIDDEN, status: "paused_error",
+          message: "合成脚本缺少原批准指纹或路径已变化。" };
+      }
       const scriptCheck = inspectAndValidateScriptFileR11(scriptPath);
       if (!scriptCheck.ok || !scriptCheck.sha256) {
         const msg = `Colab 合成脚本未通过批准前校验：${scriptCheck.message ?? "无效脚本"}`;
@@ -2081,7 +2101,49 @@ export class CrossPlatformVideoR31Service {
     };
   }
 
+  private inputsIntact(row: PipelineRow, stage: CrossPlatformVideoR31StageId): boolean {
+    if (stage === "stage1_flow_handoff") return true;
+    const matches = (file: string, hash: string, roots: string[]) => {
+      const safe = resolveSafeFileIfAllowed(file, roots);
+      return safe.ok && safe.realPath === file && sha256Hex(fs.readFileSync(safe.realPath)) === hash;
+    };
+    try {
+      const roots = safeJsonParse<string[]>(row.authorized_input_roots_json, []);
+      const images = safeJsonParse<CrossPlatformVideoR31SelectedImage[]>(row.selected_images_json, []);
+      if (!images.length || images.some(img => img.accountAlias !== row.account_alias ||
+          img.projectId !== row.project_id || !matches(img.filePath, img.sha256, roots))) return false;
+      if (stage === "stage2_aistudio_narration") return true;
+      if (!row.narration_text || sha256Hex(row.narration_text) !== row.narration_sha256) return false;
+      return stage !== "stage4_colab_assembly" || Boolean(row.audio_file_path && row.audio_sha256 &&
+        matches(row.audio_file_path, row.audio_sha256, [row.output_dir]));
+    } catch {
+      return false;
+    }
+  }
+
+  private readonly activeRuns = new Set<string>();
+
   private async runFromStage(
+    pipelineId: string,
+    actor: "panel" | "agent",
+    input: CrossPlatformVideoR31ActionRequest,
+    stopAfterStage?: CrossPlatformVideoR31StageId,
+  ): Promise<CrossPlatformVideoR31ActionResult> {
+    if (this.activeRuns.has(pipelineId)) {
+      return this.buildResult(input.action, input.projectId ?? null, null, {
+        ok: false, errorCode: HUB_ERROR_CODES.POLICY_CONFLICT,
+        message: "成片任务仍在执行，请等待当前步骤回执，不重复启动。",
+      });
+    }
+    this.activeRuns.add(pipelineId);
+    try {
+      return await this.advanceStages(pipelineId, actor, input, stopAfterStage);
+    } finally {
+      this.activeRuns.delete(pipelineId);
+    }
+  }
+
+  private async advanceStages(
     pipelineId: string,
     actor: "panel" | "agent",
     input: CrossPlatformVideoR31ActionRequest,
@@ -2115,7 +2177,10 @@ export class CrossPlatformVideoR31Service {
       if (audit?.status === "completed") {
         skipped.push(stageId);
         if (stopAfterStage && stageId === stopAfterStage) {
-          break;
+          return this.buildResult(input.action, row.project_id, pipelineId, {
+            ok: true, skippedCompletedStages: skipped,
+            message: "该步骤已完成，已保留原成果，未执行后续步骤。",
+          });
         }
         continue;
       }
@@ -2123,6 +2188,20 @@ export class CrossPlatformVideoR31Service {
         resumedFromStage = stageId;
       }
 
+      if (isProjectDispatchPaused(this.db.getConnection(), row.project_id)) {
+        return this.buildResult(input.action, row.project_id, pipelineId, { ok: false,
+          errorCode: HUB_ERROR_CODES.POLICY_CONFLICT, message: "项目已暂停派发，已保留前序成果。" });
+      }
+      const scope = this.currentScope?.(row.project_id);
+      if (scope?.revoked || (scope?.account && scope.account !== row.account_alias)) {
+        return this.buildResult(input.action, row.project_id, null, { ok: false,
+          errorCode: HUB_ERROR_CODES.AUTH_REQUIRED, message: "账号或授权已变动，后续步骤暂停。" });
+      }
+      if (!this.inputsIntact(row, stageId)) {
+        return this.buildResult(input.action, row.project_id, pipelineId, { ok: false,
+          errorCode: HUB_ERROR_CODES.INVALID_INPUT, skippedCompletedStages: skipped,
+          message: "原素材缺失或已变化。请恢复原文件后接续，已完成步骤不会重跑。" });
+      }
       let stepRes: { ok: boolean; errorCode?: string; status?: CrossPlatformVideoR31PipelineStatus; message: string };
       if (stageId === "stage1_flow_handoff") {
         stepRes = await this.runStage1(row, actor, this.clock().toISOString());
@@ -2184,6 +2263,25 @@ export class CrossPlatformVideoR31Service {
   ): Promise<CrossPlatformVideoR31ActionResult> {
     const nowIso = this.clock().toISOString();
 
+    const original = input.pipelineId ? this.getPipelineRow(input.pipelineId) : null;
+    const project = input.projectId ? normalizeR31ProjectId(input.projectId) : original?.project_id ?? null;
+    const scope = project ? this.currentScope?.(project) : undefined;
+    const requested = input.accountAlias ? sanitizeAccountAlias(input.accountAlias) : null;
+    if (project && original && original.project_id !== project) {
+      return this.buildResult(input.action, project, null, { ok: false,
+        errorCode: HUB_ERROR_CODES.PROJECT_NOT_FOUND, message: "无法跨项目读取或接续成片任务。" });
+    }
+    if ((scope?.account && ((requested && requested !== scope.account) ||
+        (original && original.account_alias !== scope.account))) ||
+        (original && requested && requested !== original.account_alias)) {
+      return this.buildResult(input.action, project, null, { ok: false,
+        errorCode: HUB_ERROR_CODES.ACCOUNT_MISMATCH, message: "账号已变化，不能读取或接续原成片任务。",
+        summary: this.getSummary(null, 0) });
+    }
+    if (scope?.revoked && input.action !== "status") {
+      return this.buildResult(input.action, project, null, { ok: false,
+        errorCode: HUB_ERROR_CODES.AUTH_REQUIRED, message: "授权已撤销，原成果保留，未执行新步骤。" });
+    }
     if (input.action === "status") {
       const projectId = input.projectId ? normalizeR31ProjectId(input.projectId) : null;
       if (input.pipelineId) {
@@ -2215,6 +2313,14 @@ export class CrossPlatformVideoR31Service {
         });
       }
 
+      if (input.pipelineId !== undefined && !/^[a-zA-Z0-9_-]{1,64}$/.test(input.pipelineId)) {
+        return this.buildResult("start", projectId, null, { ok: false,
+          errorCode: HUB_ERROR_CODES.INVALID_INPUT, message: "成片编号只能使用字母、数字、下划线或短横线。" });
+      }
+      if (original) {
+        return this.buildResult("start", projectId, null, { ok: false,
+          errorCode: HUB_ERROR_CODES.POLICY_CONFLICT, message: "编号已存在，请核对原任务，不重复创建。" });
+      }
       const executionTier: CrossPlatformVideoR31ExecutionTier =
         input.executionTier ?? "production_default";
       const chCheck = assertAllowedMemberChannel(input.executionChannel ?? "native_messaging_ipc");
@@ -2234,6 +2340,19 @@ export class CrossPlatformVideoR31Service {
         ...this.authorizedExportRoots,
         ...(input.authorizedExportRoots ?? []),
       ];
+      if (actor === "agent" && !allowedInputRoots.length) {
+        return this.buildResult("start", projectId, null, { ok: false,
+          errorCode: HUB_ERROR_CODES.PATH_FORBIDDEN, message: "没有可读取的已授权素材目录。" });
+      }
+      if (input.approvedScriptPath || input.approvedScriptSha256) {
+        const script = input.approvedScriptPath && resolveSafeFileIfAllowed(input.approvedScriptPath, allowedInputRoots);
+        if (!script || !script.ok || !input.approvedScriptSha256 ||
+            script.realPath !== input.approvedScriptPath ||
+            sha256Hex(fs.readFileSync(script.realPath)) !== input.approvedScriptSha256) {
+          return this.buildResult("start", projectId, null, { ok: false,
+            errorCode: HUB_ERROR_CODES.PATH_FORBIDDEN, message: "脚本路径或指纹未通过核对，未创建任务。" });
+        }
+      }
       const imgValidation = this.validateAndSelectImages(
         input,
         projectId,
@@ -2552,7 +2671,18 @@ export class CrossPlatformVideoR31Service {
         });
       }
       const bytes = fs.readFileSync(row.final_video_path);
-      writeFileAtomically(destPath, bytes);
+      if (sha256Hex(bytes) !== row.final_video_sha256) {
+        return this.buildResult("copy_to_workspace", row.project_id, row.pipeline_id, {
+          ok: false, errorCode: HUB_ERROR_CODES.INVALID_INPUT, message: "成片内容已变动，未写入工作区。",
+        });
+      }
+      try {
+        fs.writeFileSync(destPath, bytes, { flag: "wx" });
+      } catch {
+        return this.buildResult("copy_to_workspace", row.project_id, row.pipeline_id, {
+          ok: false, errorCode: HUB_ERROR_CODES.PATH_FORBIDDEN, message: "无法独占创建目标文件，未覆盖已有文件。",
+        });
+      }
       const copiedSha = sha256Hex(fs.readFileSync(destPath));
       if (copiedSha !== row.final_video_sha256) {
         fs.unlinkSync(destPath);

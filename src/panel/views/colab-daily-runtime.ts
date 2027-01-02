@@ -187,7 +187,7 @@ export function renderColabDailyRuntimeSection(
             : !opt.available
               ? "（不在允许范围）"
               : "";
-      return `<option value="${escapeHtml(opt.hardware)}"${selected}>${escapeHtml(opt.label)}${suffix}</option>`;
+      return `<option value="${escapeHtml(opt.hardware)}"${selected}${opt.cliSupported ? "" : " disabled"}>${escapeHtml(opt.label)}${suffix}</option>`;
     })
     .join("");
 
@@ -289,7 +289,7 @@ export function renderColabDailyRuntimeSection(
         <div class="action-row" style="flex-wrap:wrap;">
           ${
             !summary.evidenceReady && !summary.releasePendingLocked
-              ? `<button type="button" class="btn-solid" data-action="r01-in-place-next-step" data-platform="colab" data-cap-id="colab:runtime" data-step-kind="verify_first_launch" data-testid="colab-verify-first-launch-btn" ${state.canCallServerTools && !state.busy ? "" : "disabled"}>首次受监督开停验证</button>`
+              ? `<button type="button" class="btn-solid" data-action="r01-in-place-next-step" data-platform="colab" data-cap-id="colab:runtime" data-step-kind="verify_first_launch" data-testid="colab-verify-first-launch-btn" ${selectedOpt?.cliSupported && state.canCallServerTools && !state.busy ? "" : "disabled"}>首次受监督开停验证</button>`
               : ""
           }
           <button type="button" class="btn-primary" data-action="colab-daily-launch" data-testid="btn-colab-daily-launch" ${canLaunch ? "" : "disabled"}>启动日常实例</button>

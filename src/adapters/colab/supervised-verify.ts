@@ -1277,8 +1277,9 @@ export class ColabSupervisedVerifyService {
     const submitRequestKey = `colab_verify:${row.verification_id}`;
     const newArgs = buildSupervisedColabNewArgs(sessionName, disclosure.hardware, disclosure.highMem);
 
-    this.db.runInTransaction((conn) => {
-      conn
+    // A different panel can cancel or replace the proposal while CLI probes are pending.
+    const committed = this.db.runInTransaction((conn) => {
+      const change = conn
         .prepare(
           `UPDATE colab_supervised_verifications
            SET status = 'running',
@@ -1294,7 +1295,8 @@ export class ColabSupervisedVerifyService {
                launch_verification_mode = ?,
                next_action = '正在创建专属测试实例并等待服务端确认。',
                updated_at = ?
-           WHERE verification_id = ?`,
+           WHERE verification_id = ? AND project_id = ? AND status = 'proposed'
+             AND approved_at IS NULL AND new_command_count = 0 AND expires_at >= ?`,
         )
         .run(
           nowIso,
@@ -1307,7 +1309,10 @@ export class ColabSupervisedVerifyService {
           verificationMode,
           nowIso,
           row.verification_id,
+          input.projectId,
+          this.clock().toISOString(),
         );
+      if (!change.changes) return false;
 
       recordPreSubmitCommitmentInTx(conn, {
         jobId: submitJobId,
@@ -1323,7 +1328,17 @@ export class ColabSupervisedVerifyService {
         updatedAt: nowIso,
       });
       this.db.bumpStateVersionInTx();
+      return true;
     });
+    if (!committed) {
+      return {
+        action: "approve_and_run", ok: false,
+        summary: this.getSummary(input.projectId, { legacyWindowsBooleanFlag: legacyFlag }),
+        executionUnlocked: this.hasVerifiedExecutionEvidence(input.projectId),
+        errorCode: HUB_ERROR_CODES.POLICY_CONFLICT,
+        message: "提案已取消、过期或已处理，未发出新的开机命令。请刷新核对。",
+      };
+    }
 
     // 6. Execute real 0.8.1 `new -s <hubSessionName> ...` ONCE (never send a second `new`!)
     const newRes = await this.execSafe(executablePath, newArgs, this.provisionTimeoutMs);
@@ -2329,21 +2344,32 @@ export class ColabSupervisedVerifyService {
     }
 
     const nowIso = this.clock().toISOString();
-    this.db.runInTransaction((conn) => {
-      conn
+    const cancelled = this.db.runInTransaction((conn) => {
+      const change = conn
         .prepare(
           `UPDATE colab_supervised_verifications
            SET status = 'cancelled',
                last_error = NULL,
                next_action = '已取消本次验证（零开机、零消费）。',
                updated_at = ?
-           WHERE verification_id = ?`,
+           WHERE verification_id = ? AND project_id = ? AND status = 'proposed'
+             AND approved_at IS NULL AND new_command_count = 0`,
         )
-        .run(nowIso, row.verification_id);
+        .run(nowIso, row.verification_id, input.projectId);
+      if (!change.changes) return false;
       this.db.bumpStateVersionInTx();
+      return true;
     });
 
     const summary = this.getSummary(input.projectId, { legacyWindowsBooleanFlag: legacyFlag });
+    if (!cancelled) {
+      return {
+        action: "cancel", ok: false, summary,
+        executionUnlocked: this.hasVerifiedExecutionEvidence(input.projectId),
+        errorCode: HUB_ERROR_CODES.POLICY_CONFLICT,
+        message: "提案已变化，未执行取消。请刷新核对原验证记录。",
+      };
+    }
     return {
       action: "cancel",
       ok: true,

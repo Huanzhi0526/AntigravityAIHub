@@ -1,3 +1,4 @@
+import { CHECK_CHANNEL, DRAFT_CHANNEL, observationText } from "../adapters/aistudio/builtin-browser.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -452,7 +453,7 @@ import {
   type WorkerStatusProvider,
 } from "../worker/index.js";
 
-export const HUB_VERSION = "0.3.0";
+export const HUB_VERSION = "0.4.0";
 export const PANEL_RESOURCE_URI = "ui://ai-hub/panel.html";
 export const ANTIGRAVITY_UI_EXTENSION_ID = "com.google.antigravity/ui";
 export const DEFAULT_SESSION_ID = SCOPE_DEFAULT_SESSION_ID;
@@ -1658,6 +1659,11 @@ export class HubService {
       deps.crossPlatformVideoR31Service ??
       new CrossPlatformVideoR31Service({
         db: deps.db,
+        currentScope: projectId => {
+          const policy = this.policyEngine.getStoredPolicyState(projectId, this.clock());
+          const alias = normalizeAccountScopeKey(policy?.accountAlias);
+          return { account: alias === "unbound" ? null : alias, revoked: Boolean(policy?.revokedAt) };
+        },
         memberConnector: this.aiStudio.memberConnector,
         clock: this.clock,
       });
@@ -12887,7 +12893,10 @@ export class HubService {
         | "get"
         | "list"
         | "list_authorized_inputs"
-        | "stage_dropped_input";
+        | "stage_dropped_input"
+        | "browser_check"
+        | "browser_report";
+      observation?: string;
       projectId?: string;
       sessionId?: string;
       accountAlias?: string;
@@ -13007,6 +13016,65 @@ export class HubService {
     }
 
     try {
+      const denyBrowser = (message: string): never => {
+        throw new HubError({ code: HUB_ERROR_CODES.BILLING_RISK_BLOCKED, message,
+          retryable: false, possibleCharge: false, nextAction: "保存本机草稿，不上传、不生成。" });
+      };
+      const bound = { projectId: scope.projectId, accountAlias: effectiveAccount,
+        sessionId: scope.sessionId, callerRole };
+      if ((input.action === "reconcile" && (!input.resolution ||
+            (callerRole === "agent" && input.resolution === "confirmed_unsubmitted"))) ||
+          (callerRole === "agent" && input.action === "stop" && input.confirmedUnsubmitted)) {
+        throw new HubError({ code: HUB_ERROR_CODES.CONFIRMATION_REQUIRED,
+          message: "未核实原请求，继续保留预留额度。", possibleCharge: true, retryable: false,
+          nextAction: "核对原请求后再由本人明确确认未提交，或按原编号回收结果。" });
+      }
+      if (input.action === "browser_check") {
+        if (!input.requestKey || (callerRole === "agent" && !input.grantId?.trim())) {
+          denyBrowser("缺少检查请求标识或 Agent 授权。");
+        }
+        const check = this.scopedTaskLedger.previewOrDispatch({
+          ...bound, workspaceFingerprint: wsFp, platform: "aistudio", toolId: "browser_check",
+          channel: CHECK_CHANNEL, modelId: "host", promptText: "内置浏览器只读检查",
+          params: { target: input.params?.target === "current" ? "current" : "new" },
+          requestKey: input.requestKey!, trustedInputRoots: [], selectedFilePaths: [],
+          sharedWithAgent: true, ttlMs: 180000, grantId: input.grantId,
+          initialDispatchStatus: "running", quoteOnly: false,
+        });
+        const message = check.deduplicated ? "已有检查，未重复派发。" : "已建只读检查，禁止上传和生成。";
+        return { isError: false, result: { ok: true, action: input.action, projectId: scope.projectId,
+          accountAlias: effectiveAccount, message, task: check.task ?? undefined,
+          dispatchOutcome: { ...check, externalSubmitAllowed: false }, externalSubmitCalls: 0 },
+          snapshot: await this.buildSnapshotForScope(scope, host, { callerRole, refresh: false, reason: message }) };
+      }
+      if (input.action === "browser_report") {
+        const original = this.scopedTaskLedger.getTask({ ...bound, taskId: input.taskId ?? "" });
+        if (original.channel !== CHECK_CHANNEL || original.platform !== "aistudio" ||
+            original.toolId !== "browser_check" || !input.observation || callerRole !== "agent") {
+          denyBrowser("只读检查与回执不匹配。");
+        }
+        const message = observationText(input.observation);
+        const task = this.scopedTaskLedger.commitReceipt({
+          ...bound, taskId: original.taskId, receiptNonce: input.receiptNonce ?? "",
+          expectedDraftVersion: original.draftVersion, expectedAttemptSeq: original.attemptSeq,
+          channel: CHECK_CHANNEL, externalRequestRef: original.taskId, resultText: message, settledMinor: 0,
+        });
+        return { isError: false, result: { ok: true, action: input.action, projectId: scope.projectId,
+          accountAlias: effectiveAccount, message, task, externalSubmitCalls: 0 },
+          snapshot: await this.buildSnapshotForScope(scope, host, { callerRole, refresh: false, reason: message }) };
+      }
+      if (input.channel?.trim() === CHECK_CHANNEL || (input.action === "dispatch" &&
+          (input.platform === "aistudio" || input.channel?.trim().toLowerCase().startsWith("aistudio") ||
+           input.planAction?.startsWith("aistudio:")))) {
+        denyBrowser("会员网页执行尚无独立验证，通用派发不能代替平台核验。");
+      }
+      if (input.taskId && !["save_draft", "list", "get", "list_authorized_inputs", "stage_dropped_input"].includes(input.action)
+          && this.scopedTaskLedger.hasTask(input.taskId)) {
+        const original = this.scopedTaskLedger.getTask({ ...bound, taskId: input.taskId });
+        if (original.platform === "aistudio" && !["stop", "mark_interrupted", "preview"].includes(input.action)) {
+          denyBrowser("会员任务不能通过通用接口派发或写入成品。");
+        }
+      }
       if (input.action === "stage_dropped_input") {
         if (callerRole !== "panel") {
           throw new HubError({
@@ -13094,7 +13162,7 @@ export class HubService {
           platform: input.platform ?? "flow",
           toolId: input.toolId ?? "image",
           action: input.planAction,
-          channel: input.channel ?? "flow_cli",
+          channel: input.channel ?? (input.platform === "aistudio" ? DRAFT_CHANNEL : "flow_cli"),
           modelId: input.modelId ?? "Nano Banana",
           promptText: input.promptText ?? "",
           params: input.params,
@@ -13326,7 +13394,7 @@ export class HubService {
           projectId: scope.projectId,
           accountAlias: effectiveAccount,
           callerRole,
-          resolution: input.resolution ?? "confirmed_unsubmitted",
+          resolution: input.resolution!,
           externalRequestRef: input.externalRequestRef,
           resultText: input.resultText,
           resultArtifactPath: input.resultArtifactPath,

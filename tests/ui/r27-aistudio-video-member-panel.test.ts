@@ -184,6 +184,7 @@ describe("R27 (#75) AI Studio dual video understanding & creation panel UI", () 
       const videoEntryBtn = frame.locator('[data-action="aistudio-open-tool"][data-tool-id="video"], [data-testid="aistudio-tool-video"]').first();
       await videoEntryBtn.waitFor({ state: "visible", timeout: 10000 });
       await videoEntryBtn.click();
+      await frame.getByTestId("studio-advanced").click();
 
       const dualSection = frame.locator('[data-testid="aistudio-video-member-dual"]');
       await dualSection.waitFor({ state: "visible", timeout: 10000 });

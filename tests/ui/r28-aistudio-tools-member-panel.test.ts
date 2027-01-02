@@ -113,7 +113,7 @@ describe("R28 (#76) · 右栏 tools 视图四项工具卡片与零溢出 Playwri
 
     const transport = new StdioClientTransport({
       command: process.execPath,
-      args: [serverEntryPath],
+      args: [serverEntryPath, "--data-dir", path.join(isolatedHome, "data")],
       env: buildIsolatedOfflineEnv(isolatedHome),
       stderr: "pipe",
     });
@@ -178,6 +178,7 @@ describe("R28 (#76) · 右栏 tools 视图四项工具卡片与零溢出 Playwri
       const frame = page.frameLocator("#panel-frame");
       await frame.locator('[data-testid="nav-aistudio"], button:has-text("AI Studio")').first().click();
       await frame.locator('[data-testid="aistudio-tool-tools"]').click();
+      await frame.getByTestId("studio-advanced").click();
 
       // 核心 R28 区块与四项工具独立卡片
       const section = frame.locator('[data-testid="r28-tools-section"]');

@@ -315,6 +315,28 @@ describe("R08 (#56) Colab supervised first-launch verification", () => {
     }
   });
 
+  it("cancelling during preflight blocks the pending launch and stale approvals", async () => {
+    const { db, cleanup } = makeTempDb();
+    try {
+      const runner = new ControlledFakeColabRunner();
+      const service = new ColabSupervisedVerifyService({ db, runner, verificationMode: "controlled_fake_cli" });
+      const projectId = "proj_cancel";
+      const proposal = await service.proposeFirstVerification({ projectId, hardware: "t4" });
+      const v = proposal.verification!;
+      const target = { projectId, verificationId: v.verificationId, callerRole: "panel" as const };
+      const approval = { ...target, userConfirmed: true, challengeToken: v.challengeToken };
+      const pending = service.approveAndRunFirstVerification(approval);
+      const result = service.cancelVerification(target);
+      assert.equal(result.verification?.status, "cancelled");
+      assert.equal((await pending).errorCode, "POLICY_CONFLICT");
+      assert.equal((await service.approveAndRunFirstVerification(approval)).ok, false);
+      assert.equal(service.getSummary(projectId).activeVerification?.status, "cancelled");
+      assert.equal(runner.calls.some(args => ["new", "stop"].includes(args[0]!)), false);
+    } finally {
+      cleanup();
+    }
+  });
+
   it("runs happy-path launch -> hardware/rate/ownership check -> stop -> sessions confirm while preserving external sessions & storing separate evidence", async () => {
     const { db, cleanup } = makeTempDb();
     try {

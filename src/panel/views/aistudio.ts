@@ -1,3 +1,4 @@
+import { studioWorkbench } from "./studio-workbench.js";
 import { evaluateCapabilityCatalog, searchCapabilities } from "../../capabilities/index.js";
 import { renderAiStudioExperimentsView } from "./aistudio-experiments.js";
 import { renderIcon, type IconName } from "../icons.js";
@@ -87,11 +88,7 @@ function renderSurfaceStatusStrip(
     <div class="aistudio-surface-strip" data-patch-key="${escapeHtml(testId)}" data-testid="${escapeHtml(testId)}" data-surface-state="${escapeHtml(badge.state)}">
       <div class="row-nowrap">
         <span class="${badge.tagClass}" data-testid="${isMainStrip ? "aistudio-surface-badge" : "aistudio-tool-surface-badge"}">${escapeHtml(badge.label)}</span>
-        ${
-          options.includeEntryLink !== false && state.canOpenLinks
-            ? `<button type="button" class="btn-link" data-action="open-link" data-url="${escapeHtml(entryUrl)}" data-testid="aistudio-open-playground">${ai.pageMode === "specialized_tool" ? "打开专用工具页" : "打开普通 Playground"}</button>`
-            : ""
-        }
+
       </div>
       <div class="sub-text">
         <span data-testid="${isMainStrip ? "aistudio-billing-badge" : "aistudio-tool-billing-badge"}">${escapeHtml(ai.billingStateLabel)}</span> · 目标账号：${escapeHtml(ai.accountAlias || "未绑定")} · 付费 API 回退：${ai.counters.paidApiFallbackCount} · ${escapeHtml(ai.pageModeLabel)}
@@ -698,11 +695,6 @@ function renderAiStudioToolEditor(state: PanelViewState, snapshot: HubSnapshot, 
             data-tool-id="${escapeHtml(tool.id)}"
             data-testid="aistudio-tool-copy-prompt-btn"
           >${copied ? "已复制提示词" : "复制提示词"}</button>
-          ${
-            state.canOpenLinks && !isRepairRequired
-              ? `<button type="button" class="btn-link" data-action="open-link" data-url="${escapeHtml(entryUrl)}" data-testid="aistudio-tool-open-url-btn">去网页完成</button>`
-              : `<span class="sub-text">${isRepairRequired ? "需先修复连接" : isDraftOnly ? "仅本地准备草稿" : "保留在本地草稿"}</span>`
-          }
           ${primaryActionHtml}
         </div>
       </div>
@@ -761,7 +753,14 @@ export function renderAiStudioView(state: PanelViewState, snapshot: HubSnapshot)
     }
 
     if (state.selectedAiStudioToolId) {
-      return `${platErrorBanner}${renderAiStudioToolEditor(state, snapshot, state.selectedAiStudioToolId)}`;
+      return `${studioWorkbench(state, snapshot, state.selectedAiStudioToolId)}
+        <section data-patch-key="studio-advanced">
+        <button type="button" class="btn-link" data-action="studio-expand" data-section="advanced" data-testid="studio-advanced"
+          aria-expanded="${!!state.studioExpanded.advanced}">专业工具与旧版草稿</button>
+        ${state.studioExpanded.advanced ? `
+          ${platErrorBanner}${renderAiStudioToolEditor(state, snapshot, state.selectedAiStudioToolId)}
+        ` : ""}
+      </section>`;
     }
 
     const query = state.aiStudioSearchQuery.trim();
@@ -797,7 +796,7 @@ export function renderAiStudioView(state: PanelViewState, snapshot: HubSnapshot)
                   <strong class="slot-title">${escapeHtml(entry.title)}</strong>
                   <span class="slot-desc">${escapeHtml(entry.subtitle)} · ${escapeHtml(entry.unitLabel)}</span>
                 </span>
-                <span class="slot-tail" data-testid="aistudio-cap-status-${escapeHtml(toolId)}">${escapeHtml(shortStatus)}</span>
+                <span class="slot-tail" data-testid="aistudio-cap-status-${escapeHtml(toolId)}">${entry.readinessState === "blocked" ? "本机草稿" : escapeHtml(shortStatus)}</span>
                 ${renderIcon("next", "slot-chevron")}
               </button>
             `;
@@ -915,16 +914,22 @@ export function renderAiStudioView(state: PanelViewState, snapshot: HubSnapshot)
           value="${escapeHtml(state.aiStudioSearchQuery)}"
         />
       </label>
-      ${platErrorBanner}
       ${aiInPlaceNoticeHtml}
+      ${catalogHtml}
+      ${draftSectionHtml}
+      <section data-patch-key="studio-diagnostics">
+        <button type="button" class="btn-link" data-action="studio-expand" data-section="diagnostics" data-testid="studio-diagnostics"
+          aria-expanded="${!!state.studioExpanded.diagnostics}">连接与旧版通道诊断</button>
+        ${state.studioExpanded.diagnostics ? `
+      ${platErrorBanner}
       ${billingHeaderHtml}
       ${riskBanner}
       ${handoffHint}
-      ${catalogHtml}
       ${renderAiStudioFeasibilityCard(ai)}
       ${renderAiStudioConnectionCard(ai)}
-      ${draftSectionHtml}
       ${autoCapHtml}
+      ` : ""}
+      </section>
     `;
   });
 

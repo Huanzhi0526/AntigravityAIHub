@@ -92,10 +92,13 @@ export function renderColabVerifySection(
   const proposalDisclosureHtml =
     isProposed && active
       ? `
-        <div class="flat-item flat-item-subtle" data-testid="colab-verify-disclosure">
+        <div class="flat-item flat-item-subtle" data-testid="colab-verify-disclosure" data-patch-key="verify-${escapeHtml(active.verificationId)}">
           <div class="row-nowrap" style="flex-wrap:wrap;gap:6px;">
             <strong>单次开停授权披露（仅本人在右栏可批准一次）</strong>
             <span class="tag tag-warn">授权前零开机</span>
+          </div>
+          <div class="action-row" style="margin:8px 0;">
+            <button type="button" id="btn-colab-verify-cancel" class="btn-outline" style="min-height:40px;" data-action="colab-verify-cancel" data-verification-id="${escapeHtml(active.verificationId)}" data-testid="btn-colab-verify-cancel" ${state.canCallServerTools && !state.busy ? "" : "disabled"}>取消（零开机）</button>
           </div>
           <div class="sub-text" data-testid="colab-verify-disclosure-account">账号：<strong>${escapeHtml(active.disclosure.accountAlias)}</strong></div>
           <div class="sub-text" data-testid="colab-verify-disclosure-spec">硬件规格：<strong>${escapeHtml(active.disclosure.hardware.toUpperCase())}${active.disclosure.highMem ? " · 高内存" : ""}</strong> · 最长时长：<strong>${active.disclosure.maxDurationMinutes} 分钟</strong></div>
@@ -105,12 +108,11 @@ export function renderColabVerifySection(
           <div class="sub-text" data-testid="colab-verify-disclosure-failure"><strong>失败处置风险：</strong>${escapeHtml(active.disclosure.failureDisposition)}</div>
           <div class="sub-text">${escapeHtml(active.disclosure.upstreamPlatformNote)}</div>
           <label class="check-row">
-            <input id="ack-colab-verify-once" type="checkbox" data-field="colab-verify-ack" data-testid="ack-colab-verify-once" ${state.colabVerifyAckChecked ? "checked" : ""} />
+            <input id="ack-colab-verify-once" type="checkbox" data-field="colab-verify-ack" data-testid="ack-colab-verify-once" ${state.busy || !active.challengeToken ? "disabled" : ""} ${state.colabVerifyAckChecked ? "checked" : ""} />
             <span>我已核对以上账号、硬件、最长时长、CU 上限、回收安排与失败风险，仅批准这一次专属测试实例开停（绝不执行 stop --all）</span>
           </label>
           <div class="action-row" style="flex-wrap:wrap;">
             <button type="button" class="btn-solid" data-action="colab-verify-approve" data-verification-id="${escapeHtml(active.verificationId)}" data-challenge-token="${escapeHtml(active.challengeToken)}" data-testid="btn-colab-verify-approve" ${state.colabVerifyAckChecked && state.canCallServerTools && !state.busy ? "" : "disabled"}>仅批准这一次开停验证</button>
-            <button type="button" class="btn-outline" data-action="colab-verify-cancel" data-verification-id="${escapeHtml(active.verificationId)}" data-testid="btn-colab-verify-cancel" ${state.canCallServerTools && !state.busy ? "" : "disabled"}>取消（零开机）</button>
           </div>
         </div>
       `
@@ -168,16 +170,16 @@ export function renderColabVerifySection(
         ${escapeHtml(summary.nextAction)} · 正常执行解锁：<strong>${summary.normalExecutionUnlocked ? "是（凭独立释放证据）" : "否（锁定）"}</strong>
       </div>
       ${bypassNoticeHtml}
-      ${formHtml}
-      ${proposalDisclosureHtml}
-      ${releasePendingHtml}
-      ${mismatchHtml}
-      ${evidenceHtml}
       ${
         state.colabVerifyFeedback
           ? `<div class="notice ${state.colabVerifyFeedback.ok ? "notice-ok" : "notice-warn"}" role="status" data-testid="colab-verify-feedback">${escapeHtml(state.colabVerifyFeedback.text)}</div>`
           : ""
       }
+      ${formHtml}
+      ${proposalDisclosureHtml}
+      ${releasePendingHtml}
+      ${mismatchHtml}
+      ${evidenceHtml}
     </section>
   `;
 }

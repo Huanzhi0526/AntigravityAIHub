@@ -365,7 +365,8 @@ function morphNode(
 
     if (nextKey && existingKeyed.has(nextKey)) {
       const keyedLive = existingKeyed.get(nextKey)!;
-      if (keyedLive !== cursor && keyedLive.parentNode === liveEl) {
+      // An earlier insertion can displace a keyed sibling. Reattach that exact node.
+      if (keyedLive !== cursor) {
         liveEl.insertBefore(keyedLive, cursor);
       }
       morphNode(keyedLive, nextChild, activeEl, protectFocusedSubtree);
@@ -464,7 +465,8 @@ export function patchDom(
 
     if (nextKey && existingKeyed.has(nextKey)) {
       const keyedLive = existingKeyed.get(nextKey)!;
-      if (keyedLive !== cursor && keyedLive.parentNode === rootEl) {
+      // An earlier insertion can displace a keyed sibling. Reattach that exact node.
+      if (keyedLive !== cursor) {
         rootEl.insertBefore(keyedLive, cursor);
       }
       morphNode(keyedLive, nextChild, activeBefore, protectFocusedSubtree);

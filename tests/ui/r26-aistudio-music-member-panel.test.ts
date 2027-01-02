@@ -116,7 +116,7 @@ describe("R26 (#74) AI Studio original music member panel UI", () => {
     const isolatedHome = fs.mkdtempSync(path.join(os.tmpdir(), "aihub-r26-ui-"));
     const transport = new StdioClientTransport({
       command: process.execPath,
-      args: [serverEntryPath],
+      args: [serverEntryPath, "--data-dir", path.join(isolatedHome, "data")],
       env: buildIsolatedOfflineEnv(isolatedHome),
     });
     const client = new Client({ name: "r26-ui-client", version: "0.2.0" });
@@ -187,6 +187,7 @@ describe("R26 (#74) AI Studio original music member panel UI", () => {
       await frame.locator("#tab-aistudio").waitFor({ state: "visible", timeout: 10000 });
       await frame.locator("#tab-aistudio").click();
       await frame.locator('[data-testid="aistudio-tool-music"]').click();
+      await frame.getByTestId("studio-advanced").click();
       await frame.locator('[data-testid="aistudio-exp-view-music"]').waitFor({ state: "visible" });
       await frame.locator('[data-testid="music-member-gate-card"]').waitFor({ state: "visible" });
 

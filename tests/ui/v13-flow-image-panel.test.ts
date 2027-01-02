@@ -294,6 +294,9 @@ describe("V13 (#33) Real Chromium Flow Image Mode UI: pool strip, zero-spend est
       // 2. Unknown quote -> disabled generate button
       await frame.locator("#flow-prompt-input").fill("夕阳下的未来海港");
       await frame.getByTestId("flow-image-refs").fill(refImg);
+      assert.deepEqual(await frame.locator("#flow-image-model option").evaluateAll(
+        nodes => nodes.map(node => (node as HTMLOptionElement).value),
+      ), ["Nano Banana", "Nano Banana Pro", "nano2-lite", "nano2.1"]);
       await frame.locator("#flow-image-model").selectOption("Nano Banana");
       await frame.locator("#flow-aspect-ratio").selectOption("4:3");
       await frame.locator("#flow-image-count").selectOption("2 张");

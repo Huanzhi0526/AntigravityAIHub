@@ -119,7 +119,7 @@ describe("R23 (#71) reasoning & dedicated decision panel UI (375px SEP-1865 brid
     const isolatedHome = fs.mkdtempSync(path.join(os.tmpdir(), "aihub-r23-ui-"));
     const transport = new StdioClientTransport({
       command: process.execPath,
-      args: [serverEntryPath],
+      args: [serverEntryPath, "--data-dir", path.join(isolatedHome, "data")],
       env: buildIsolatedOfflineEnv(isolatedHome),
       cwd: isolatedHome,
     });
@@ -188,6 +188,7 @@ describe("R23 (#71) reasoning & dedicated decision panel UI (375px SEP-1865 brid
 
       const frame = page.frameLocator("#mcp-app-frame");
       await frame.locator('[data-testid="aistudio-tool-card-reasoning"], [data-tool-id="reasoning"]').first().click();
+      await frame.getByTestId("studio-advanced").click();
 
       const view = frame.locator('[data-testid="aistudio-reasoning-view"]');
       await view.waitFor({ state: "visible", timeout: 10000 });

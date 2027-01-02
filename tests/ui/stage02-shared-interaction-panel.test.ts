@@ -109,6 +109,11 @@ function buildSimulatedHostHtml(): string {
         }
         return;
       }
+      if (msg.method === "ui/message") {
+        window.__lastCheck = msg.params;
+        frame.contentWindow.postMessage({ jsonrpc: "2.0", id: msg.id, result: {} }, "*");
+        return;
+      }
       if (msg.method === "tools/call" && msg.id !== undefined) {
         window.__hostBridge.toolCallLog.push({
           name: msg.params?.name,
@@ -566,8 +571,8 @@ describe("0.4 Stage 02 (#82) 右栏交互验证：零消费直达、125%/150%缩
           reason: "Beta共享任务测试授权",
           changes: {
             accountAlias: "acct-beta-ui",
-            allowedPlatforms: ["flow"],
-            allowedActions: ["flow:generate_image"],
+            allowedPlatforms: ["flow", "aistudio"],
+            allowedActions: ["flow:generate_image", "aistudio:analyze"],
             flow: {
               allowedCreditPools: ["daily_flow_credits"],
               flowCredits: { accountCycleLimit: 10, projectLimit: 6, taskLimit: 4 },
@@ -587,6 +592,13 @@ describe("0.4 Stage 02 (#82) 右栏交互验证：零消费直达、125%/150%缩
         .first()
         .waitFor({ state: "visible" });
 
+      await frame.locator("#tab-aistudio").click();
+      await frame.getByTestId("aistudio-tool-chat").click();
+      await frame.locator("#studio-text").fill("不发给宿主的私有问题");
+      await frame.getByTestId("btn-open-source-picker-aistudio_chat").waitFor();
+      await frame.locator('[data-action="studio-save"]').click();
+      await frame.getByText("已保存本机草稿，未上传。").first().waitFor();
+      await frame.locator("#tab-overview").click();
       await page.close();
 
       // Reopen a brand-new panel page against the same running Hub server
@@ -629,6 +641,11 @@ describe("0.4 Stage 02 (#82) 右栏交互验证：零消费直达、125%/150%缩
           "sample-ref",
         ),
       );
+
+      await frame2.locator("#tab-aistudio").click();
+      await frame2.getByTestId("aistudio-tool-chat").click();
+      assert.equal(await frame2.locator("#studio-text").inputValue(), "不发给宿主的私有问题");
+      await frame2.locator("#tab-overview").click();
 
       // H8: Approve Beta policy, dispatch an Agent task and mark it `reconciling`, then verify Overview priority alert + Task Center 6-state item + one-click reconcile!
       const pollBeta = unwrapSnapshot(
@@ -692,6 +709,42 @@ describe("0.4 Stage 02 (#82) 右栏交互验证：零消费直达、125%/150%缩
         await frame2.getByTestId(`scoped-task-status-${agentTaskId}`).innerText(),
         "草稿",
       );
+      await frame2.locator("#btn-tasks-back").click();
+      await frame2.locator("#tab-aistudio").click();
+      for (const tool of ["speech", "image", "audio", "chat"]) {
+        await frame2.getByTestId("aistudio-tool-" + tool).click();
+        for (const width of [320, 375, 420, 860]) {
+          await page2.setViewportSize({ width, height: 600 });
+          const box = await frame2.locator('[data-action="studio-save"]').boundingBox();
+          assert.ok(box && box.y >= 0 && box.y + box.height <= 600, tool + " " + width + JSON.stringify(box));
+          assert.ok(await frame2.locator("html").evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+        }
+        if (tool !== "chat") await frame2.locator("#studio-back").click();
+      }
+      assert.equal(await frame2.locator("#studio-text").inputValue(), "");
+      await frame2.locator("#studio-text").fill("另外一份私有草稿");
+      await frame2.locator('[data-patch-key="studio-check"] [data-action="studio-expand"]').click();
+      await frame2.locator('[data-action="studio-check"]').click();
+      await page2.waitForFunction(() => "__lastCheck" in window, null, { timeout: 5000 });
+      const message = await page2.evaluate(() => (window as unknown as {
+        __lastCheck: { _meta: Record<string, {target: string}>; content: {text: string}[] }
+      }).__lastCheck);
+      assert.equal(message._meta["com.google.antigravity/message"]?.target, "new");
+      const instruction = message.content[0]!.text;
+      assert.ok(!instruction.includes("私有"));
+      const report = await client.callTool({ name: "hub_scoped_task", arguments: {
+        action: "browser_report", projectId: projBetaId, taskId: instruction.match(/stask_[a-f0-9]+/)![0],
+        receiptNonce: instruction.match(/rcpt_[a-f0-9]+/)![0], observation: "paid_key",
+      }});
+      assert.equal(report.isError, false);
+      await frame2.locator("#btn-refresh").click();
+      await frame2.getByText(/已选择付费密钥/).first().waitFor({timeout: 8000});
+      assert.equal(await frame2.getByText(/等待回报/).count(), 0);
+      await frame2.locator('[data-action="studio-check"]').click();
+      await frame2.getByText(/等待回报/).first().waitFor({timeout: 8000});
+      await frame2.getByRole("button", { name: "停止接收检查结果" }).click();
+      await frame2.getByText(/已停止接收只读检查/).first().waitFor({timeout: 8000});
+      assert.equal(await frame2.getByText(/等待回报/).count(), 0);
       await page2.close();
       await context.close();
     } finally {
@@ -703,8 +756,8 @@ describe("0.4 Stage 02 (#82) 右栏交互验证：零消费直达、125%/150%缩
       }
       await client.close().catch(() => undefined);
       await transport.close().catch(() => undefined);
-      fs.rmSync(dataDir, { recursive: true, force: true });
-      fs.rmSync(homeDir, { recursive: true, force: true });
+      await fs.promises.rm(dataDir, { recursive: true, force: true, maxRetries: 8, retryDelay: 120 });
+      await fs.promises.rm(homeDir, { recursive: true, force: true, maxRetries: 8, retryDelay: 120 });
     }
   });
 });

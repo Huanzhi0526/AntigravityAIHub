@@ -1,6 +1,7 @@
 // R31 (#79): Built MCP stdio integration test verifying shared SQLite state & dual-entry continuity
 // between `hub_app_cross_platform_r31` (panel) and `hub_cross_platform_r31` (agent).
 import assert from "node:assert/strict";
+import { approveProjectPolicy, buildIsolatedOfflineEnv } from "./scoped-fixture.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -67,7 +68,7 @@ describe("R31 (#79) MCP stdio dual-entry integration", () => {
       command: process.execPath,
       args: [serverEntryPath],
       env: {
-        ...process.env,
+        ...buildIsolatedOfflineEnv(tmpRoot),
         AI_HUB_DB_PATH: dbPath,
         AI_HUB_DATA_DIR: tmpRoot,
       },
@@ -169,6 +170,18 @@ describe("R31 (#79) MCP stdio dual-entry integration", () => {
       assert.equal(discPipeline.status, "paused_disconnected");
       assert.equal(discPipeline.completedStageCount, 3);
 
+      // A changed image must not silently replace the selected asset during recovery.
+      const bytes = fs.readFileSync(imgPath);
+      fs.appendFileSync(imgPath, "changed");
+      for (const name of ["hub_app_cross_platform_r31", "hub_cross_platform_r31"]) {
+        const changed = await client.callTool({ name, arguments: {
+          action: "resume", projectId, pipelineId: pipeline.pipelineId,
+        } });
+        assert.equal(changed.isError, true);
+        assert.equal((changed.structuredContent as { errorCode: string }).errorCode, "INVALID_INPUT");
+      }
+      fs.writeFileSync(imgPath, bytes);
+
       // Panel resumes the same pipeline & completes with zero duplicate upstream submissions
       const resumeRes = (await client.callTool({
         name: "hub_app_cross_platform_r31",
@@ -219,6 +232,18 @@ describe("R31 (#79) MCP stdio dual-entry integration", () => {
       })) as { structuredContent?: Record<string, unknown>; isError?: boolean };
       assert.equal(prodRun.isError, true);
       assert.equal(prodRun.structuredContent!.errorCode, "R04_GATE_BLOCKED");
+      await approveProjectPolicy(client, { projectId, accountAlias: "acct_other",
+        flowProjectCreditsLimit: 5, flowTaskCreditsLimit: 5 });
+      for (const name of ["hub_app_cross_platform_r31", "hub_cross_platform_r31"]) {
+        for (const action of ["status", "resume", "export_manifest"]) {
+          const hidden = await client.callTool({ name, arguments: {
+            projectId, action, pipelineId: pipeline.pipelineId,
+          } });
+          assert.equal(hidden.isError, true);
+          assert.equal((hidden.structuredContent as { errorCode: string }).errorCode, "ACCOUNT_MISMATCH");
+          assert.ok(!JSON.stringify(hidden.structuredContent).includes("frame_01.png"));
+        }
+      }
     } finally {
       await client.close().catch(() => undefined);
       fs.rmSync(tmpRoot, { recursive: true, force: true });

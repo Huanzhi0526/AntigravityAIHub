@@ -1,3 +1,4 @@
+import { imageOptions, videoOptions } from "../flow-options.js";
 import { renderIcon } from "../icons.js";
 import type { FlowModeId, PanelViewState } from "../types.js";
 import { escapeHtml, getPlatformSummary, safeRenderPlatformSection } from "../utils.js";
@@ -310,7 +311,7 @@ function renderFlowImageComposer(
         })}
         <div class="composer-params">
           <select id="flow-image-model" aria-label="图片模型" data-flow-param="imageModel">
-            ${selectOptions(["Nano Banana", "Nano Banana Pro", "imagen-4"], state.flowImageModel)}
+            ${imageOptions(state.flowImageModel)}
           </select>
           <select id="flow-aspect-ratio" aria-label="画幅比例" data-flow-param="aspectRatio">
             ${selectOptions(["16:9", "1:1", "9:16", "4:3", "3:4"], state.flowAspectRatio)}
@@ -477,15 +478,7 @@ function renderFlowVideoRow(state: PanelViewState, item: FlowVideoItemView): str
 
 // V15 (#35): Inline video spec compatibility helper (zero node imports, browser-safe)
 function computeVideoCompatHint(state: PanelViewState): string | null {
-  const model = state.flowVideoModel;
   const inputMode = state.flowVideoInputMode;
-  const resolution = state.flowVideoResolution;
-  if (inputMode === "reference_assets" && model === "veo-3-fast") {
-    return "不兼容：veo-3-fast 不支持「角色/素材参考」多图输入，请切换至 veo-3 或 veo-2。";
-  }
-  if (resolution === "1080p" && model === "veo-2") {
-    return "不兼容：veo-2 仅支持 720p 分辨率，请改为 720p 或切换至 veo-3-fast / veo-3。";
-  }
   if (inputMode === "image_to_video" && !state.flowVideoStartFramePath.trim()) {
     return "提示：「图片生视频」需提供 1 张已授权且可读的 PNG / JPEG / WebP 图片路径。";
   }
@@ -517,9 +510,9 @@ function renderFlowVideoComposerSection(
   creditMetrics: string,
 ): string {
   const inputMode = state.flowVideoInputMode;
-  const compatHint = computeVideoCompatHint(state);
+  const spec = videoOptions(state, plat);
+  const compatHint = spec.error ?? computeVideoCompatHint(state);
   const est = state.flowVideoEstimate;
-  const durVal = state.flowVideoDuration;
 
   const fileInputsHtml =
     inputMode === "image_to_video"
@@ -623,17 +616,17 @@ function renderFlowVideoComposerSection(
             <option value="first_last_frame" ${inputMode === "first_last_frame" ? "selected" : ""}>首尾帧过渡</option>
             <option value="reference_assets" ${inputMode === "reference_assets" ? "selected" : ""}>角色/素材参考</option>
           </select>
-          <select id="flow-video-model" aria-label="视频模型" data-testid="flow-video-model" data-flow-param="videoModel">
-            ${selectOptions(["veo-3-fast", "veo-3", "veo-2"], state.flowVideoModel)}
+          <select id="flow-video-model" aria-label="视频模型" data-testid="flow-video-model" data-flow-t2v-param="model">
+            ${spec.model}
           </select>
-          <select id="flow-video-duration" aria-label="视频时长" data-testid="flow-video-duration" data-flow-param="videoDuration">
-            ${selectOptions(["4s", "5s", "8s"], durVal)}
+          <select id="flow-video-duration" aria-label="视频时长" data-testid="flow-video-duration" data-flow-t2v-param="durationSeconds">
+            ${spec.duration}
           </select>
-          <select id="flow-video-resolution" aria-label="视频分辨率" data-testid="flow-video-resolution" data-flow-param="videoResolution">
-            ${selectOptions(["720p", "1080p"], state.flowVideoResolution)}
+          <select id="flow-video-resolution" aria-label="视频分辨率" data-testid="flow-video-resolution" data-flow-t2v-param="resolution">
+            ${spec.resolution}
           </select>
-          <select id="flow-video-aspect" aria-label="画幅比例" data-testid="flow-video-aspect" data-flow-param="videoAspectRatio">
-            ${selectOptions(["16:9", "9:16"], state.flowVideoAspectRatio)}
+          <select id="flow-video-aspect" aria-label="画幅比例" data-testid="flow-video-aspect" data-flow-t2v-param="aspect">
+            ${spec.aspect}
           </select>
           <select id="flow-video-pool" aria-label="计费池" data-testid="flow-video-pool" data-flow-param="videoCreditPool">
             <option value="daily_flow_credits" ${state.flowVideoCreditPool === "daily_flow_credits" ? "selected" : ""}>每日 Flow 积分</option>
@@ -645,7 +638,7 @@ function renderFlowVideoComposerSection(
           <button type="button" class="btn-link" data-action="open-settings-section" data-section="budget">查看积分上限</button>
           <div class="inline-group" style="flex-wrap:wrap;">
             <button type="button" class="btn-outline" id="btn-flow-video-estimate" data-testid="btn-flow-video-estimate" data-action="flow-video-estimate" ${
-              plat.flowVideoDisabled || state.busy ? "disabled" : ""
+              spec.error || plat.flowVideoDisabled || state.busy ? "disabled" : ""
             }>按规格核价</button>
             ${
               !est?.canDispatch &&

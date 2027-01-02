@@ -208,6 +208,7 @@ describe("V22 (#42) AI Studio Audio Panel UI (SEP-1865 headless Chromium)", () =
       const frame = page.frameLocator("#mcp-app-frame");
       await frame.getByTestId("aistudio-tool-audio").waitFor({ state: "visible", timeout: 10000 });
       await frame.getByTestId("aistudio-tool-audio").click();
+      await frame.getByTestId("studio-advanced").click();
       await frame.getByTestId("aistudio-audio-view").waitFor({ state: "visible", timeout: 10000 });
 
       // 1. Pre-check valid authorized WAV

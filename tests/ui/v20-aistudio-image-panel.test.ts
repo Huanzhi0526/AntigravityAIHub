@@ -163,7 +163,7 @@ describe("V20 (#40) AI Studio Nano Banana Image Panel UI", () => {
 
     const transport = new StdioClientTransport({
       command: process.execPath,
-      args: [serverEntryPath],
+      args: [serverEntryPath, "--data-dir", path.join(tempHome, "data")],
       env: buildIsolatedOfflineEnv(tempHome),
     });
     const client = new Client({ name: "v20-ui-host", version: "0.2.0" }, {});
@@ -249,6 +249,7 @@ describe("V20 (#40) AI Studio Nano Banana Image Panel UI", () => {
       // Ensure we are on AI Studio tab and enter image tool
       await frame.locator('[data-testid="aistudio-tool-image"]').waitFor({ state: "visible", timeout: 10000 });
       await frame.locator('[data-testid="aistudio-tool-image"]').click();
+      await frame.getByTestId("studio-advanced").click();
       await frame.getByTestId("aistudio-image-view").waitFor({ state: "visible", timeout: 10000 });
 
       // Check channel, account & zero fallback disclosure
@@ -273,10 +274,12 @@ describe("V20 (#40) AI Studio Nano Banana Image Panel UI", () => {
         await frame.getByTestId("aistudio-image-prompt-input").fill(label);
         await frame.getByTestId("aistudio-image-import-path-input").fill(filePath);
         await frame.getByTestId("aistudio-image-import-btn").click();
-        await page.waitForTimeout(250);
+        await frame.getByTestId("aistudio-image-versions-list")
+          .filter({ hasText: label.slice(-2) }).waitFor({ state: "visible" });
       }
 
       const listText = await frame.getByTestId("aistudio-image-versions-list").innerText();
+      assert.equal(await frame.locator(".aistudio-image-version-item").count(), 3);
       assert.ok(listText.includes("v0"));
       assert.ok(listText.includes("v1"));
       assert.ok(listText.includes("v2"));

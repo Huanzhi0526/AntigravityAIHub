@@ -119,7 +119,7 @@ describe("V24 (#44) AI Studio music, video & experiments panel UI", () => {
     const isolatedHome = fs.mkdtempSync(path.join(os.tmpdir(), "aihub-v24-ui-"));
     const transport = new StdioClientTransport({
       command: process.execPath,
-      args: [serverEntryPath],
+      args: [serverEntryPath, "--data-dir", path.join(isolatedHome, "data")],
       env: buildIsolatedOfflineEnv(isolatedHome),
     });
     const client = new Client({ name: "v24-ui-client", version: "0.2.0" });
@@ -192,6 +192,7 @@ describe("V24 (#44) AI Studio music, video & experiments panel UI", () => {
 
       // 1. Check MUSIC view (Lyria)
       await frame.locator('[data-testid="aistudio-tool-music"]').click();
+      await frame.getByTestId("studio-advanced").click();
       await frame.locator('[data-testid="aistudio-exp-view-music"]').waitFor({ state: "visible" });
       const musicGates = await frame.locator('[data-testid="aistudio-exp-safety-gates"]').innerText();
       assert.match(musicGates, /默认拒绝/);
@@ -216,6 +217,7 @@ describe("V24 (#44) AI Studio music, video & experiments panel UI", () => {
       // 2. Check VIDEO view (separated from Flow Veo) + analysis import + error preservation
       await frame.locator("#btn-aistudio-back-catalog").click();
       await frame.locator('[data-testid="aistudio-tool-video"]').click();
+      await frame.getByTestId("studio-advanced").click();
       await frame.locator('[data-testid="aistudio-exp-view-video"]').waitFor({ state: "visible" });
       const billingText = await frame.locator('[data-testid="aistudio-exp-billing-strip"]').innerText();
       assert.match(billingText, /AI Studio 网页会员权益/);
@@ -253,6 +255,7 @@ describe("V24 (#44) AI Studio music, video & experiments panel UI", () => {
       // 3. Check EXPERIMENTS view (Live / Build / Agents)
       await frame.locator("#btn-aistudio-back-catalog").click();
       await frame.locator('[data-testid="aistudio-tool-experiments"]').click();
+      await frame.getByTestId("studio-advanced").click();
       await frame.locator('[data-testid="aistudio-exp-view-experiments"]').waitFor({ state: "visible" });
       await frame.locator('[data-testid="aistudio-exp-entry-aistudio_live"]').waitFor({ state: "visible" });
       await frame.locator('[data-testid="aistudio-exp-entry-aistudio_build"]').waitFor({ state: "visible" });

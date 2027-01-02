@@ -1,3 +1,4 @@
+import { videoOptions } from "../flow-options.js";
 import type { PanelViewState } from "../types.js";
 import { escapeHtml } from "../utils.js";
 import type { PlatformStatusSummary } from "../../shared/types.js";
@@ -11,15 +12,7 @@ export function renderFlowVideoLimitsCard(
   plat: PlatformStatusSummary,
 ): string {
   const summary = plat.flowVideoContractSummary;
-  const models = summary?.supportedModels ?? [
-    "omni-1.2-flash",
-    "omni-1.2",
-    "veo-lite",
-    "veo-lite-lp",
-  ];
-  const resolutions = summary?.supportedResolutions ?? ["360p", "720p"];
-  const aspects = summary?.supportedAspects ?? ["9:16", "16:9"];
-  const durations = summary?.supportedDurations ?? [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+  const spec = videoOptions(state, plat);
   const poolNote =
     summary?.poolIsolationDefaultNote ??
     "gflow credits user --json 仅返回总积分，不保证每日/月度/额外购买积分池拆分；若授权限定单一积分池且无法证明分池隔离，Hub 必须在提交前硬性停止（绝不回退开发者 API）。";
@@ -82,47 +75,23 @@ export function renderFlowVideoLimitsCard(
         <span class="tag tag-ok">禁回退开发者 API</span>
       </div>
       <div class="sub-text" data-testid="flow-video-pool-honesty-note">${escapeHtml(poolNote)}</div>
-      <div class="sub-text">支持枚举：模型（${escapeHtml(models.join(" / "))}）· 分辨率（${escapeHtml(
-        resolutions.join(" / "),
-      )}，1080p 仅放大）· 画幅（${escapeHtml(aspects.join(" / "))}）· 时长（${durations[0]}–${
-        durations[durations.length - 1]
-      }s）；严禁调用虚构 <code>video quote</code> / <code>--pool</code> / <code>--provider</code>。</div>
+      <div class="sub-text">1080p 仅用于放大，不能直接生成。更改规格后请重新核查上限。</div>
       <div data-patch-key="flow-t2v-dirty-slot">${dirtyWarningHtml}</div>
       <div data-patch-key="flow-t2v-pool-slot">${poolWarningHtml}</div>
       <div data-patch-key="flow-t2v-result-slot">${checkResultHtml}</div>
       <div class="composer-box" data-patch-key="flow-t2v-composer-box">
         <div class="composer-params">
           <select id="flow-t2v-model" aria-label="0.124.0 视频模型" data-testid="flow-t2v-model" data-flow-t2v-param="model">
-            ${models
-              .map(
-                (m) =>
-                  `<option value="${escapeHtml(m)}" ${state.flowVideoT2vModel === m ? "selected" : ""}>${escapeHtml(m)}</option>`,
-              )
-              .join("")}
+            ${spec.model}
           </select>
           <select id="flow-t2v-duration" aria-label="视频时长秒数" data-testid="flow-t2v-duration" data-flow-t2v-param="durationSeconds">
-            ${durations
-              .map(
-                (d) =>
-                  `<option value="${d}" ${state.flowVideoT2vDuration === String(d) ? "selected" : ""}>${d}s${d > 10 ? "（未知价）" : ""}</option>`,
-              )
-              .join("")}
+            ${spec.seconds}
           </select>
           <select id="flow-t2v-resolution" aria-label="视频分辨率" data-testid="flow-t2v-resolution" data-flow-t2v-param="resolution">
-            ${resolutions
-              .map(
-                (r) =>
-                  `<option value="${escapeHtml(r)}" ${state.flowVideoT2vResolution === r ? "selected" : ""}>${escapeHtml(r)}</option>`,
-              )
-              .join("")}
+            ${spec.resolution}
           </select>
           <select id="flow-t2v-aspect" aria-label="视频画幅" data-testid="flow-t2v-aspect" data-flow-t2v-param="aspect">
-            ${aspects
-              .map(
-                (a) =>
-                  `<option value="${escapeHtml(a)}" ${state.flowVideoT2vAspect === a ? "selected" : ""}>${escapeHtml(a)}</option>`,
-              )
-              .join("")}
+            ${spec.aspect}
           </select>
           <select id="flow-t2v-count" aria-label="视频数量" data-testid="flow-t2v-count" data-flow-t2v-param="count">
             ${[1, 2, 3, 4]
@@ -158,7 +127,7 @@ export function renderFlowVideoLimitsCard(
             id="btn-flow-video-check-5dim"
             data-testid="btn-flow-video-check-5dim"
             data-action="flow-video-check-5dim"
-            ${state.busy || !state.canCallServerTools ? "disabled" : ""}
+            ${spec.error || state.busy || !state.canCallServerTools ? "disabled" : ""}
           >核查 5 维上限</button>
         </div>
       </div>

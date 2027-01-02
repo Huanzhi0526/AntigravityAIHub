@@ -356,6 +356,7 @@ describe("R01 (#49) Playwright SEP-1865 右栏面板：五态一致、零虚假�
       // 5. AI Studio 无生产桥：无虚假发送按钮，明确受阻
       await frame.locator("#tab-aistudio").click();
       await frame.locator('[data-testid="aistudio-tool-chat"]').click();
+      await frame.getByTestId("studio-advanced").click();
       await frame.locator('[data-testid="aistudio-chat-blocked-notice"]').waitFor();
       assert.equal(await frame.locator('[data-testid="aistudio-chat-send-btn"]').count(), 0);
       assert.equal(await frame.locator('[data-testid="aistudio-chat-blocked-btn"]').count(), 1);

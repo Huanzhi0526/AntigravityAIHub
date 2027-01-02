@@ -517,6 +517,7 @@ describe("T14 Side Panel UI Bridge: Capability Level, One-Time Permit Status, Au
 
       // 1. Navigate to AI Studio tab & expand honest automation capability status disclosure (zero NOT_RUN in daily views!)
       await frame.locator("#tab-aistudio").click();
+      await frame.getByTestId("studio-diagnostics").click();
       await frame.getByTestId("aistudio-auto-capability").waitFor({ state: "visible", timeout: 10000 });
       await frame.locator('[data-testid="aistudio-auto-capability"] summary').click();
       const autoText = (await frame.getByTestId("aistudio-auto-capability").textContent()) ?? "";

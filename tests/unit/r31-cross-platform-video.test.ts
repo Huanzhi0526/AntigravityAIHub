@@ -155,6 +155,11 @@ describe("R31 (#79) cross-platform controlled video assembly", () => {
       assert.equal(started.ok, true);
       assert.equal(started.pipeline?.grantsNewSpendAuth, false);
       assert.equal(started.pipeline?.completedStageCount, 1);
+      const repeated = await service.handleAction({ action: "run_stage",
+        pipelineId: started.pipeline!.pipelineId, stageId: "stage1_flow_handoff" }, "panel");
+      assert.equal(repeated.pipeline?.completedStageCount, 1);
+      assert.match(repeated.message, /未执行后续步骤/);
+      assert.equal(repeated.pipeline?.usageSummary.narrationSubmissions, 0);
 
       const ran = await service.handleAction(
         { action: "run_all", pipelineId: started.pipeline!.pipelineId },
@@ -459,11 +464,37 @@ describe("R31 (#79) cross-platform controlled video assembly", () => {
       assert.equal(failed.pipeline?.usageSummary.narrationSubmissions, 1);
       assert.equal(failed.pipeline?.usageSummary.ttsSubmissions, 1);
 
+      const audio = (f.db.getConnection().prepare(
+        "SELECT audio_file_path AS file FROM r31_video_pipelines WHERE pipeline_id = ?",
+      ).get(pipelineId) as {file: string}).file;
+      for (const file of [f.img1Path, audio]) {
+        const bytes = fs.readFileSync(file);
+        fs.appendFileSync(file, "changed");
+        const blocked = await service.handleAction({ action: "resume", pipelineId }, "panel");
+        assert.equal(blocked.errorCode, "INVALID_INPUT");
+        assert.equal(blocked.pipeline?.completedStageCount, 3);
+        assert.equal(blocked.pipeline?.usageSummary.ttsSubmissions, 1);
+        fs.writeFileSync(file, bytes);
+      }
+
+      const swap = await service.handleAction({ action: "resume", pipelineId,
+        colabRuntimeId: "other-instance" }, "agent");
+      assert.equal(swap.errorCode, "AUTH_REQUIRED");
+
+      const changedDisposition = await service.handleAction({ action: "resume", pipelineId,
+        disposition: "keep_for_user" }, "agent");
+      assert.equal(changedDisposition.errorCode, "AUTH_REQUIRED");
+      const changedScript = await service.handleAction({ action: "resume", pipelineId,
+        approvedScriptPath: f.scriptPath, approvedScriptSha256: f.scriptSha }, "agent");
+      assert.equal(changedScript.errorCode, "AUTH_REQUIRED");
+      assert.equal(changedScript.pipeline?.completedStageCount, 3);
+
       // Panel resumes the pipeline from Stage 4
-      const resumed = await service.handleAction(
-        { action: "resume", pipelineId },
-        "panel",
-      );
+      const [resumed, duplicate] = await Promise.all([
+        service.handleAction({ action: "resume", pipelineId }, "panel"),
+        service.handleAction({ action: "resume", pipelineId }, "agent"),
+      ]);
+      assert.equal(duplicate.errorCode, "POLICY_CONFLICT");
       assert.equal(resumed.ok, true);
       assert.equal(resumed.resumedFromStage, "stage4_colab_assembly");
       assert.deepEqual(resumed.skippedCompletedStages, [

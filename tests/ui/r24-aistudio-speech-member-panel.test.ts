@@ -115,7 +115,7 @@ describe("R24 (#72) AI Studio speech member channel panel UI (SEP-1865 bridge)",
     const isolatedHome = fs.mkdtempSync(path.join(os.tmpdir(), "ai-hub-r24-ui-"));
     const transport = new StdioClientTransport({
       command: process.execPath,
-      args: [serverEntryPath],
+      args: [serverEntryPath, "--data-dir", path.join(isolatedHome, "data")],
       env: buildIsolatedOfflineEnv(isolatedHome),
     });
     const mcpClient = new Client({ name: "r24-ui-test", version: "0.3.0" });
@@ -174,6 +174,7 @@ describe("R24 (#72) AI Studio speech member channel panel UI (SEP-1865 bridge)",
       const frame = page.frameLocator("#mcp-app-frame");
       await frame.locator("#tab-aistudio").click();
       await frame.locator('[data-testid="aistudio-tool-speech"]').click();
+      await frame.getByTestId("studio-advanced").click();
 
       // Verify R24 member-channel gate status card
       const memberCard = frame.locator('[data-testid="aistudio-speech-member-status"]');

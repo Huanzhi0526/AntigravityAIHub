@@ -302,6 +302,7 @@ describe("V18 (#38) AI Studio Panel — 4-state surface strip, purpose draft & i
         if ((await aiTab.getAttribute("aria-selected")) !== "true") {
           await aiTab.click();
         }
+        await frame.getByTestId("studio-diagnostics").click();
         const strip = frame.getByTestId("aistudio-surface-status");
         await strip.waitFor({ timeout: 10000 });
         assert.equal(await strip.getAttribute("data-surface-state"), "specialized_tool_verified");
@@ -315,6 +316,7 @@ describe("V18 (#38) AI Studio Panel — 4-state surface strip, purpose draft & i
 
         // 2. Open purpose tool "speech" & verify strict-sandbox type="button" on save draft
         await frame.getByTestId("aistudio-tool-speech").click();
+        await frame.getByTestId("studio-advanced").click();
         await frame.getByTestId("aistudio-tool-surface-status").waitFor();
         assert.equal(
           await frame.getByTestId("aistudio-tool-save-draft-btn").getAttribute("type"),

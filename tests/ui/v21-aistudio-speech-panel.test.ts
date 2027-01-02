@@ -190,6 +190,7 @@ describe("V21 (#41) AI Studio Speech Studio panel UI (SEP-1865 bridge)", () => {
       await frame.getByTestId("overview-capability-search-input").fill("配音");
       await frame.getByTestId("overview-cap-result-aistudio:speech").waitFor({ state: "visible" });
       await frame.getByTestId("overview-cap-action-aistudio:speech").click();
+      await frame.getByTestId("studio-advanced").click();
       await frame.getByTestId("aistudio-speech-workbench").waitFor({ state: "visible" });
 
       // Verify sandboxed iframe buttons use type="button"

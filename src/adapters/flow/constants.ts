@@ -50,6 +50,7 @@ export const ALLOWED_FLOW_IMAGE_MODELS = [
   "nano_banana_3",
   "nano2",
   "nano2-lite",
+  "nano2.1",
   "imagen-3",
   "imagen-4",
   "flow-image-default",
@@ -78,6 +79,10 @@ export const FLOW_IMAGE_MODEL_ALIAS_MAP: Readonly<Record<string, AllowedFlowImag
   "nano_banana_3": "nano_banana_3",
   "nano2": "nano2",
   "nano2-lite": "nano2-lite",
+  "nano-2-lite": "nano2-lite",
+  "nano2.1": "nano2.1",
+  "nano21": "nano2.1",
+  "nano-2.1": "nano2.1",
   "flow-image-default": "flow-image-default",
 };
 
@@ -298,7 +303,7 @@ export function checkFlowVideoSpecCompatibility(params: {
     return {
       ok: false,
       reason: `模型「${normModel}」不支持 ${params.resolution} 分辨率（支持：${cap.resolutions.join(" / ")}）。`,
-      nextAction: `请选择 ${cap.resolutions.join(" / ")} 分辨率，或切换至支持 ${params.resolution} 的模型（如 veo-3 / veo-3-fast）。`,
+      nextAction: `请选择 ${cap.resolutions.join(" / ")} 分辨率，然后重新核价。`,
     };
   }
   const normAspect = params.aspectRatio.trim() as AllowedFlowVideoAspectRatio;

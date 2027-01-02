@@ -119,7 +119,7 @@ describe("V23 (#43) reasoning & developer tools panel UI (375px SEP-1865 bridge)
     const isolatedHome = fs.mkdtempSync(path.join(os.tmpdir(), "aihub-v23-ui-"));
     const transport = new StdioClientTransport({
       command: process.execPath,
-      args: [serverEntryPath],
+      args: [serverEntryPath, "--data-dir", path.join(isolatedHome, "data")],
       env: buildIsolatedOfflineEnv(isolatedHome),
       cwd: isolatedHome,
     });
@@ -193,6 +193,7 @@ describe("V23 (#43) reasoning & developer tools panel UI (375px SEP-1865 bridge)
       // Open reasoning tool view
       await frame.getByTestId("aistudio-tool-reasoning").waitFor({ state: "visible" });
       await frame.getByTestId("aistudio-tool-reasoning").click();
+      await frame.getByTestId("studio-advanced").click();
       await frame.getByTestId("aistudio-reasoning-view").waitFor({ state: "visible" });
 
       // Default is general_reasoning (gemini-2.5-pro)
@@ -263,6 +264,7 @@ describe("V23 (#43) reasoning & developer tools panel UI (375px SEP-1865 bridge)
       // Verify tools view also renders cleanly at 375px
       await frame.locator("#btn-aistudio-back-catalog").click();
       await frame.getByTestId("aistudio-tool-tools").click();
+      await frame.getByTestId("studio-advanced").click();
       await frame.getByTestId("aistudio-reasoning-view").waitFor({ state: "visible" });
       assert.match(await frame.locator("h2").first().innerText(), /开发与工具/);
       const overflowTools = await page

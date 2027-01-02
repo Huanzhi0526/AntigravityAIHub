@@ -1,3 +1,5 @@
+import { isProjectDispatchPaused } from "../storage/dispatch-state.js";
+import { CHECK_CHANNEL } from "../adapters/aistudio/builtin-browser.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -965,7 +967,7 @@ export class ScopedTaskLedger {
             nextAction: "切号后草稿严格隔离，请在当前账号新建草稿。",
           });
         }
-        if (existing.status === "running" || existing.status === "reconciling") {
+        if (existing.channel === CHECK_CHANNEL || existing.status === "running" || existing.status === "reconciling") {
           throw new HubError({
             code: HUB_ERROR_CODES.POLICY_CONFLICT,
             message: "该任务正在执行或等待核对原结果，请勿直接覆盖原任务记录。",
@@ -1250,12 +1252,25 @@ export class ScopedTaskLedger {
     return this.db.runInTransaction((conn) => {
       ensureScopedTaskLedgerSchema(conn);
 
+      if (isProjectDispatchPaused(conn, projectId)) {
+        throw new HubError({
+          code: HUB_ERROR_CODES.POLICY_CONFLICT, message: "项目已暂停派发，未创建新请求。",
+          retryable: false, possibleCharge: false, nextAction: "请先核对在途任务并恢复项目派发。",
+        });
+      }
       let existingRow: StoredScopedTaskRow | undefined;
       if (input.taskId?.trim()) {
         existingRow = conn
           .prepare("SELECT * FROM hub_scoped_tasks WHERE task_id = ?")
           .get(input.taskId.trim()) as StoredScopedTaskRow | undefined;
         if (existingRow) {
+          if (existingRow.status === "draft" && input.callerRole === "agent" && existingRow.shared_with_agent !== 1) {
+            throw new HubError({
+              code: HUB_ERROR_CODES.DRAFT_NOT_FOUND,
+              message: "未共享的草稿不能被 Agent 派发。",
+              retryable: false, possibleCharge: false, nextAction: "请先显式共享草稿。",
+            });
+          }
           if (existingRow.project_id !== projectId) {
             throw new HubError({
               code: HUB_ERROR_CODES.PROJECT_NOT_FOUND,
@@ -1344,6 +1359,17 @@ export class ScopedTaskLedger {
           externalSubmitAllowed: false,
           task: mapTaskRow(byReqKey, { includeAuthorizedPaths: input.callerRole === "panel" }),
           receiptNonce: null,
+        };
+      }
+
+      if (input.channel === CHECK_CHANNEL) {
+        const pending = conn.prepare(`SELECT * FROM hub_scoped_tasks
+          WHERE project_id = ? AND account_alias = ? AND channel = ?
+          AND status IN ('running','reconciling','queued') LIMIT 1`)
+          .get(projectId, accountAlias, CHECK_CHANNEL) as StoredScopedTaskRow | undefined;
+        if (pending) return {
+          quoteOnly: false, deduplicated: true, canDispatch: false, externalSubmitAllowed: false,
+          task: mapTaskRow(pending), receiptNonce: null,
         };
       }
 
@@ -1930,7 +1956,8 @@ export class ScopedTaskLedger {
         return mapTaskRow(row, { includeAuthorizedPaths: includeAuth });
       }
 
-      const wasUnsubmitted =
+      const readOnlyCheck = row.platform === "aistudio" && row.channel === CHECK_CHANNEL;
+      const wasUnsubmitted = readOnlyCheck ||
         row.status === "queued" || row.status === "draft" || Boolean(params.confirmedUnsubmitted);
       const nextStatus: ScopedTaskStatus = wasUnsubmitted ? "failed" : "reconciling";
 
@@ -1961,10 +1988,10 @@ export class ScopedTaskLedger {
           wasUnsubmitted ? 1 : 0,
           wasUnsubmitted ? "STOPPED_BY_USER" : HUB_ERROR_CODES.SUBMISSION_UNKNOWN,
           sanitizeDisplayText(
-            params.reason ??
+            params.reason ?? (readOnlyCheck ? "已停止接收只读检查，宿主用量未知。" :
               (wasUnsubmitted
                 ? "任务已停止（未提交，预留额度已退回）。"
-                : "任务已发出停止请求，因外部结果未明已转入等待核对，迟到回执已锁定。"),
+                : "任务已发出停止请求，因外部结果未明已转入等待核对，迟到回执已锁定。")),
             240,
           ),
           nowIso,
@@ -2212,6 +2239,12 @@ export class ScopedTaskLedger {
         .get(row.task_id) as unknown as StoredScopedTaskRow;
       return mapTaskRow(updated, { includeAuthorizedPaths: includeAuth });
     });
+  }
+
+  hasTask(taskId: string): boolean {
+    return Boolean(this.db.getConnection().prepare(
+      "SELECT 1 FROM hub_scoped_tasks WHERE task_id = ?",
+    ).get(taskId.trim()));
   }
 
   getTask(params: {

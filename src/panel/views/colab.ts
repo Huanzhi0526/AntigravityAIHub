@@ -148,7 +148,7 @@ function renderStandaloneLaunchSection(
           : !opt.available
             ? "（未授权）"
             : "";
-      return `<option value="${escapeHtml(opt.hardware)}"${selected}>${escapeHtml(opt.label)}${suffix}</option>`;
+      return `<option value="${escapeHtml(opt.hardware)}"${selected}${opt.cliSupported ? "" : " disabled"}>${escapeHtml(opt.label)}${suffix}</option>`;
     })
     .join("");
 
@@ -193,7 +193,7 @@ function renderStandaloneLaunchSection(
           <button type="button" class="btn-outline" data-action="colab-preview-runtime" data-testid="btn-colab-preview-runtime" ${state.canCallServerTools && !state.busy ? "" : "disabled"}>预估用量</button>
           ${
             !windowsVerified
-              ? `<button type="button" class="btn-solid" data-action="r01-in-place-next-step" data-platform="colab" data-cap-id="colab:runtime" data-step-kind="verify_first_launch" data-testid="colab-verify-first-launch-btn">首次受监督开停验证</button>`
+              ? `<button type="button" class="btn-solid" data-action="r01-in-place-next-step" data-platform="colab" data-cap-id="colab:runtime" data-step-kind="verify_first_launch" data-testid="colab-verify-first-launch-btn" ${selectedOpt.cliSupported && !state.busy && state.canCallServerTools ? "" : "disabled"}>首次受监督开停验证</button>`
               : `<button type="button" class="btn-primary" data-action="colab-launch-runtime" data-testid="btn-colab-launch-runtime" ${canLaunch ? "" : "disabled"}>启动运行时</button>`
           }
         </div>

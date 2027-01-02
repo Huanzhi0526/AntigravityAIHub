@@ -1,3 +1,7 @@
+import { computeFlowVideoDraftFingerprint } from "../shared/flow-video-draft.js";
+import { imageChoice, videoOptions } from "./flow-options.js";
+import { browserCheckMessage, DRAFT_CHANNEL } from "../adapters/aistudio/builtin-browser.js";
+import { restoreStudio, studioSlot } from "./views/studio-workbench.js";
 import {
   App,
   applyDocumentTheme,
@@ -98,7 +102,7 @@ if (!rootElNode) {
 const rootEl: HTMLElement = rootElNode;
 
 const state: PanelViewState = createInitialViewState();
-const app = new App({ name: "ai-hub-panel", version: "0.3.0" }, {});
+const app = new App({ name: "ai-hub-panel", version: "0.4.0" }, {});
 
 let pollTimer: number | null = null;
 let pollInFlight = false;
@@ -625,7 +629,11 @@ function ingestSnapshotFromStructuredContent(
   }
 
   hasReceivedInitialSnapshot = true;
+  const proposalId = (snap: HubSnapshot | null) =>
+    snap?.platforms.find(p => p.id === "colab")?.colabSupervisedVerify?.activeVerification?.verificationId;
+  if (proposalId(state.snapshot) !== proposalId(candidate)) state.colabVerifyAckChecked = false;
   state.snapshot = candidate;
+  restoreStudio(state, candidate);
   state.connectionError = null;
   if (options.syncTabFromServer) {
     const normalized = normalizePanelTab(candidate.session.activeTab);
@@ -720,7 +728,7 @@ function hydrateScopedComposerDraftFromSnapshot(
     state.flowPromptDraft = found.promptText;
   }
   if (found.modelId) {
-    state.flowImageModel = found.modelId;
+    state.flowImageModel = imageChoice(found.modelId)?.value ?? found.modelId;
   }
   if (
     found.params.flowMode === "image" ||
@@ -751,6 +759,66 @@ function hydrateScopedComposerDraftFromSnapshot(
       previewDataUri: null,
     }));
     state.flowImageRefsDraft = filesWithPaths.map((f) => f.authorizedPath).join("\n");
+  }
+}
+
+async function runStudioAction(action: string) {
+  const tool = AISTUDIO_TOOLS.find(t => t.id === state.selectedAiStudioToolId);
+  if (!tool || !state.canCallServerTools || state.busy) return;
+  const epoch = activeScopeEpoch;
+  const projectId = state.loadedProjectId;
+  const accountAlias = state.loadedAccountAlias;
+  const check = action !== "studio-save";
+  const current = action === "studio-current";
+  const slot = studioSlot(tool.id);
+  const draft = state.studioDrafts[tool.id] ??= { text: "", options: {} };
+  const params = Object.fromEntries(tool.paramGroups.map(g => [g.key, draft.options[g.key] ?? g.options[0]]));
+  state.busy = true;
+  state.studioNotice = "";
+  render();
+  try {
+    const res = await app.callServerTool({
+      name: "hub_app_scoped_task",
+      arguments: {
+        ...(projectId ? { projectId } : {}), ...(accountAlias ? { accountAlias } : {}),
+        sessionId: state.snapshot?.session.sessionId,
+        ...(check ? {
+          action: "browser_check", requestKey: crypto.randomUUID(), params: { target: current ? "current" : "new" },
+        } : {
+          action: "save_draft", platform: "aistudio", channel: DRAFT_CHANNEL, toolId: tool.id,
+          taskId: draft.id, promptText: draft.text, modelId: params.model ?? tool.defaultModel,
+          params: { ...params, editor: "studio04" }, sharedWithAgent: false,
+          selectedFilePaths: slot ? state.sourcePickerSelectedByTarget[slot]?.map(f => f.authorizedPath) ?? [] : [],
+        }),
+      },
+    });
+    if (epoch !== activeScopeEpoch) return;
+    const sc = res.structuredContent as { snapshot?: unknown; result?: {
+      message?: string; task?: {taskId: string}; dispatchOutcome?: { receiptNonce?: string }
+    }} | undefined;
+    if (sc?.snapshot) ingestSnapshotFromStructuredContent(sc.snapshot, {
+      requestScopeEpoch: epoch, requestProjectId: projectId,
+    });
+    if (epoch !== activeScopeEpoch) return;
+    const id = sc?.result?.task?.taskId;
+    if (res.isError || !id) {
+      state.studioNotice = sc?.result?.message ?? "未完成，请检查当前授权。";
+    } else if (!check) {
+      draft.id = id;
+      state.studioNotice = "已保存本机草稿，未上传。";
+    } else {
+      const nonce = sc?.result?.dispatchOutcome?.receiptNonce;
+      if (!nonce) { state.studioNotice = "已有检查，未重复派发。"; return; }
+      const result = await app.sendMessage(browserCheckMessage(id, nonce, current));
+      if (epoch !== activeScopeEpoch) return;
+      state.studioNotice = result?.isError ? "宿主拒绝派发，请停止本次检查。" :
+        "已请求只读检查，等待回报。尚未确认宿主已打开网页，回报期限为 3 分钟。";
+    }
+  } catch {
+    if (epoch === activeScopeEpoch) state.studioNotice = check
+      ? "派发状态未知，请核对原检查，未自动重发。" : "保存失败，输入已保留。";
+  } finally {
+    if (epoch === activeScopeEpoch) { state.busy = false; render(); }
   }
 }
 
@@ -873,8 +941,8 @@ function captureCurrentFlowDraft(): {
   return {
     prompt: state.flowPromptDraft,
     mode: state.flowMode,
-    modelId: state.flowMode === "video" ? state.flowVideoModel : state.flowImageModel,
-    aspectRatio: state.flowMode === "video" ? state.flowVideoAspectRatio : state.flowAspectRatio,
+    modelId: state.flowMode === "video" ? state.flowVideoT2vModel : state.flowImageModel,
+    aspectRatio: state.flowMode === "video" ? state.flowVideoT2vAspect : state.flowAspectRatio,
     selectedAssets,
   };
 }
@@ -2191,14 +2259,6 @@ async function callPublicHandoffTool(
 }
 
 // V13 (#33): Browser-safe Flow image helpers & dual-entry hub_plan / hub_app_submit_manual callers
-function normalizeFlowModelAliasClient(raw: string): string {
-  const norm = raw.trim().toLowerCase().replace(/\s+/g, " ");
-  if (norm === "nano banana" || norm === "nano-banana" || norm === "nano_banana") return "nano-banana";
-  if (norm === "nano banana pro" || norm === "nano-banana-pro" || norm === "nano_banana_pro") return "nano-banana-pro";
-  if (norm === "imagen 4" || norm === "imagen-4" || norm === "imagen_4") return "imagen-4";
-  return norm || "nano-banana";
-}
-
 function parseFlowImageCountClient(raw: string): number {
   const match = /(\d+)/.exec(raw);
   const parsed = match ? Number.parseInt(match[1]!, 10) : 1;
@@ -2216,8 +2276,15 @@ async function runFlowImageZeroSpendEstimate(): Promise<void> {
     return;
   }
 
+  const requestScope = activeScopeEpoch;
   const count = parseFlowImageCountClient(state.flowImageCount);
-  const modelId = normalizeFlowModelAliasClient(state.flowImageModel);
+  const modelId = imageChoice(state.flowImageModel)?.id;
+  if (!modelId) {
+    state.flowImageLastPlan = null;
+    state.flowImageEstimateError = "当前工具不支持此图片模型，请重新选择。";
+    render("#flow-image-model");
+    return;
+  }
   const refPaths = state.flowImageRefsDraft
     .split(/\r?\n|,/)
     .map((line) => line.trim())
@@ -2264,6 +2331,7 @@ async function runFlowImageZeroSpendEstimate(): Promise<void> {
         steps: [stepPayload],
       },
     });
+    if (requestScope !== activeScopeEpoch || modelId !== imageChoice(state.flowImageModel)?.id) return;
     const structured = result.structuredContent as
       | {
           plan?: PanelViewState["flowImageLastPlan"];
@@ -2299,7 +2367,7 @@ async function runFlowImageZeroSpendEstimate(): Promise<void> {
 async function submitFlowImageManualPlan(): Promise<void> {
   if (!state.canCallServerTools) return;
   const plan = state.flowImageLastPlan;
-  if (!plan || !plan.canDispatch) {
+  if (!imageChoice(state.flowImageModel) || !plan || !plan.canDispatch) {
     state.flowImageEstimateError = "请先完成零消费预估并通过校验后再生成图片。";
     render("#btn-flow-image-estimate");
     return;
@@ -2631,6 +2699,14 @@ async function callServerToolSafe(
       isProjectSwitch,
     });
 
+    if (name === "hub_app_cross_platform_r31" && requestScopeEpoch === activeScopeEpoch) {
+      const reply = structured as { ok?: boolean; manifestJson?: string; pipeline?: { pipelineId?: string } } | undefined;
+      state.crossPlatformNotice = updated ? resultMessage ?? "请核对任务状态。" : null;
+      state.crossPlatformManifest = updated && !result.isError && reply?.ok && args.action === "export_manifest" &&
+        typeof args.pipelineId === "string" && reply.pipeline?.pipelineId === args.pipelineId &&
+        typeof reply.manifestJson === "string" ? { pipelineId: args.pipelineId, json: reply.manifestJson } : null;
+    }
+
     if (!updated && !options.silent && seq === undefined && requestScopeEpoch === activeScopeEpoch) {
       state.connectionError = "服务端返回了无法识别的状态结构，请点击刷新重试。";
     }
@@ -2654,6 +2730,9 @@ async function callServerToolSafe(
     }
   } catch (error) {
     if (isStaleScopeDiscardedError(error)) return;
+    if (name === "hub_app_cross_platform_r31" && requestScopeEpoch === activeScopeEpoch) {
+      state.crossPlatformNotice = "未收到任务回报，请刷新原任务核对。";
+    }
     if (!options.silent) {
       const msg = error instanceof Error ? error.message : String(error);
       state.connectionError = `与 AI Hub 服务通信失败：${msg}`;
@@ -3433,7 +3512,7 @@ rootEl.addEventListener("click", (event) => {
     }
     const detail =
       state.flowMode === "video"
-        ? `${state.flowVideoModel} · ${state.flowVideoDuration} · ${state.flowVideoMode}`
+        ? `${state.flowVideoT2vModel} · ${state.flowVideoT2vDuration}s · ${state.flowVideoMode}`
         : `${state.flowImageModel} · ${state.flowAspectRatio} · ${state.flowImageCount}`;
     state.flowPreviewMessage = `已保留输入（${detail}）。当前为本地预估草稿，不会上传或扣用积分；请在设置中核对连接与预算上限后再发起执行。`;
     render("#btn-flow-preview");
@@ -3482,16 +3561,24 @@ rootEl.addEventListener("click", (event) => {
 
   // V15 (#35): Zero-spend spec-bound Flow video estimate via hub_plan
   if (action === "flow-video-estimate") {
+    const spec = videoOptions(state, state.snapshot?.platforms.find((p) => p.id === "flow"));
+    if (spec.error) {
+      state.flowVideoSubmitError = spec.error;
+      state.flowVideoEstimate = null;
+      render("#flow-video-model");
+      return;
+    }
     if (!state.canCallServerTools) {
       state.flowVideoSubmitError = "当前客户端不支持调用服务端核价工具。";
       render("#btn-flow-video-estimate");
       return;
     }
     const prompt = state.flowPromptDraft.trim() || "Flow 视频生成";
-    const modelId = state.flowVideoModel;
-    const durationSeconds = Number.parseInt(state.flowVideoDuration, 10) || 5;
-    const resolution = state.flowVideoResolution;
-    const aspectRatio = state.flowVideoAspectRatio;
+    const requestScope = activeScopeEpoch;
+    const modelId = state.flowVideoT2vModel;
+    const durationSeconds = Number.parseInt(state.flowVideoT2vDuration, 10) || 5;
+    const resolution = state.flowVideoT2vResolution;
+    const aspectRatio = state.flowVideoT2vAspect;
     const videoInputMode = state.flowVideoInputMode;
     const creditPool = state.flowVideoCreditPool;
     const startFramePath = state.flowVideoStartFramePath.trim() || undefined;
@@ -3585,6 +3672,12 @@ rootEl.addEventListener("click", (event) => {
           blockers.push(String(errorObj.message ?? errorObj.code ?? "核价失败"));
         }
         const canDispatch = Boolean(plan.canDispatch) && !res.isError;
+        if (
+          requestScope !== activeScopeEpoch || modelId !== state.flowVideoT2vModel ||
+          resolution !== state.flowVideoT2vResolution || aspectRatio !== state.flowVideoT2vAspect ||
+          String(durationSeconds) !== state.flowVideoT2vDuration || videoInputMode !== state.flowVideoInputMode ||
+          creditPool !== state.flowVideoCreditPool
+        ) return;
         state.flowVideoEstimate = {
           specKey,
           quotedCredits,
@@ -3683,7 +3776,22 @@ rootEl.addEventListener("click", (event) => {
     return;
   }
 
+  if (action === "studio-expand") {
+    const key = target.dataset.section;
+    if (key === "advanced" || key === "diagnostics" || key === "check") {
+      state.studioExpanded[key] = !state.studioExpanded[key];
+      render();
+    }
+    return;
+  }
+  if (action === "studio-save" || action === "studio-check" || action === "studio-current") {
+    void runStudioAction(action);
+    return;
+  }
   if (action === "open-aistudio-tool") {
+    state.studioExpanded.advanced = false;
+    state.studioExpanded.check = false;
+    state.studioNotice = "";
     const toolId = target.dataset.toolId;
     if (toolId) {
       // V04 (#24) Preserve catalog scroll offset when entering an AI Studio tool
@@ -3694,9 +3802,9 @@ rootEl.addEventListener("click", (event) => {
       state.selectedAiStudioToolId = toolId;
       state.aiStudioPreviewMessage = null;
       if (state.activeTab !== "aistudio") {
-        void selectTab("aistudio", "#btn-aistudio-back-catalog");
+        void selectTab("aistudio", "#studio-back");
       } else {
-        render("#btn-aistudio-back-catalog");
+        render("#studio-back");
       }
     }
     return;
@@ -3846,11 +3954,19 @@ rootEl.addEventListener("click", (event) => {
 
   // R16 (#64) Verified gflow-cli 0.124.0 5-dim text-to-video limit & pool-isolation check
   if (action === "flow-video-check-5dim") {
+    const spec = videoOptions(state, state.snapshot?.platforms.find((p) => p.id === "flow"));
+    if (spec.error) {
+      state.flowVideoSubmitError = spec.error;
+      state.flowVideoEstimate = null;
+      render("#flow-video-model");
+      return;
+    }
     if (!state.canCallServerTools) return;
     const durationSeconds = Number.parseInt(state.flowVideoT2vDuration, 10) || 5;
     const count = Number.parseInt(state.flowVideoT2vCount, 10) || 1;
     const maxRaw = state.flowVideoT2vMaxCredits.trim();
     const authorizedMaxCredits = maxRaw === "" ? null : Number.parseInt(maxRaw, 10);
+    const checkedSpec = computeFlowVideoDraftFingerprint(buildFlowVideoMultiDraftKey(state));
     const prevFp = state.flowVideo5DimCheck?.specFingerprint ?? null;
     const requestScopeEpoch = activeScopeEpoch;
     const requestProjectId =
@@ -3890,6 +4006,7 @@ rootEl.addEventListener("click", (event) => {
               message?: string;
             }
           | undefined;
+        if (checkedSpec !== computeFlowVideoDraftFingerprint(buildFlowVideoMultiDraftKey(state))) return;
         if (structured?.snapshot) {
           ingestSnapshotFromStructuredContent(structured.snapshot, {
             requestProjectId,
@@ -4029,6 +4146,85 @@ rootEl.addEventListener("click", (event) => {
     return;
   }
 
+  // R08 (#56): One-time supervised Colab first-launch verification handlers
+  const invokeColabVerify = async (
+    payload: Record<string, unknown>,
+    focusSelector: string | null = null,
+  ): Promise<void> => {
+    if (state.busy || !state.canCallServerTools) return;
+    const epoch = activeScopeEpoch;
+    const projectId = state.loadedProjectId;
+    const sessionId = state.snapshot?.session.sessionId;
+    const cancelling = payload.action === "cancel";
+    state.busy = true;
+    state.colabVerifyPanelOpen = true;
+    state.colabVerifyAckChecked = false;
+    state.colabVerifyFeedback = cancelling ? { ok: true, text: "正在取消本次提案…" } : null;
+    render(focusSelector);
+    try {
+      const result = await app.callServerTool({
+        name: "hub_app_colab_verify",
+        arguments: { ...payload, projectId: projectId ?? undefined, sessionId },
+      });
+      if (epoch !== activeScopeEpoch) return;
+      const structured = result.structuredContent as
+        | { result?: { ok?: boolean; message?: string }; snapshot?: unknown }
+        | undefined;
+      if (structured?.snapshot) {
+        ingestSnapshotFromStructuredContent(structured.snapshot, {
+          requestScopeEpoch: epoch, requestProjectId: projectId,
+        });
+        if (epoch !== activeScopeEpoch) return;
+      }
+      const ok = Boolean(structured?.result?.ok && !result.isError);
+      const msg =
+        structured?.result?.message ?? (ok ? "操作完成。" : "验证未完成，正常执行入口保持锁定。");
+      state.colabVerifyFeedback = { ok, text: msg };
+      state.liveMessage = msg;
+      state.colabVerifyAckChecked = false;
+    } catch (err) {
+      if (epoch !== activeScopeEpoch || isStaleScopeDiscardedError(err)) return;
+      const msg = err instanceof Error ? err.message : "调用首次受监督开停验证接口失败。";
+      state.colabVerifyFeedback = { ok: false, text: msg };
+      state.liveMessage = msg;
+    } finally {
+      state.busy = false;
+      if (epoch === activeScopeEpoch) {
+        render(focusSelector);
+        if (cancelling || payload.action === "propose") {
+          const anchor = cancelling ? '[data-testid="colab-verify-feedback"]' : '[data-testid="colab-verify-card"]';
+          rootEl.querySelector(anchor)?.scrollIntoView({ block: "start" });
+        }
+      }
+    }
+  };
+
+  const proposeVerification = () => {
+    if (state.colabVerifyHardware === "v100") {
+      state.colabVerifyFeedback = { ok: false, text: "V100 暂不支持，请改选其他硬件。" };
+      render();
+      return;
+    }
+    const parsedDur = Number.parseInt(state.colabVerifyDurationMinutes.trim(), 10);
+    const parsedCap = Number.parseFloat(state.colabVerifyCuCap.trim());
+    void invokeColabVerify(
+      {
+        action: "propose",
+        hardware: state.colabVerifyHardware || "t4",
+        highMem: state.colabVerifyHighMem,
+        ...(Number.isFinite(parsedDur) && parsedDur >= 2 && parsedDur <= 30
+          ? { maxDurationMinutes: parsedDur }
+          : {}),
+        ...(Number.isFinite(parsedCap) && parsedCap > 0 ? { cuCap: parsedCap } : {}),
+      },
+      "#btn-colab-verify-cancel",
+    );
+  };
+  if (action === "colab-verify-propose") {
+    proposeVerification();
+    return;
+  }
+
   // R01 (#49) In-place next-step handler (zero diagnostics redirects, zero fake submits/spends)
   if (action === "r01-dismiss-notice") {
     state.inPlaceNextStepNotice = null;
@@ -4080,49 +4276,8 @@ rootEl.addEventListener("click", (event) => {
       state.colabVerifyHighMem = hasDailyForm
         ? state.colabDailyMemoryTier === "high_mem"
         : Boolean(state.colabLaunchHighMem);
-      if (state.canCallServerTools) {
-        void (async () => {
-          state.busy = true;
-          state.colabVerifyFeedback = null;
-          render();
-          try {
-            const parsedDur = Number.parseInt(state.colabVerifyDurationMinutes.trim(), 10);
-            const parsedCap = Number.parseFloat(state.colabVerifyCuCap.trim());
-            const result = await app.callServerTool({
-              name: "hub_app_colab_verify",
-              arguments: {
-                action: "propose",
-                hardware: state.colabVerifyHardware || "t4",
-                highMem: state.colabVerifyHighMem,
-                ...(Number.isFinite(parsedDur) && parsedDur >= 2 && parsedDur <= 30
-                  ? { maxDurationMinutes: parsedDur }
-                  : {}),
-                ...(Number.isFinite(parsedCap) && parsedCap > 0 ? { cuCap: parsedCap } : {}),
-              },
-            });
-            const structured = result.structuredContent as
-              | { result?: { ok?: boolean; message?: string }; snapshot?: unknown }
-              | undefined;
-            if (structured?.snapshot) {
-              ingestSnapshotFromStructuredContent(structured.snapshot);
-            }
-            const ok = Boolean(structured?.result?.ok && !result.isError);
-            const msg = structured?.result?.message ?? (ok ? "已生成单次验证披露。" : "生成验证披露失败。");
-            state.colabVerifyFeedback = { ok, text: msg };
-            state.liveMessage = msg;
-            state.colabVerifyAckChecked = false;
-          } catch (err) {
-            if (isStaleScopeDiscardedError(err)) return;
-            const msg = err instanceof Error ? err.message : "调用首次受监督开停验证接口失败。";
-            state.colabVerifyFeedback = { ok: false, text: msg };
-            state.liveMessage = msg;
-          } finally {
-            state.busy = false;
-            render("#ack-colab-verify-once");
-          }
-        })();
-        return;
-      }
+      proposeVerification();
+      return;
     }
     if (platId === "flow" && (stepKind === "install_and_connect" || stepKind === "login" || stepKind === "repair")) {
       state.flowSetupPanelOpen = true;
@@ -4186,7 +4341,7 @@ rootEl.addEventListener("click", (event) => {
         }
         state.selectedAiStudioToolId = toolId;
         state.aiStudioPreviewMessage = null;
-        void selectTab("aistudio", "#btn-aistudio-back-catalog");
+        void selectTab("aistudio", "#studio-back");
         return;
       }
       void selectTab("aistudio", "#tab-aistudio");
@@ -4418,13 +4573,10 @@ rootEl.addEventListener("click", (event) => {
       draft.hardware === "t4" ||
       draft.hardware === "l4" ||
       draft.hardware === "a100" ||
-      draft.hardware === "v100" ||
       draft.hardware === "tpu"
     ) {
       state.colabLaunchHardware = draft.hardware;
-      if (draft.hardware !== "v100") {
-        state.colabDailyHardware = draft.hardware;
-      }
+      state.colabDailyHardware = draft.hardware;
     }
     if (typeof draft.durationMinutes === "string" && draft.durationMinutes.trim()) {
       state.colabLaunchDurationMinutes = draft.durationMinutes.trim();
@@ -4547,62 +4699,6 @@ rootEl.addEventListener("click", (event) => {
 
   if (action === "colab-setup-remove-confirm") {
     void invokeColabSetup({ action: "remove_managed", userConfirmed: true }, null);
-    return;
-  }
-
-  // R08 (#56): One-time supervised Colab first-launch verification handlers
-  const invokeColabVerify = async (
-    payload: Record<string, unknown>,
-    focusSelector: string | null = null,
-  ): Promise<void> => {
-    if (state.busy || !state.canCallServerTools) return;
-    state.busy = true;
-    state.colabVerifyPanelOpen = true;
-    state.colabVerifyFeedback = null;
-    render(focusSelector);
-    try {
-      const result = await app.callServerTool({
-        name: "hub_app_colab_verify",
-        arguments: payload,
-      });
-      const structured = result.structuredContent as
-        | { result?: { ok?: boolean; message?: string }; snapshot?: unknown }
-        | undefined;
-      if (structured?.snapshot) {
-        ingestSnapshotFromStructuredContent(structured.snapshot);
-      }
-      const ok = Boolean(structured?.result?.ok && !result.isError);
-      const msg =
-        structured?.result?.message ?? (ok ? "操作完成。" : "验证未完成，正常执行入口保持锁定。");
-      state.colabVerifyFeedback = { ok, text: msg };
-      state.liveMessage = msg;
-      state.colabVerifyAckChecked = false;
-    } catch (err) {
-      if (isStaleScopeDiscardedError(err)) return;
-      const msg = err instanceof Error ? err.message : "调用首次受监督开停验证接口失败。";
-      state.colabVerifyFeedback = { ok: false, text: msg };
-      state.liveMessage = msg;
-    } finally {
-      state.busy = false;
-      render(focusSelector);
-    }
-  };
-
-  if (action === "colab-verify-propose") {
-    const parsedDur = Number.parseInt(state.colabVerifyDurationMinutes.trim(), 10);
-    const parsedCap = Number.parseFloat(state.colabVerifyCuCap.trim());
-    void invokeColabVerify(
-      {
-        action: "propose",
-        hardware: state.colabVerifyHardware || "t4",
-        highMem: state.colabVerifyHighMem,
-        ...(Number.isFinite(parsedDur) && parsedDur >= 2 && parsedDur <= 30
-          ? { maxDurationMinutes: parsedDur }
-          : {}),
-        ...(Number.isFinite(parsedCap) && parsedCap > 0 ? { cuCap: parsedCap } : {}),
-      },
-      "#ack-colab-verify-once",
-    );
     return;
   }
 
@@ -5890,13 +5986,17 @@ rootEl.addEventListener("click", (event) => {
     return;
   }
 
+  if (action?.startsWith("cross-platform-")) {
+    if (state.busy) return;
+    state.crossPlatformManifest = null;
+  }
   if (action === "cross-platform-resume") {
     const pipelineId = target.dataset.pipelineId;
     if (pipelineId) {
       state.crossPlatformNotice = "正在从断点续跑跨平台成片流水线…";
       void callServerToolSafe(
         "hub_app_cross_platform_r31",
-        { action: "resume", pipelineId },
+        { action: "resume", pipelineId, projectId: state.loadedProjectId ?? undefined },
         {
           liveMessage: "已触发跨平台成片断点续跑（已完成阶段零重复提交）。",
           focusAfter: "[data-testid='btn-cross-platform-resume']",
@@ -5912,7 +6012,7 @@ rootEl.addEventListener("click", (event) => {
       state.crossPlatformNotice = "正在导出脱敏成果谱系清单与回收记录…";
       void callServerToolSafe(
         "hub_app_cross_platform_r31",
-        { action: "export_manifest", pipelineId },
+        { action: "export_manifest", pipelineId, projectId: state.loadedProjectId ?? undefined },
         {
           liveMessage: "已导出跨平台成片脱敏谱系清单。",
           focusAfter: "[data-testid='btn-cross-platform-export']",
@@ -5927,7 +6027,7 @@ rootEl.addEventListener("click", (event) => {
     state.crossPlatformNotice = null;
     void callServerToolSafe(
       "hub_app_cross_platform_r31",
-      pipelineId ? { action: "status", pipelineId } : { action: "status" },
+      pipelineId ? { action: "status", pipelineId, projectId: state.loadedProjectId ?? undefined } : { action: "status" },
       { liveMessage: "已刷新跨平台成片状态。" },
     );
     return;
@@ -7464,6 +7564,15 @@ rootEl.addEventListener("input", (event) => {
   const target = event.target as HTMLInputElement | HTMLTextAreaElement | null;
   if (!target) return;
 
+  if (target.id === "studio-text" || target.dataset.studioOption) {
+    const id = state.selectedAiStudioToolId;
+    if (!id) return;
+    const draft = state.studioDrafts[id] ??= { text: "", options: {} };
+    if (target.dataset.studioOption) draft.options[target.dataset.studioOption] = target.value;
+    else draft.text = target.value;
+    state.studioNotice = "";
+    return;
+  }
   if (target.id === "aistudio-tool-search") {
     state.aiStudioSearchQuery = target.value;
     if (!isImeComposing) {
@@ -7986,6 +8095,7 @@ rootEl.addEventListener("change", (event) => {
       state.flowImageModel = target.value;
       state.flowImageLastPlan = null;
       state.flowImageEstimateError = null;
+      render("#flow-image-model");
     } else if (flowParam === "aspectRatio") {
       state.flowAspectRatio = target.value;
       state.flowImageLastPlan = null;
@@ -8019,18 +8129,7 @@ rootEl.addEventListener("change", (event) => {
       render("#flow-edit-operation");
       return;
     }
-    if (flowParam === "videoModel") {
-      // V15 (#35)
-      state.flowVideoModel = target.value;
-      state.flowVideoEstimate = null;
-      state.flowVideoSubmitError = null;
-      render("#flow-video-model");
-    } else if (flowParam === "videoDuration") {
-      state.flowVideoDuration = target.value;
-      state.flowVideoEstimate = null;
-      state.flowVideoSubmitError = null;
-      render("#flow-video-duration");
-    } else if (flowParam === "videoMode") {
+    if (flowParam === "videoMode") {
       state.flowVideoMode = target.value;
       state.flowVideoEstimate = null;
     } else if (flowParam === "videoInputMode") {
@@ -8047,16 +8146,6 @@ rootEl.addEventListener("change", (event) => {
         state.flowVideoSubmitError = null;
         render("#flow-video-input-mode");
       }
-    } else if (flowParam === "videoResolution") {
-      state.flowVideoResolution = target.value;
-      state.flowVideoEstimate = null;
-      state.flowVideoSubmitError = null;
-      render("#flow-video-resolution");
-    } else if (flowParam === "videoAspectRatio") {
-      state.flowVideoAspectRatio = target.value;
-      state.flowVideoEstimate = null;
-      state.flowVideoSubmitError = null;
-      render("#flow-video-aspect");
     } else if (flowParam === "videoCreditPool") {
       if (target.value === "daily_flow_credits" || target.value === "monthly_flow_credits") {
         state.flowVideoCreditPool = target.value;
@@ -8070,14 +8159,14 @@ rootEl.addEventListener("change", (event) => {
     const t2vParam = target.dataset.flowT2vParam;
     if (t2vParam) {
       if (t2vParam === "model") state.flowVideoT2vModel = target.value;
-      if (t2vParam === "durationSeconds") state.flowVideoT2vDuration = target.value;
+      if (t2vParam === "durationSeconds") state.flowVideoT2vDuration = target.value.replace(/s$/, "");
       if (t2vParam === "resolution") state.flowVideoT2vResolution = target.value;
       if (t2vParam === "aspect") state.flowVideoT2vAspect = target.value;
       if (t2vParam === "count") state.flowVideoT2vCount = target.value;
       if (t2vParam === "onlyPool") state.flowVideoOnlyPool = target.value;
-      if (state.flowVideo5DimCheck) {
-        state.flowVideo5DimDirty = true;
-      }
+      state.flowVideoEstimate = null;
+      state.flowVideoSubmitError = null;
+      state.flowVideo5DimDirty = true;
       const edit = state.flowVideoMultiTracker.markEdited(buildFlowVideoMultiDraftKey(state));
       state.flowVideoMultiDirty = edit.dirty;
       render(`#${target.id || "btn-flow-video-check-5dim"}`);
@@ -8287,11 +8376,10 @@ rootEl.addEventListener("change", (event) => {
         val === "t4" ||
         val === "l4" ||
         val === "a100" ||
-        val === "v100" ||
         val === "tpu"
       ) {
         state.colabLaunchHardware = val;
-        if (val === "tpu" || val === "v100") {
+        if (val === "tpu" || val === "l4") {
           state.colabLaunchHighMem = false;
         }
         state.colabLaunchPreviewText = null;
@@ -8325,6 +8413,10 @@ rootEl.addEventListener("change", (event) => {
     }
     // R09 (#57): Daily runtime hardware & memory selectors (auto-coerce L4/TPU to standard)
     if (target.dataset.field === "colab-daily-hardware") {
+      if (target.value === "v100" || target.selectedOptions[0]?.disabled) {
+        target.value = state.colabDailyHardware;
+        return;
+      }
       state.colabDailyHardware = target.value;
       if (target.value === "l4" || target.value === "tpu") {
         state.colabDailyMemoryTier = "standard";

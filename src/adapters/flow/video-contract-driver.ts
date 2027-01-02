@@ -1,3 +1,10 @@
+import {
+  FLOW_VIDEO_0_124_0_MODELS,
+  FLOW_VIDEO_0_124_0_RESOLUTIONS,
+  FLOW_VIDEO_0_124_0_ASPECTS,
+  FLOW_VIDEO_0_124_0_DURATIONS,
+} from "./video-options.js";
+export * from "./video-options.js";
 import { execFile } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -43,27 +50,6 @@ import { inspectFlowVideoBytes, type DetectedVideoFormat } from "./video-inspect
  * 视频枚举与独立 5 维控费常量。
  */
 export const FLOW_VIDEO_USAGE_DOCS_URL = FLOW_CREDITS_DOCS_URL;
-
-export const FLOW_VIDEO_0_124_0_MODELS: readonly FlowVideo0124Model[] = Object.freeze([
-  "omni-1.2-flash",
-  "omni-1.2",
-  "veo-lite",
-  "veo-lite-lp",
-]);
-
-export const FLOW_VIDEO_0_124_0_RESOLUTIONS: readonly FlowVideo0124Resolution[] = Object.freeze([
-  "360p",
-  "720p",
-]);
-
-export const FLOW_VIDEO_0_124_0_ASPECTS: readonly FlowVideo0124Aspect[] = Object.freeze([
-  "9:16",
-  "16:9",
-]);
-
-export const FLOW_VIDEO_0_124_0_DURATIONS: readonly number[] = Object.freeze([
-  3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
-]);
 
 export const FLOW_VIDEO_0_124_0_INPUT_MODES: readonly FlowVideo0124InputMode[] = Object.freeze([
   "t2v",

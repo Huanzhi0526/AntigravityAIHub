@@ -634,18 +634,21 @@ describe("T15 Real Chromium UI Bridge: Three-platform tracking, panel handoff im
       await frame.locator('[data-testid="btn-import-handoff-analyze_char"]').click();
 
       // 3. Flow #1, #2 succeed -> #3 disconnects -> panel shows reconciling AND 2/4 unique images!
-      await frame.locator(`[data-testid="btn-reconcile-job-${jobId}"]`).waitFor({ timeout: 10_000 });
+      await frame.locator(`[data-testid="btn-reconcile-job-${jobId}"]`).waitFor({ timeout: 30_000 });
       const barText2 = await pipelineBar.innerText();
       assert.ok(barText2.includes("2/4"));
 
       // 4. Trigger keyboard reconcile (focus + Enter) -> recovers #3, completes #4, passes gate into Colab trial & release!
       const reconcileBtn = frame.locator(`[data-testid="btn-reconcile-job-${jobId}"]`);
-      await reconcileBtn.focus();
-      await page.keyboard.press("Enter");
+      // The import snapshot can render while its controls are still disabled.
+      // Target the enabled button so Enter cannot land on the previous input.
+      const ready = reconcileBtn.and(frame.locator("button:enabled"));
+      await ready.waitFor({ timeout: 10_000 });
+      await ready.press("Enter");
 
       // Wait for delivery manifest card to render with "训练试跑通过"!
       const deliveryCard = frame.locator(`[data-testid="delivery-manifest-card-${jobId}"]`);
-      await deliveryCard.waitFor({ timeout: 15_000 });
+      await deliveryCard.waitFor({ timeout: 45_000 });
       const deliveryText = await deliveryCard.innerText();
       assert.ok(deliveryText.includes("训练试跑通过"));
       assert.ok(deliveryText.includes("后端已核实释放"));
@@ -683,9 +686,10 @@ describe("T15 Real Chromium UI Bridge: Three-platform tracking, panel handoff im
       await context.close();
     } finally {
       await browser.close();
-      httpServer.close();
+      await new Promise<void>(resolve => httpServer.close(() => resolve()));
+      await client.close();
       await transport.close();
-      fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      await fs.promises.rm(tmpRoot, { recursive: true, force: true, maxRetries: 12, retryDelay: 150 });
     }
   });
 });

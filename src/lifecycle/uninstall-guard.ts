@@ -1,3 +1,4 @@
+import { isProjectDispatchPaused } from "../storage/dispatch-state.js";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -323,6 +324,21 @@ export function collectPendingJobsSnapshotFromConn(
     });
   }
 
+  // v5 optional extension. Only inventory opaque IDs, never prompts or receipt nonces.
+  if (tableExists(conn, "hub_scoped_tasks")) {
+    const rows = conn.prepare(
+      `SELECT task_id, project_id, status, attempt_seq, reserved_minor, platform, budget_unit_key
+       FROM hub_scoped_tasks WHERE status IN ('queued','running','reconciling')
+       AND (? IS NULL OR project_id = ?) ORDER BY task_id`,
+    ).all(projectId ?? null, projectId ?? null);
+    for (const row of rows) {
+      result.push({
+        jobId: String(row.task_id), projectId: String(row.project_id), status: String(row.status),
+        unsettledUnits: Number(row.reserved_minor) > 0 ? [String(row.budget_unit_key ?? row.platform)] : [],
+        attemptIds: [String(row.task_id) + "#" + String(row.attempt_seq)], remoteRefs: [],
+      });
+    }
+  }
   return result;
 }
 
@@ -350,16 +366,6 @@ function mapResourceToProtectedSummary(
         ? "自建远端算力实例处于 RELEASE_PENDING（停机尚未经后端核实），卸载前必须核实释放或由用户显式签署交还接管。"
         : "自建远端算力实例处于运行中，卸载前必须完成释放核验或由用户显式签署交还接管。"),
   };
-}
-
-function isProjectDispatchPaused(conn: DatabaseSync, projectId: string): boolean {
-  if (!tableExists(conn, "project_dispatch_controls")) {
-    return false;
-  }
-  const row = conn
-    .prepare("SELECT dispatch_paused FROM project_dispatch_controls WHERE project_id = ?")
-    .get(projectId) as { dispatch_paused: number } | undefined;
-  return Boolean(row && Number(row.dispatch_paused) === 1);
 }
 
 function countUserArtifactsForProject(conn: DatabaseSync, projectId: string): number {

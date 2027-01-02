@@ -260,6 +260,7 @@ process.exit(2);
         },
       });
 
+      const cancellations: Record<string, unknown>[] = [];
       const hostHtml = buildSimulatedHostHtml();
       httpServer = http.createServer(async (req, res) => {
         if (req.url === "/panel.html") {
@@ -274,6 +275,9 @@ process.exit(2);
             name: string;
             arguments: Record<string, unknown>;
           };
+          if (body.name === "hub_app_colab_verify" && body.arguments.action === "cancel") {
+            cancellations.push(body.arguments);
+          }
           const out = await client.callTool({ name: body.name, arguments: body.arguments ?? {} });
           res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
           res.end(JSON.stringify(out));
@@ -348,7 +352,33 @@ process.exit(2);
       await frame.getByTestId("btn-colab-duration-preset-60").click();
       assert.equal(await frame.locator("#colab-daily-duration").inputValue(), "60");
 
-      // Click in-place trial verification -> approve single CPU trial -> verify release
+      const hardware = frame.getByTestId("select-colab-daily-hardware");
+      assert.ok(await hardware.locator('option[value="v100"]').isDisabled());
+      await hardware.evaluate((select: HTMLSelectElement) => {
+        select.value = "v100";
+        select.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      assert.equal(await hardware.inputValue(), "t4");
+
+      // Narrow desktop: cancel is visible without scrolling past the approval checkbox.
+      await page.setViewportSize({ width: 320, height: 600 });
+      await frame.getByTestId("colab-verify-first-launch-btn").click();
+      const cancel = frame.getByTestId("btn-colab-verify-cancel");
+      await cancel.waitFor({ state: "visible" });
+      const rect = await cancel.boundingBox();
+      assert.ok(rect && rect.y >= 0 && rect.y + rect.height <= 600, JSON.stringify(rect));
+      assert.ok(await frame.getByTestId("btn-colab-verify-approve").isDisabled());
+      await cancel.click();
+      await frame.getByTestId("colab-verify-disclosure").waitFor({ state: "detached", timeout: 10000 });
+      assert.match(await frame.getByTestId("colab-verify-feedback").innerText(), /已取消/);
+      assert.equal(cancellations.length, 1);
+      assert.equal(cancellations[0]?.projectId, projectId);
+      assert.ok(cancellations[0]?.sessionId);
+      assert.equal(JSON.parse(fs.readFileSync(cliStatePath, "utf8")).newCalls, 0);
+      assert.equal(await frame.locator("#colab-daily-duration").inputValue(), "60");
+      await page.setViewportSize({ width: 375, height: 820 });
+
+      // Create a fresh proposal using only the controlled fake CLI.
       await frame.getByTestId("colab-verify-first-launch-btn").click();
       await frame.getByTestId("colab-verify-disclosure").waitFor({ state: "visible" });
       await frame.getByTestId("ack-colab-verify-once").check();
@@ -393,7 +423,7 @@ process.exit(2);
       if (httpServer) await new Promise<void>((resolve) => httpServer!.close(() => resolve()));
       await client.close().catch(() => undefined);
       await transport.close().catch(() => undefined);
-      fs.rmSync(tmpRoot, { recursive: true, force: true });
+      await fs.promises.rm(tmpRoot, { recursive: true, force: true, maxRetries: 8, retryDelay: 120 });
     }
   });
 });

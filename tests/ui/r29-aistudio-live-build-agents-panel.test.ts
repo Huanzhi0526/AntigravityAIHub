@@ -182,6 +182,7 @@ describe("R29 (#77) AI Studio Live, Build & Agents panel UI", () => {
       const expCard = frame.locator('[data-testid="aistudio-tool-experiments"]');
       await expCard.waitFor({ timeout: 10000 });
       await expCard.click();
+      await frame.getByTestId("studio-advanced").click();
 
       const section = frame.locator('[data-testid="aistudio-r29-member-section"]');
       await section.waitFor({ timeout: 10000 });

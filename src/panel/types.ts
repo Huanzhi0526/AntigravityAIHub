@@ -145,13 +145,9 @@ export interface PanelViewState {
   flowImageModel: string;
   flowAspectRatio: string;
   flowImageCount: string;
-  flowVideoModel: string;
-  flowVideoDuration: string;
   flowVideoMode: string;
   // V15 (#35): Spec-bound Flow video UI state
   flowVideoInputMode: "text_to_video" | "image_to_video" | "first_last_frame" | "reference_assets";
-  flowVideoResolution: string;
-  flowVideoAspectRatio: string;
   flowVideoCreditPool: "daily_flow_credits" | "monthly_flow_credits";
   flowVideoStartFramePath: string;
   flowVideoEndFramePath: string;
@@ -187,6 +183,9 @@ export interface PanelViewState {
   flowCreditsPerItemDraft: string;
   flowImageLastPlan: PlanPreviewResult | null;
   flowImageEstimateError: string | null;
+  studioDrafts: Record<string, { id?: string; text: string; options: Record<string, string> }>;
+  studioNotice: string;
+  studioExpanded: Partial<Record<"advanced" | "diagnostics" | "check", boolean>>;
   aiStudioSearchQuery: string;
   selectedAiStudioToolId: string | null;
   aiStudioToolDrafts: Record<string, string>;
@@ -289,6 +288,7 @@ export interface PanelViewState {
   aiStudioToolsR28Error: string | null;
   // R31 (#79): Cross-platform video assembly status message
   crossPlatformNotice: string | null;
+  crossPlatformManifest: { pipelineId: string; json: string } | null;
   panelConnected: boolean;
   showProjectSwitcher: boolean;
   showPolicyForm: boolean;

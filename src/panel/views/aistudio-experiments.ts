@@ -257,11 +257,7 @@ function renderEntryCard(
           data-entry-id="${escapeHtml(entry.entryId)}"
           data-testid="exp-select-${escapeHtml(entry.entryId)}"
         >填入草稿表单</button>
-        ${
-          state.canOpenLinks
-            ? `<button type="button" class="btn-link" data-action="open-link" data-url="${escapeHtml(entry.officialUrl)}" data-testid="exp-open-url-${escapeHtml(entry.entryId)}">去网页完成（非直连验收）</button>`
-            : ""
-        }
+
       </div>
     </article>
   `;

@@ -41,7 +41,7 @@ const makeMp4 = () => {
   return Buffer.concat([ftyp, box("moov", box("mvhd", mvhd)), box("mdat", Buffer.alloc(256, 0x5a))]);
 };
 const cmd = argv[0] + " " + argv[1];
-const model = getFlag("--model") || "veo-3-fast";
+const model = getFlag("--model") || "omni-1.2-flash";
 const durNum = Number.parseInt(getFlag("--duration") || "5s", 10) || 5;
 const res = getFlag("--resolution") || "720p";
 const aspect = getFlag("--aspect") || "16:9";
@@ -232,20 +232,22 @@ describe("V15 (#35) Real Chromium UI Bridge: Flow Video Spec-Bound Estimate, 4 I
       await frame.locator('[data-action="flow-set-mode"][data-flow-mode="video"]').click();
       await frame.getByTestId("flow-video-list").waitFor({ state: "visible" });
 
-      // 1. Check all 4 input modes & inline incompatibility hint (veo-3-fast + reference_assets)
+      const values = (id: string) => frame.getByTestId(id).locator("option:enabled")
+        .evaluateAll(nodes => nodes.map(node => (node as HTMLOptionElement).value));
+      for (const prefix of ["flow-video", "flow-t2v"]) {
+        assert.deepEqual(await values(prefix + "-model"), ["omni-1.2-flash", "omni-1.2", "veo-lite", "veo-lite-lp"]);
+        assert.deepEqual(await values(prefix + "-resolution"), ["360p", "720p"]);
+      }
+      await frame.getByTestId("flow-video-model").selectOption("veo-lite");
+      assert.equal(await frame.getByTestId("flow-t2v-model").inputValue(), "veo-lite");
+      assert.deepEqual(await values("flow-video-duration"), ["5s", "8s"]);
+      await frame.getByTestId("flow-t2v-resolution").selectOption("360p");
+      assert.equal(await frame.getByTestId("flow-video-resolution").inputValue(), "360p");
       await frame.getByTestId("flow-video-input-mode").selectOption("reference_assets");
-      const compatRef = await frame.getByTestId("flow-video-compat-hint").textContent();
-      assert.ok(compatRef?.includes("veo-3-fast"));
-
-      // veo-2 + 1080p hint
-      await frame.getByTestId("flow-video-input-mode").selectOption("text_to_video");
-      await frame.getByTestId("flow-video-model").selectOption("veo-2");
-      await frame.getByTestId("flow-video-resolution").selectOption("1080p");
-      const compatRes = await frame.getByTestId("flow-video-compat-hint").textContent();
-      assert.ok(compatRes?.includes("720p"));
-
-      // first_last_frame missing end frame hint
-      await frame.getByTestId("flow-video-model").selectOption("veo-3");
+      assert.deepEqual(await values("flow-video-model"), ["omni-1.2-flash", "omni-1.2"]);
+      assert.ok(await frame.getByTestId("btn-flow-video-estimate").isDisabled());
+      await frame.getByTestId("flow-video-model").selectOption("omni-1.2");
+      assert.equal((await values("flow-video-duration")).length, 13);
       await frame.getByTestId("flow-video-resolution").selectOption("720p");
       await frame.getByTestId("flow-video-input-mode").selectOption("first_last_frame");
       await frame.getByTestId("flow-video-start-frame").fill(startImg);
@@ -261,9 +263,15 @@ describe("V15 (#35) Real Chromium UI Bridge: Flow Video Spec-Bound Estimate, 4 I
       await frame.getByTestId("btn-flow-video-estimate").click();
       await frame.getByTestId("flow-video-estimate-card").waitFor({ state: "visible", timeout: 10000 });
       const cardText = (await frame.getByTestId("flow-video-estimate-card").textContent()) ?? "";
-      assert.ok(cardText.includes("veo-3|5s|720p|16:9|first_last_frame"));
+      assert.ok(cardText.includes("omni-1.2|5s|720p|16:9|first_last_frame"));
       assert.ok(cardText.includes("每日 Flow 积分"));
       assert.ok(cardText.includes("10 积分"));
+
+      await frame.getByTestId("flow-t2v-resolution").selectOption("360p");
+      assert.equal(await frame.getByTestId("flow-video-estimate-card").count(), 0);
+      await frame.getByTestId("flow-video-resolution").selectOption("720p");
+      await frame.getByTestId("btn-flow-video-estimate").click();
+      await frame.getByTestId("flow-video-estimate-card").waitFor({ state: "visible", timeout: 10000 });
 
       // 3. Submit via "生成视频" -> calls hub_app_submit_manual & wait for completed video item
       await frame.getByTestId("btn-flow-video-generate").click();
@@ -278,7 +286,7 @@ describe("V15 (#35) Real Chromium UI Bridge: Flow Video Spec-Bound Estimate, 4 I
         listText = (await frame.getByTestId("flow-video-list").textContent()) ?? "";
         if (listText.includes("MP4 可打开")) break;
       }
-      assert.ok(listText.includes("veo-3"), `Expected veo-3 in listText: ${listText}`);
+      assert.ok(listText.includes("omni-1.2"), `Expected omni-1.2 in listText: ${listText}`);
       assert.ok(listText.includes("MP4 可打开"), `Expected MP4 可打开 in listText: ${listText}`);
       assert.ok(listText.includes("交付位置："), `Expected 交付位置： in listText: ${listText}`);
 
